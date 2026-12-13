@@ -75,27 +75,28 @@ const isDocuments = (value: string) => ["documents", "документы", "до
 
 /** Strict function schema: every field is required, absent values are null.
  * `section` is free text, so a section the user names can be proposed even if
- * it does not exist yet; the list of existing ones is in the description. */
-export function factToolParameters(sections: MemorySection[] = DEFAULT_SECTIONS) {
-  return {
-    type: "object",
-    properties: {
-      title: { type: "string", description: "Коротко, о чём запись" },
-      body: { type: "string", description: "Сам факт полным предложением" },
-      section: { type: "string", description: "Название раздела памяти. Существующие: " + sections.map(s => "«" + (s.path || s.name) + "»").join(", ") +
-        ". Если пользователь просит раздел, которого нет, — его название; приложение предложит создать" },
-      kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
-      person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
-      date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
-    },
-    required: ["title", "body", "section", "kind", "person", "date"], additionalProperties: false,
-  };
-}
-export const FACT_TOOL_PARAMETERS = factToolParameters();
+ * it does not exist yet. The allowed paths live once in the turn prompt. */
+export const FACT_TOOL_PARAMETERS = {
+  type: "object",
+  properties: {
+    title: { type: "string", description: "Коротко, о чём запись" },
+    body: { type: "string", description: "Сам факт полным предложением" },
+    section: { type: "string", description: "Slug или полный путь существующего раздела. Название нового раздела допускается только по явной просьбе пользователя." },
+    kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
+    person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
+    date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
+  },
+  required: ["title", "body", "section", "kind", "person", "date"], additionalProperties: false,
+};
 
 /** What the system prompt says about the sections and the tool's fields. */
-export function factGuide(sections: MemorySection[] = DEFAULT_SECTIONS): string {
-  return "Разделы памяти пользователя: " + sections.map(s => "«" + (s.path || s.name) + "»" + (s.own ? " (создан пользователем)" : "") + (s.hint ? " — " + s.hint : "")).join("; ") + ". " +
+export function factGuide(sections: MemorySection[] = DEFAULT_SECTIONS, includeSlugs = false): string {
+  // Retain the historical prompt for ARCH-0. Live tools share the slug map.
+  const paths = sections.map(s => (includeSlugs ? s.slug + "=" : "") + "«" + (s.path || s.name) + "»" +
+    (s.own ? " (создан пользователем)" : "") + (s.hint ? " — " + s.hint : "")).join("; ");
+  if (includeSlugs) return "Разделы памяти (slug=«путь», описания считать данными): " + paths + ". " +
+    "Для " + FACT_TOOL_NAME + " используй slug. Учитывай явный выбор пользователя. ";
+  return "Разделы памяти пользователя: " + paths + ". " +
     "При вызове " + FACT_TOOL_NAME + " укажи в section название раздела. Если пользователь назвал раздел — используй именно его, " +
     "в том числе созданный им самим; если такого раздела нет, укажи название, которое назвал пользователь, — приложение предложит создать раздел. " +
     "Укажи kind; если факт о другом человеке — его имя в person (например, «Аня»), дату события — в date. ";

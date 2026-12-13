@@ -393,8 +393,8 @@ test("the model sees sections the user created, a named one is matched by name, 
   expect(propose.mock.calls[1][0]).toEqual({ title: "Велосипед", body: "Сменить цепь", newSection: "Гараж", kind: "note" });
   expect(propose.mock.calls[2][0]).toEqual({ title: "Полис", body: "Номер", kind: "note" });
   const body = JSON.parse(request.mock.calls[0][1].body);
-  expect(body.input[0].content).toContain("«Рецепты» (создан пользователем)");
-  expect(body.tools.find((t: any) => t.name === "draft_memory_fact").parameters.properties.section.description).toContain("«Рецепты»");
+  expect(body.input[0].content).toContain("section-abc=«Рецепты» (создан пользователем)");
+  expect(JSON.stringify(body.tools)).not.toContain("Рецепты");
 });
 
 test("a proposed fact carries its type, person and date; invalid values are dropped, never trusted", async () => {
