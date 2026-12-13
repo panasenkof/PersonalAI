@@ -36,7 +36,7 @@ export function ShareDestinationScreen(){
   const guard=()=>available && !handled.current && localMemorySessionUnlocked();
   function toChat(){
     if(!guard() || chatError || !material || !active)return;
-    try{store.appendSharedDraft(active.id,material.text,material.attachments);handled.current=true;navigation.popTo('Tabs',{screen:'Home'});}
+    try{store.appendSharedDraft(active.id,material.text,material.attachments);handled.current=true;navigation.popTo('Home');}
     catch(e){setError((e as Error).message);}
   }
   function toMemory(){

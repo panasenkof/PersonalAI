@@ -12,7 +12,7 @@ const PAGE_SIZE = 30;
 
 /** U1 history surface. The active chat, drafts and running agent stay in ChatStore. */
 export function ConversationHistorySheet({
-  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, onSummary,
+  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, onSummary, onTogglePin,
 }: {
   visible: boolean;
   conversations: readonly LiveConversation[];
@@ -22,6 +22,7 @@ export function ConversationHistorySheet({
   onDelete: (conversation: LiveConversation) => void;
   onNewChat: () => void;
   onSummary?: (conversation: LiveConversation) => void;
+  onTogglePin?: (conversation: LiveConversation) => void;
 }) {
   const t = useTheme();
   const [query, setQuery] = useState("");
@@ -42,6 +43,8 @@ export function ConversationHistorySheet({
       names.set(row.conversation.context.sectionSlug,row.conversation.context.sectionSlug);
     return [...names].sort((a,b)=>a[1].localeCompare(b[1],"ru"));
   },[index]);
+  const current = conversations.find(c => c.id === activeId);
+  const sectionName = sectionOptions.find(([slug]) => slug === current?.context?.sectionSlug)?.[1];
   const results = useMemo(() => searchConversationHistory(index, query, sectionFilter || undefined), [index, query, sectionFilter]);
   const shown = results.slice(0, limit);
   const searching = Boolean(query.trim() || sectionFilter);
@@ -69,6 +72,11 @@ export function ConversationHistorySheet({
         <Text style={{color:sectionFilter===slug?t.accent:t.text,fontSize:13}}>{name}</Text>
       </Pressable>)}
     </ScrollView> : null}
+    {!searching && current?.context?.sectionSlug && sectionName && onTogglePin ?
+      <NebulaAction size="compact" icon={current.context.pinned ? "lock" : "unlock"}
+        label={(current.context.pinned ? "Открепить" : "Закрепить") + " раздел «" + sectionName + "»"}
+        accessibilityLabel={(current.context.pinned ? "Открепить" : "Закрепить") + " раздел текущего диалога «" + sectionName + "»"}
+        disabled={current.busy || current.deleting} onPress={() => onTogglePin(current)} /> : null}
     <Text testID="chat-history-count" accessibilityLiveRegion="polite" style={{ color: t.muted, fontSize: 13 }}>
       {searching ? `Найдено диалогов: ${results.length}` : `Диалогов: ${results.length}`}
     </Text>

@@ -1,5 +1,5 @@
 import type { DirectAgentOptions } from "../engine";
-import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, factToolParameters, factProposal } from "../fact-tool";
+import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, factProposal } from "../fact-tool";
 import { validMoveProposal } from "../move-proposal";
 import { verifyDuplicateMergeRequest } from "../duplicate-merge-gate";
 import { validSectionProposal, type ChatSectionProposal } from "../section-actions";
@@ -57,7 +57,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
         description:"Предложить создание нового раздела или подраздела памяти. parentSlug = slug существующего обычного родителя либо null для корня. Называй только последний уровень, не путь. После вызова появится карточка подтверждения; не утверждай, что раздел создан.",
         parameters:{type:"object",properties:{
           name:{type:"string",minLength:1,maxLength:80},
-          parentSlug:{type:["string","null"],description:"Точный slug родительского раздела либо null. Доступные: "+(options.sections||[]).map(s=>s.slug+"="+(s.path||s.name)).join("; ")},
+          parentSlug:{type:["string","null"],description:"Точный slug существующего родительского раздела или null для корня."},
           reason:{type:"string",minLength:5,maxLength:240},
         },required:["name","parentSlug","reason"],additionalProperties:false}},
       effect:"proposal" as const,
@@ -87,7 +87,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       definition:{name:"propose_delete_memory_section",
         description:"Предложить удаление существующего ПУСТОГО пользовательского обычного раздела. Только точный sectionSlug; удаление заблокировано для системных, защищённых разделов, разделов с записями (включая архив/корзину) или вложенными разделами. Не вызывай для очистки содержимого. Никогда не удаляй без отдельного подтверждения пользователя.",
         parameters:{type:"object",properties:{
-          sectionSlug:{type:"string",minLength:1,maxLength:64,description:"Точный slug раздела; доступные: "+(options.sections||[]).map(s=>s.slug+"="+(s.path||s.name)).join("; ")},
+          sectionSlug:{type:"string",minLength:1,maxLength:64,description:"Точный slug существующего раздела из списка в инструкции."},
           reason:{type:"string",minLength:5,maxLength:240},
         },required:["sectionSlug","reason"],additionalProperties:false}},
       effect:"proposal" as const,
@@ -145,7 +145,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   }] : [];
 
   const draftSpecs:ToolSpec[]=[
-    { definition: { name: FACT_TOOL_NAME, description: FACT_TOOL_DESCRIPTION, parameters: factToolParameters(options.sections) }, effect: "proposal",
+    { definition: { name: FACT_TOOL_NAME, description: FACT_TOOL_DESCRIPTION, parameters: FACT_TOOL_PARAMETERS }, effect: "proposal",
       execute: async args => {
         const proposal = factProposal(args, options.sections);
         const key = turn.fingerprint(proposal);

@@ -37,7 +37,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
             },
             "section": {
               "type": "string",
-              "description": "Название раздела памяти. Существующие: «Обо мне», «Люди», «Дела и проекты», «Предпочтения», «Важные даты», «Заметки». Если пользователь просит раздел, которого нет, — его название; приложение предложит создать"
+              "description": "Slug или полный путь существующего раздела. Название нового раздела допускается только по явной просьбе пользователя."
             },
             "kind": {
               "type": "string",
@@ -129,7 +129,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Точный slug уже существующей коллекции: about=Обо мне; people=Люди; projects=Дела и проекты; preferences=Предпочтения; dates=Важные даты; notes=Заметки. null при отсутствии основания."
+              "description": "Точный slug из списка разделов в инструкции или null при сомнении."
             },
             "reason": {
               "type": "string",
@@ -583,7 +583,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Точный slug родительского раздела либо null. Доступные: about=Обо мне; people=Люди; projects=Дела и проекты; preferences=Предпочтения; dates=Важные даты; notes=Заметки"
+              "description": "Точный slug существующего родительского раздела или null для корня."
             },
             "reason": {
               "type": "string",
@@ -609,7 +609,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
               "type": "string",
               "minLength": 1,
               "maxLength": 64,
-              "description": "Точный slug раздела; доступные: about=Обо мне; people=Люди; projects=Дела и проекты; preferences=Предпочтения; dates=Важные даты; notes=Заметки"
+              "description": "Точный slug существующего раздела из списка в инструкции."
             },
             "reason": {
               "type": "string",
@@ -640,7 +640,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
             },
             "section": {
               "type": "string",
-              "description": "Название раздела памяти. Существующие: «Обо мне», «Люди», «Дела и проекты», «Предпочтения», «Важные даты», «Заметки». Если пользователь просит раздел, которого нет, — его название; приложение предложит создать"
+              "description": "Slug или полный путь существующего раздела. Название нового раздела допускается только по явной просьбе пользователя."
             },
             "kind": {
               "type": "string",
@@ -802,7 +802,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Точный slug уже существующей коллекции: . null при отсутствии основания."
+              "description": "Точный slug из списка разделов в инструкции или null при сомнении."
             },
             "reason": {
               "type": "string",

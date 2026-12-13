@@ -1,4 +1,4 @@
-import { buildSystemPrompt, responsesSystemPrompt, TOOL_GUIDANCE } from "../prompt";
+import { buildAgentSystemPrompt, buildSystemPrompt, responsesSystemPrompt, TOOL_GUIDANCE } from "../prompt";
 import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
 import { DEFAULT_SECTIONS } from "../fact-tool";
@@ -203,7 +203,6 @@ test("ARCH-3c5: full shared prompt retains key safety and workflow policies from
     "Сохраняй ссылки на точные диапазоны evidence",
     "не объявляй отсутствие модели/индекса пустым результатом",
     "Держи там прогресс, сравнения и открытые вопросы",
-    "Запоминай всё важное, что пользователь рассказывает о себе",
     "coverage=excerpt значит источник прочитан частично",
   ]) {
     expect(legacy).toContain(fragment);
@@ -211,6 +210,40 @@ test("ARCH-3c5: full shared prompt retains key safety and workflow policies from
   }
 });
 
+
+test("A correction is not a request to add a conflicting copy", () => {
+  const prompt = promptFor(full());
+  expect(prompt).not.toContain("Запоминай всё важное");
+  expect(prompt).toContain("Различай «раньше было верно» и «это ошибка»");
+  expect(prompt).toContain("Не создавай вторую запись вместо правки");
+  expect(prompt).toContain("касается всей записи и требует подтверждения");
+  expect(promptFor({ ...full(), contextOnly: true })).not.toContain("В корзину");
+});
+
+test("The allowed section map occurs once across the live prompt and catalog in each mode", () => {
+  const sections = [
+    { slug: "work", path: "Работа / Книги", name: "Книги", own: true },
+    { slug: "home", path: "Дом / Книги", name: "Книги", own: true },
+  ];
+  for (const protocol of ["responses", "compatible"] as const) {
+    for (const mode of [{ contextOnly: false }, { contextOnly: true }, { contextOnly: true, importTagsEnabled: true }]) {
+      const options = { ...full(), ...mode, sections };
+      const catalog = createToolCatalog(options, [], [], []);
+      const system = buildAgentSystemPrompt({ protocol, ...mode, sections, contextEnabled: true, tools: catalog.guidance });
+      const definitions = JSON.stringify(catalog.definitions);
+      for (const section of sections) {
+        expect((system + definitions).split(section.slug + "=")).toHaveLength(2);
+        if (mode.importTagsEnabled) {
+          expect(system).not.toContain(section.name);
+          expect(definitions).toContain(section.slug + "=" + section.path);
+        } else {
+          expect(system).toContain(section.slug + "=«" + section.path + "»");
+          expect(definitions).not.toContain(section.name);
+        }
+      }
+    }
+  }
+});
 
 test("ARCH-3c6: remove one tool at a time without leaking its name into instructions", () => {
   const actual = createToolCatalog(full(), [], [], []).guidance;

@@ -11,7 +11,7 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
       description:"Определить или исправить ТЕМУ и РАЗДЕЛ текущего диалога — не переносит, не сохраняет и не читает записи памяти. Вызывай при первой содержательной теме и при явном изменении темы/раздела, включая запрос пользователя исправить классификацию. Не вызывай из-за короткого уточнения. Раздел — только существующий slug; если не уверен, null. При закреплённом разделе менять можно только тему. Приложение покажет изменение в конце ответа ПОСЛЕ успешного сохранения истории, не повторяй статус в тексте.",
       parameters:{type:"object",properties:{
         topic:{type:"string",minLength:2,maxLength:80,description:"Короткое содержательное название темы на языке пользователя."},
-        sectionSlug:{type:["string","null"],description:"Точный slug уже существующей коллекции: "+(options.sections||[]).map(s=>s.slug+"="+s.name).join("; ")+". null при отсутствии основания."},
+        sectionSlug:{type:["string","null"],description:"Точный slug из списка разделов в инструкции или null при сомнении."},
         reason:{type:"string",minLength:2,maxLength:180,description:"Одно короткое основание по текущему пользовательскому сообщению или реально прочитанным вложениям."},
       },required:["topic","sectionSlug","reason"],additionalProperties:false},
     },effect:"conversation",
@@ -30,7 +30,7 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
     description:"Предложить существующий раздел, тему и до 5 тематических тегов только по предоставленному читаемому тексту. При сомнении sectionSlug=null и tags=[]. Это предложение, не запись.",
     parameters:{type:"object",properties:{
       topic:{type:"string",minLength:2,maxLength:80},
-      sectionSlug:{type:["string","null"],description:"Slug только разрешённого раздела из: "+(options.sections||[]).map(s=>s.slug+"="+s.name).join("; ")+"; либо null."},
+      sectionSlug:{type:["string","null"],description:"Slug только разрешённого раздела из: "+(options.sections||[]).map(s=>s.slug+"="+(s.path||s.name)).join("; ")+"; либо null."},
       reason:{type:"string",minLength:2,maxLength:180},
       tags:{type:"array",items:{type:"string",minLength:1,maxLength:32},maxItems:5,
         description:"0–5 точных смысловых тегов на русском, без # и пробелов. Только из действительно прочитанного содержания."},

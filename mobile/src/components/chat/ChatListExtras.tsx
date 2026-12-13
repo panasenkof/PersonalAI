@@ -1,14 +1,16 @@
-import React from "react";
+import React, { useState } from "react";
+import Feather from "@expo/vector-icons/Feather";
+import { BottomSheet } from "../BottomSheet";
 import { Pressable, Text, View } from "react-native";
 import type { useTheme } from "../../theme";
 import { PROVIDER_PRESETS } from "../../direct-agent/settings";
-import { KIND_NAMES, type MemorySection } from "../../direct-agent/fact-tool";
+import { KIND_NAMES, draftSectionName, type MemorySection } from "../../direct-agent/fact-tool";
 import type { ChatDraft } from "../../direct-agent/conversations";
 import { NebulaAction } from "../../design/nebula/components";
 import { NebulaHomeArtwork } from "../../design/nebula/NebulaHomeArtwork";
-import { nebulaSpacing } from "../../design/nebula/tokens";
+import { nebulaSpacing, nebulaTouch, nebulaTypography } from "../../design/nebula/tokens";
 
-/** Unchanged empty chat and first-run onboarding; navigation remains in HomeScreen. */
+/** Empty chat and first-run onboarding; navigation remains in HomeScreen. */
 export function ChatEmptyState({
   ready, needsSetup, busy, orbPhase, artworkSize, t, onOpenConnections,
 }: {
@@ -39,6 +41,10 @@ export function ChatEmptyState({
       </View> : ready && !busy ? <View testID="nebula-home-empty-state"
         style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 12 }}>
         {artworkSize > 0 ? <NebulaHomeArtwork size={artworkSize} phase={orbPhase} /> : null}
+        {artworkSize >= 200 ? <Text style={{ color: t.muted, textAlign: "center",
+          marginTop: nebulaSpacing.md, ...nebulaTypography.label }}>
+          {"«Запомни, ключи в синей коробке»\n«Где я оставил ключи?»"}
+        </Text> : null}
       </View> : null;
 }
 
@@ -55,26 +61,57 @@ export function ChatDraftFooter({
   onApprove: (draft: ChatDraft) => void;
   onDismiss: (draft: ChatDraft) => void;
 }) {
-  return <View style={{ gap: 10 }}>
-        {drafts?.map(d => <View key={d.id} style={{ backgroundColor: t.panel, borderWidth: 1, borderColor: t.accent, borderRadius: 20, padding: 16, gap: 8 }}>
-          <Text style={{ color: t.accent, fontWeight: "700" }}>Запомнить?</Text><Text selectable style={{ color: t.text, fontWeight: "700" }}>{d.title}</Text><Text selectable style={{ color: t.text }}>{d.body}</Text>
-          {d.kind || d.person || d.date ? <Text style={{ color: t.muted, fontSize: 13 }}>{[d.kind ? KIND_NAMES[d.kind] : "", d.person ? (d.kind === "person" ? "имя: " : "о ком: ") + d.person : "", d.date ? "дата: " + new Date(d.date + "T00:00:00").toLocaleDateString() : ""].filter(Boolean).join(" · ")}</Text> : null}
-          <Text style={{ color: t.muted, fontSize: 12 }}>Раздел</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {[...sections.map(x => ({ key: x.slug, slug: x.slug as string | null, name: x.name, label: "Сохранить в раздел " + x.name })),
-              ...(d.newSection && !sections.some(x => x.name.toLowerCase() === d.newSection!.toLowerCase()) ? [{ key: "new", slug: null, name: "+ Новый раздел «" + d.newSection + "»", label: "Создать раздел " + d.newSection + " и сохранить в него" }] : [])]
-              .map(x => { const chosen = x.slug ? (d.section || (d.newSection ? "" : "notes")) === x.slug : !d.section; return <Pressable key={x.key} accessibilityRole="button"
-              accessibilityLabel={x.label} accessibilityState={{ selected: chosen }} aria-selected={chosen} disabled={Boolean(savingDraft)} onPress={() => onSetDraftSection(d, x.slug)}
-              style={{ minHeight: 36, paddingHorizontal: 10, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: chosen ? t.accent : t.line, backgroundColor: chosen ? t.soft : t.panel }}>
-              <Text style={{ color: chosen ? t.accent : t.text, fontSize: 13 }}>{x.name}</Text></Pressable>; })}
-          </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: nebulaSpacing.sm }}>
-            <NebulaAction icon="check" label={savingDraft === d.id ? "Сохранение…" : "Сохранить"}
-              variant="primary" disabled={Boolean(savingDraft)} onPress={() => onApprove(d)} />
-            <NebulaAction icon="x" label="Отклонить" size="compact" disabled={Boolean(savingDraft)}
-              onPress={() => onDismiss(d)} />
-          </View>
-        </View>)}
-
+  const [choosingId, setChoosingId] = useState<string | null>(null);
+  const choosing = drafts?.find(d => d.id === choosingId);
+  const disabled = Boolean(savingDraft);
+  const choose = (slug: string | null) => {
+    if (!choosing || disabled) return;
+    onSetDraftSection(choosing, slug);
+    setChoosingId(null);
+  };
+  return <View style={{ gap: nebulaSpacing.sm }}>
+    {drafts?.map(d => {
+      const target = draftSectionName(d, sections);
+      const creating = !d.section && d.newSection;
+      return <View key={d.id} style={{ backgroundColor: t.panel, borderWidth: 1, borderColor: t.accent,
+        borderRadius: 20, padding: nebulaSpacing.md, gap: nebulaSpacing.sm }}>
+        <Text style={{ color: t.accent, fontWeight: "700" }}>Запомнить?</Text>
+        {d.title && d.title !== d.body ? <Text selectable style={{ color: t.text, fontWeight: "700" }}>{d.title}</Text> : null}
+        {d.body ? <Text selectable style={{ color: t.text }}>{d.body}</Text> : null}
+        {d.kind || d.person || d.date ? <Text style={{ color: t.muted, ...nebulaTypography.label }}>
+          {[d.kind ? KIND_NAMES[d.kind] : "", d.person, d.date].filter(Boolean).join(" · ")}
+        </Text> : null}
+        <Pressable accessibilityRole="button" disabled={disabled}
+          accessibilityLabel={(creating ? "Новый раздел " : "Раздел ") + target}
+          accessibilityHint="Изменить место сохранения" accessibilityState={{ disabled, expanded: choosingId === d.id }}
+          onPress={() => setChoosingId(d.id)}
+          style={{ minHeight: nebulaTouch.minimum, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
+          <Feather name={creating ? "folder-plus" : "folder"} size={16} color={t.muted} />
+          <Text style={{ color: t.muted, flex: 1, ...nebulaTypography.label }}>
+            {creating ? "Создать раздел «" + target + "»" : target}
+          </Text>
+          <Feather name="chevron-down" size={18} color={t.secondary} />
+        </Pressable>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: nebulaSpacing.sm }}>
+          <NebulaAction icon="check" label={savingDraft === d.id ? "Сохранение…" : "Сохранить"}
+            variant="primary" disabled={disabled} onPress={() => onApprove(d)} />
+          <NebulaAction icon="x" label="Отклонить" size="compact" disabled={disabled} onPress={() => onDismiss(d)} />
+        </View>
       </View>;
+    })}
+    {choosing ? <BottomSheet visible title="Куда сохранить" onClose={() => setChoosingId(null)}>
+      {sections.map(s => {
+        const name = s.path || s.name;
+        const selected = (choosing.section || (choosing.newSection ? "" : "notes")) === s.slug;
+        return <Pressable key={s.slug} accessibilityRole="radio" accessibilityLabel={name}
+          accessibilityState={{ checked: selected, disabled }} disabled={disabled} onPress={() => choose(s.slug)}
+          style={{ minHeight: nebulaTouch.minimum, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
+          <Feather name={selected ? "check-circle" : "circle"} size={18} color={selected ? t.accent : t.muted} />
+          <Text style={{ color: selected ? t.accent : t.text, flex: 1 }}>{name}</Text>
+        </Pressable>;
+      })}
+      {choosing.newSection ? <NebulaAction icon="folder-plus" label={"Новый раздел «" + choosing.newSection + "»"}
+        disabled={disabled} onPress={() => choose(null)} /> : null}
+    </BottomSheet> : null}
+  </View>;
 }

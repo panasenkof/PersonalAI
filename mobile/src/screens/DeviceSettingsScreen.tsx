@@ -76,6 +76,9 @@ export function DeviceSettingsScreen() {
         onPress={() => navigation.navigate("TelegramSettings")} />
     </NebulaSection>
     <NebulaSection title="Данные">
+      <NebulaSettingRow icon="database" title="Управление памятью"
+        summary="Открыть записи вручную, проверить архив и корзину"
+        onPress={() => navigation.navigate("LocalMemory")} />
       <NebulaSettingRow icon="archive" title="Резервные копии"
         summary="Записи и диалоги · перенос на другой телефон"
         onPress={() => navigation.navigate("MemoryBackup")} />
