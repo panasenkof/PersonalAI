@@ -31,6 +31,13 @@ export const FACT_TOOL_DESCRIPTION = "Предложить пользовате�
 /** Built-in sections without «Документы»: used before the user's list is known. */
 export const DEFAULT_SECTIONS: MemorySection[] = SECTIONS.filter(s => s.slug !== "documents")
   .map(s => ({ slug: s.slug, name: s.name, hint: s.hint }));
+/** Show the same destination before approval and in the save receipt. */
+export function draftSectionName(draft: NoteProposal, sections: MemorySection[]): string {
+  if (!draft.section && draft.newSection) return draft.newSection;
+  const slug = draft.section || "notes";
+  const section = sections.find(s => s.slug === slug) || DEFAULT_SECTIONS.find(s => s.slug === slug);
+  return section?.path || section?.name || "Заметки";
+}
 /** Sections a proposal may go to: built-in and the user's own, ordinary or
  * personal, but never «Документы» and never secret or unclassified ones. */
 export function proposableSections(collections: CollectionRecord[]): MemorySection[] {

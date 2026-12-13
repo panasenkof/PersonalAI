@@ -137,8 +137,11 @@ test("history: topic transitions remain searchable under both old and new sectio
   expect(searchConversationHistory(index,"лазанья","recipes")).toHaveLength(1);
   expect(searchConversationHistory(index,"","cars")).toHaveLength(1);
   expect(searchConversationHistory(index,"","work")).toHaveLength(0);
-  const ui=render(<ConversationHistorySheet visible conversations={[c]} activeId="mixed"
+  const toggle = jest.fn();
+  const ui=render(<ConversationHistorySheet visible conversations={[c]} activeId="mixed" onTogglePin={toggle}
     onClose={jest.fn()} onSelect={jest.fn()} onDelete={jest.fn()} onNewChat={jest.fn()} />);
+  fireEvent.press(ui.getByLabelText("Закрепить раздел текущего диалога «Рецепты»"));
+  expect(toggle).toHaveBeenCalledWith(c);
   expect(ui.getByLabelText("Фильтр: Авто")).toBeTruthy();
   fireEvent.press(ui.getByLabelText("Фильтр: Авто"));
   expect(ui.getByText("Найдено диалогов: 1")).toBeTruthy();

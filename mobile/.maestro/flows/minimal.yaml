@@ -5,16 +5,21 @@ name: PersAI mandatory minimal native smoke
 - launchApp:
     clearState: true
 - runFlow: ../unlock.yaml
-# A working native composer and retained draft across tabs.
+# A working native composer and retained draft across nested screens.
 - tapOn: "Сообщение ассистенту"
 - inputText: "Smoke draft"
 - assertVisible: "Очистить сообщение"
 - hideKeyboard
-- tapOn: "Вкладка Память"
+- tapOn: "Открыть настройки"
+- scrollUntilVisible:
+    element: "Управление памятью"
+    direction: DOWN
+- tapOn: "Управление памятью"
 - extendedWaitUntil:
     visible: "Добавить в память"
     timeout: 15000
-- tapOn: "Вкладка Настройки"
-- tapOn: "Вкладка Главная"
+- back
+- assertVisible: "Управление памятью"
+- back
 - assertVisible: "Smoke draft"
 - takeScreenshot: minimal-home

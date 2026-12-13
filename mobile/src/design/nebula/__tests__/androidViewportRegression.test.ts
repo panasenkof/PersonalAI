@@ -56,6 +56,7 @@ describe("Android viewport regressions from real device recordings", () => {
       "components/AgentLimitsCard.tsx",
       "components/Collapsible.tsx",
       "navigation.tsx",
+      "screens/DeviceSettingsScreen.tsx",
       "design/nebula/ConversationHistorySheet.tsx",
       "components/BottomSheet.tsx",
       "components/PromptInput.tsx",
@@ -65,7 +66,7 @@ describe("Android viewport regressions from real device recordings", () => {
     ].map(path => readFileSync(join(root, path), "utf8")).join("\n");
     const selectors = [
       "Сообщение ассистенту", "Очистить сообщение", "Отправить запрос",
-      "Вкладка Главная", "Вкладка Память", "Вкладка Настройки",
+      "Открыть настройки", "Управление памятью", "Вернуться в настройки",
       "Текст или голос", "История диалогов", "Поиск диалогов",
       "Лимит обращений к LLM на сообщение", "Сохранить лимит обращений к LLM",
     ];

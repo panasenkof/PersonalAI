@@ -13,7 +13,7 @@ import { hostOf } from "./net";
 import { proposableMemorySections, saveApprovedNote } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
-import { DEFAULT_SECTIONS } from "./fact-tool";
+import { DEFAULT_SECTIONS, draftSectionName } from "./fact-tool";
 import type { MemorySection } from "./fact-tool";
 import { conversationRepository } from "./conversations";
 import type { ChatDraft, ConversationRepository, SavedConversation } from "./conversations";
@@ -31,11 +31,7 @@ export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string;
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 /** `sections` are the memory sections a proposal can go to, the user's own included. */
 export type ChatSnapshot = { ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null; sections: MemorySection[] };
-/** Where a proposal will be saved: its section, the new one, or «Заметки». */
-export function draftSectionName(draft: ChatDraft, sections: MemorySection[]): string {
-  if (draft.section) return sections.find(s => s.slug === draft.section)?.name || DEFAULT_SECTIONS.find(s => s.slug === draft.section)?.name || "Заметки";
-  return draft.newSection || "Заметки";
-}
+export { draftSectionName } from "./fact-tool";
 
 /** Owns work independently of the navigation tree. Only an explicit Stop or
  * a profile change aborts the model; focus/blur and overlays never do. */

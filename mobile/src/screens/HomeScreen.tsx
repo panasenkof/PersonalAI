@@ -327,22 +327,12 @@ function NebulaHomeContent() {
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.
   // Keep the composer on screen with height avoidance; FlatList follows only finger gestures,
   // so the keyboard relayout must not be interpreted as a user scroll.
-  return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+  return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: keyboardOpen ? 0 : insets.bottom, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <StatusBar style={isFocused ? "light" : "auto"} />
     <NebulaHomeHeader statusText={statusText} onHistory={() => setHistoryOpen(true)}
+      onSettings={() => navigation.navigate("Settings")}
       showOrb={ready} orbPhase={orbPhase}
       newChatEnabled={ready} onNewChat={() => store.create()} />
-    {active?.context ? <View testID="chat-current-context" style={{paddingHorizontal:14,paddingVertical:5,
-      borderBottomWidth:1,borderColor:t.line,flexDirection:"row",alignItems:"center",gap:8}}>
-      <Text numberOfLines={2} style={{flex:1,color:t.secondary,fontSize:12}}>
-        {active.context.topic} · {sections.find(s=>s.slug===active.context?.sectionSlug)?.name || "Раздел не определён"}
-      </Text>
-      <NebulaAction icon={active.context.pinned?"lock":"unlock"} size="compact"
-        label={active.context.pinned?"Открепить":"Закрепить"}
-        accessibilityLabel={active.context.pinned?"Открепить раздел диалога":"Закрепить раздел диалога"}
-        disabled={busy || !active.context.sectionSlug}
-        onPress={()=>store.setContextPinned(!active.context!.pinned)} />
-    </View> : null}
     {!ready ? <View style={{ padding: 20, gap: 12 }}>{!error ? <ActivityIndicator accessibilityLabel="Загрузка диалогов" /> : null}
       {error ? <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact" onPress={() => void store.initialize()} /> : null}</View> : null}
     <View style={{ flex: 1 }}>
@@ -488,6 +478,7 @@ function NebulaHomeContent() {
          store.select(c.id);
          setHistoryOpen(false);
        }}
+      onTogglePin={c => store.setContextPinned(!c.context?.pinned, c.id)}
       onSummary={c => {store.select(c.id);setHistoryOpen(false);chooseDialogueSummary(c.id);}}
       onDelete={c => Alert.alert("Удалить диалог?", c.title, [
         { text: "Отмена", style: "cancel" },
