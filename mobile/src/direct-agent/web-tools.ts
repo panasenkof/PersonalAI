@@ -44,6 +44,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
   addNotes(notes);
   const queries = new Set<string>();
   let searches = 0, pages = 0;
+  let searchError: string | undefined;
   const readUrls = new Set<string>();
   const remember = (url: string) => { if (!sources.includes(url)) sources.push(url); };
   const definitions = [...(canSearch ? [SEARCH_WEB_TOOL] : []), ...(key ? [READ_PAGE_TOOL] : [])];
@@ -60,13 +61,15 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
       options.diagnostic?.("web.tool_search_started", { provider, search: searches }, { query });
       try {
         const result = await fetchWebContext(query, options.settings, options.transport || fetch, options.signal);
+        searchError = undefined;
         result.sources.forEach(url => { add(url); remember(url); });
         options.diagnostic?.("web.tool_search_completed", { sources: result.sources.length });
         return result;
       } catch (e) {
         if (options.signal?.aborted) throw e;
         options.diagnostic?.("web.tool_search_failed", { provider });
-        return { error: "web_search_failed", message: String((e as Error)?.message || e), hint: "Не выдавай непроверенные сведения за результаты поиска." };
+        searchError = String((e as Error)?.message || e);
+        return { error: "web_search_failed", message: searchError, hint: "Не выдавай непроверенные сведения за результаты поиска." };
       }
     }
     if (name === READ_PAGE_TOOL.name && key) {
@@ -91,5 +94,5 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
     }
     return { error: "tool_not_allowed" };
   }
-  return { definitions, addNotes, run };
+  return { definitions, addNotes, run, get searchError() { return searchError; } };
 }
