@@ -908,6 +908,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         const request = route.request().postDataJSON();
         assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
         if (item.source) assert(JSON.stringify(request.input).includes(item.source));
+        if (item.dictated) {
+          assert(JSON.stringify(request.input).includes(item.dictated));
+          assert.doesNotMatch(JSON.stringify(request), /input_audio|940 ₽/);
+        }
         const output = item.tool
           ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
           : {type:'message',content:[{type:'output_text',text:item.answer}]};
@@ -920,12 +924,50 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert(await action('Отправить запрос').isDisabled());
       await action('Подключить модель').click();
       await action('Закрыть панель Модель для чата').click();
+      // Start without online consent. This page uses synthetic speech events only.
+      const mic = entry.getByRole('button',{name:'Голосовой ввод',exact:true});
+      const consent = () => entry.evaluate(()=>localStorage.getItem('pia.voice.system-online-consent.v1'));
+      await mic.click();
+      await action('Настроить голос').waitFor();
+      await captureAction('voice-setup','Настроить голос',entry);
+      assert.equal(await consent(),null);
+      await action('Настроить голос').click();
+      await action('Системное распознавание').click();
+      await action('Отмена').click();
+      assert.equal(await consent(),null);
+      await action('Системное распознавание').click();
+      await action('Разрешить онлайн-распознавание').click();
+      await entry.waitForFunction(()=>localStorage.getItem('pia.voice.system-online-consent.v1')==='true');
+      await entry.getByLabel(/back/i).click();
+      await mic.waitFor();
+      async function dictate(input, phrase, misheard) {
+        await entry.evaluate(()=>{window.__qa.holdSpeech=true;});
+        const before = requests.length;
+        await mic.click();
+        await action('Остановить диктовку').waitFor();
+        const result = (transcript,isFinal) => entry.evaluate(({transcript,isFinal})=>
+          window.__speechEvent('result',{results:[{transcript}],isFinal}),{transcript,isFinal});
+        const interim = misheard || phrase.slice(0,6);
+        await result(interim,false);
+        await entry.waitForFunction(([field,text])=>field.value===text,[await input.elementHandle(),interim]);
+        if (misheard) {
+          await captureAction('voice-listening','Остановить диктовку',entry);
+          await input.fill(phrase);
+          await mic.waitFor();
+        }
+        await result(misheard || phrase,true);
+        await entry.evaluate(()=>window.__speechEvent('end',{}));
+        await mic.waitFor();
+        assert.equal(await input.inputValue(),phrase);
+        assert.equal(requests.length,before,'Dictation never calls the chat model or saves automatically');
+      }
       assert.equal(await composer.inputValue(),unsent);
       await action('Вкладка Память').click();
       await action('Добавить в память').click();
       await action('Текст или голос').click();
       await action('Заголовок заметки').fill('Без сети');
-      await action('Текст заметки').fill('Блокнот цвета индиго');
+      await dictate(action('Текст заметки'),'Блокнот цвета индиго');
+      assert.equal((await savedNotes()).length,0);
       await action('Выбрать раздел записи').waitFor();
       await entry.getByTestId('note-metadata-toggle').click();
       await action('Теги заметки').fill('личнаяметка');
@@ -961,8 +1003,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       for (const [i,{title,body,question,query}] of examples.entries()) {
         await action('Новый диалог').click();
         const draft = {tool:'draft_memory_fact',args:{title,body:i===1 ? 'Черновой текст' : body,kind:'note',date:null,person:null}};
-        replies.push(draft,{answer:'Проверьте текст.'});
-        await composer.fill('Запомни. '+body);
+        const dictated = 'Запомни. '+body;
+        replies.push({...draft,dictated},{answer:'Проверьте текст.'});
+        await dictate(composer,dictated,i===0 ? dictated.replace('840','940') : undefined);
+        assert.equal((await savedNotes()).length,i+1);
         await action('Отправить запрос').click();
         await entry.getByText('Проверьте текст.',{exact:true}).waitFor();
         await action('Сохранить').waitFor();
@@ -1059,7 +1103,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(replies.length,0);
       assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
       assert.deepEqual(errors,[]);
-      console.log(`PASS ${width}px: X002/X011/X014 chat draft, dismissal, one approval, source + Back, offline manual note and correction`);
+      console.log(`PASS ${width}px: X002/X011/X014 voice setup, dictated draft, manual correction, dismissal, one approval, source + Back, offline manual note and correction`);
       await entry.close();
 
     }

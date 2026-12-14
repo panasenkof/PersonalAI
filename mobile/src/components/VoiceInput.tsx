@@ -1,28 +1,28 @@
 import { useFocusEffect } from "@react-navigation/native";
 import { ExpoSpeechRecognitionModule as Speech, useSpeechRecognitionEvent } from "expo-speech-recognition";
-import Feather from "@expo/vector-icons/Feather";
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Platform, Pressable, Text, View } from "react-native";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AppState, Platform } from "react-native";
 import { nativeInteractionActive, withNativeInteraction } from "../security/native-interaction";
 import { appendDictation, NO_SERVICE_MESSAGE, START_TIMEOUT_MS, startTimeoutMessage, voiceErrorMessage } from "../media/voice";
 import { startWhisperDictation, useWhisperStatus } from "../media/whisper";
 import { launchAndroidVoiceActivity } from "../media/android-voice-activity";
 import type { DictationSession } from "../media/whisper";
 import { hasOnlineSpeechConsent, resolveVoiceEngine, useVoiceEngine } from "../media/voice-engine";
-import { useTheme } from "../theme";
+import { MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
 import { IconAction } from "./IconAction";
 
 const FINAL_RESULT_TIMEOUT_MS = 12_000;
+const PHRASE_TOO_LONG = "Фраза не поместилась. Разделите её на части и повторите диктовку.";
 /** Each mounted input owns one draft. Unmounting (including clearing the draft
  * or changing conversations) invalidates permission requests and late results. */
-export function VoiceInput({ value, onChange, disabled = false, onError, showLabel = false, onBegin, onActiveChange, onPhaseChange, maxLength = 4000 }: {
+export function VoiceInput({ value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: {
   maxLength?: number;
-  value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void; showLabel?: boolean;
+  value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void;
+  onSetupRequired?: (message: string) => void;
   onBegin?: () => void; onActiveChange?: (active: boolean) => void;
   /** Real native recognizer stage for the decorative Home orb. */
   onPhaseChange?: (phase: "idle" | "starting" | "listening" | "finishing") => void;
 }) {
-  const t = useTheme();
   const whisper = useWhisperStatus();
   const voice = useVoiceEngine();
   const selectedEngine = resolveVoiceEngine(voice.preference, whisper.state === "ready");
@@ -35,6 +35,7 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
   const started = useRef(false);
   const finishing = useRef(false);
   const base = useRef("");
+  const expected = useRef("");
   const [phase, setPhase] = useState<"idle" | "starting" | "listening" | "finishing">("idle");
   useEffect(() => { onActiveChange?.(phase !== "idle"); onPhaseChange?.(phase); }, [phase, onActiveChange, onPhaseChange]);
   useEffect(() => () => { onActiveChange?.(false); onPhaseChange?.("idle"); }, [onActiveChange, onPhaseChange]);
@@ -47,6 +48,9 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
     if (finalTimer.current) clearTimeout(finalTimer.current);
     timer.current = watchdog.current = finalTimer.current = null;
   };
+  const suggestSetup = (message: string) => onSetupRequired
+    ? onSetupRequired(message)
+    : onError(message + " Откройте «Настройки → Голосовой ввод».");
   const report = (message: string) => onError(message + (
     message.includes(NO_SERVICE_MESSAGE) && (whisper.state === "absent" || whisper.state === "error")
       ? " Или скачайте распознавание на телефон: Настройки → Голосовой ввод → Голос без интернета."
@@ -63,6 +67,24 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
     else if (wasOwner) try { Speech.abort(); } catch { /* already stopped */ }
     session.current = null; setPhase("idle");
   }, []);
+  // Only the recognizer may replace its own interim text. A keyboard edit
+  // takes ownership even while permission, system UI or final decoding is pending.
+  useLayoutEffect(() => {
+    if ((starting.current || owns.current) && value !== expected.current) stop();
+  }, [value, stop]);
+  function acceptTranscript(text: string) {
+    if (!text) return;
+    const next = appendDictation(base.current, text, maxLength);
+    if (next === null) {
+      // Discard only this recognizer's provisional text, never a keyboard edit.
+      stop();
+      if (expected.current !== base.current) onChange(base.current);
+      onError(PHRASE_TOO_LONG);
+      return;
+    }
+    expected.current = next;
+    onChange(next);
+  }
   const markFinishing = () => {
     if (!owns.current || finishing.current) return false;
     finishing.current = true; setPhase("finishing"); clearTimers();
@@ -91,8 +113,7 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
   });
   useSpeechRecognitionEvent("result", event => {
     if (!owns.current || viaWhisper.current || AppState.currentState !== "active") return;
-    const transcript = event.results[0]?.transcript || "";
-    if (transcript) onChange(appendDictation(base.current, transcript, maxLength));
+    acceptTranscript(event.results[0]?.transcript || "");
     if (event.isFinal) markFinishing();
   });
   useSpeechRecognitionEvent("end", () => {
@@ -114,49 +135,12 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
   useEffect(() => { if (disabled) stop(); }, [disabled, stop]);
   useEffect(() => stop, [voice.preference, stop]);
 
-  async function startAndroidActivity() {
-    // No second capture/recording engine: this is the OS speech UI and its
-    // Activity result, returned into the same draft through appendDictation.
-    if (Platform.OS !== "android" || disabled || !voice.loaded || voice.saving || owns.current || starting.current) return;
-    if (value.length >= maxLength) { onError("Текст слишком длинный для диктовки. Существующий текст сохранён."); return; }
-    const token = ++generation.current;
-    starting.current = true;
-    setPhase("starting");
-    try {
-      if (!(await hasOnlineSpeechConsent())) {
-        onError("Подтвердите использование Google через интернет в разделе Настройки → Голосовой ввод. После этого микрофон будет сразу открывать системное окно.");
-        return;
-      }
-      if (token !== generation.current) return;
-      onBegin?.();
-      const result = await withNativeInteraction(() => launchAndroidVoiceActivity());
-      if (token !== generation.current) return; // canceled, unmounted, locked or switched engine
-      if (result.status === "recognized") {
-        onChange(appendDictation(value, result.transcript, maxLength));
-      } else if (result.status === "empty") {
-        onError("Системная служба не вернула текст. Попробуйте ещё раз или используйте микрофон Gboard.");
-      }
-      // A canceled system dialog is not a speech failure; the draft is intact.
-    } catch (e) {
-      if (token === generation.current) {
-        onError("Системная диктовка недоступна или завершилась с ошибкой. " +
-          "Проверьте наличие приложения Google; при необходимости используйте микрофон Gboard. " +
-          ((e as Error).message || "").slice(0, 120));
-      }
-    } finally {
-      if (token === generation.current) {
-        starting.current = false;
-        setPhase("idle");
-      }
-    }
-  }
-
   async function startWhisper(token: number) {
     const aborter = new AbortController(); controller.current = aborter;
-    base.current = value; owns.current = viaWhisper.current = true;
+    owns.current = viaWhisper.current = true;
     try {
       const running = await withNativeInteraction(() => startWhisperDictation(
-        text => { if (generation.current === token && viaWhisper.current && AppState.currentState === "active" && text) onChange(appendDictation(base.current, text, maxLength)); },
+        text => { if (generation.current === token && viaWhisper.current && AppState.currentState === "active") acceptTranscript(text); },
         message => { if (generation.current === token && owns.current) onError(message); },
         () => {
           if (generation.current !== token || !viaWhisper.current) return;
@@ -172,40 +156,44 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
   }
   async function start() {
     if (disabled || !voice.loaded || voice.saving || owns.current || starting.current) return;
-    if (value.length >= maxLength) { onError("Текст слишком длинный для диктовки. Существующий текст сохранён; добавьте отдельную запись."); return; }
+    if (value.length >= maxLength) { onError("Текст слишком длинный для диктовки. Освободите место или начните новый текст."); return; }
     if (voice.error) { onError(voice.error); return; }
-    // On Android the Google option always opens the OS recognition UI directly.
-    // Do not first invoke a bound SpeechRecognizer or prompt for an alternate route.
-    if (selectedEngine === "system" && Platform.OS === "android")
-      return startAndroidActivity();
     if (selectedEngine === "whisper" && whisper.state !== "ready") {
-      onError(whisper.state === "unsupported" ? "Whisper недоступен на этом телефоне. Выберите системное распознавание: Настройки → Голосовой ввод." :
-        whisper.state === "downloading" ? `Модель Whisper ещё скачивается (${whisper.progress}%). Дождитесь завершения или выберите системное распознавание в настройках.` :
-        "Выбран Whisper. Скачайте модель: Настройки → Голосовой ввод → Голос без интернета. Или выберите системное распознавание.");
+      if (whisper.state === "downloading") onError(`Модель Whisper ещё скачивается (${whisper.progress}%). Дождитесь завершения.`);
+      else suggestSetup(whisper.state === "unsupported" ? "Whisper недоступен на этом телефоне." : "Скачайте модель Whisper для диктовки на телефоне.");
       return;
     }
-    onBegin?.();
     const token = ++generation.current;
+    base.current = expected.current = value;
     starting.current = true; setPhase("starting");
-    if (selectedEngine === "whisper") return startWhisper(token);
+    if (selectedEngine === "whisper") {
+      onBegin?.();
+      return startWhisper(token);
+    }
     try {
-      if (!Speech.isRecognitionAvailable()) throw new Error(NO_SERVICE_MESSAGE);
-      // Non-Android platforms retain the existing online-capable native recognizer.
-      if (!(await hasOnlineSpeechConsent())) {
-        if (generation.current === token) {
-          onError("Подтвердите онлайн-распознавание в разделе Настройки → Голосовой ввод.");
-          setPhase("idle");
-        }
+      const consent = await hasOnlineSpeechConsent();
+      if (token !== generation.current) return;
+      if (!consent) {
+        suggestSetup("Выберите, где распознавать речь — на телефоне или через интернет.");
         return;
       }
-      if (generation.current !== token) return;
+      onBegin?.();
+      // Android uses the OS activity directly. Never start a second recognizer.
+      if (Platform.OS === "android") {
+        const result = await withNativeInteraction(() => launchAndroidVoiceActivity());
+        if (token !== generation.current) return;
+        if (result.status === "recognized") acceptTranscript(result.transcript);
+        else if (result.status === "too_long") onError(PHRASE_TOO_LONG);
+        else if (result.status === "empty") onError("Системная служба не вернула текст. Попробуйте ещё раз или используйте микрофон Gboard.");
+        return;
+      }
+      if (!Speech.isRecognitionAvailable()) throw new Error(NO_SERVICE_MESSAGE);
       const currentPermission = await Speech.getPermissionsAsync?.();
       if (generation.current !== token) return;
       const permission = currentPermission?.granted ? currentPermission :
         await withNativeInteraction(() => Speech.requestPermissionsAsync(), { permissionPrompt: true });
       if (generation.current !== token) return;
       if (!permission.granted) throw new Error("Голосовой ввод: нет разрешения на микрофон. Разрешите микрофон для PersAI в настройках телефона.");
-      base.current = value;
       owns.current = true; started.current = finishing.current = false;
       Speech.start({
         lang: "ru-RU", interimResults: true, continuous: false, requiresOnDeviceRecognition: false, addsPunctuation: true,
@@ -215,24 +203,30 @@ export function VoiceInput({ value, onChange, disabled = false, onError, showLab
         if (owns.current && !started.current) { report(startTimeoutMessage()); stop(); }
       }, START_TIMEOUT_MS);
       if (!finishing.current) timer.current = setTimeout(finish, 60_000);
-    } catch (e) { if (generation.current === token) { report((e as Error).message || "Голосовой ввод: не удалось начать распознавание."); stop(); } }
-    finally { if (generation.current === token) starting.current = false; }
+    } catch (e) {
+      if (generation.current !== token) return;
+      if (Platform.OS === "android") onError("Системная диктовка недоступна. Проверьте приложение Google или используйте микрофон Gboard.");
+      else report((e as Error).message || "Голосовой ввод: не удалось начать распознавание.");
+      stop();
+    } finally {
+      if (generation.current === token) {
+        starting.current = false;
+        if (!owns.current) setPhase("idle");
+      }
+    }
   }
   const active = phase !== "idle";
   // While the model loads or the last phrase is decoded, the button cancels:
   // the user is never locked out. Text already in the draft stays there.
   const waiting = phase === "starting" || phase === "finishing";
   const press = () => waiting ? stop() : active ? finish() : void start();
-  const label = phase === "starting" ? "Отмена" : phase === "finishing" ? "Прервать" : active ? "Стоп" : "Голос";
   const accessibilityLabel = phase === "starting" ? "Отменить подготовку диктовки" : phase === "finishing" ? "Прервать распознавание последней фразы" : active ? "Остановить диктовку" : "Голосовой ввод";
-  return <View style={{ zIndex: 1 }}>
-    {showLabel ? <IconAction icon={active ? "square" : "mic"} label={label} accessibilityLabel={accessibilityLabel}
-      hint={phase === "starting" ? "Отменить запуск диктовки." : phase === "finishing" ? "Не ждать последнюю фразу: уже распознанный текст останется." : active ? "Диктовка завершится после паузы в речи. Можно закончить раньше кнопкой «Стоп»." : (selectedEngine === "whisper" ? "Whisper на телефоне. " : Platform.OS === "android" ? "Откроется системное окно распознавания. " : "Системное распознавание. ") + "Надиктовать сообщение. Ввод завершится после паузы, отправка — отдельной кнопкой."}
-      disabled={disabled || !voice.loaded || voice.saving} emphasized={active} hintAbove hintAlign="start" onPress={press} /> : <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
-      disabled={disabled || !voice.loaded || voice.saving} onPress={press}
-      style={{ minWidth: 48, minHeight: 48, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: active ? t.accent : t.soft }}>
-      <Feather name={active ? "square" : "mic"} size={21} color={active ? "#fff" : t.accent} />
-    </Pressable>}
-    {active && showLabel ? <Text accessibilityLiveRegion="polite" style={{ color: t.accent, fontSize: 10, textAlign: "center" }}>{phase === "starting" ? "Готовлю микрофон" : phase === "finishing" ? "Распознаю…" : "Слушаю…"}</Text> : null}
-  </View>;
+  const hint = phase === "starting" ? "Отменить запуск диктовки."
+    : phase === "finishing" ? "Оставить уже распознанный текст."
+    : active ? "Завершить диктовку до паузы в речи."
+    : selectedEngine === "whisper" ? "Распознать речь на телефоне. Текст останется в поле."
+    : "Системная служба может передать речь через интернет. Текст останется в поле.";
+  return <IconAction compact explainOnTap={false} icon={active ? "square" : "mic"} label={accessibilityLabel}
+    accessibilityLabel={accessibilityLabel} hint={hint} hintAbove hintAlign="center"
+    disabled={disabled || !voice.loaded || voice.saving} emphasized={active} onPress={press} />;
 }

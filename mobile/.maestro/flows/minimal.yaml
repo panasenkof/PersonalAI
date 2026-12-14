@@ -10,6 +10,14 @@ name: PersAI mandatory minimal native smoke
 - inputText: "Smoke draft"
 - assertVisible: "Очистить сообщение"
 - hideKeyboard
+# No prior consent. Opening setup and returning must not start recognition.
+- tapOn: "Голосовой ввод"
+- assertVisible: "Настроить голос"
+- takeScreenshot: minimal-voice
+- tapOn: "Настроить голос"
+- assertVisible: "Google — системное окно"
+- back
+- assertVisible: "Smoke draft"
 - tapOn: "Вкладка Память"
 - extendedWaitUntil:
     visible: "Добавить в память"
