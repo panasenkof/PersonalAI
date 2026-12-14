@@ -39,6 +39,9 @@ test("dictation preserves long notes and existing paragraph whitespace", () => {
   const { appendDictation } = require("../voice");
   const original = "Длинная заметка\n" + "а".repeat(5000) + "\n";
   expect(appendDictation(original, "Новый абзац", 60000)).toBe(original + "Новый абзац");
-  expect(appendDictation(original, "Новый абзац", 4000)).toBe(original);
+  expect(appendDictation(original, "Новый абзац", 4000)).toBeNull();
+  expect(appendDictation("Цена", "840", 7)).toBeNull();
+  expect(appendDictation("Цена", "840", 8)).toBe("Цена 840");
+  expect(appendDictation("А", "🍏", 3)).toBeNull();
   expect(appendDictation("Текст", "ещё", 60000)).toBe("Текст ещё");
 });

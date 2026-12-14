@@ -12,6 +12,13 @@ beforeEach(() => {
   (requireOptionalNativeModule as jest.Mock).mockReturnValue(mockModule);
 });
 
+test("oversized Android results never return a truncated phrase", () => {
+  const full = "а".repeat(16_000);
+  expect(parseAndroidVoiceActivityResult({ status: "recognized", transcript: full })).toEqual({ status: "recognized", transcript: full });
+  expect(parseAndroidVoiceActivityResult({ status: "recognized", transcript: full + "1" })).toEqual({ status: "too_long" });
+  expect(parseAndroidVoiceActivityResult({ status: "too_long" })).toEqual({ status: "too_long" });
+});
+
 test("typed Android RecognizerIntent returns only a recognized Russian phrase", () => {
   expect(parseAndroidVoiceActivityResult({
     status: "recognized", transcript: "  привет  ",

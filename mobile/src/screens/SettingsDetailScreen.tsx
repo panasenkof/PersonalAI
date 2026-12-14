@@ -57,7 +57,7 @@ function SettingsDetailContent({ topic }: { topic: SettingsTopic }) {
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       contentContainerStyle={{ padding: nebulaSpacing.md, gap: nebulaSpacing.sm,
         paddingBottom: insets.bottom + nebulaSpacing.xl }}>
-      {topic === "voice" ? <VoiceModelCard defaultOpen /> : null}
+      {topic === "voice" ? <VoiceModelCard /> : null}
       {topic === "smart-search" ? <SmartSearchCard defaultOpen /> : null}
       {topic === "limits" ? <AgentLimitsCard key={profile} defaultOpen title="Лимит обращений" /> : null}
       {topic === "photos" ? <>

@@ -24,8 +24,8 @@ export function ChatComposer({
   onSelectImage, onRemoveAttachment, onCancelSelectedPhoto,
   onFindSelectedOnline, onSearchSelectedPhoto, onSaveSelectedPhotoNote,
   onPreviewSelectedPhoto, onQuestionChange, onClearQuestion,
-  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceBegin,
-  onDictatingChange, onVoicePhaseChange, onToggleNormalization, onSendOrStop,
+  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
+  onVoicePhaseChange, onToggleNormalization, onSendOrStop,
 }: {
   t: ReturnType<typeof useTheme>;
   pickingAttachment: boolean;
@@ -63,8 +63,8 @@ export function ChatComposer({
   onCaptureCamera: () => void;
   onVoiceChange: (value: string) => void;
   onVoiceError: (message: string) => void;
+  onVoiceSetup: () => void;
   onVoiceBegin: () => void;
-  onDictatingChange: (active: boolean) => void;
   onVoicePhaseChange: (phase: NebulaVoicePhase) => void;
   onToggleNormalization: () => void;
   onSendOrStop: () => void;
@@ -106,7 +106,7 @@ export function ChatComposer({
           hint="Камера откроется сразу. После съёмки можно спросить ИИ, найти в интернете или памяти, сохранить заметку."
           hintAbove disabled={!ready || cameraBusy || busy || pickingAttachment || dictating}
           onPress={onCaptureCamera} />
-        <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy} onError={onVoiceError} showLabel={false} onBegin={onVoiceBegin} onActiveChange={onDictatingChange} onPhaseChange={onVoicePhaseChange} />
+        <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy} onError={onVoiceError} onSetupRequired={onVoiceSetup} onBegin={onVoiceBegin} onPhaseChange={onVoicePhaseChange} />
         {showWhisperImprove ? <IconAction compact icon={normalizationBusy ? "x" : normalizationNormalized ? "rotate-ccw" : "edit-3"}
           label={normalizationBusy ? "Отмена" : normalizationNormalized ? "Исходный" : "Улучшить"}
           accessibilityLabel={normalizationBusy ? "Отменить улучшение текста" : normalizationNormalized ? "Вернуть исходный текст" : "Улучшить текст"}
