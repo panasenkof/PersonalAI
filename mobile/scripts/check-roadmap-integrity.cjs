@@ -48,7 +48,7 @@ const base = Array.from({length: 24}, (_, i) => "S" + String(i + 1).padStart(2, 
   .filter(id => id !== "S15").concat(["A01","A02","A03","A04","A05","A06","A07"]);
 const extensions = ids.filter(id => id.startsWith("X"));
 assert.deepEqual(ids.filter(id => !id.startsWith("X")).sort(), base.sort(), "Missing or duplicate S/A scenario");
-assert.ok(extensions.length >= 12, "Lost universal scenarios X001–X012");
+assert.ok(extensions.length >= 15, "Lost universal scenarios X001–X015");
 assert.deepEqual(extensions, extensions.map((_, i) => "X" + String(i + 1).padStart(3, "0")),
   "Append X scenarios without gaps or duplicates");
 for (const ref of plan.matchAll(/\b([SA]\d{2}|X\d{3})\b/g)) {
