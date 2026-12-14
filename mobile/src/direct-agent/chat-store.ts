@@ -25,7 +25,7 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
 /** `progressSince` is when the current stage began, for the elapsed timer. */
-export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; movingRowId?: string; deleting?: boolean };
+export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 export type ChatSnapshot = { ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
 /** Owns work independently of the navigation tree. Only an explicit Stop or
@@ -149,13 +149,13 @@ export class DirectChatStore {
     const patch = this.sharedDraft(id, text, files);
     this.update(id, patch, true);
   }
-  async checkpoint() {
-    const ids = this.snapshot.conversations.map(c => c.id);
+  async checkpoint(scope: "all" | "active" = "all") {
+    const ids = this.snapshot.conversations.filter(c => scope === "all" || c.id === this.snapshot.activeId).map(c => c.id);
     for (const id of ids) {
       const current = this.snapshot.conversations.find(c => c.id === id);
       if (current) await this.persist(current);
     }
-    this.publish({ error: "" });
+    if (scope === "all") this.publish({ error: "" });
   }
   async remove(id: string) {
     const conversation = this.snapshot.conversations.find(c => c.id === id);
@@ -375,11 +375,19 @@ export class DirectChatStore {
     });
   }
   stop(id = this.snapshot.activeId) { if (id && this.requests.has(id)) { this.update(id, { progress: "Останавливаю запрос…" }); this.requests.get(id)?.abort(); } }
+  // Manual corrections stay local. Model-facing receipts carry only the
+  // proposal ID and decision. The note itself still requires an authorized read.
+  editDraft(id: string, field: "title" | "body", value: string) {
+    const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
+    if (!c || c.deleting || c.savingDraft || this.disposed || !c.drafts.some(d => d.id === id)) return;
+    this.update(c.id, { drafts: c.drafts.map(d => d.id === id ? { ...d, [field]: value } : d) });
+  }
   dismiss(draft: ChatDraft) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     if (c && c.savingDraft !== draft.id && c.drafts.some(d => d.id === draft.id)) this.update(c.id, {
       drafts: c.drafts.filter(d => d.id !== draft.id),
-      ...(c.taskState ? { taskState: recordEvidence(c.taskState, { tool: "draft_memory_fact", outcome: "dismissed", subject: draft.id, excerpt: draft.title }) } : {}),
+      ...(c.draftError?.id === draft.id ? { draftError: undefined } : {}),
+      ...(c.taskState ? { taskState: recordEvidence(c.taskState, { tool: "draft_memory_fact", outcome: "dismissed", subject: draft.id, excerpt: "" }) } : {}),
     }, true);
   }
   /** The same user-click confirmation lifecycle for a move or a section action.
@@ -503,17 +511,19 @@ export class DirectChatStore {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     const draft = c?.drafts.find(d => d.id === id);
     if (!c || !draft || c.savingDraft || c.deleting || this.disposed) return;
-    this.update(c.id, { savingDraft: draft.id });
+    this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
-      await saveApprovedNote(this.profile, draft);
+      const noteId = await saveApprovedNote(this.profile, draft);
       this.afterSave?.();
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (latest) this.update(c.id, {
-        ...(latest.taskState ? { taskState: recordEvidence(latest.taskState, { tool: "draft_memory_fact", outcome: "saved", subject: draft.id, excerpt: draft.title }) } : {}),
+        ...(latest.taskState ? { taskState: recordEvidence(latest.taskState, { tool: "draft_memory_fact", outcome: "saved", subject: draft.id, excerpt: "" }) } : {}),
         drafts: latest.drafts.filter(d => d.id !== draft.id), rows: [...latest.rows,
-        { id: Crypto.randomUUID(), role: "info", text: "Сохранено в памяти." }] }, true);
-    } catch (error) { this.publish({ error: memoryErrorMessage(error) }); }
-    finally { this.update(c.id, { savingDraft: undefined }); }
+        { id: Crypto.randomUUID(), role: "info", text: "Сохранено в памяти.",
+          memory: [{ id: noteId, title: draft.title.trim() || "Открыть запись", via: "assistant" }] }] }, true);
+    } catch (error) {
+      this.update(c.id, { draftError: {id, message: memoryErrorMessage(error)} }, true);
+    } finally { this.update(c.id, { savingDraft: undefined }); }
   }
   dispose() {
     this.disposed = true;

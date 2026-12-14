@@ -58,26 +58,34 @@ jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({
 jest.mock("../components/BottomSheet", () => ({ BottomSheet: ({ visible, children, title, onClose }: any) => { const { Pressable, Text } = require("react-native"); return visible ? <><Pressable accessibilityLabel={"Закрыть панель " + title} onPress={onClose}><Text>Закрыть</Text></Pressable>{children}</> : null; } }));
 jest.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: mockNavigate }), useFocusEffect: (fn: any) => require("react").useEffect(fn, [fn]) }));
 beforeEach(() => { jest.clearAllMocks(); mockLastNoteOperation.mockResolvedValue(""); mockDb.changeNotes.mockResolvedValue("notes:archive:test"); mockDb.trashNoteCount.mockResolvedValue(1); mockDb.trashPurgeSnapshot.mockResolvedValue({items:[{id:"deleted",record_version:7}],totalCount:1,protectedCount:0,originalCount:0,affectedRelationCount:0}); mockDb.purgeNotes.mockResolvedValue(undefined); mockHygienePreference.mockResolvedValue({entityId:"one",guard:"normal",skipUntil:null,preferenceVersion:2}); });
+async function openTools(ui: ReturnType<typeof render>) {
+  await waitFor(() => expect(ui.getByLabelText("Поиск по заметкам").props.editable).toBe(true));
+  fireEvent.press(ui.getByLabelText("Меню памяти"));
+}
+async function openSections(ui: ReturnType<typeof render>) {
+  await openTools(ui);
+  fireEvent.press(ui.getByLabelText("Все разделы"));
+}
 test("all-records clears collection, archive and search from either entry", async () => {
  const v = render(<LocalMemoryScreen />); await waitFor(() => v.getByLabelText("Открыть заметку Первая"));
- fireEvent.press(v.getByLabelText("Раздел Заметки")); await waitFor(() => expect(v.queryByLabelText("Открыть заметку Вторая")).toBeNull());
+ await openSections(v); fireEvent.press(v.getByLabelText("Раздел Заметки")); await waitFor(() => expect(v.queryByLabelText("Открыть заметку Вторая")).toBeNull());
  fireEvent.changeText(v.getByLabelText("Поиск по заметкам"), "Нет"); await waitFor(() => v.getByText("Ничего не найдено"));
   expect(v.getByText("Попробуйте другой поисковый запрос.")).toBeTruthy();
  fireEvent.press(v.getByLabelText("Ко всем записям"));
- await waitFor(() => v.getByLabelText("Открыть архив"));
+ await openTools(v);
  fireEvent.press(v.getByLabelText("Открыть архив"));
  await waitFor(() => v.getByLabelText("Открыть заметку Архивная")); expect(v.getByLabelText("Поиск по заметкам").props.value).toBe("");
  expect(v.queryByLabelText("Добавить в память")).toBeNull();
  expect(v.queryByLabelText("Меню памяти")).toBeNull();
  fireEvent.press(v.getByLabelText("Ко всем записям"));
- await waitFor(() => v.getByLabelText("Все разделы")); fireEvent.press(v.getByLabelText("Все разделы")); fireEvent.press(v.getByLabelText("Раздел Все записи"));
+ await openSections(v); fireEvent.press(v.getByLabelText("Раздел Все записи"));
  await waitFor(() => v.getByLabelText("Открыть заметку Вторая")); expect(v.getByLabelText("Открыть заметку Первая")).toBeTruthy(); expect(v.queryByLabelText("Открыть заметку Архивная")).toBeNull();
 }, 15000); // multi-navigation scenario includes several debounced asynchronous reloads
 test("compact collection rows are labelled, touchable and keep the canonical destination", async () => {
  const v = render(<LocalMemoryScreen />);
- await waitFor(() => v.getByLabelText("Раздел Заметки"));
+ await openSections(v);
  const card = v.getByLabelText("Раздел Заметки");
- expect(card.props.style.flexDirection).toBe("row");
+ expect(card.props.accessibilityRole).toBe("button");
  expect(card.props.style.minHeight).toBeGreaterThanOrEqual(48);
  expect(v.getAllByText("Записей: 1").length).toBeGreaterThan(0);
  fireEvent.press(card);
@@ -87,21 +95,23 @@ test("compact collection rows are labelled, touchable and keep the canonical des
 test("one-tap restore targets only the versioned trashed note and keeps the existing writer", async () => {
  const v = render(<LocalMemoryScreen />);
  await waitFor(() => v.getByLabelText("Открыть заметку Первая"));
- fireEvent.press(v.getByLabelText("Открыть корзину"));
+ await openTools(v); fireEvent.press(v.getByLabelText("Открыть корзину"));
  await waitFor(() => v.getByLabelText("Восстановить заметку Удалённая"));
  expect(v.queryByLabelText("Восстановить заметку Первая")).toBeNull();
  await act(async () => { fireEvent.press(v.getByLabelText("Восстановить заметку Удалённая")); });
  expect(mockDb.changeNotes).toHaveBeenCalledWith("restore", [expect.objectContaining({id: "deleted", record_version: 7})], undefined);
  expect(mockNavigate).not.toHaveBeenCalled();
 });
-test("archive and trash have direct, non-duplicated entries and Android Back returns to memory", async () => {
+test("archive and trash each have one menu entry and Android Back returns to memory", async () => {
  const spy = jest.spyOn(BackHandler, "addEventListener");
- const v = render(<LocalMemoryScreen />); await waitFor(() => v.getByLabelText("Открыть архив"));
- fireEvent.press(v.getByLabelText("Меню памяти"));
+ const v = render(<LocalMemoryScreen />);
+ await waitFor(() => v.getByLabelText("Открыть заметку Первая"));
+ for (const label of ["Открыть архив","Открыть корзину","Раздел Заметки","Все разделы"])
+   expect(v.queryByLabelText(label)).toBeNull();
+ await openTools(v);
  expect(v.getAllByLabelText("Открыть архив")).toHaveLength(1);
  expect(v.getAllByLabelText("Открыть корзину")).toHaveLength(1);
  expect(v.queryByLabelText("Резервные копии")).toBeNull();
- fireEvent.press(v.getByLabelText("Закрыть панель Инструменты памяти"));
  fireEvent.press(v.getByLabelText("Открыть архив"));
  await waitFor(() => v.getByLabelText("Открыть заметку Архивная"));
  expect(v.getByText("Записи в архиве")).toBeTruthy();
@@ -111,7 +121,7 @@ test("archive and trash have direct, non-duplicated entries and Android Back ret
  expect(v.queryByLabelText("Добавить в память")).toBeNull();
  const back = () => spy.mock.calls.filter(c => c[0] === "hardwareBackPress").at(-1)![1]({ type: "hardwareBackPress", timeStamp: 0 });
  act(() => expect(back()).toBe(true));
- await waitFor(() => v.getByLabelText("Открыть корзину"));
+ await openTools(v);
  fireEvent.press(v.getByLabelText("Открыть корзину"));
  await waitFor(() => v.getByLabelText("Восстановить заметку Удалённая"));
  expect(v.queryByLabelText("Добавить в память")).toBeNull();
@@ -128,7 +138,7 @@ test("selection starts empty and taps select only the chosen record", async () =
 });
 test("add menu passes collection to the existing import screen", async () => {
  const v = render(<LocalMemoryScreen />); await waitFor(() => v.getByLabelText("Открыть заметку Первая"));
- fireEvent.press(v.getByLabelText("Раздел Заметки")); fireEvent.press(v.getByLabelText("Добавить в память"));
+ await openSections(v); fireEvent.press(v.getByLabelText("Раздел Заметки")); fireEvent.press(v.getByLabelText("Добавить в память"));
  await act(async () => { fireEvent.press(v.getByLabelText("Галерея")); });
  expect(mockNavigate).toHaveBeenCalledWith("MemoryImport", { source: "gallery", collectionId: "a", manual: true });
 });
@@ -183,7 +193,7 @@ test("card menu does not select; last deselection exits and filters stay fixed",
  fireEvent(v.getByLabelText("Открыть заметку Первая"), "longPress");
  expect(v.getByText("Выбрано: 1")).toBeTruthy();
  expect(v.getByLabelText("Поиск по заметкам").props.editable).toBe(false);
- expect(v.getByLabelText("Раздел Заметки").props.accessibilityState.disabled).toBe(true);
+ expect(v.queryByLabelText("Меню памяти")).toBeNull();
  fireEvent.press(v.getByLabelText("Выбрать заметку Первая"));
  expect(v.queryByTestId("memory-selection-toolbar")).toBeNull();
  expect(v.queryByText("Выбрать все")).toBeNull();
@@ -237,14 +247,15 @@ test("trash confirmation replaces actions, cancel retains selection, confirm mut
 
 test("review entry only appears in an explicitly selected standard collection, not hidden sections",async()=>{
   const ui=render(<LocalMemoryScreen />);
-  await waitFor(()=>ui.getByLabelText("Раздел Заметки"));
+  await openSections(ui);
   expect(ui.queryByLabelText("Открыть предложения по изменению памяти")).toBeNull();
   fireEvent.press(ui.getByLabelText("Раздел Заметки"));
   await waitFor(()=>ui.getByLabelText("Открыть предложения по изменению памяти"));
   fireEvent.press(ui.getByLabelText("Открыть предложения по изменению памяти"));
   expect(mockNavigate).toHaveBeenCalledWith("MemoryTemporalReview",{collectionId:"a"});
   fireEvent.press(ui.getByLabelText("Ко всем записям"));
-  fireEvent.press(await waitFor(() => ui.getByLabelText("Раздел Люди")));
+  await openSections(ui);
+  fireEvent.press(ui.getByLabelText("Раздел Люди"));
   await waitFor(()=>expect(ui.queryByLabelText("Открыть предложения по изменению памяти")).toBeNull());
 });
 
@@ -365,7 +376,7 @@ test("03.4: clear-trash is contextual, previews ALL 205 rows, cancel never calls
   mockDb.trashNoteCount.mockResolvedValue(205);
   mockDb.trashPurgeSnapshot.mockResolvedValue({items,totalCount:205,protectedCount:0,originalCount:14,affectedRelationCount:3});
   const ui=render(<LocalMemoryScreen />);
-  await waitFor(()=>ui.getByLabelText("Открыть корзину"));
+  await openTools(ui);
   expect(ui.queryByLabelText("Очистить всю корзину")).toBeNull();
   fireEvent.press(ui.getByLabelText("Открыть корзину"));
   await waitFor(()=>ui.getByLabelText("Очистить всю корзину"));
@@ -389,7 +400,7 @@ test("03.4: confirmed 101 note snapshot calls existing purge writer only in batc
   mockDb.trashNoteCount.mockResolvedValueOnce(101).mockResolvedValue(0);
   mockDb.trashPurgeSnapshot.mockResolvedValue({items,totalCount:101,protectedCount:0,originalCount:0,affectedRelationCount:0});
   const ui=render(<LocalMemoryScreen />);
-  await waitFor(()=>ui.getByLabelText("Открыть корзину"));
+  await openTools(ui);
   fireEvent.press(ui.getByLabelText("Открыть корзину"));
   await waitFor(()=>ui.getByLabelText("Очистить всю корзину"));
   await act(async()=>fireEvent.press(ui.getByLabelText("Очистить всю корзину")));
@@ -408,7 +419,7 @@ test("03.4: linked sources are counted but never included in bulk purge confirma
     originalCount: 0, affectedRelationCount: 2,
   });
   const ui=render(<LocalMemoryScreen />);
-  await waitFor(()=>ui.getByLabelText("Открыть корзину"));
+  await openTools(ui);
   fireEvent.press(ui.getByLabelText("Открыть корзину"));
   await waitFor(()=>ui.getByLabelText("Очистить всю корзину"));
   await act(async()=>fireEvent.press(ui.getByLabelText("Очистить всю корзину")));
@@ -429,7 +440,7 @@ test("03.4: entering search while a batch is in flight stops every subsequent de
   let finish: (() => void) | undefined;
   mockDb.purgeNotes.mockImplementationOnce(() => new Promise<void>(resolve => {finish=resolve;}));
   const ui=render(<LocalMemoryScreen />);
-  await waitFor(()=>ui.getByLabelText("Открыть корзину"));
+  await openTools(ui);
   fireEvent.press(ui.getByLabelText("Открыть корзину"));
   await waitFor(()=>ui.getByLabelText("Очистить всю корзину"));
   await act(async()=>fireEvent.press(ui.getByLabelText("Очистить всю корзину")));
@@ -453,7 +464,7 @@ test("editing an active note from its menu opens the editor in one navigation, n
 });
 test("trash menu opens the read-only note and never bypasses restore", async () => {
  const v = render(<LocalMemoryScreen />);
- await waitFor(() => v.getByLabelText("Открыть корзину"));
+ await openTools(v);
  fireEvent.press(v.getByLabelText("Открыть корзину"));
  await waitFor(() => v.getByLabelText("Действия с заметкой Удалённая"));
  fireEvent.press(v.getByLabelText("Действия с заметкой Удалённая"));

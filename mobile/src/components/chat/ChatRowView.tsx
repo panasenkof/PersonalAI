@@ -58,9 +58,24 @@ export function ChatRowView({
   onContinueArticles: (rowId: string) => void;
   onOpenSource: (url: string) => void;
 }) {
+  const saved = item.role === "info" && !item.error && item.memory?.length === 1 ? item.memory[0] : undefined;
+  if (saved) return <Pressable accessibilityRole="link" accessibilityLabel={"Открыть запись " + saved.title}
+    accessibilityLiveRegion="polite" accessibilityHint={item.text} onPress={() => onOpenNote(saved.id)}
+    style={{ flexDirection:"row", minHeight:48, alignItems:"center", paddingHorizontal:14, paddingVertical:10,
+      gap:10, borderRadius:18, backgroundColor:t.panel }}>
+    <Feather name="check-circle" size={20} color={t.ok} />
+    <View style={{flex:1,gap:3}}>
+      <Text style={{color:t.muted,fontSize:13}}>{item.text}</Text>
+      <Text style={{color:t.accent,fontSize:16}}>{saved.title}</Text>
+    </View>
+    <Feather name="chevron-right" size={18} color={t.secondary} />
+  </Pressable>;
+  const reply = item.role === "assistant" ? <MarkdownText text={item.text} style={{color:t.text, lineHeight:23}}
+    articleReadReport={item.articleReadReport} onArticleSourcePress={id => onOpenNote(id)} /> : null;
   return <View testID={"chat-message-" + item.role} accessibilityLiveRegion={item.streaming ? "polite" : undefined} style={{ alignSelf: item.role === "user" ? "flex-end" : "stretch", backgroundColor: item.role === "user" ? t.userBubble : item.role === "info" ? t.soft : t.panel,
         borderWidth: item.role === "assistant" ? 1 : 0, borderColor: t.line, borderRadius: 20, padding: 15, gap: 10 }}>
-        {item.role === "assistant" ? <Pressable
+        {item.role === "assistant" && item.memoryProposal ? reply :
+          item.role === "assistant" ? <Pressable
           disabled={Boolean(item.streaming)}
           delayLongPress={430}
           accessibilityRole="button"
@@ -72,9 +87,7 @@ export function ChatRowView({
               onSaveReply(item.id);
           }}
           onLongPress={() => {if(!item.streaming)onSaveReply(item.id);}}>
-          <MarkdownText text={item.text} style={{ color: t.text, lineHeight: 23 }}
-            articleReadReport={item.articleReadReport}
-            onArticleSourcePress={noteId=>onOpenNote(noteId)} />
+          {reply}
         </Pressable> :
         (item.role === "info" && item.error ? <View style={{ gap: 10 }}>
           <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
@@ -90,7 +103,7 @@ export function ChatRowView({
         {item.role === "assistant" && !item.streaming && item.contextChange ? <Text
           testID="chat-context-change" accessibilityRole="text"
           style={{color:t.secondary,fontSize:12,lineHeight:18}}>{contextChangeLabel(item.contextChange)}</Text> : null}
-        {item.role === "assistant" && !item.streaming && item.text.trim() ? <View style={{ alignSelf: "flex-end", borderWidth: 1, borderColor: t.line, backgroundColor: t.soft, borderRadius: 15 }}>
+        {item.role === "assistant" && !item.streaming && !item.memoryProposal && item.text.trim() ? <View style={{ alignSelf: "flex-end", borderWidth: 1, borderColor: t.line, backgroundColor: t.soft, borderRadius: 15 }}>
           <IconAction compact explainOnTap={false} icon="bookmark" label="Сохранить ответ"
             accessibilityLabel="Сохранить ответ в заметки" hint="Открыть черновик заметки без нового запроса ИИ"
             onPress={() => onSaveReply(item.id)} />
@@ -112,13 +125,13 @@ export function ChatRowView({
             onOpenNote={id => onOpenNote(id)} /> : null}
         {item.attachments?.length ? <ChatAttachmentList files={item.attachments}/> : null}
         {item.memory?.filter(m=>m.photo || !item.articleReadReport?.entries.some(e=>e.id===m.id)).length ?
-          <View style={{ gap: 4 }}><Text style={{ color: t.muted, fontSize: 12 }}>Из памяти</Text>
+          <View style={{ gap: 4 }}>{item.role === "assistant" ? <Text style={{ color: t.muted, fontSize: 12 }}>Из памяти</Text> : null}
           {item.memory.some(m => m.photo) ? <PhotoSearchResults key={item.id} profile={profile} results={item.memory.filter(m=>m.photo)} limit={photoResultCount}
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
           {item.memory.filter(m=>!m.photo && !item.articleReadReport?.entries.some(e=>e.id===m.id)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
               onPress={() => onOpenNote(m.id)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
-              <Text style={{color:t.accent,flex:1}}>{m.title}<Text style={{color:t.muted,fontSize:12}}>{(m.via === "rewrite" ? " · найдено другими словами" : m.via === "assistant" ? " · нашёл помощник" : "")}</Text></Text>
+              <Text style={{color:t.accent,flex:1}}>{m.title}</Text>
               <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}
         </View> : null}

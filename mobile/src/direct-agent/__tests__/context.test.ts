@@ -39,7 +39,9 @@ test.each([
 });
 test("a memory error is not an empty result or a reason to run a search", async () => {
   const transport = jest.fn();
-  const context = await prepareDirectContext(options("Забудь номер", jest.fn().mockRejectedValue(new Error("locked")), transport));
+  const notify = jest.fn();
+  const context = await prepareDirectContext({...options("Забудь номер", jest.fn().mockRejectedValue(new Error("locked")), transport), notify});
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining("недоступна"));
   expect(transport).not.toHaveBeenCalled();
   expect(context.context).toContain("Локальная память недоступна");
   expect(context.context).not.toContain("ничего не найдено");
@@ -76,17 +78,19 @@ test("an unanswered search is cut off and reported instead of stalling the answe
   expect(failure.message).toContain("api.tavily.com: ответ не завершился за 12 с");
   expect(Date.now() - started).toBeLessThan(13_500);
 }, 20_000);
-test("with web search off the user is told memory had nothing and why the web was not used", async () => {
+test("a preliminary miss remains internal and the web restriction remains explicit", async () => {
   const notify = jest.fn(); const transport = jest.fn();
-  await prepareDirectContext({ ...options("Расскажи про остров", jest.fn(async () => []), transport), settings: { ...defaults, allowWeb: false }, notify });
+  const result = await prepareDirectContext({ ...options("Расскажи про остров", jest.fn(async () => []), transport), settings: { ...defaults, allowWeb: false }, notify });
   expect(transport).not.toHaveBeenCalled();
-  expect(notify.mock.calls[0][0]).toContain("Интернет-поиск выключен");
+  expect(notify).not.toHaveBeenCalled();
+  expect(result.context).toContain("Интернет запрещён");
+  expect(result.context).toContain("только по итогам поиска");
 });
 test("questions about the user are answered from memory only", async () => {
   const notify = jest.fn(); const transport = jest.fn();
   await prepareDirectContext({ ...options("Что ты помнишь обо мне?", jest.fn(async () => []), transport), notify });
   expect(transport).not.toHaveBeenCalled();
-  expect(notify.mock.calls[0][0]).toContain("Расскажите о себе");
+  expect(notify).not.toHaveBeenCalled();
 });
 test("the model is told today's date from the phone clock", async () => {
   const { todayLine } = require("../context");

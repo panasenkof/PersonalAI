@@ -17,7 +17,8 @@ test("actual SQL preserves attachments, sources and proposals across reopen, kee
   const guest = conversationRepository("guest");
   const file = {id:"file",name:"note.txt",kind:"text" as const,mime:"text/plain",data:"Text",size:12};
   const conversation = { attachments:[file], id: "first", title: "Рецепт", createdAt: "2026-10-13T09:00:00Z", updatedAt: "2026-10-13T09:00:00Z", question: "",
-    rows: [{ id: "u", role: "user" as const, text: "Что приготовить?", attachments:[file] }, { id: "a", role: "assistant" as const, text: "Пасту", sources: ["https://example.org"] }],
+    rows: [{ id: "u", role: "user" as const, text: "Что приготовить?", attachments:[file] }, { id: "a", role: "assistant" as const, text: "Пасту", memoryProposal:true, sources: ["https://example.org"] },
+      { id:"saved", role:"info" as const, text:"Сохранено в памяти.", memory:[{id:"saved-id",title:"Паста",via:"assistant" as const}] }],
     drafts: [{ id: "d", title: "Рецепт", body: "Паста" }], taskState: { ...beginTask(undefined, "Ужин"), selection: "Паста", webPreference: "deny" as const } };
   await guest.save(conversation);
   await guest.save({ ...conversation, title: "Любимый рецепт", updatedAt: "2026-10-13T10:00:00Z" });

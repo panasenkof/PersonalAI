@@ -24,6 +24,7 @@ import type { DirectAgentSettings } from "../direct-agent/settings";
 import type { RootStackParams } from "../navigation";
 import { NebulaHomeHeader } from "../design/nebula/NebulaHomeHeader";
 import { ConversationHistorySheet } from "../design/nebula/ConversationHistorySheet";
+import type { ChatDraft } from "../direct-agent/conversations";
 import { ChatDraftFooter, ChatEmptyState } from "../components/chat/ChatListExtras";
 import { nebulaEmptyOrbSize } from "../design/nebula/homeArtLayout";
 import { resolveNebulaHomePhase, resolveNebulaStatus, type NebulaVoicePhase } from "../design/nebula/homePhase";
@@ -93,6 +94,7 @@ function NebulaHomeContent() {
     setSummaryId(null);
     return onLocalMemorySessionChange(unlocked => { if (!unlocked) setSummaryId(null); });
   }, [profile]);
+  const [editingIds, setEditingIds] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; rowId: string } | null>(null);
   const voicePreference = useVoiceEngine();
@@ -147,11 +149,12 @@ function NebulaHomeContent() {
     // Changing focus does not own or abort an agent request.
     return () => { alive = false; };
   }, [profile, store]));
-  const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && (settings.apiKey || anonymousLocalAllowed(settings)));
+  const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
+  const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && !needsSetup);
   const draftImageSupport = settings ? imageCapability(settings,active?.attachments || []) : "no-images";
   const question = active?.question || "";
   const busy = active?.busy || false;
-  const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready };
+  const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
   const statusText = normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
   const composerOccluded = keyboardOpen || composerFocused;
@@ -320,14 +323,24 @@ function NebulaHomeContent() {
     } catch(e) { setNotice((e as Error).message); }
   };
   const openConnections = (presetId?: string) => navigation.navigate("ModelConnections", presetId ? { presetId } : undefined);
-  // First run: the active connection has neither a key nor a keyless local address.
-  const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
+  // A short list can show just the bottom of a card. Keep the decision
+  // together with its text in one keyboard-aware sheet in that case.
+  const drafts = active?.drafts || [];
+  const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
+  const editing = drafts.filter(d => editingIds.includes(d.id));
+  const draftActions = {
+    t, savingDraft: active?.savingDraft, draftError: active?.draftError,
+    onApprove: (draft: ChatDraft) => { void store.approve(draft); },
+    onChange: (id: string, field: "title" | "body", value: string) => store.editDraft(id, field, value),
+    onDismiss: (draft: ChatDraft) => store.dismiss(draft),
+  };
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.
   // Keep the composer on screen with height avoidance; FlatList follows only finger gestures,
   // so the keyboard relayout must not be interpreted as a user scroll.
   return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <StatusBar style={isFocused ? "light" : "auto"} />
     <NebulaHomeHeader statusText={statusText} onHistory={() => setHistoryOpen(true)}
+      onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
       showOrb={ready} orbPhase={orbPhase}
       newChatEnabled={ready} onNewChat={() => store.create()} />
     {active?.context ? <View testID="chat-current-context" style={{paddingHorizontal:14,paddingVertical:5,
@@ -356,7 +369,7 @@ function NebulaHomeContent() {
       onMomentumScrollEnd={event => viewport.endDrag(event.nativeEvent)}
       onContentSizeChange={viewport.onContent}
        onScrollToIndexFailed={viewport.onScrollToIndexFailed}
-      contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: active?.rows.length ? nebulaTouch.minimum + nebulaSpacing.xxl : nebulaSpacing.md, gap: nebulaSpacing.sm, flexGrow: 1 }}
+      contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: active?.drafts.length ? nebulaSpacing.xs : nebulaSpacing.md, gap: nebulaSpacing.sm, flexGrow: 1 }}
       ListEmptyComponent={<ChatEmptyState ready={ready} needsSetup={needsSetup} busy={busy}
         orbPhase={orbPhase} artworkSize={artworkSize} t={t} onOpenConnections={openConnections} />}
       renderItem={({ item }) => <ChatRowView
@@ -376,10 +389,8 @@ function NebulaHomeContent() {
         onContinueArticles={rowId => { if (settings) void store.continueArticlesWithAgent(settings,rowId); }}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}
       />}
-      ListFooterComponent={<ChatDraftFooter drafts={active?.drafts}
-        savingDraft={active?.savingDraft} t={t}
-        onApprove={draft => { void store.approve(draft); }}
-        onDismiss={draft => store.dismiss(draft)} />}
+      ListFooterComponent={compactDraft || editing.length ? null :
+        <ChatDraftFooter drafts={drafts} {...draftActions} onEdit={id => setEditingIds([id])} />}
     />
     {viewport.showJumpToLatest ? <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, bottom: nebulaSpacing.sm, zIndex: 4, alignItems: "center" }}>
       <Pressable testID="chat-jump-to-latest" accessibilityRole="button"
@@ -393,17 +404,23 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
+    <BottomSheet visible={editing.length > 0} title={editing.length > 1 ? "Проверить записи" : "Изменить запись"} onClose={() => {
+      setEditingIds([]);
+      void store.checkpoint("active").catch(() => {});
+    }}>
+      <ChatDraftFooter drafts={editing} {...draftActions} />
+    </BottomSheet>
     {error || notice || historyNotice ? <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
       <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
         <Text accessibilityRole="alert" style={{ flex:1,color: error || notice ? t.err : t.muted }}>{error || notice || historyNotice}</Text>
         {notice ? <Pressable accessibilityRole="button" accessibilityLabel="Закрыть сообщение об ошибке" onPress={() => setNotice("")}
-          style={{minWidth:44,minHeight:44,justifyContent:"center",alignItems:"center"}}>
+          style={{minWidth:48,minHeight:48,justifyContent:"center",alignItems:"center"}}>
           <Feather name="x" size={18} color={t.secondary}/>
         </Pressable> : null}
       </View>
       {error && ready ? <NebulaAction icon="refresh-cw" label="Повторить сохранение истории"
         onPress={() => void store.checkpoint().catch(() => {})} /> : null}</View> : null}
-    {!canSend && ready && !(needsSetup && !active?.rows.length) ? <View style={{paddingHorizontal:nebulaSpacing.md}}>
+    {needsSetup && ready && active?.rows.length ? <View style={{paddingHorizontal:nebulaSpacing.md}}>
       <NebulaAction icon="settings" label="Настроить подключение модели"
         accessibilityLabel="Добавьте модель в настройках подключений" onPress={() => openConnections()} />
     </View> : null}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, ScrollView, Text, TextInput, View } from "react-native";
+import Feather from "@expo/vector-icons/Feather";
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { BottomSheet } from "../../components/BottomSheet";
 import { parseNoteTagsInput } from "../../local-memory/note-tags";
 import type { SqliteMemoryRepository } from "../../local-memory/repository";
@@ -71,12 +72,14 @@ export function MemoryTagFacet({ repository, profile, collectionId, status, tag,
   }
   return <>
     <View style={{ flexDirection:"row", flexWrap:"wrap", alignItems:"center", gap:nebulaSpacing.sm }}>
-      <NebulaAction icon="tag" label={tag ? "#" + tag : "Теги"} size="compact"
-        accessibilityLabel="Фильтр по тегу" disabled={disabled}
+      <Pressable accessibilityRole="button" accessibilityLabel="Фильтр по тегу" disabled={disabled}
+        style={{ minWidth: nebulaTouch.minimum, minHeight: nebulaTouch.minimum, alignItems:"center", justifyContent:"center" }}
         onPress={() => {
           if (disabled || !repository || !localMemorySessionUnlocked()) return;
           setEntry(""); setChoices([]); setMore(false); setOpen(true); void load(0);
-        }} />
+        }}>
+        {tag ? <Text style={{color:t.accent}}>#{tag}</Text> : <Feather name="filter" size={18} color={t.muted} />}
+      </Pressable>
       {tag ? <NebulaAction icon="x" label="Сбросить тег" size="compact"
         accessibilityLabel="Сбросить фильтр тега" disabled={disabled}
         onPress={() => onTagChange(undefined)} /> : null}

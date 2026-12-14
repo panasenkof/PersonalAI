@@ -2,6 +2,7 @@ import React from "react";
 import { Text, View } from "react-native";
 import { useTheme } from "../../theme";
 import { nebulaSpacing } from "./tokens";
+import { NebulaAction } from "./components";
 import { IconAction } from "../../components/IconAction";
 import { NebulaHomeArtwork } from "./NebulaHomeArtwork";
 import type { NebulaPhase } from "./motion";
@@ -9,6 +10,7 @@ import type { NebulaPhase } from "./motion";
 /** Status lives next to the orb. Model/provider selection lives in Settings. */
 export function NebulaHomeHeader({
   statusText,
+  onReview,
   onHistory,
   onNewChat,
   newChatEnabled,
@@ -16,6 +18,7 @@ export function NebulaHomeHeader({
   orbPhase = "idle",
 }: {
   statusText: string;
+  onReview?: () => void;
   onHistory: () => void;
   onNewChat: () => void;
   newChatEnabled: boolean;
@@ -32,6 +35,9 @@ export function NebulaHomeHeader({
     <Text accessibilityRole="header" style={{ color: t.text, fontWeight: "800", fontSize: 16, letterSpacing: -0.5 }}>
       Pers<Text style={{ color: t.accent }}>AI</Text>
     </Text>
+    {onReview ? <View style={{flex:1,alignItems:"center"}}>
+      <NebulaAction label="Запись" icon="edit-2" accessibilityLabel="Проверить запись" onPress={onReview} />
+    </View> : <>
     <View style={{ width: 44, height: 44, justifyContent: "center", alignItems: "center" }}>
       {showOrb ? <NebulaHomeArtwork size={44} phase={orbPhase} /> : null}
     </View>
@@ -44,6 +50,7 @@ export function NebulaHomeHeader({
         {statusText}
       </Text>
     </View>
+    </>}
     <IconAction icon="clock" label="" accessibilityLabel="История диалогов"
       hint="Открыть сохранённые диалоги и найти прошлые сообщения."
       onPress={onHistory} />

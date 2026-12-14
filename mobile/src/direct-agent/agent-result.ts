@@ -21,12 +21,10 @@ export function assistantRowFromResult(
     ? applyContextCandidate(conversation.context, result.contextCandidate, sections, now) : undefined;
   const applied = proposed && "context" in proposed ? proposed : undefined;
   return {
-    notices: [
-      ...(result.proposalIds?.some(id => conversation.drafts.some(d => d.id === id))
-        ? ["Запись ещё не сохранена. Проверьте текст ниже."] : []),
-      ...(result.notice ? [result.notice] : []),
-    ],
+    notices: result.notice ? [result.notice] : [],
     row: {
+      // The card owns the decision, even if it was resolved before the reply.
+      ...(result.proposalIds?.length ? { memoryProposal: true } : {}),
       role: "assistant", text: result.text, sources: result.sources,
       ...(result.memory?.length ? { memory: result.memory } : {}),
       ...(result.photoAction ? { photoAction: result.photoAction } : {}),

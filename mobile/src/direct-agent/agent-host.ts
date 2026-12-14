@@ -416,7 +416,7 @@ export const newConversation = (): LiveConversation => {
   return { id: Crypto.randomUUID(), title: "Новый диалог", createdAt: timestamp, updatedAt: timestamp,
     rows: [], drafts: [], question: "", busy: false, progress: "" };
 };
-export const saved = ({ busy, progress, progressSince, streamText, savingDraft, movingRowId, deleting, retryPhoto, ...conversation }: LiveConversation): SavedConversation =>
+export const saved = ({ busy, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, retryPhoto, ...conversation }: LiveConversation): SavedConversation =>
   ({ ...conversation, interrupted: busy });
 
 

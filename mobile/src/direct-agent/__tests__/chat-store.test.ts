@@ -208,9 +208,12 @@ test("confirmation during a model turn survives late state and stale approval", 
   const draft = store.getSnapshot().conversations[0].drafts[0];
   (saveApprovedNote as jest.Mock).mockRejectedValueOnce(new Error("disk"));
   await store.approve(draft);
+  expect(store.getSnapshot().conversations[0].draftError?.id).toBe(draft.id);
+  expect(store.getSnapshot().error).toBe("");
   expect(store.getSnapshot().conversations[0].taskState?.evidence[0].outcome).toBe("pending_confirmation");
   await Promise.all([store.approve({...draft, section:'documents'}), store.approve(draft)]);
   await store.approve(draft);
+  expect(store.getSnapshot().conversations[0].draftError).toBeUndefined();
   expect(saveApprovedNote).toHaveBeenLastCalledWith('guest',draft);
   expect(saveApprovedNote).toHaveBeenCalledTimes(2);
   answer.resolve({ text: "Готово", sources: [], requests: 1, taskState: pending, proposalIds: [draft.id] }); await sending;
@@ -218,6 +221,52 @@ test("confirmation during a model turn survives late state and stale approval", 
   expect(conversation.taskState?.evidence[0].outcome).toBe("saved");
   expect(conversation.rows.some(r => r.text.includes("ещё не сохранена"))).toBe(false);
   expect(records.get(conversation.id)?.taskState?.evidence[0].outcome).toBe("saved"); store.dispose();
+});
+
+test("editing a proposal changes only its text and one approval links the actual record", async () => {
+  const { repo, records } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    const id = opts.propose({ title: "Заголовок", body: "Первый текст", section: "documents", kind: "note" });
+    return { text: "Проверьте текст.", proposalIds: [id], sources: [], requests: 1 };
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  store.setQuestion("Запомни"); await store.send(settings);
+  const c = store.getSnapshot().conversations[0], original = c.drafts[0];
+  store.editDraft(original.id, "title", "Исправлено");
+  store.editDraft(original.id, "body", "Новый текст");
+  await store.checkpoint("active");
+  expect(records.get(c.id)?.drafts[0]).toMatchObject({body:"Новый текст", section:"documents"});
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  await Promise.all([store.approve(original), store.approve(original)]);
+  await store.checkpoint();
+  expect(saveApprovedNote).toHaveBeenCalledTimes(1);
+  expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, title:"Исправлено", body:"Новый текст" });
+  expect(records.get(c.id)?.rows.at(-1)).toMatchObject({role:"info", memory:[{id:"note", title:"Исправлено"}]});
+  expect(records.get(c.id)?.drafts).toEqual([]);
+  expect(records.get(c.id)?.taskState?.evidence).toContainEqual(
+    expect.objectContaining({subject:original.id,outcome:"saved",excerpt:""}));
+  expect(JSON.stringify(records.get(c.id)?.taskState)).not.toMatch(/Исправлено|Новый текст/);
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
+});
+
+test("discarding local edits never sends them with a follow-up or stores a note", async () => {
+  const { repo } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    if (opts.prompt === "Ещё") return { text: "Ответ", sources: [], requests: 1 };
+    const id = opts.propose({title:"План",body:"Текст"});
+    return {text:"Запомнить?",proposalIds:[id],sources:[],requests:1};
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize(); store.setQuestion("Запомни"); await store.send(settings);
+  const original = store.getSnapshot().conversations[0].drafts[0];
+  store.editDraft(original.id,"title","Частная правка");
+  store.dismiss(store.getSnapshot().conversations[0].drafts[0]);
+  store.setQuestion("Ещё"); await store.send(settings);
+  expect(JSON.stringify(runner.mock.calls[1][0])).not.toContain("Частная правка");
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
 });
 
 test("reopened chat restores selection and network denial beyond history window", async () => {

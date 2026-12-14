@@ -181,7 +181,7 @@ test("no search request precedes the model or follows a simple answer on an empt
   });
   await start({ provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", allowWeb: true, searchProvider: "tavily", webSearchKey: "tvly-k" }, response,
     { prompt: "Поищи в памяти старый рабочий номер и забудь его", notify });
-  expect(notify).toHaveBeenCalledWith("В памяти ничего не нашлось.");
+  expect(notify).not.toHaveBeenCalled();
   expect(response).toHaveBeenCalledTimes(1);
   expect(response.mock.calls[0][0]).toBe("https://api.anthropic.com/v1/messages");
 });
