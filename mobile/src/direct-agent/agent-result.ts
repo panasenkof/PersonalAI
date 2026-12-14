@@ -23,7 +23,7 @@ export function assistantRowFromResult(
   return {
     notices: [
       ...(result.proposalIds?.some(id => conversation.drafts.some(d => d.id === id))
-        ? ["Запись подготовлена, но ещё не сохранена. Подтвердите её в карточке предложения."] : []),
+        ? ["Запись ещё не сохранена. Проверьте текст ниже."] : []),
       ...(result.notice ? [result.notice] : []),
     ],
     row: {

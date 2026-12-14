@@ -13,8 +13,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     build.onResolve({ filter: /^react-native$/ }, () => ({ path: path.join(qa, 'native.ts') }));
     build.onResolve({ filter: /^react-native-safe-area-context$/ }, () => ({ path: path.join(qa, 'safe-area.tsx') }));
     build.onResolve({ filter: /^\.\/conversations$/ }, args => args.importer.includes('/direct-agent/') ? ({ path: path.join(qa, 'conversations.ts') }) : undefined);
-    // UI acceptance runs without SQLCipher: only the file-import screen gets
-    // a browser-backed save implementation; native attachment code remains real.
+    build.onResolve({ filter: /^\.\/memory$/ }, args => args.importer.endsWith('/direct-agent/agent-host.ts')
+      ? ({ path: path.join(qa, 'agent-memory.ts') }) : undefined);
     build.onResolve({ filter: /^\.\.\/media\/attachments$/ }, args =>
       args.importer.includes('/screens/MemoryImportScreen.') ? ({ path: path.join(qa, 'media-attachments.ts') }) : undefined);
     build.onResolve({ filter: /^\.\/attachments$/ }, args => /media\/(MemoryCover|AttachmentView|AppendNoteAttachments)\./.test(args.importer) ? ({ path: path.join(qa, 'memory-previews.ts') }) : undefined);
@@ -228,6 +228,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Сведения из файла',{exact:true}).waitFor();
       assert.equal(await page.getByLabel('Сведения из файла',{exact:true}).inputValue(),'Тестовая входящая заметка');
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')),notesBeforeShare,'Choosing memory does not autosave');
+      assert.equal(await page.getByLabel(/Выбрать коллекцию|Добавить теги|Определить раздел с ИИ/).count(),0);
       await page.getByLabel(/back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).waitFor();
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')), notesBeforeShare,
@@ -874,7 +875,118 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // No write occurs until the user explicitly saves the editable draft.
       console.log(`PASS ${width}px: production app/navigation, 0/24/48px system insets, Android Modal focus events, named actions, persisted chats, work across tabs/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
 
+      assert.equal(await page.getByLabel(/Выбрать раздел записи|Теги заметки/).count(),0);
       await page.close();
+      // Exercise the same entry point without a model first, then connect a
+      // scripted Responses provider. No pre-seeded assistant rows or note IDs.
+      const entry = await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
+      currentPage = entry;
+      entry.on('pageerror', error => errors.push(error.message));
+      entry.setDefaultTimeout(9000);
+      const action = label => entry.getByLabel(label,{exact:true});
+      const composer = action('Сообщение ассистенту');
+      const savedNotes = () => entry.evaluate(() => JSON.parse(localStorage.getItem('qa.notes') || '[]'));
+      const examples = [
+        {title:'Лён для фестиваля',body:'Купил лён на фестиваль за 840 ₽.',question:'Сколько стоила ткань?',query:'фестиваль'},
+        {title:'Птицы у воды',body:'У пруда на рассвете появились цапли.',question:'Кого я видел рано утром?',query:'цапли'},
+      ];
+      const requests = [];
+      const replies = [];
+      await entry.route('https://**/*',async route=>{
+        const url = route.request().url();
+        requests.push(url);
+        if (url.endsWith('/chat/completions')) {
+          await route.fulfill({json:{choices:[{message:{content:'{"queries":[]}'}}]}});
+          return;
+        }
+        const item = replies.shift();
+        if (!item || !url.endsWith('/responses')) {await route.abort();return;}
+        const request = route.request().postDataJSON();
+        assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
+        if (item.source) assert(JSON.stringify(request.input).includes(item.source));
+        const output = item.tool
+          ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
+          : {type:'message',content:[{type:'output_text',text:item.answer}]};
+        await route.fulfill({json:{status:'completed',output:[output]}});
+      });
+      await entry.goto(`http://127.0.0.1:${server.address().port}`);
+      const unsent = 'Я ещё пишу…';
+      await composer.fill(unsent);
+      await action('Отправить запрос').click();
+      await entry.getByText('Подключите модель для работы с чатом.',{exact:true}).waitFor();
+      await action('Вкладка Память').click();
+      await action('Добавить в память').click();
+      await action('Текст или голос').click();
+      await action('Заголовок заметки').fill('Без сети');
+      await action('Текст заметки').fill('Блокнот цвета индиго');
+      await action('Выбрать раздел записи').waitFor();
+      await action('Сохранить запись').click();
+      await action('Поиск по заметкам').fill('индиго');
+      await action('Открыть заметку Без сети').click();
+      await entry.getByTestId('note-read-body').getByText('Блокнот цвета индиго',{exact:true}).waitFor();
+      await entry.getByLabel(/back/i).click();
+      await action('Вкладка Главная').click();
+      assert.equal(await composer.inputValue(),unsent);
+      assert.deepEqual(requests,[]);
+      await action('Вкладка Настройки').click();
+      await action('Модели и подключения').click();
+      await action('API-ключ LLM').fill('qa-key');
+      await action('Название модели').fill('gpt-4.1');
+      await entry.getByText('Сохранить настройки',{exact:true}).click();
+      await action('Вкладка Главная').click();
+      assert.equal(await composer.inputValue(),unsent);
+      assert.deepEqual(requests,[]);
+      for (const [i,{title,body,question,query}] of examples.entries()) {
+        await action('Новый диалог').click();
+        const draft = {tool:'draft_memory_fact',args:{title,body,kind:'note',date:null,person:null}};
+        replies.push(draft,{answer:'Проверьте текст.'});
+        await composer.fill('Запомни. '+body);
+        await action('Отправить запрос').click();
+        await entry.getByText('Проверьте текст.',{exact:true}).waitFor();
+        await action('Сохранить').waitFor();
+        assert.equal((await savedNotes()).length,i+1);
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+        if (i===0) {
+          await action('Отклонить').click();
+          await action('Сохранить').waitFor({state:'hidden'});
+          assert.equal((await savedNotes()).length,1);
+          replies.push(draft,{answer:'Подтвердите запись.'});
+          await composer.fill('Всё же сохрани.');
+          await action('Отправить запрос').click();
+          await entry.getByText('Подтвердите запись.',{exact:true}).waitFor();
+        }
+        await entry.getByTestId("action-hint").waitFor({state:"hidden"});
+        const confirm = await action("Сохранить").boundingBox();
+        const input = await composer.boundingBox();
+        assert(confirm && input && confirm.y >= 0 && confirm.y+confirm.height <= input.y);
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`save-${width}-${i}.png`)});
+        await action('Сохранить').click();
+        await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
+        const notes = await savedNotes();
+        assert.equal(notes.length,i+2);
+        const note = notes.find(n=>n.title===title);
+        assert.equal(note.payload.body,body);
+        await action('Новый диалог').click();
+        replies.push({tool:'search_local_notes',args:{query}},{answer:'Нашлось в памяти.',source:note.id});
+        await composer.fill(question);
+        await action('Отправить запрос').click();
+        await entry.getByText('Нашлось в памяти.',{exact:true}).waitFor();
+        await composer.fill(unsent);
+        await action('Открыть запись '+title).click();
+        await entry.getByTestId('note-read-body').getByText(body,{exact:true}).waitFor();
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`source-${width}-${i}.png`)});
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+        await entry.getByLabel(/back/i).click();
+        await action('Открыть запись '+title).waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+        assert.deepEqual(await savedNotes(),notes);
+      }
+      assert.equal(replies.length,0);
+      assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
+      assert.deepEqual(errors,[]);
+      console.log(`PASS ${width}px: X002/X011/X014 chat draft, dismissal, one approval, source + Back, offline manual note`);
+      await entry.close();
+
     }
   } catch (error) {
     // Synthetic QA data only; capture the actual failing production screen.

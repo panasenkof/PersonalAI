@@ -954,7 +954,7 @@ export function LocalMemoryScreen() {
         accessibilityLabel={label} accessibilityHint={hint} onPress={() => {
           setAddOpen(false);
           if (source === "text") navigation.navigate("MemoryNote", { collectionId });
-          else navigation.navigate("MemoryImport", { source, collectionId });
+          else navigation.navigate("MemoryImport", { source, collectionId, manual: true });
         }} style={({pressed}) => ({flexDirection:"row", alignItems:"center", gap:14,
           padding:12, minHeight:56, borderRadius:16, backgroundColor:pressed ? t.line : t.soft})}>
         <Feather name={icon} size={21} color={t.secondary}/>

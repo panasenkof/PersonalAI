@@ -25,7 +25,6 @@ import { loadModelCallLimit } from "./agent-preferences";
 import { beginTask } from "./task-state";
 import { webPreference } from "./dialogue";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
-import type { MemorySection } from "./fact-tool";
 
 type AgentOptions = Parameters<typeof runDirectAgent>[0];
 
@@ -46,7 +45,6 @@ export type AgentHostInput = {
   articleSelection?: ChatArticlePage;
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
-  sections: MemorySection[];
   trace: NonNullable<AgentOptions["diagnostic"]>;
   host: string;
   disposed: () => boolean;
@@ -64,7 +62,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
   const {
     profile, id, current, settings, maxRequests, prompt, attachments, skipLocalMemory,
     history, previousSources, taskState, privatePhoto, articleContinuation,
-    articleSelection, signal, onText, sections, trace, host, disposed,
+    articleSelection, signal, onText, trace, host, disposed,
     getConversation, getWritableConversation, update, persist, inboxTriage,
   } = input;
   let stage = "";
@@ -95,7 +93,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
-    }, rewrite: true, signal: signal, onText, sections, context:current.context,
+    }, rewrite: true, signal: signal, onText, context:current.context,
     contextClassificationEnabled: !Boolean(skipLocalMemory) && maxRequests >= 2,
     diagnostic: trace,
     lookup: query => searchApprovedNotes(profile, query),
@@ -181,8 +179,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       update( { progress: stage ? stage + ": " + detail : detail[0].toUpperCase() + detail.slice(1), progressSince: Date.now() });
     },
     propose: note => {
-      trace("memory.proposal", { section: note.section || null, newSection: Boolean(note.newSection),
-        titleChars: note.title.length, bodyChars: note.body.length }, { title: note.title, body: note.body });
+      trace("memory.proposal", { titleChars: note.title.length, bodyChars: note.body.length }, { title: note.title, body: note.body });
       const c = getConversation();
       if (c && !signal.aborted) {
         const draftId = Crypto.randomUUID();

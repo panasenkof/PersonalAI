@@ -5,15 +5,12 @@ import { isMemoryKind } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import type { CollectionRecord } from "../local-memory/types";
 
-/** `section` is the slug of an existing section (built-in or the user's own);
- * `newSection` is the name of a section the user asked for that does not exist
- * yet — it is created only when the user saves the proposal. `kind` is the
- * record type, `person` who the fact is about, `date` the day (YYYY-MM-DD). */
+/** Only restored chat drafts may carry old placement metadata. */
 export type NoteProposal = {
   title: string; body: string; section?: string; newSection?: string;
   kind?: ProposableKind; person?: string; date?: string;
 };
-/** A section the assistant may propose a record for. */
+/** Section metadata for separately authorized organization. */
 export type MemorySection = { slug: string; name: string; path?: string; hint?: string; own?: boolean };
 
 /** «Документ» is never proposed: documents are entered by the user only. */
@@ -31,7 +28,7 @@ export const FACT_TOOL_DESCRIPTION = "Предложить пользовате�
 /** Built-in sections without «Документы»: used before the user's list is known. */
 export const DEFAULT_SECTIONS: MemorySection[] = SECTIONS.filter(s => s.slug !== "documents")
   .map(s => ({ slug: s.slug, name: s.name, hint: s.hint }));
-/** Sections a proposal may go to: built-in and the user's own, ordinary or
+/** Sections a manual classification may use: built-in and the user's own, ordinary or
  * personal, but never «Документы» and never secret or unclassified ones. */
 export function proposableSections(collections: CollectionRecord[]): MemorySection[] {
   const byId = new Map(collections.map(c => [c.id,c]));
@@ -53,47 +50,18 @@ export function proposableSections(collections: CollectionRecord[]): MemorySecti
     });
 }
 
-const NAME = /[«»"'„“”]/g;
-const normalizeName = (value: string) => value.replace(NAME, "").replace(/ё/g, "е").replace(/Ё/g, "Е").replace(/\s+/g, " ").trim().toLowerCase();
-/** The model may answer with a slug or a name; both find the section. */
-export function findSection(value: string, sections: MemorySection[]): MemorySection | undefined {
-  const key = normalizeName(value);
-  if (!key) return undefined;
-  const exact = sections.find(s => s.slug === value.trim() || normalizeName(s.path || "") === key);
-  if (exact) return exact;
-  const matches = sections.filter(s => normalizeName(s.name) === key);
-  return matches.length === 1 ? matches[0] : undefined;
-}
-const isDocuments = (value: string) => ["documents", "документы", "документ"].includes(normalizeName(value));
-
-/** Strict function schema: every field is required, absent values are null.
- * `section` is free text, so a section the user names can be proposed even if
- * it does not exist yet; the list of existing ones is in the description. */
-export function factToolParameters(sections: MemorySection[] = DEFAULT_SECTIONS) {
-  return {
-    type: "object",
-    properties: {
+/** Ordinary drafts contain the substance of the note, never a storage destination. */
+export const FACT_TOOL_PARAMETERS = {
+  type: "object",
+  properties: {
       title: { type: "string", description: "Коротко, о чём запись" },
       body: { type: "string", description: "Сам факт полным предложением" },
-      section: { type: "string", description: "Название раздела памяти. Существующие: " + sections.map(s => "«" + (s.path || s.name) + "»").join(", ") +
-        ". Если пользователь просит раздел, которого нет, — его название; приложение предложит создать" },
       kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
       person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
       date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
-    },
-    required: ["title", "body", "section", "kind", "person", "date"], additionalProperties: false,
-  };
-}
-export const FACT_TOOL_PARAMETERS = factToolParameters();
-
-/** What the system prompt says about the sections and the tool's fields. */
-export function factGuide(sections: MemorySection[] = DEFAULT_SECTIONS): string {
-  return "Разделы памяти пользователя: " + sections.map(s => "«" + (s.path || s.name) + "»" + (s.own ? " (создан пользователем)" : "") + (s.hint ? " — " + s.hint : "")).join("; ") + ". " +
-    "При вызове " + FACT_TOOL_NAME + " укажи в section название раздела. Если пользователь назвал раздел — используй именно его, " +
-    "в том числе созданный им самим; если такого раздела нет, укажи название, которое назвал пользователь, — приложение предложит создать раздел. " +
-    "Укажи kind; если факт о другом человеке — его имя в person (например, «Аня»), дату события — в date. ";
-}
-export const FACT_GUIDE = factGuide();
+  },
+  required: ["title", "body", "kind", "person", "date"], additionalProperties: false,
+};
 
 export const validDate = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(value + "T00:00:00Z")) && new Date(value + "T00:00:00Z").toISOString().startsWith(value);
@@ -110,23 +78,17 @@ function optional(args: Record<string, unknown>) {
 /** Arguments of `draft_memory_fact` (or the older `draft_local_note`) from a
  * model; anything unexpected is dropped, never trusted. «Документы» are never
  * a target, even if a model names them. */
-export function factProposal(args: Record<string, unknown>, sections: MemorySection[] = DEFAULT_SECTIONS): NoteProposal {
+export function factProposal(args: Record<string, unknown>): NoteProposal {
   const title = text(args.title, 160);
   const body = typeof args.body === "string" ? args.body.trim() : "";
   if (body.length > MAX_NOTE_BODY_CHARS) throw new Error("note_body_too_long");
   if (!title && !body) throw new Error("empty_note");
-  const requested = text(args.section, 2048);
-  const found = requested && !isDocuments(requested) ? findSection(requested, sections) : undefined;
-  if (requested && !found && sections.filter(s => normalizeName(s.name) === normalizeName(requested)).length > 1)
-    throw new Error("ambiguous_section_path");
-  const fresh = requested && !found && !isDocuments(requested) && !/^null$/i.test(requested) ? requested.replace(NAME, "").replace(/\s+/g, " ").trim().slice(0, 2048) : "";
-  return { title, body, ...(found ? { section: found.slug } : fresh ? { newSection: fresh } : {}), ...optional(args) };
+  return { title, body, ...optional(args) };
 }
 
-/** A proposal saved in a conversation: the section was resolved when it was
- * made, so it is only re-validated, never looked up again. */
+/** Keep legacy destinations local. Unknown ones require protected storage. */
 export function restoredProposal(value: Record<string, unknown>): Omit<NoteProposal, "title" | "body"> {
-  const section = typeof value.section === "string" && /^[a-z0-9-]{1,80}$/.test(value.section) && value.section !== "documents" ? value.section : undefined;
-  const newSection = text(value.newSection, 2048);
+  const section = typeof value.section === "string" && /^[a-z0-9-]{1,80}$/.test(value.section) ? value.section : undefined;
+  const newSection = text(value.newSection, 2048) || (!section ? text(value.section, 80) : "");
   return { ...(section ? { section } : {}), ...(newSection ? { newSection } : {}), ...optional(value) };
 }

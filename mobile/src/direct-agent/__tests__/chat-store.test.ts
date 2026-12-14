@@ -209,7 +209,9 @@ test("confirmation during a model turn survives late state and stale approval", 
   (saveApprovedNote as jest.Mock).mockRejectedValueOnce(new Error("disk"));
   await store.approve(draft);
   expect(store.getSnapshot().conversations[0].taskState?.evidence[0].outcome).toBe("pending_confirmation");
-  await store.approve(draft); await store.approve(draft);
+  await Promise.all([store.approve({...draft, section:'documents'}), store.approve(draft)]);
+  await store.approve(draft);
+  expect(saveApprovedNote).toHaveBeenLastCalledWith('guest',draft);
   expect(saveApprovedNote).toHaveBeenCalledTimes(2);
   answer.resolve({ text: "Готово", sources: [], requests: 1, taskState: pending, proposalIds: [draft.id] }); await sending;
   const conversation = store.getSnapshot().conversations[0];
@@ -414,50 +416,39 @@ test("H-SAVE1b: stale approval or explicit Stop never adds a misleading summary"
   store.dispose();
 });
 
-test("context: one model turn commits the topic, section, and source answer together in SQLCipher",async()=>{
+test("context: one model turn commits the topic and source answer together in SQLCipher",async()=>{
   const {repo,records}=repository();
   const runner=jest.fn().mockResolvedValue({
     text:"Возьмите аккумулятор",sources:[],requests:2,
-    contextCandidate:{topic:"Выбор аккумулятора",sectionSlug:"projects",reason:"Обсуждение автомобиля"},
+    contextCandidate:{topic:"Выбор аккумулятора",sectionSlug:null,reason:"Обсуждение автомобиля"},
   });
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   store.setQuestion("Подскажи аккумулятор");await store.send(settings);
   const c=store.getSnapshot().conversations[0],saved=records.get(c.id)!;
   expect(runner.mock.calls[0][0].context).toBeUndefined();
-  expect(c.context).toEqual({topic:"Выбор аккумулятора",sectionSlug:"projects",pinned:false});
+  expect(c.context).toEqual({topic:"Выбор аккумулятора",sectionSlug:null,pinned:false});
   expect(c.title).toBe("Выбор аккумулятора");
   expect(c.rows.at(-1)).toMatchObject({role:"assistant",text:"Возьмите аккумулятор",
-    contextChange:{previousTopic:null,topic:"Выбор аккумулятора",sectionName:"Дела и проекты"}});
+    contextChange:{previousTopic:null,topic:"Выбор аккумулятора",sectionName:null}});
   expect(saved.context).toEqual(c.context);
   expect(saved.rows.at(-1)).toEqual(c.rows.at(-1));
   store.dispose();
 });
 
-test("context: a later switch preserves old snapshots, explicit UI pin blocks remote reclassification",async()=>{
-  const {repo,records}=repository();const runner=jest.fn()
-    .mockResolvedValueOnce({text:"Про авто",sources:[],requests:2,
-      contextCandidate:{topic:"Авто",sectionSlug:"projects",reason:"Дела"}})
-    .mockResolvedValueOnce({text:"Про рецепт",sources:[],requests:2,
-      contextCandidate:{topic:"Лазанья",sectionSlug:"notes",reason:"Смена темы"}})
-    .mockResolvedValueOnce({text:"Уточнение",sources:[],requests:2,
-      contextCandidate:{topic:"Суп",sectionSlug:"projects",reason:"Новая тема"}});
+test("context: a restored pin stays local across a topic switch",async()=>{
+  const {repo,records}=repository();
+  const runner=jest.fn().mockResolvedValue({text:"Про рецепт",sources:[],requests:2,
+    contextCandidate:{topic:"Лазанья",sectionSlug:null,reason:"Смена темы"}});
+  const first=new DirectChatStore("guest",repo,runner);await first.initialize();
+  const c=first.getSnapshot().conversations[0];
+  await first.checkpoint(); first.dispose();
+  records.set(c.id,{...c,context:{topic:"Авто",sectionSlug:"old-pin",pinned:true}});
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  store.setQuestion("Авто");await store.send(settings);
   store.setQuestion("Теперь рецепт");await store.send(settings);
-  const c=store.getSnapshot().conversations[0];
-  const history=c.rows.filter(r=>r.contextChange);
-  expect(history.map(row=>row.contextChange?.sectionSlug)).toEqual(["projects","notes"]);
-  expect(history[0].contextChange?.topic).toBe("Авто");
-  expect(history[1].contextChange?.previousSectionSlug).toBe("projects");
-  store.setContextPinned(true);
-  expect(store.getSnapshot().conversations[0].context?.pinned).toBe(true);
-  store.setQuestion("Новая тема");await store.send(settings);
   const after=records.get(c.id)!;
-  expect(runner.mock.calls[2][0].context.pinned).toBe(true);
-  expect(after.context).toEqual({topic:"Лазанья",sectionSlug:"notes",pinned:true});
-  expect(after.rows.filter(r=>r.contextChange)).toHaveLength(2);
-  store.setContextPinned(false);
-  expect(store.getSnapshot().conversations[0].context?.pinned).toBe(false);
+  expect(runner.mock.calls[0][0].sections).toBeUndefined();
+  expect(after.context).toEqual({topic:"Лазанья",sectionSlug:"old-pin",pinned:true});
+  expect(after.rows.at(-1)?.contextChange).toMatchObject({previousTopic:"Авто",topic:"Лазанья"});
   store.dispose();
 });
 
@@ -465,13 +456,13 @@ test("context: an interrupted/failed model answer never saves a proposed new top
   const {repo,records}=repository();
   const runner=jest.fn()
     .mockResolvedValueOnce({text:"Готово",sources:[],requests:2,
-      contextCandidate:{topic:"Работа",sectionSlug:"projects",reason:"Проект"}})
+      contextCandidate:{topic:"Работа",sectionSlug:null,reason:"Проект"}})
     .mockRejectedValueOnce(new Error("network failure"));
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   store.setQuestion("Проект");await store.send(settings);
   store.setQuestion("А теперь отпуск");await store.send(settings);
   const saved=records.get(store.getSnapshot().activeId!)!;
-  expect(saved.context).toMatchObject({topic:"Работа",sectionSlug:"projects"});
+  expect(saved.context).toMatchObject({topic:"Работа",sectionSlug:null});
   expect(saved.rows.filter(r=>r.contextChange)).toHaveLength(1);
   store.dispose();
 });
@@ -492,7 +483,7 @@ test("upload in chat is classified in the SAME model dialogue turn, with user at
   const {repo,records}=repository();
   const runner=jest.fn().mockResolvedValue({
     text:"В файле конспект проекта",sources:[],requests:2,
-    contextCandidate:{topic:"Конспект PersAI",sectionSlug:"projects",reason:"Прочитанное содержимое файла"},
+    contextCandidate:{topic:"Конспект PersAI",sectionSlug:null,reason:"Прочитанное содержимое файла"},
   });
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -503,9 +494,9 @@ test("upload in chat is classified in the SAME model dialogue turn, with user at
   expect(runner.mock.calls[0][0].contextClassificationEnabled).toBe(true);
   expect(runner.mock.calls[0][0].attachments).toEqual([
     expect.objectContaining({id:"file1",name:"notes.txt"})]);
-  expect(saved.context).toMatchObject({topic:"Конспект PersAI",sectionSlug:"projects"});
+  expect(saved.context).toMatchObject({topic:"Конспект PersAI",sectionSlug:null});
   expect(saved.rows[0].attachments).toEqual([expect.objectContaining({id:"file1"})]);
-  expect(saved.rows[1].contextChange?.sectionName).toBe("Дела и проекты");
+  expect(saved.rows[1].contextChange?.sectionName).toBeNull();
   store.dispose();
 });
 

@@ -40,7 +40,6 @@ export interface ProposalHandler<P, R> {
   confirmErrorSuffix: string;
   undoNotice?(receipt: R): string;
   undoErrorSuffix?: string;
-  refreshSectionsAfterConfirm?: boolean;
   clearedContextSection?(receipt: R): string | undefined;
 }
 
@@ -126,7 +125,6 @@ export const sectionHandler: ProposalHandler<ChatSectionProposal, ChatSectionRec
     : receipt.verified ? "Пустой раздел «" + receipt.name + "» удалён." : "Удаление записано, но проверка результата не удалась.",
   dismissNotice: "Изменение раздела отменено. Память не изменена.",
   confirmErrorSuffix: " Действие не подтверждено. Проверьте разделы; при изменении содержимого предложите операцию заново.",
-  refreshSectionsAfterConfirm: true,
   clearedContextSection: receipt => receipt.kind === "delete" ? receipt.slug : undefined,
   withReceipt: (row, receipt) => {
     const { sectionProposal: _discard, ...rest } = row;

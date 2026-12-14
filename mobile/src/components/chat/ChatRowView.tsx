@@ -116,8 +116,10 @@ export function ChatRowView({
           {item.memory.some(m => m.photo) ? <PhotoSearchResults key={item.id} profile={profile} results={item.memory.filter(m=>m.photo)} limit={photoResultCount}
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
           {item.memory.filter(m=>!m.photo && !item.articleReadReport?.entries.some(e=>e.id===m.id)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
-              onPress={() => onOpenNote(m.id)} style={{minHeight:48,justifyContent:"center"}}>
-              <Text style={{color:t.accent}}>{m.title}<Text style={{color:t.muted,fontSize:12}}>{(m.section ? " · " + m.section : "") + (m.via === "rewrite" ? " · найдено другими словами" : m.via === "assistant" ? " · нашёл помощник" : "")}</Text></Text>
+              accessibilityHint="Открыть источник и проверить или исправить текст"
+              onPress={() => onOpenNote(m.id)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
+              <Text style={{color:t.accent,flex:1}}>{m.title}<Text style={{color:t.muted,fontSize:12}}>{(m.via === "rewrite" ? " · найдено другими словами" : m.via === "assistant" ? " · нашёл помощник" : "")}</Text></Text>
+              <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}
         </View> : null}
         {item.role === "assistant" && !item.streaming && item.articleReadReport ?

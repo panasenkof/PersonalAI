@@ -49,7 +49,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active, sections } = useDirectChat();
+  const { store, ready, error, notice: historyNotice, conversations, active } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -144,8 +144,6 @@ function NebulaHomeContent() {
       const connection = value.connections.find(c => c.id === value.activeId)!;
       setSettings(connection); setNotice("");
     }).catch(() => { if (alive) { setSettings(null); setNotice("Не удалось прочитать подключения. Откройте настройки."); } });
-    // A section created in the memory screen shows up in proposals right away.
-    void store.refreshSections();
     // Changing focus does not own or abort an agent request.
     return () => { alive = false; };
   }, [profile, store]));
@@ -253,7 +251,7 @@ function NebulaHomeContent() {
   const sendOrStop = () => {
     if (busy) { store.stop(); return; }
     // Never send a partial draft while a selected file is being decoded/ASR.
-    if (pickingAttachment) return;
+    if (pickingAttachment || cameraBusy || active?.deleting) return;
     if (!settings || !canSend) {setNotice("Подключите модель для работы с чатом.");return;}
     // Only a deliberate Send closes Gboard (not a pause in typing).
     Keyboard?.dismiss?.();
@@ -335,13 +333,8 @@ function NebulaHomeContent() {
     {active?.context ? <View testID="chat-current-context" style={{paddingHorizontal:14,paddingVertical:5,
       borderBottomWidth:1,borderColor:t.line,flexDirection:"row",alignItems:"center",gap:8}}>
       <Text numberOfLines={2} style={{flex:1,color:t.secondary,fontSize:12}}>
-        {active.context.topic} · {sections.find(s=>s.slug===active.context?.sectionSlug)?.name || "Раздел не определён"}
+        {active.context.topic}
       </Text>
-      <NebulaAction icon={active.context.pinned?"lock":"unlock"} size="compact"
-        label={active.context.pinned?"Открепить":"Закрепить"}
-        accessibilityLabel={active.context.pinned?"Открепить раздел диалога":"Закрепить раздел диалога"}
-        disabled={busy || !active.context.sectionSlug}
-        onPress={()=>store.setContextPinned(!active.context!.pinned)} />
     </View> : null}
     {!ready ? <View style={{ padding: 20, gap: 12 }}>{!error ? <ActivityIndicator accessibilityLabel="Загрузка диалогов" /> : null}
       {error ? <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact" onPress={() => void store.initialize()} /> : null}</View> : null}
@@ -372,7 +365,7 @@ function NebulaHomeContent() {
         retryPhoto={active?.retryPhoto} movingRowId={active?.movingRowId}
         onSaveReply={saveReplyToNotes}
         onOpenNote={(noteId, photoAttachmentId) => navigation.navigate("MemoryNote",
-          {entityId:noteId, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
+          {entityId:noteId, fromChat:true, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
         onRetryRequest={() => { if (settings) void store.retry(settings); }}
         onRetryPhoto={() => { if (settings && active?.retryPhoto)
           void store.searchPhotosWithAgent(settings, active.retryPhoto.image, active.id); }}
@@ -383,9 +376,8 @@ function NebulaHomeContent() {
         onContinueArticles={rowId => { if (settings) void store.continueArticlesWithAgent(settings,rowId); }}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}
       />}
-      ListFooterComponent={<ChatDraftFooter drafts={active?.drafts} sections={sections}
+      ListFooterComponent={<ChatDraftFooter drafts={active?.drafts}
         savingDraft={active?.savingDraft} t={t}
-        onSetDraftSection={(draft, section) => store.setDraftSection(draft, section)}
         onApprove={draft => { void store.approve(draft); }}
         onDismiss={draft => store.dismiss(draft)} />}
     />

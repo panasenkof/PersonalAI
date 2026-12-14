@@ -255,7 +255,7 @@ export function DirectAgentSettingsScreen() {
         <Collapsible id="connection.search" card={false} title="Интернет-поиск" summary={selected.allowWeb ? "Включён · " + SEARCH_OPTIONS.find(o => o.id === search)!.name : "Выключен"}>
         <View style={card}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Text style={{ color: t.text, flex: 1 }}>Искать в интернете, если в памяти ничего нет</Text>
+            <Text style={{ color: t.text, flex: 1 }}>Разрешить модели поиск в интернете</Text>
             <Switch disabled={busy} accessibilityLabel="Разрешить веб-поиск" value={selected.allowWeb} onValueChange={allowWeb => update({ allowWeb })} />
           </View>
           {selected.allowWeb ? <>
@@ -283,7 +283,7 @@ export function DirectAgentSettingsScreen() {
               {searching ? <ActivityIndicator accessibilityLabel="Проверка поиска" /> : <Text style={{ color: t.secondary, fontWeight: "700" }}>Проверить поиск</Text>}
             </Pressable> : null}
             {searchCheck ? <Text selectable accessibilityRole="alert" style={{ color: searchCheck.ok ? t.ok : t.err }}>{searchCheck.ok ? "Поиск работает: найдено ссылок — " + searchCheck.count + (searchCheck.first ? ", первая: " + searchCheck.first : "") + "." : searchCheck.message}</Text> : null}
-          </> : <Text style={small}>Помощник всегда сначала ищет в памяти телефона. С поиском он сообщит, что в памяти пусто, и поищет в интернете.</Text>}
+          </> : <Text style={small}>Модель сможет запросить внешние сведения. Пустая память сама по себе не запускает поиск.</Text>}
         </View>
         </Collapsible>
 

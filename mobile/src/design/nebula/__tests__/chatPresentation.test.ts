@@ -34,3 +34,11 @@ it("legacy internal web-photo prompts render as a concise message without modify
   expect(legacy.text).toContain("Определи объект по фото");
   expect(presentChatRows([{...legacy,attachments:undefined}],false)[0].text).toBe(legacy.text);
 });
+
+it("old save notices no longer show the destination, user text and stored rows survive",()=>{
+  const text="Сохранено в разделе «Личный каталог».";
+  const old:ChatRow={id:"old",role:"info",text};
+  const rows=presentChatRows([old,{...user,text}],false);
+  expect(rows.map(row=>row.text)).toEqual(["Сохранено в памяти.",text]);
+  expect(old.text).toBe(text);
+});

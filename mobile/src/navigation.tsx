@@ -35,12 +35,12 @@ export type RootStackParams = {
   Tabs: NavigatorScreenParams<TabParams> | undefined;
   /** `presetId` adds and selects a ready-made provider (first-run setup). */
   ModelConnections: { presetId?: string } | undefined;
-  MemoryNote: { entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
+  MemoryNote: { fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
   PhotoSearchSettings: undefined;
   SettingsDetail: { topic: SettingsTopic };
   MemoryBackup: undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { incoming?: SharePayload[]; camera?: boolean; initialPhotoUri?:string; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; initialPhotoUri?:string; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;

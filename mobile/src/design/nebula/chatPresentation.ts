@@ -9,6 +9,9 @@ export function presentChatRows(rows: ChatRow[], busy: boolean, streamText = "")
   let answered = false;
   let reply = 0;
   const result = rows.map(row => {
+    // Hide an older APK’s generated destination notice without rewriting history.
+    if (row.role === "info" && !row.error && row.text.startsWith("Сохранено в разделе «"))
+      return { ...row, text: "Сохранено в памяти.", viewKey: row.id };
     // Older APKs persisted the internal web-photo instruction as the visible
     // user text. Render those exact legacy turns in human language; leave the
     // encrypted original history untouched and never rewrite ordinary prompts.

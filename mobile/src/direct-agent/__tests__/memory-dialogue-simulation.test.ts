@@ -261,3 +261,56 @@ test("DIALOGUE-06 SEARCH-07: missing memory remains empty; the engine never sile
     expect(turn.answer.memory ?? []).toEqual([]);
   }finally{f.sql.close();}
 });
+
+test.each([
+  ["Лён для фестиваля","Купил лён на фестиваль за 840 ₽.","Сколько стоила ткань?","фестиваль","лён"],
+  ["Птицы у воды","У пруда на рассвете появились цапли.","Кого я видел рано утром?","цапли","пруда"],
+])("X002/X011/X014: %s — approve once, recover one source by two clues",async(title,body,question,query,other)=>{
+  const f=fixture();
+  try{
+    await f.run("Запомни. "+body,[
+      {tool:"draft_memory_fact",args:{title,body,kind:"note",date:null,person:null}},
+      {answer:"Проверьте текст."},
+    ]);
+    expect(f.proposals).toEqual([{title,body,kind:"note"}]);
+    expect(await f.lookup(query)).toEqual([]);
+    const id=await saveApprovedNote("dialogue-fixture",f.proposals[0],f.repo);
+    const turn=await f.run(question,[
+      {tool:"search_local_notes",args:{query}},
+      {answer:body,inspect:payload=>{
+        const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+        expect(result.notes).toEqual([{id,version:1,title,body}]);
+      }},
+    ]);
+    expect(turn.answer.memory?.map(note=>note.id)).toEqual([id]);
+    expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
+    const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
+    expect(source).toMatchObject({title,content:body,evidence:{recordId:id,recordVersion:1}});
+  }finally{f.sql.close();}
+});
+
+test("X014: owner keeps old records, only the ordinary control reaches the provider", async()=>{
+  const f=fixture();
+  try {
+    const standard=await f.repo.createCollection({name:"Старый личный каталог",slug:"legacy",sensitivity:"standard"});
+    const closed=await f.repo.createCollection({name:"Закрытый каталог",slug:"private",sensitivity:"sensitive"});
+    const add=(id:string,title:string,sensitivity:"sensitive"|"standard")=>f.repo.createEntity({
+      collection_id:id,domain:"notes",title,sensitivity,payload:{type:"note",title,body:"витрина "+title},
+    });
+    const allowed=await add(standard.id,"Контрольная запись","standard");
+    const privateRows=[await add(closed.id,"CLOSED_FOLDER","standard"),await add(standard.id,"CLOSED_RECORD","sensitive")];
+    const manual=await f.repo.searchNotes("витрина");
+    expect(manual.map(row=>row.id).sort()).toEqual([allowed,...privateRows].map(row=>row.id).sort());
+    for (const row of privateRows) {
+      expect((await f.repo.entity(row.id))?.payload.body).toBe("витрина "+row.title);
+      await expect(f.read(row.id,1)).rejects.toThrow("memory_read_not_available");
+    }
+    const turn=await f.run("Что там про витрину?",[
+      {tool:"search_local_notes",args:{query:"витрина"}},
+      {answer:"Нашлась запись."},
+    ]);
+    const outbound=JSON.stringify(turn.transport.mock.calls);
+    expect(outbound).toContain("Контрольная запись");
+    expect(outbound).not.toMatch(/CLOSED_|Старый личный каталог|Закрытый каталог/);
+  } finally {f.sql.close();}
+});
