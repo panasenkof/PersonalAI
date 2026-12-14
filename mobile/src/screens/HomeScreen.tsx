@@ -52,7 +52,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active } = useDirectChat();
+  const { store, ready, error, notice: historyNotice, conversations, active, webApproval } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -126,6 +126,8 @@ function NebulaHomeContent() {
     // Browser QA / React Native Web may omit the native Keyboard module.
     // Native Android still reports keyboardDidShow/Hide; focus is the fallback.
     if (!isFocused) {
+      store.flushDraft();
+      store.cancelWebApproval();
       setKeyboardOpen(false);
       setComposerFocused(false);
       return;
@@ -138,7 +140,7 @@ function NebulaHomeContent() {
       setComposerFocused(false);
     });
     return () => { shown.remove(); hidden.remove(); };
-  }, [isFocused]);
+  }, [isFocused, store]);
   const normalization = useDraftNormalization(store, profile, setNotice);
   useFocusEffect(useCallback(() => {
     let alive = true;
@@ -415,6 +417,20 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
+    {webApproval ? <BottomSheet visible={isFocused} title="Поиск в интернете" onClose={() => webApproval.decide(false)}>
+      <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
+        {webApproval.kind === "builtin"
+          ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы и может использовать сведения из диалога и памяти. Проверить запросы заранее нельзя."
+          : "Отправить " + (webApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
+            " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[webApproval.provider] + "?"}
+      </Text>
+      <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
+        {webApproval.value}
+      </Text>
+      <NebulaAction label={webApproval.kind === "builtin" ? "Разрешить для этого ответа" : "Отправить один раз"}
+        onPress={() => webApproval.decide(true)} />
+      <NebulaAction label="Продолжить без интернета" onPress={() => webApproval.decide(false)} />
+    </BottomSheet> : null}
     <BottomSheet visible={editing.length > 0} title={editing.length > 1 ? "Проверить записи" : "Изменить запись"} onClose={() => {
       setEditingIds([]);
       void store.checkpoint("active").catch(() => {});

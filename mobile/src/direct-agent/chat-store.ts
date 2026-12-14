@@ -3,7 +3,7 @@ import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachmen
 import * as Crypto from "expo-crypto";
 import { mergeTaskReceipts, recordEvidence } from "./task-state";
 
-import { runDirectAgent } from "./engine";
+import { runDirectAgent, type WebRequest } from "./engine";
 import { runDocumentSynthesis } from "./document-synthesis";
 import type { DialogueSummaryScope } from "./dialogue-summary";
 import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
@@ -16,7 +16,7 @@ import { memoryErrorMessage } from "../local-memory/errors";
 import { conversationRepository } from "./conversations";
 import type { ChatDraft, DraftField, ConversationRepository, SavedConversation } from "./conversations";
 import type { DirectAgentSettings } from "./settings";
-import { waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
+import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt } from "./proposals";
@@ -27,7 +27,9 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 /** `progressSince` is when the current stage began, for the elapsed timer. */
 export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
-export type ChatSnapshot = { ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+// Lives in the UI snapshot only. Never serialize a grant or its callback.
+type WebApproval = WebRequest & { decide: (allow: boolean) => void };
+export type ChatSnapshot = { webApproval?: WebApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
 /** Owns work independently of the navigation tree. Only an explicit Stop or
  * a profile change aborts the model; focus/blur and overlays never do. */
 export class DirectChatStore {
@@ -35,6 +37,28 @@ export class DirectChatStore {
   private skipped = 0;
   private listeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
+  private webEpoch = 0;
+  cancelWebApproval() {
+    this.webEpoch++;
+    this.snapshot.webApproval?.decide(false);
+  }
+  private async requestWebApproval(id: string, epoch: number, signal: AbortSignal, request: WebRequest) {
+    const current = () => !this.disposed && !signal.aborted && this.snapshot.activeId === id &&
+      this.webEpoch === epoch && this.requests.get(id)?.signal === signal && localMemorySessionUnlocked();
+    if (!current() || this.snapshot.webApproval) return false;
+    const granted = await new Promise<boolean>(resolve => {
+      const cancel = () => decide(false);
+      const decide = (allow: boolean) => {
+        if (this.snapshot.webApproval?.decide !== decide) return;
+        signal.removeEventListener("abort", cancel);
+        this.publish({ webApproval:undefined });
+        resolve(allow);
+      };
+      signal.addEventListener("abort", cancel, {once:true});
+      this.publish({ webApproval:{...request, decide} });
+    });
+    return granted && current();
+  }
   private disposed = false;
   private initializing = false;
   private lifetime = new AbortController();
@@ -51,6 +75,7 @@ export class DirectChatStore {
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
+          this.cancelWebApproval();
           this.inboxTriage.revokeAll();
           for (const id of this.activeInboxTurns) this.requests.get(id)?.abort();
         } })
@@ -111,6 +136,7 @@ export class DirectChatStore {
   create() {
     if (!this.snapshot.ready || this.disposed) return;
     this.flushDraft();
+    this.cancelWebApproval();
     const conversation = newConversation();
     this.inboxTriage.revokeAll();
     for(const id of this.activeInboxTurns)this.requests.get(id)?.abort();
@@ -121,6 +147,7 @@ export class DirectChatStore {
     if (this.snapshot.conversations.some(c => c.id === id)) {
       if (id !== this.snapshot.activeId) {
         this.flushDraft();
+        this.cancelWebApproval();
         this.inboxTriage.revokeAll();
         for(const active of this.activeInboxTurns)this.requests.get(active)?.abort();
       }
@@ -242,6 +269,7 @@ export class DirectChatStore {
     });
     if (!drafted) return;
     const { prompt, displayPrompt, draftFiles, privatePhoto, attachments, documentPlan } = drafted;
+    const webEpoch = this.webEpoch;
     const trace = diagnosticTrace(this.profile, id, Crypto.randomUUID());
     const startedAt = Date.now();
     const inboxTurnId = Crypto.randomUUID();
@@ -282,6 +310,7 @@ export class DirectChatStore {
       }
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments,
+        confirmWeb: request => this.requestWebApproval(id, webEpoch, aborter.signal, request),
         skipLocalMemory: Boolean(internetPhotoId), history: privatePhoto
           ? history.map(turn => ({...turn, attachments: undefined})) : history,
         previousSources, taskState, privatePhoto,
@@ -560,6 +589,7 @@ export class DirectChatStore {
   }
   dispose() {
     this.clearDraftTimer();
+    this.cancelWebApproval();
     this.disposed = true;
     this.lifetime.abort();
     for (const request of this.requests.values()) request.abort();

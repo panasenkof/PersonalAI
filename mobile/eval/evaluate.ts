@@ -62,6 +62,7 @@ export async function evaluateMemorySearch(options: { withTerms?: boolean } = {}
     const opts: DirectAgentOptions = {
       settings: { ...defaultDirectPreferences, provider: "openai-compatible", allowWeb: true, searchProvider: "tavily", apiKey: "k", webSearchKey: "tvly-eval" },
       prompt: item.q, history: [], propose: () => {}, lookup: async () => notes,
+      confirmWeb: async action => item.category === "absent" && action.kind === "search" && action.value === item.q,
       transport: (async (_url: string, init: RequestInit) => {
         queries.push(JSON.parse(String(init.body)).query);
         return { ok: true, status: 200, json: async () => ({ results: [] }) };
@@ -91,12 +92,12 @@ export async function evaluateMemorySearch(options: { withTerms?: boolean } = {}
 }
 
 const NAMES: Record<EvalCategory, string> = { forms: "Другая форма слова", synonyms: "Синоним", person: "Через человека",
-  meaning: "По смыслу", absent: "Нет в памяти → поиск по вызову инструмента", private: "Личные записи не уходят" };
+  meaning: "По смыслу", absent: "Скриптовый вызов поиска с подтверждением", private: "Закрытые записи исключены из выдачи" };
 export function formatReport(report: EvalReport): string {
   const pct = (x: number) => Math.round(x * 100) + " %";
   const lines = ["| Показатель | Сейчас | Цель |", "| --- | --- | --- |",
     ...report.scores.map(s => `| ${NAMES[s.category]} | ${pct(s.rate)} (${s.passed}/${s.total}) | ${pct(s.target)} ${s.when} |`),
     `| Обращений к поисковику до вызова инструмента | ${report.extraWeb} | 0 |`, "", "Не прошли:",
-    ...report.results.filter(r => !r.ok).map(r => `- [${r.category}] «${r.q}» → найдено: ${r.found.join(", ") || "ничего"}${r.web ? ", пошёл в интернет" : ""}`)];
+    ...report.results.filter(r => !r.ok).map(r => `- [${r.category}] «${r.q}» → найдено: ${r.found.join(", ") || "ничего"}${r.web ? ", вызван тестовый поиск" : ""}`)];
   return lines.join("\n");
 }

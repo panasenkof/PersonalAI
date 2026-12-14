@@ -70,7 +70,7 @@ describe("Nebula Home keyboard and visual viewport", () => {
     const composer = readFileSync(join(root, "components", "PromptInput.tsx"), "utf8");
     expect(home).toContain('Keyboard.addListener("keyboardDidShow"');
     expect(home).toContain('Keyboard.addListener("keyboardDidHide"');
-    expect(home).toContain("onFocusChange={setComposerFocused}");
+    // Composer focus, blur and artwork visibility are exercised by verify-mobile-ui.cjs.
     expect(home).toContain("onLayout={event =>");
     expect(home).toContain("nebulaEmptyOrbSize(artLayout)");
     expect(home).toContain("showOrb={ready}");

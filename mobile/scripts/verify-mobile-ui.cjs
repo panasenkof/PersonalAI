@@ -26,12 +26,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     build.onResolve({ filter: /^react-native-(executorch|audio-api|blob-util)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
     build.onResolve({ filter: /^expo-(secure-store|local-authentication|constants|file-system(?:\/legacy)?|sharing|document-picker|video|image-manipulator|speech-recognition)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
   } }] });
-  fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}*{box-sizing:border-box}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><script>window.process={env:{NODE_ENV:"production",EXPO_OS:"web"}}</script><script src="entry.js"></script></body></html>');
+  fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}*{box-sizing:border-box}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><script>window.process={env:{NODE_ENV:"production",EXPO_OS:"web"}}</script><script src="entry.js"></script></body></html>');
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent((req.url || '/').split('?')[0]);
     const file = path.join(output, name === '/' ? 'index.html' : path.basename(name));
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-    res.setHeader('Content-Type', file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.png') ? 'image/png' : 'application/octet-stream'); fs.createReadStream(file).pipe(res);
+    res.setHeader('Content-Type', file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.endsWith('.png') ? 'image/png' : 'application/octet-stream'); fs.createReadStream(file).pipe(res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
@@ -912,7 +912,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText(/Черновик из ответа ИИ/).waitFor();
       await page.getByLabel('Сохранить запись', {exact:true}).waitFor();
       // No write occurs until the user explicitly saves the editable draft.
-      console.log(`PASS ${width}px: production app/navigation, 0/24/48px system insets, Android Modal focus events, named actions, persisted chats, work across tabs/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
+      console.log(`PASS ${width}px: browser QA, 0/24/48px simulated insets, simulated Android Modal focus events, named actions, persisted chats, work across tabs/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
 
       assert.equal(await page.getByLabel(/Выбрать раздел записи|Теги заметки/).count(),0);
       await page.close();
@@ -931,9 +931,15 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       ];
       const requests = [];
       const replies = [];
+      const webQueries = [];
       await entry.route('https://**/*',async route=>{
         const url = route.request().url();
         requests.push(url);
+        if (url === "https://api.tavily.com/search") {
+          webQueries.push(route.request().postDataJSON().query);
+          await route.fulfill({json:{results:[]}});
+          return;
+        }
         if (url.endsWith('/chat/completions')) {
           await route.fulfill({json:{choices:[{message:{content:'{"queries":[]}'}}]}});
           return;
@@ -943,6 +949,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         const request = route.request().postDataJSON();
         assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
         if (item.source) assert(JSON.stringify(request.input).includes(item.source));
+        if (item.native !== undefined)
+          assert.equal(request.tools.some(t => t.type === "web_search"), item.native);
         const output = item.tool
           ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
           : {type:'message',content:[{type:'output_text',text:item.answer}]};
@@ -984,10 +992,26 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('Модели и подключения').click();
       await action('API-ключ LLM').fill('qa-key');
       await action('Название модели').fill('gpt-4.1');
+      if (width === 320 || width === 390) {
+        await action('Развернуть: Интернет-поиск').click();
+        await action('Разрешить веб-поиск').click();
+        await action('Поиск Tavily').click();
+        await action('Ключ Tavily').fill('tvly-qa-only');
+      }
       await entry.getByText('Сохранить настройки',{exact:true}).click();
       await action('Вкладка Главная').click();
       assert.equal(await composer.inputValue(),unsent);
       assert.deepEqual(requests,[]);
+      if (width === 320) {
+        const artwork = entry.getByTestId("nebula-home-approved-art");
+        await composer.blur();
+        await artwork.waitFor();
+        await composer.focus();
+        await artwork.waitFor({state:"hidden"});
+        await composer.blur();
+        await artwork.waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+      }
       async function openByQuestion(question,query,note) {
         await action('Новый диалог').click();
         replies.push({tool:'search_local_notes',args:{query}},{answer:'Нашлось в памяти.',source:note.id});
@@ -1115,8 +1139,49 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(requests.length,beforeEdit);
       assert.equal(replies.length,0);
       assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
+      if (width === 320 || width === 390) {
+        for (const allow of [false,true]) {
+          const query = allow ? "Время работы музея" : "Адрес моей встречи";
+          const answer = allow ? "Проверка завершена" : "Продолжаю без поиска";
+          await action('Новый диалог').click();
+          replies.push({tool:'search_web',args:{query}}, {answer});
+          await composer.fill(allow ? "Уточни расписание музея" : "Где я встречаюсь с коллегой?");
+          await action('Отправить запрос').click();
+          await entry.getByText(query,{exact:true}).waitFor();
+          await entry.getByText(/Отправить поисковый запрос в Tavily/).waitFor();
+          assert.deepEqual(webQueries,[]);
+          if (!allow) await captureAction("search-consent", "Продолжить без интернета", entry);
+          await action(allow ? 'Отправить один раз' : 'Продолжить без интернета').click();
+          await entry.getByText(answer,{exact:true}).waitFor();
+          assert.deepEqual(webQueries,allow ? [query] : []);
+        }
+        assert.equal(replies.length,0);
+        console.log(`PASS ${width}px: scripted search denial and exact single-query approval, intercepted transport`);
+      }
+      if (width === 390) {
+        await action('Вкладка Настройки').click();
+        await action('Модели и подключения').click();
+        if (await action('Развернуть: Интернет-поиск').count()) await action('Развернуть: Интернет-поиск').click();
+        await action('Поиск Встроенный OpenAI').click();
+        await entry.getByText('Сохранить настройки',{exact:true}).click();
+        await action('Вкладка Главная').click();
+        for (const native of [true,false]) {
+          const answer = native ? "Поиск разрешён" : "Ответ без поиска";
+          replies.push({native, answer});
+          await composer.fill(native ? "Найди в интернете время заката" : "Что мы обсуждали?");
+          await action('Отправить запрос').click();
+          if (native) {
+            await captureAction("native-consent", "Разрешить для этого ответа", entry);
+            await action('Разрешить для этого ответа').click();
+          }
+          await entry.getByText(answer,{exact:true}).waitFor();
+        }
+        assert.equal(replies.length,0);
+        console.log("PASS 390px: native web is advertised only for the approved turn");
+
+      }
       assert.deepEqual(errors,[]);
-      console.log(`PASS ${width}px: X002/X011/X014 chat draft, dismissal, one approval, source + Back, offline manual note and correction`);
+      console.log(`PASS ${width}px: scripted portions of X002/X011/X014, chat draft, dismissal, one approval, source + Back, offline manual note and correction`);
       await entry.close();
 
     }

@@ -109,7 +109,7 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
 );
 
 test("ARCH-3c2: built-in native web_search is both advertised and described only when allowed", async () => {
-  const allowed = await request("openai", { prompt: "Поищи в интернете новости технологий" },
+  const allowed = await request("openai", { confirmWeb:async () => true, prompt: "Поищи в интернете новости технологий" },
     { allowWeb: true, searchProvider: "builtin" });
   expect(allowed.body.tools).toEqual(expect.arrayContaining([
     expect.objectContaining({ type: "web_search" }),

@@ -3,7 +3,7 @@ import { prepareDirectContext } from "../context";
 import { defaultDirectPreferences } from "../settings";
 const defaults = { ...defaultDirectPreferences, provider: "openai-compatible" as const, searchProvider: "tavily" as const,
   apiKey: "key", webSearchKey: "tvly-k", allowWeb: true };
-const options = (prompt: string, lookup: jest.Mock, transport: jest.Mock) => ({ settings: defaults, prompt, lookup, transport, history: [], propose: jest.fn() });
+const options = (prompt: string, lookup: jest.Mock, transport: jest.Mock) => ({ settings: defaults, confirmWeb: async () => true, prompt, lookup, transport, history: [], propose: jest.fn() });
 const found = { ok: true, status: 200, json: async () => ({ results: [{ title: "Источник", url: "https://example.org/reference", content: "Данные и факты" }] }) };
 test("memory is checked before any search; matching notes avoid external search", async () => {
   const lookup = jest.fn(async () => [{ id: "note", title: "Рецепт", body: "Индейка" }]); const transport = jest.fn();

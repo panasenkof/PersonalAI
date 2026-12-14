@@ -7,7 +7,7 @@ import { loadModelCallLimit } from "../agent-preferences";
 import { planDocumentSynthesis } from "../document-synthesis";
 import { planDialogueSummary } from "../dialogue-summary";
 
-jest.mock("../../local-memory/storage", () => ({ waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
+jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => true, waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
 jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(async () => "note") }));
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
 jest.mock("../agent-preferences", () => ({ loadModelCallLimit: jest.fn(async () => 4) }));
@@ -618,4 +618,32 @@ test("switching flushes the old composer immediately and a pending timer cannot 
     expect(records.get(second)?.question).toBe("");
     expect(records.get(second)?.rows.at(-1)?.text).toBe("Ответ");
   } finally { store.dispose(); jest.useRealTimers(); }
+});
+
+test.each(["switch","stop","lock","allow"])("web approval is scoped to an active, unlocked turn (%s)", async mode => {
+  const { repo, records } = repository();
+  const requested = deferred<void>();
+  let granted: boolean | undefined;
+  const runner = jest.fn(async (opts:any) => {
+    const approval = opts.confirmWeb({kind:"search",provider:"tavily",value:"тестовый запрос"});
+    requested.resolve();
+    granted = await approval;
+    return {text:"Готово",sources:[],requests:1};
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  store.setQuestion("Уточни");
+  const sending = store.send({...settings, allowWeb:true});
+  await requested.promise;
+  const approval = store.getSnapshot().webApproval!;
+  expect(approval.value).toBe("тестовый запрос");
+  if (mode === "switch") store.create();
+  if (mode === "stop") store.stop();
+  if (mode === "lock") require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
+  approval.decide(true);
+  await sending;
+  expect(granted).toBe(mode === "allow");
+  expect(store.getSnapshot().webApproval).toBeUndefined();
+  expect(JSON.stringify([...records.values()])).not.toContain("тестовый запрос");
+  store.dispose();
 });
