@@ -40,6 +40,8 @@ export type ChatArticleReadReport = {
     ranges?:Array<{startChar:number;endChar:number}>}>;
 };
 export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+  /** A proposal answer has its own save action, including after reload. */
+  memoryProposal?: boolean;
   /** Only one of these can exist on an assistant row; authorizations always
    * re-check CURRENT SQLCipher record and collection ACL on the user's click. */
   moveProposal?: ChatMoveProposal; moveReceipt?: ChatMoveReceipt;
@@ -193,6 +195,7 @@ export function parseConversation(json: string): SavedConversation | null {
       ...(sectionProposal?{sectionProposal}:{}),...(sectionReceipt?{sectionReceipt}:{}),
       ...(inboxTriageReceipt?{inboxTriageReceipt}:{}),
       ...(duplicateMergeReceipt?{duplicateMergeReceipt}:{}),
+      ...(r.role==="assistant" && r.memoryProposal===true ? {memoryProposal:true} : {}),
       ...(r.role==="assistant"&&r.inboxTriageResult===true?{inboxTriageResult:true}:{}),
       ...(r.role === "assistant" && parseContextChange(r.contextChange) ? {contextChange:parseContextChange(r.contextChange)} : {}) }];
   });

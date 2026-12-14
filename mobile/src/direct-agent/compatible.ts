@@ -4,7 +4,6 @@ import type { DirectAgentOptions, DirectResult } from "./engine";
 import type { DirectAgentSettings } from "./settings";
 import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./settings";
 
-import type { WebContext } from "./web-search";
 export { fetchWebContext } from "./web-search";
 import { createToolCatalog } from "./tool-catalog";
 import { buildAgentSystemPrompt } from "./prompt";
@@ -17,7 +16,6 @@ import { requestModel } from "./request";
 
 import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_USER_PROMPT_CHARS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
 const MAX_OUTPUT_TOKENS = MAX_DIRECT_REPLY_TOKENS;
-export { compatibleSystemPrompt as system } from "./prompt";
 
 const safe = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
 export { yandexFolder } from "./settings";
@@ -27,11 +25,11 @@ function apiEndpoint(settings: DirectAgentSettings): string {
   const base = validateBaseUrl(settings.baseUrl, settings.provider);
   return base + (settings.provider === "anthropic" ? "/messages" : "/chat/completions");
 }
-function conversation(options: DirectAgentOptions, search: WebContext, systemText: string) {
+function conversation(options: DirectAgentOptions, context: string, systemText: string) {
   return [
     { role: "system", content: systemText },
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat")})),
-    { role: "user", content: chatContent(withData(search.context, options.prompt.trim()), options.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat") },
+    { role: "user", content: chatContent(withData(context, options.prompt.trim()), options.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat") },
   ];
 }
 
@@ -45,22 +43,21 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   const endpoint = apiEndpoint(settings);
   const model = validateModel(settings.model);
   const search = await prepareDirectContext(options);
-  options.diagnostic?.("agent.context", { chars: search.context.length, webSources: search.sources.length,
-    used: search.used.length, builtinWeb: search.builtinWeb, webFailed: Boolean(search.webError) });
-  const sources = search.sources;
+  options.diagnostic?.("agent.context", { chars: search.context.length,
+    used: search.used.length, builtinWeb: search.builtinWeb });
+  const sources: string[] = [];
   // No provider-specific instruction inventory: the one catalog is authoritative.
   const catalog = createToolCatalog(options, sources, search.notes, search.used);
   const systemText = buildAgentSystemPrompt({
     protocol: "compatible",
     contextOnly: options.contextOnly,
     importTagsEnabled: options.importTagsEnabled,
-    sections: options.sections,
     context: options.context,
     contextEnabled: options.contextClassificationEnabled,
     tools: catalog.guidance,
   });
   options.diagnostic?.("agent.prompt", { chars: systemText.length });
-  const messages: Array<Record<string, unknown>> = conversation(options, search, systemText);
+  const messages: Array<Record<string, unknown>> = conversation(options, search.context, systemText);
   const memory = catalog.memory;
   const tools = catalog.definitions;
   options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
@@ -102,7 +99,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       if (!calls.length) {
         const answer = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
         if (!answer) throw new Error("Модель не вернула текст ответа");
-        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), ...catalog.finish(), ...(search.webError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + search.webError + " Ответ дан без интернета." } : {}) };
+        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), ...catalog.finish() };
       }
       if (attempt === maxRequests || calls.length > 5) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
       messages.push({ role: "assistant", content: blocks });
@@ -127,7 +124,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       if (!calls.length) {
         const answer = safe(message.content, 24000).trim();
         if (!answer) throw new Error("Модель не вернула текст ответа");
-        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), ...catalog.finish(), ...(search.webError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + search.webError + " Ответ дан без интернета." } : {}) };
+        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), ...catalog.finish() };
       }
       if (attempt === maxRequests || calls.length > 5) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });

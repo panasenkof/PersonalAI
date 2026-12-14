@@ -13,8 +13,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     build.onResolve({ filter: /^react-native$/ }, () => ({ path: path.join(qa, 'native.ts') }));
     build.onResolve({ filter: /^react-native-safe-area-context$/ }, () => ({ path: path.join(qa, 'safe-area.tsx') }));
     build.onResolve({ filter: /^\.\/conversations$/ }, args => args.importer.includes('/direct-agent/') ? ({ path: path.join(qa, 'conversations.ts') }) : undefined);
-    // UI acceptance runs without SQLCipher: only the file-import screen gets
-    // a browser-backed save implementation; native attachment code remains real.
+    build.onResolve({ filter: /^\.\/memory$/ }, args => args.importer.endsWith('/direct-agent/agent-host.ts')
+      ? ({ path: path.join(qa, 'agent-memory.ts') }) : undefined);
     build.onResolve({ filter: /^\.\.\/media\/attachments$/ }, args =>
       args.importer.includes('/screens/MemoryImportScreen.') ? ({ path: path.join(qa, 'media-attachments.ts') }) : undefined);
     build.onResolve({ filter: /^\.\/attachments$/ }, args => /media\/(MemoryCover|AttachmentView|AppendNoteAttachments)\./.test(args.importer) ? ({ path: path.join(qa, 'memory-previews.ts') }) : undefined);
@@ -44,14 +44,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       currentPage = page;
       const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error('UI runtime:', error.message); if (process.env.GITHUB_ACTIONS) console.log('::warning title=UI runtime::' + String(error.message).slice(0, 500).replace(/\n/g, '%0A')); });
       // Browser layout check for enlarged text; native font scaling and TalkBack remain device checks.
-      async function captureAction(name, label) {
+      async function captureAction(name, label, screen = page) {
         if (!process.env.SCREENSHOT_DIR) return;
-        const button = page.getByLabel(label, {exact:true}).first();
+        const button = screen.getByLabel(label, {exact:true}).first();
         await button.click({trial:true});
-        const capture = suffix => page.screenshot({animations:"disabled", path:path.join(process.env.SCREENSHOT_DIR, name+"-"+width+suffix+".png")});
+        const capture = suffix => screen.screenshot({animations:"disabled", path:path.join(process.env.SCREENSHOT_DIR, name+"-"+width+suffix+".png")});
         await capture("");
         if (width > 360) return;
-        await page.evaluate(() => {
+        await screen.evaluate(() => {
           const texts = [...document.querySelectorAll('div,span,textarea')].filter(el =>
             [...el.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()) || el.tagName === "TEXTAREA");
           window.__qaRestoreText = texts.map(el => [el, el.style.fontSize, el.style.lineHeight]);
@@ -64,7 +64,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           assert(box && box.x >= -1 && box.x + box.width <= width + 1, name+" enlarged action exceeds viewport");
           await capture("-large");
         } finally {
-          await page.evaluate(() => {
+          await screen.evaluate(() => {
             for (const [el,size,height] of window.__qaRestoreText) { el.style.fontSize=size; el.style.lineHeight=height; }
             delete window.__qaRestoreText;
           });
@@ -228,6 +228,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Сведения из файла',{exact:true}).waitFor();
       assert.equal(await page.getByLabel('Сведения из файла',{exact:true}).inputValue(),'Тестовая входящая заметка');
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')),notesBeforeShare,'Choosing memory does not autosave');
+      assert.equal(await page.getByLabel(/Выбрать коллекцию|Добавить теги|Определить раздел с ИИ/).count(),0);
       await page.getByLabel(/back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).waitFor();
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')), notesBeforeShare,
@@ -454,18 +455,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Поиск диалогов', { exact: true }).waitFor({ state: 'hidden' });
       await page.getByTestId('chat-message-list').getByText('Ответ 2', { exact: true }).waitFor();
       await page.getByLabel('Вкладка Память', { exact: true }).click();
-      // Vivo report 06.11: helpers must be roughly HALF the screenshot buttons,
-      // not merely a few dp smaller than the previous PR. Regular CTAs stay 48dp.
-      await page.getByLabel('Открыть архив', { exact: true }).waitFor();
-      for (const [label, maxWidth] of [
-        ['Открыть архив', 80], ['Открыть корзину', 90], ['Все разделы', 110],
-      ]) {
-        const bounds = await page.getByLabel(label, {exact:true}).boundingBox();
-        assert(bounds && bounds.height >= 22 && bounds.height <= 30 && bounds.width < maxWidth,
-          `Half-size secondary action ${label} fits 24dp visual and expected short width`);
-      }
+      // Search and recent notes come first. The same tools remain in one menu.
+      await page.getByLabel('Поиск по заметкам', {exact:true}).waitFor();
+      const tools = ['Открыть архив','Открыть корзину','Все разделы'];
+      for (const label of tools) assert.equal(await page.getByLabel(label,{exact:true}).count(),0);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({animations:'disabled',
-        path:path.join(process.env.SCREENSHOT_DIR,`memory-small-actions-${width}.png`)});
+        path:path.join(process.env.SCREENSHOT_DIR,`memory-home-${width}.png`)});
       // List/grid is a labelled real button only when two columns can actually fit.
       if (width >= 350) {
         const viewSwitch = page.getByLabel('Показать списком', { exact: true });
@@ -483,6 +478,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       } else {
         assert.equal(await page.getByLabel('Показать списком', { exact: true }).count(), 0);
       }
+      await page.getByLabel('Меню памяти', {exact:true}).click();
+      await page.getByLabel('Все разделы',{exact:true}).waitFor();
+      for (const label of tools) {
+        const bounds = await page.getByLabel(label, {exact:true}).boundingBox();
+        assert(bounds && bounds.height >= 48 && bounds.width >= 48, 'Accessible menu action '+label);
+      }
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({animations:'disabled',
+        path:path.join(process.env.SCREENSHOT_DIR,`memory-tools-${width}.png`)});
       await page.getByLabel('Все разделы', { exact: true }).click();
 
       const beforeSection = await page.evaluate(() => window.__qa.modalShows || 0);
@@ -620,6 +623,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // This note belongs to the «Рецепты» collection. Return to the root first:
       // archive/trash are global sections, not unrelated actions of that collection.
       await page.getByLabel('Ко всем записям', { exact: true }).click();
+      await page.getByLabel('Меню памяти', {exact:true}).click();
       await page.getByLabel('Открыть архив', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
       await page.getByLabel('Редактировать запись', { exact: true }).click();
@@ -778,6 +782,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Действия с заметкой Индейка', { exact: true }).click();
       await page.getByText('В корзину', { exact: true }).click();
       await page.getByLabel('Подтвердить перемещение в корзину', { exact: true }).click();
+      await page.getByLabel('Меню памяти', {exact:true}).click();
       await page.getByLabel('Открыть корзину', { exact: true }).click();
       // The global command is contextual; the count covers the whole trash,
       // while the two-step confirmation must never purge without the final tap.
@@ -874,7 +879,189 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // No write occurs until the user explicitly saves the editable draft.
       console.log(`PASS ${width}px: production app/navigation, 0/24/48px system insets, Android Modal focus events, named actions, persisted chats, work across tabs/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
 
+      assert.equal(await page.getByLabel(/Выбрать раздел записи|Теги заметки/).count(),0);
       await page.close();
+      // Exercise the same entry point without a model first, then connect a
+      // scripted Responses provider. No pre-seeded assistant rows or note IDs.
+      const entry = await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
+      currentPage = entry;
+      entry.on('pageerror', error => errors.push(error.message));
+      entry.setDefaultTimeout(9000);
+      const action = label => entry.getByLabel(label,{exact:true});
+      const composer = action('Сообщение ассистенту');
+      const savedNotes = () => entry.evaluate(() => JSON.parse(localStorage.getItem('qa.notes') || '[]'));
+      const examples = [
+        {title:'Лён для фестиваля',body:'Купил лён на фестиваль за 840 ₽.',question:'Сколько стоила ткань?',query:'фестиваль'},
+        {title:'Птицы у воды',body:'У пруда на рассвете появились цапли.',question:'Кого я видел рано утром?',query:'цапли'},
+      ];
+      const requests = [];
+      const replies = [];
+      await entry.route('https://**/*',async route=>{
+        const url = route.request().url();
+        requests.push(url);
+        if (url.endsWith('/chat/completions')) {
+          await route.fulfill({json:{choices:[{message:{content:'{"queries":[]}'}}]}});
+          return;
+        }
+        const item = replies.shift();
+        if (!item || !url.endsWith('/responses')) {await route.abort();return;}
+        const request = route.request().postDataJSON();
+        assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
+        if (item.source) assert(JSON.stringify(request.input).includes(item.source));
+        const output = item.tool
+          ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
+          : {type:'message',content:[{type:'output_text',text:item.answer}]};
+        await route.fulfill({json:{status:'completed',output:[output]}});
+      });
+      await entry.goto(`http://127.0.0.1:${server.address().port}`);
+      const unsent = 'Я ещё пишу…';
+      await composer.fill(unsent);
+      await action('Статус помощника: Без модели').waitFor();
+      assert(await action('Отправить запрос').isDisabled());
+      await action('Подключить модель').click();
+      await action('Закрыть панель Модель для чата').click();
+      assert.equal(await composer.inputValue(),unsent);
+      await action('Вкладка Память').click();
+      await action('Добавить в память').click();
+      await action('Текст или голос').click();
+      await action('Заголовок заметки').fill('Без сети');
+      await action('Текст заметки').fill('Блокнот цвета индиго');
+      await action('Выбрать раздел записи').waitFor();
+      await entry.getByTestId('note-metadata-toggle').click();
+      await action('Теги заметки').fill('личнаяметка');
+      await action('Сохранить запись').click();
+      await action('Поиск по заметкам').fill('индиго');
+      await action('Открыть заметку Без сети').click();
+      await entry.getByTestId('note-read-body').getByText('Блокнот цвета индиго',{exact:true}).waitFor();
+      await entry.getByLabel(/back/i).click();
+      await action('Вкладка Главная').click();
+      assert.equal(await composer.inputValue(),unsent);
+      assert.deepEqual(requests,[]);
+      await action('Вкладка Настройки').click();
+      await action('Модели и подключения').click();
+      await action('API-ключ LLM').fill('qa-key');
+      await action('Название модели').fill('gpt-4.1');
+      await entry.getByText('Сохранить настройки',{exact:true}).click();
+      await action('Вкладка Главная').click();
+      assert.equal(await composer.inputValue(),unsent);
+      assert.deepEqual(requests,[]);
+      async function openByQuestion(question,query,note) {
+        await action('Новый диалог').click();
+        replies.push({tool:'search_local_notes',args:{query}},{answer:'Нашлось в памяти.',source:note.id});
+        await composer.fill(question);
+        await action('Отправить запрос').click();
+        await entry.getByText('Нашлось в памяти.',{exact:true}).waitFor();
+        assert.equal(await entry.getByText(/В памяти ничего не нашлось/).count(),0);
+        await action('Сохранить ответ в заметки').waitFor();
+        await composer.fill(unsent);
+        await action('Открыть запись '+note.title).click();
+        await entry.getByTestId('note-read-body').getByText(note.payload.body,{exact:true}).waitFor();
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      }
+      for (const [i,{title,body,question,query}] of examples.entries()) {
+        await action('Новый диалог').click();
+        const draft = {tool:'draft_memory_fact',args:{title,body:i===1 ? 'Черновой текст' : body,kind:'note',date:null,person:null}};
+        replies.push(draft,{answer:'Проверьте текст.'});
+        await composer.fill('Запомни. '+body);
+        await action('Отправить запрос').click();
+        await entry.getByText('Проверьте текст.',{exact:true}).waitFor();
+        await action('Сохранить').waitFor();
+        assert.equal((await savedNotes()).length,i+1);
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+        assert.equal(await action('Сохранить ответ в заметки').count(),0);
+        assert.equal(await entry.getByText(/В памяти ничего не нашлось|Запись ещё не сохранена/).count(),0);
+        if (i===0) {
+          if (width===320) {
+            await entry.setViewportSize({width,height:355});
+            await action('Проверить запись').click();
+            assert.equal(await action('Текст черновика').inputValue(),body);
+            assert.equal(await action('Сохранить').count(),1);
+          }
+          await action('Отменить сохранение').click();
+          if (width===320) await entry.setViewportSize({width,height:800});
+          await action('Сохранить').waitFor({state:'hidden'});
+          assert.equal((await savedNotes()).length,1);
+          replies.push(draft,{answer:'Подтвердите запись.'});
+          await composer.fill('Всё же сохрани.');
+          await action('Отправить запрос').click();
+          await entry.getByText('Подтвердите запись.',{exact:true}).waitFor();
+        } else {
+          const calls = requests.length;
+          await action('Изменить запись перед сохранением').click();
+          await action('Текст черновика').fill(body);
+          await action('Закрыть панель Изменить запись').click();
+          await entry.getByTestId('chat-draft-card').getByText(body,{exact:true}).waitFor();
+          assert.equal((await savedNotes()).length,i+1);
+          assert.equal(requests.length,calls);
+        }
+        await entry.getByTestId("action-hint").waitFor({state:"hidden"});
+        // A new footer changes FlatList height. Wait for its own scroll to
+        // finish, without helping the page by scrolling the button into view.
+        await entry.waitForFunction(() => {
+          const save = document.querySelector('[aria-label="Сохранить"]')?.getBoundingClientRect();
+          const input = document.querySelector('[aria-label="Сообщение ассистенту"]')?.getBoundingClientRect();
+          const list = document.querySelector('[data-testid="chat-message-list"]')?.getBoundingClientRect();
+          return save && input && list && save.height > 0 && save.top >= list.top &&
+            save.bottom <= Math.min(input.top,list.bottom);
+        });
+        await captureAction(`save-${i}`, 'Сохранить', entry);
+        await action('Сохранить').click();
+        await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
+        assert.equal(await action('Сохранить ответ в заметки').count(),0);
+        assert.equal(await entry.getByText(/Запись ещё не сохранена/).count(),0);
+        assert.equal(await entry.getByTestId('chat-draft-card').count(),0);
+        if (i===0 && width===320) {
+          await entry.reload();
+          await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
+          assert.equal(await action('Сохранить ответ в заметки').count(),0);
+          assert.equal(await entry.getByText(/В памяти ничего не нашлось|Запись ещё не сохранена/).count(),0);
+        }
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`receipt-${width}-${i}.png`)});
+        const beforeOpen = requests.length;
+        await action('Открыть запись '+title).click();
+        await entry.getByTestId('note-read-body').getByText(body,{exact:true}).waitFor();
+        await entry.getByLabel(/back/i).click();
+        await action('Открыть запись '+title).waitFor();
+        assert.equal(requests.length,beforeOpen);
+        const notes = await savedNotes();
+        assert.equal(notes.length,i+2);
+        const note = notes.find(n=>n.title===title);
+        assert.equal(note.payload.body,body);
+        await openByQuestion(question,query,note);
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`source-${width}-${i}.png`)});
+        await entry.getByLabel(/back/i).click();
+        await action('Открыть запись '+title).waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+        assert.deepEqual(await savedNotes(),notes);
+      }
+      // Edit a manually tagged original from chat. Hidden fields must survive
+      // the edit, and saving locally must not require another model call.
+      const original = (await savedNotes()).find(n=>n.title==='Без сети');
+      assert.deepEqual(original.payload.tags,['личнаяметка']);
+      await openByQuestion('Какого оттенка моя записная книжка?','индиго',original);
+      const beforeEdit = requests.length;
+      await action('Редактировать запись').click();
+      const corrected = 'Блокнот цвета индиго с золотой каймой';
+      await action('Текст заметки').fill(corrected);
+      await entry.getByTestId('note-metadata-toggle').click();
+      assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      await action('Сохранить запись').click();
+      await action('Открыть запись Без сети').waitFor();
+      assert.equal(await composer.inputValue(),unsent);
+      const afterEdit = await savedNotes();
+      assert.equal(afterEdit.length,examples.length+1);
+      const revision = afterEdit.find(n=>n.id===original.id);
+      assert.equal(revision.collection_id,original.collection_id);
+      assert.equal(revision.record_version,original.record_version+1);
+      assert.equal(revision.payload.body,corrected);
+      assert.deepEqual(revision.payload.tags,original.payload.tags);
+      assert.equal(requests.length,beforeEdit);
+      assert.equal(replies.length,0);
+      assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
+      assert.deepEqual(errors,[]);
+      console.log(`PASS ${width}px: X002/X011/X014 chat draft, dismissal, one approval, source + Back, offline manual note and correction`);
+      await entry.close();
+
     }
   } catch (error) {
     // Synthetic QA data only; capture the actual failing production screen.

@@ -13,16 +13,17 @@ const harness=(context?:DirectAgentOptions["context"])=>{
   return {catalog:createToolCatalog(opts,[],[],[]),propose};
 };
 
-test("same registered catalog proposes (but does not persist) a dialogue topic and section",async()=>{
+test("same registered catalog proposes (but does not persist) only a dialogue topic",async()=>{
   const {catalog,propose}=harness();
   expect(catalog.definitions.some(tool=>tool.name==="set_conversation_context")).toBe(true);
   const result=await catalog.run("set_conversation_context",{
-    topic:"Домашняя лазанья",sectionSlug:"notes",reason:"Пользователь спрашивает рецепт",
+    topic:"Домашняя лазанья",reason:"Пользователь спрашивает рецепт",
   });
   expect(result).toMatchObject({status:"pending_conversation_commit",saved:false,
-    memoryRecordChanged:false,sectionSlug:"notes"});
-  expect(catalog.finish().contextCandidate).toEqual({
-    topic:"Домашняя лазанья",sectionSlug:"notes",reason:"Пользователь спрашивает рецепт",
+    memoryRecordChanged:false});
+  expect(result).not.toHaveProperty("sectionSlug");
+  expect(catalog.finish().contextCandidate).toEqual({sectionSlug:null,
+    topic:"Домашняя лазанья",reason:"Пользователь спрашивает рецепт",
   });
   expect(propose).not.toHaveBeenCalled();
 });
@@ -38,10 +39,10 @@ test("tool refuses unknown, private documents, extra keys and second context per
   }
   expect(catalog.finish().contextCandidate).toBeUndefined();
   expect(await catalog.run("set_conversation_context",{
-    topic:"Отпуск",sectionSlug:null,reason:"Не хватает оснований",
+    topic:"Отпуск",reason:"Не хватает оснований",
   })).toMatchObject({status:"pending_conversation_commit"});
   expect(await catalog.run("set_conversation_context",{
-    topic:"Работа",sectionSlug:"projects",reason:"Смена",
+    topic:"Работа",reason:"Смена",
   })).toHaveProperty("error");
 });
 
@@ -49,8 +50,8 @@ test("tool cannot silently repoint a pinned conversation",async()=>{
   const {catalog}=harness({topic:"PersAI",sectionSlug:"projects",pinned:true});
   expect(await catalog.run("set_conversation_context",{
     topic:"Рецепт",sectionSlug:"notes",reason:"Пользователь сменил тему",
-  })).toHaveProperty("error","conversation_section_pinned");
+  })).toHaveProperty("error","invalid_conversation_context");
   expect(await catalog.run("set_conversation_context",{
-    topic:"Разработка приложения",sectionSlug:"projects",reason:"Смена подтемы",
+    topic:"Разработка приложения",reason:"Смена подтемы",
   })).toMatchObject({status:"pending_conversation_commit"});
 });
