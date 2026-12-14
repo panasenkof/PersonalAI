@@ -6,6 +6,7 @@ import { runCompatibleAgent } from "./compatible";
 import { prepareDirectContext, withData } from "./context";
 import type { UsedNote } from "./context";
 import { createToolCatalog } from "./tool-catalog";
+import { REQUEST_BUILTIN } from "./web-tools";
 import { buildAgentSystemPrompt } from "./prompt";
 import type { TaskState } from "./task-state";
 import { dialogueHistory } from "./dialogue";
@@ -36,7 +37,14 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate; importTags?: string[] };
 
+export type WebRequest = {
+  provider: import("./settings").SearchProvider;
+  kind: "search" | "read" | "builtin";
+  value: string;
+};
 export type DirectAgentOptions = {
+  /** One local decision for the exact external operation, never model arguments. */
+  confirmWeb?: (request: WebRequest) => Promise<boolean>;
   settings: DirectAgentSettings;
   prompt: string;
   history: AgentTurn[];
@@ -93,7 +101,7 @@ export type DirectAgentOptions = {
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
   selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string }) => Promise<SavedArticleShortlist>;
   propose: (note: NoteProposal) => string | void;
-  /** The user's memory sections the assistant may propose records for. */
+  /** Permitted destinations for the separately authorized import only. */
   sections?: MemorySection[];
   /** One encrypted dialogue label; never a memory-record ACL or an instruction to move notes. */
   context?: ConversationContext;
@@ -138,7 +146,6 @@ type Response = {
 };
 export const MAX_DIRECT_REQUESTS = DEFAULT_MODEL_CALL_LIMIT;
 export { MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_TOKENS, TRUNCATED_NOTE, isReasoningModel };
-export { responsesSystemPrompt as systemPrompt } from "./prompt";
 
 function collectSources(output: OutputItem[]): string[] {
   const sources = new Set<string>();
@@ -191,43 +198,46 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   const prompt = options.prompt.trim();
   if (!prompt) throw new Error("Введите вопрос");
   if (prompt.length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
-  const web = await prepareDirectContext(options);
-  options.diagnostic?.("agent.context", { chars: web.context.length, notes: web.notes.length,
-    used: web.used.length, webSources: web.sources.length, builtinWeb: web.builtinWeb, webFailed: Boolean(web.webError) });
+  const initial = await prepareDirectContext(options);
+  options.diagnostic?.("agent.context", { chars: initial.context.length, notes: initial.notes.length,
+    used: initial.used.length, builtinWeb: initial.builtinWeb });
   // The same authoritative registry both advertises and executes tools.
   // Build the model's instructions only AFTER its allowed tools are known.
-  const toolSources = [...web.sources];
-  const catalog = createToolCatalog(options, toolSources, web.notes, web.used);
-  const nativeWeb = web.builtinWeb && !options.contextOnly;
-  const systemText = buildAgentSystemPrompt({
-    protocol: "responses",
-    contextOnly: options.contextOnly,
-    importTagsEnabled: options.importTagsEnabled,
-    sections: options.sections,
-    context: options.context,
-    contextEnabled: options.contextClassificationEnabled,
-    tools: [...catalog.guidance, ...(nativeWeb ? [{ name: "web_search" }] : [])],
-  });
-  options.diagnostic?.("agent.prompt", { chars: systemText.length });
+  const toolSources: string[] = [];
+  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin);
+  let nativeWeb = initial.builtinWeb;
+  let offerBuiltin = initial.offerBuiltin;
   const input: unknown[] = [
-    { role: "system", content: systemText },
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, "responses")})),
-    { role: "user", content: chatContent(withData(web.context, prompt), options.attachments, "responses") },
+    { role: "user", content: chatContent(withData(initial.context, prompt), options.attachments, "responses") },
   ];
-  const tools: object[] = catalog.definitions.map(t => ({ type: "function", ...t, strict: true }));
-  options.diagnostic?.("agent.tools_available", { names: [...catalog.definitions.map(t => t.name), ...(nativeWeb ? ["web_search"] : [])] });
-  if (nativeWeb) tools.push({ type: "web_search", search_context_size: "low", external_web_access: true });
-  const collected = new Set<string>(web.sources);
+  const collected = new Set<string>();
   const memory = catalog.memory;
   const reasoning = isReasoningModel(settings.model);
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
+    // After a decision, remove the invitation from both the schema and the
+    // prompt. Do not offer a permission when no follow-up call remains.
+    const advertise = (tool: {name:string}) =>
+      tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt < maxRequests);
+    const guidance = catalog.guidance.filter(advertise);
+    const tools: object[] = catalog.definitions.filter(advertise).map(t => ({ type:"function", ...t, strict:true }));
+    if (nativeWeb) {
+      guidance.push({ name:"web_search" });
+      tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
+    }
+    const systemText = buildAgentSystemPrompt({
+      protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
+      context:options.context, contextEnabled:options.contextClassificationEnabled, tools:guidance,
+    });
+    options.diagnostic?.("agent.prompt", { chars: systemText.length });
+    options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name) });
     status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     const data = await requestModel(options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
-        model: validateModel(settings.model), input, tools, store: false,
+        model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...input], tools, store: false,
         include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
         max_output_tokens: reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
       }, "responses", reasoning) as Response;
@@ -238,7 +248,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
       const partial = extractText(data);
-      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish(), ...(web.webError && !collected.size ? { notice: "⚠ Интернет-поиск не удался — " + web.webError + " Ответ дан без интернета." } : {}) };
+      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish() };
       throw new Error(data.incomplete_details?.reason === "max_output_tokens"
         ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
         : "Модель не закончила ответ. Повторите запрос.");
@@ -255,7 +265,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!calls.length) {
       const text = extractText(data);
       if (!text) throw new Error("Модель не вернула текст ответа");
-      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish(), ...(web.webError && !collected.size ? { notice: "⚠ Интернет-поиск не удался — " + web.webError + " Ответ дан без интернета." } : {}) };
+      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish() };
     }
     if (attempt === maxRequests) {
       throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
@@ -263,10 +273,14 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     for (const call of calls.slice(0, 5)) {
       if (signal?.aborted) throw new Error("Запрос остановлен");
       if (!call.call_id) throw new Error("Инструмент не содержит идентификатор вызова");
-      let result: object;
+      let result: Record<string, unknown>;
       try {
         const args = toolArguments(call.arguments);
         result = await catalog.run(call.name || "", args);
+        if (call.name === REQUEST_BUILTIN && offerBuiltin && result.outcome === "state_updated") {
+          offerBuiltin = false;
+          nativeWeb = result.approved === true;
+        }
         toolSources.forEach(url => collected.add(url));
       } catch {
         if (signal?.aborted) throw new Error("Запрос остановлен");

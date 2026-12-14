@@ -5,7 +5,7 @@ import { isNebulaChatNearBottom, shouldScrollNebulaChatToEnd } from "../homeArtL
 describe("Nebula motion stability regression", () => {
   const root = join(__dirname, "..", "..", "..");
   const home = readFileSync(join(root, "screens", "HomeScreen.tsx"), "utf8") + readFileSync(join(__dirname, "..", "useChatBottomFollow.ts"), "utf8");
-  const skia = readFileSync(join(__dirname, "..", "NebulaSkiaExperiment.tsx"), "utf8");
+  const skia = readFileSync(join(__dirname, "..", "NebulaOrb.native.tsx"), "utf8");
   const nativeArtwork = readFileSync(join(__dirname, "..", "NebulaHomeArtwork.native.tsx"), "utf8");
   const shader = readFileSync(join(__dirname, "..", "hybridShader.ts"), "utf8");
 
@@ -31,17 +31,14 @@ describe("Nebula motion stability regression", () => {
     expect(header).toContain("{statusText}");
     expect(footer).not.toContain("NebulaHomeArtwork");
     expect(footer).not.toContain("nebula-home-live-status");
-    expect(nativeArtwork).toContain("showStatusText={size > 100}");
+    expect(nativeArtwork).toContain("size > 100 && status");
   });
 
   it("does not wake JS for the hidden Skia clock on production Home", () => {
-    expect(skia).toContain("function SkiaClockMeter(");
-    expect(skia).toContain("showClockDiagnostics ? <SkiaClockMeter");
-    expect(skia).toContain("showClockDiagnostics={showDiagnostics}");
-    expect(nativeArtwork).not.toContain("showDiagnostics");
-    // Lab retains native clock instrumentation when user asks for it.
-    const lab = readFileSync(join(__dirname, "..", "NebulaSkiaLabScreen.tsx"), "utf8");
-    expect(lab).toContain("showDiagnostics");
+    const light = readFileSync(join(__dirname, "..", "DialogueLight.native.tsx"), "utf8");
+    for (const component of [skia, nativeArtwork, light]) {
+      expect(component).not.toMatch(/runOnJS|SkiaClockMeter|showDiagnostics/);
+    }
   });
 
   it("does not flatten the accepted B+C visual identity to hide jank", () => {

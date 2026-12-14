@@ -34,14 +34,14 @@ function fake() {
 test("memory is available without a separate permission flag", async () => {
   const repo = fake();
   await expect(searchApprovedNotes("guest", "кухня", repo as unknown as MemoryRepository))
-    .resolves.toEqual([{ id: "ok", title: "Любимое", body: "Паста", section: "Заметки" }]);
+    .resolves.toEqual([{ id: "ok", title: "Любимое", body: "Паста" }]);
   expect(repo.listCollections).toHaveBeenCalled();
 });
 
 test("only standard active notes can leave the device", async () => {
   const repo = fake();
   const found = await searchApprovedNotes("guest", "паста", repo as unknown as MemoryRepository);
-  expect(found).toEqual([{ id: "ok", title: "Любимое", body: "Паста", section: "Заметки" }]);
+  expect(found).toEqual([{ id: "ok", title: "Любимое", body: "Паста" }]);
   expect(repo.searchMemory).toHaveBeenCalledWith("паста", { collectionIds: ["standard"], sensitivities: ["standard", "inherit"], limit: 12 });
 });
 
@@ -79,12 +79,12 @@ test("a proposal goes into its section; missing built-in sections are created on
   expect(repo.createEntity).toHaveBeenCalledWith(expect.objectContaining({ collection_id: "people", sensitivity: "standard" }));
 });
 
-test("documents stay personal and an unknown section falls back to notes", async () => {
+test("documents stay personal and missing legacy destinations stay private", async () => {
   const repo = fake();
   await saveApprovedNote("guest", { title: "Полис", body: "ОСАГО до мая", section: "documents" }, repo as unknown as MemoryRepository);
   expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "documents", sensitivity: "sensitive" }));
   await saveApprovedNote("guest", { title: "Идея", body: "Текст", section: "nonsense" as any }, repo as unknown as MemoryRepository);
-  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "standard" }));
+  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "standard", sensitivity:"sensitive" }));
 });
 
 test("a long record sends the chunk that matched, not its beginning", async () => {
@@ -94,10 +94,10 @@ test("a long record sends the chunk that matched, not its beginning", async () =
     title: "Дневник", payload: { body: long + "Ключи у соседа." } }, chunk: "Ключи у соседа.", score: 3 }] as never);
   expect(await searchApprovedNotes("guest", "где ключи", repo as unknown as MemoryRepository))
     .toEqual([{ id: "long", title: "Дневник", body: "Ключи у соседа.", excerptOnly: true, excerptStartChar: long.length,
-      totalChars: (long + "Ключи у соседа.").length, section: "Заметки" }]);
+      totalChars: (long + "Ключи у соседа.").length }]);
 });
 
-test("a proposal goes to the user's own section, or creates the section the user asked for on save", async () => {
+test("old drafts retain known IDs but may not create unseen destinations", async () => {
   const repo = fake();
   repo.listCollections.mockResolvedValue([
     { id: "standard", slug: "notes", name: "Заметки", sensitivity: "standard" },
@@ -105,12 +105,11 @@ test("a proposal goes to the user's own section, or creates the section the user
   ]);
   await saveApprovedNote("guest", { title: "Борщ", body: "Свёкла", section: "section-1" }, repo as unknown as MemoryRepository);
   expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "recipes" }));
-  // A section that was proposed as new but already exists by name is reused.
-  await saveApprovedNote("guest", { title: "Щи", body: "Капуста", newSection: "рецепты" }, repo as unknown as MemoryRepository);
-  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "recipes" }));
-  await saveApprovedNote("guest", { title: "Цепь", body: "Сменить", newSection: "Гараж" }, repo as unknown as MemoryRepository);
-  expect(repo.createCollection).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Гараж", sensitivity: "standard" }));
-  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Цепь" }));
+  for (const newSection of ["рецепты","Гараж"]) {
+    await saveApprovedNote("guest", { title: "Щи", body: "Капуста", newSection },repo as unknown as MemoryRepository);
+    expect(repo.createCollection).not.toHaveBeenCalledWith(expect.objectContaining({name:newSection}));
+    expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({collection_id:"standard",sensitivity:"sensitive"}));
+  }
 });
 
 test("listing sections for the model never writes to memory", async () => {
@@ -134,7 +133,7 @@ test("a saved recipe longer than 900 characters is returned in full, including i
     chunk: "Красная рыба под шубой.", score: 3 }] as never);
   expect(recipe.length).toBeGreaterThan(900);
   const found = await searchApprovedNotes("guest", "рыба под шубой", repo as unknown as MemoryRepository);
-  expect(found).toEqual([{ id: "recipe", title: "Красная рыба под шубой", body: recipe, section: "Заметки" }]);
+  expect(found).toEqual([{ id: "recipe", title: "Красная рыба под шубой", body: recipe }]);
   expect(found[0].body).toContain("Заправка: майонез");
 });
 
@@ -225,7 +224,7 @@ test.each([
   expect(repo.linkEntities).not.toHaveBeenCalled();
 });
 
-test("ambiguous identity never creates the user-requested custom section",async()=>{
+test("restored draft with an unreviewed destination cannot link to public people",async()=>{
   const repo=fake();
   repo.entitiesByAlias.mockResolvedValue([
     {id:"person-a",collection_id:"standard",sensitivity:"standard",record_status:"active"},
@@ -234,7 +233,8 @@ test("ambiguous identity never creates the user-requested custom section",async(
   await expect(saveApprovedNote("guest",{
     title:"Разговор",body:"Обсудили маршрут",person:"Мария",
     newSection:"Новый проект без источников",
-  },repo as unknown as MemoryRepository)).rejects.toThrow("Личность неоднозначна");
+  },repo as unknown as MemoryRepository)).rejects.toThrow("нужен отдельный доступ");
+  expect(repo.entitiesByAlias).not.toHaveBeenCalled();
   expect(repo.createCollection).not.toHaveBeenCalledWith(
     expect.objectContaining({name:"Новый проект без источников"}));
   expect(repo.createEntity).not.toHaveBeenCalled();
@@ -275,7 +275,7 @@ test("person in a sensitive section requires explicit resolution; no half-saved 
   await expect(saveApprovedNote("guest",{
     title:"Медицинский документ",body:"Обсуждение обследования",
     section:"documents",person:"Врач",
-  },repo as unknown as MemoryRepository)).rejects.toThrow("закрытом разделе");
+  },repo as unknown as MemoryRepository)).rejects.toThrow("нужен отдельный доступ");
   expect(repo.createEntity).not.toHaveBeenCalled();
   expect(repo.entitiesByAlias).not.toHaveBeenCalled();
   expect(repo.linkEntities).not.toHaveBeenCalled();

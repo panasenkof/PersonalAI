@@ -7,21 +7,29 @@ import type { ToolSpec, TurnState } from "./types";
 
 /** One per-turn state machine for dialogue metadata and bounded task scratchpad. */
 export function conversationTools(options:DirectAgentOptions,turn:TurnState):{contextTool:ToolSpec;importMetadataTool:ToolSpec;taskTool:ToolSpec;workspace:ToolSpec[]}{
+  // The separately consented import can classify material. A normal chat
+  // only names the conversation. Even an old pin stays on the device.
+  const importOnly = Boolean(options.contextOnly);
   const contextTool:ToolSpec = { definition:{name:"set_conversation_context",
-      description:"Определить или исправить ТЕМУ и РАЗДЕЛ текущего диалога — не переносит, не сохраняет и не читает записи памяти. Вызывай при первой содержательной теме и при явном изменении темы/раздела, включая запрос пользователя исправить классификацию. Не вызывай из-за короткого уточнения. Раздел — только существующий slug; если не уверен, null. При закреплённом разделе менять можно только тему. Приложение покажет изменение в конце ответа ПОСЛЕ успешного сохранения истории, не повторяй статус в тексте.",
+      description:importOnly ? "Определить тему и существующий раздел импортируемой заметки." :
+        "Предложить короткую тему диалога при первом содержательном сообщении или смене темы. Не изменяет память.",
       parameters:{type:"object",properties:{
         topic:{type:"string",minLength:2,maxLength:80,description:"Короткое содержательное название темы на языке пользователя."},
-        sectionSlug:{type:["string","null"],description:"Точный slug уже существующей коллекции: "+(options.sections||[]).map(s=>s.slug+"="+s.name).join("; ")+". null при отсутствии основания."},
-        reason:{type:"string",minLength:2,maxLength:180,description:"Одно короткое основание по текущему пользовательскому сообщению или реально прочитанным вложениям."},
-      },required:["topic","sectionSlug","reason"],additionalProperties:false},
+        ...(importOnly ? {sectionSlug:{type:["string","null"],description:"Разрешённый slug или null. "+
+          (options.sections||[]).map(s=>s.slug+"="+(s.path||s.name)).join("; ")}} : {}),
+        reason:{type:"string",minLength:2,maxLength:180,description:"Основание по сообщению или реально прочитанному вложению."},
+      },required:importOnly ? ["topic","sectionSlug","reason"] : ["topic","reason"],additionalProperties:false},
     },effect:"conversation",
     execute:async args=>{
       if(turn.contextCandidate)return {error:"conversation_context_already_proposed_this_turn"};
-      const checked=validateContextCandidate(args,options.sections||[],options.context);
+      if (!importOnly && "sectionSlug" in args) return {error:"invalid_conversation_context"};
+      const checked=importOnly
+        ? validateContextCandidate(args,options.sections||[],options.context)
+        : validateContextCandidate({...args,sectionSlug:null},[]);
       if("error" in checked)return {error:checked.error};
-      (turn.contextCandidate=checked.candidate);
-      return {status:"pending_conversation_commit",saved:false,sectionSlug:checked.candidate.sectionSlug,topic:checked.candidate.topic,
-        memoryRecordChanged:false};
+      turn.contextCandidate=checked.candidate;
+      return {status:"pending_conversation_commit",saved:false,topic:checked.candidate.topic,
+        ...(importOnly ? {sectionSlug:checked.candidate.sectionSlug} : {}),memoryRecordChanged:false};
     },verify:r=>r.status==="pending_conversation_commit"&&r.saved===false?"pending_confirmation":"failed" };
   // The restricted import-only proposal reuses THIS agent/catalog and the
   // canonical note-tags validator. No metadata writer or second classifier.

@@ -1,4 +1,4 @@
-import { buildSystemPrompt, responsesSystemPrompt, TOOL_GUIDANCE } from "../prompt";
+import { buildSystemPrompt, TOOL_GUIDANCE } from "../prompt";
 import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
 import { DEFAULT_SECTIONS } from "../fact-tool";
@@ -21,7 +21,7 @@ const full = (): DirectAgentOptions => ({
 function promptFor(options: DirectAgentOptions): string {
   const catalog = createToolCatalog(options, [], [], []);
   return buildSystemPrompt({
-    sections: options.sections, context: options.context,
+    context: options.context,
     contextEnabled: Boolean(options.contextClassificationEnabled),
     tools: catalog.guidance,
   });
@@ -60,7 +60,6 @@ test("ARCH-3c: full catalog retains actual tool-specific rules and source covera
     "не считай отрывок полным документом",
     "при ограничении вызовов честно называй неполный охват",
   ]) {
-    expect(responsesSystemPrompt(opts.sections)).toContain(phrase);
     expect(prompt).toContain(phrase);
   }
 });
@@ -70,7 +69,7 @@ test("ARCH-3c: context classification respects pinned state", () => {
     context: { topic: "Тест", sectionSlug: "notes", pinned: true } };
   const prompt = promptFor(opts);
   expect(prompt).toContain("Текущая тема диалога: «Тест»");
-  expect(prompt).toContain("раздел закреплён пользователем");
+  expect(prompt).not.toContain("раздел закреплён пользователем");
   expect(prompt).toContain("set_conversation_context");
 });
 
@@ -79,7 +78,7 @@ test("ARCH-3c: no leakage of full prompt into restricted import modes", () => {
     const options = { ...full(), contextOnly: true, importTagsEnabled };
     const tools = createToolCatalog(options, [], [], []).guidance;
     const prompt = buildSystemPrompt({
-      sections: options.sections, contextEnabled: true, tools,
+      contextEnabled: true, tools,
     });
     expect(prompt).not.toContain("read_selected_local_articles");
     expect(prompt).not.toContain("read_web_page");
@@ -101,10 +100,10 @@ test("ARCH-3c: native Responses web_search is an explicit capability, not a gues
 test("ARCH-3c: deterministic prompt for identical tool options across protocols", () => {
   const tools = createToolCatalog(full(), [], [], []).guidance;
   const build = () => buildSystemPrompt({
-    sections: DEFAULT_SECTIONS, contextEnabled: true, tools,
+    contextEnabled: true, tools,
   });
   expect(build()).toBe(build());
-  expect(build()).toContain("Для темы и раздела ТЕКУЩЕГО диалога");
+  expect(build()).toContain("Для темы текущего диалога");
 });
 
 
@@ -191,7 +190,7 @@ test("ARCH-3c5: optional tool alternatives preserve the verification rules", () 
 });
 
 test("ARCH-3c5: full shared prompt retains key safety and workflow policies from legacy Responses", () => {
-  const opts = full(), legacy = responsesSystemPrompt(opts.sections);
+  const opts = full();
   const shared = promptFor(opts);
   for (const fragment of [
     "Если выбор неоднозначен, задай короткий уточняющий вопрос",
@@ -203,10 +202,12 @@ test("ARCH-3c5: full shared prompt retains key safety and workflow policies from
     "Сохраняй ссылки на точные диапазоны evidence",
     "не объявляй отсутствие модели/индекса пустым результатом",
     "Держи там прогресс, сравнения и открытые вопросы",
-    "Запоминай всё важное, что пользователь рассказывает о себе",
+    "Предлагай сохранить новые устойчивые сведения",
+    "сам найди их через search_local_notes",
+    "сразу подготовь запись для подтверждения",
+    "без вопросов о папках и метках",
     "coverage=excerpt значит источник прочитан частично",
   ]) {
-    expect(legacy).toContain(fragment);
     expect(shared).toContain(fragment);
   }
 });
@@ -218,7 +219,7 @@ test("ARCH-3c6: remove one tool at a time without leaking its name into instruct
   for (const removed of actual) {
     const allowed = actual.filter(item => item.name !== removed.name);
     const result = buildSystemPrompt({
-      sections: DEFAULT_SECTIONS, contextEnabled: true, tools: allowed,
+      contextEnabled: true, tools: allowed,
     });
     expect(result).not.toContain(removed.name);
     expect(result).toContain("Сам выбирай следующий шаг");

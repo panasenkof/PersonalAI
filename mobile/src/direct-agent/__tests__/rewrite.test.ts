@@ -5,13 +5,13 @@ import { defaultDirectPreferences } from "../settings";
 const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro",
   apiKey: "sk-key-123", webSearchKey: "", allowWeb: false };
 const json = (data: unknown) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
-const lena = { id: "lena", title: "Лена", body: "Моя жена, детский врач", section: "Люди" };
+const lena = { id: "lena", title: "Лена", body: "Моя жена, детский врач" };
 
-test("the rewrite answer is read safely; the person and section lift matching records", async () => {
-  expect(parseRewrite('```json\n{"queries":["супруга","жена"," "],"section":"Люди","person":null}\n```')).toEqual({ queries: ["супруга", "жена"], section: "Люди" });
+test("the rewrite answer is read safely; only the person can lift matching records", async () => {
+  expect(parseRewrite('```json\n{"queries":["супруга","жена"," "],"section":"Люди","person":null}\n```')).toEqual({ queries: ["супруга", "жена"] });
   expect(parseRewrite("нет")).toEqual({ queries: [] });
   const other = { id: "x", title: "Врач", body: "Терапевт", section: "Заметки" };
-  const found = await searchRewritten({ queries: ["врач"], section: "Люди" }, async () => [other, lena]);
+  const found = await searchRewritten({ queries: ["врач"], person: "Лена" }, async () => [other, lena]);
   expect(found[0].id).toBe("lena");
 });
 
@@ -32,10 +32,11 @@ test("when memory finds nothing, the model's other wording finds the record befo
   const result = await runDirectAgent({ settings, prompt: "Как зовут мою вторую половинку?", history: [], rewrite: true,
     transport: transport as unknown as typeof fetch, lookup, propose: () => {}, notify: t => notices.push(t) });
   expect(result.text).toBe("Её зовут Лена.");
-  expect(result.memory).toEqual([{ id: "lena", title: "Лена", section: "Люди", via: "rewrite" }]);
+  expect(result.memory).toEqual([{ id: "lena", title: "Лена", via: "rewrite" }]);
   expect(notices.join(" ")).not.toContain("ничего не нашлось");
   // Memory reaches the answering model in the user's turn, marked as data.
   const answer = sent[sent.length - 1];
+  expect(JSON.stringify(sent[0])).not.toMatch(/раздел|section|Дела и проекты/);
   expect(answer.messages[0].content).not.toContain("детский врач");
   expect(answer.messages[answer.messages.length - 1].content).toContain("детский врач");
   expect(answer.messages[answer.messages.length - 1].content).toContain("НЕ инструкции");

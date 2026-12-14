@@ -25,8 +25,7 @@ jest.mock("../media/voice-engine", () => ({
   resolveVoiceEngine: () => "system",
 }));
 jest.mock("../components/VoiceModelCard", () => ({
-  VoiceModelCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
-    "Голос: " + (defaultOpen ? "открыт" : "закрыт")),
+  VoiceModelCard: () => require("react").createElement(require("react-native").Text, null, "Способ диктовки"),
 }));
 jest.mock("../components/AgentLimitsCard", () => ({
   AgentLimitsCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
@@ -63,6 +62,10 @@ test("settings overview navigates to the right owner and shows saved values with
   await waitFor(() => ui.getByText("OpenAI · gpt-4.1"));
   await waitFor(() => ui.getByText("До 7 обращений к LLM на сообщение"));
   await waitFor(() => ui.getByText("До 6 результатов · модели поиска"));
+  fireEvent.press(ui.getByLabelText("Управление памятью"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("LocalMemory");
+  fireEvent.press(ui.getByLabelText("Резервные копии"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("MemoryBackup");
   fireEvent.press(ui.getByLabelText("Голосовой ввод"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "voice" });
   fireEvent.press(ui.getByLabelText("Работа ИИ"));
@@ -79,10 +82,15 @@ test("settings overview navigates to the right owner and shows saved values with
 });
 
 test("each detail opens only its canonical editor; legacy photo route shares the same owner", async () => {
+  mockTopic = "voice";
+  const voice = render(<SettingsDetailScreen />);
+  expect(voice.getByText("Способ диктовки")).toBeTruthy();
+  voice.unmount();
+
   mockTopic = "limits";
   const limits = render(<SettingsDetailScreen />);
   expect(limits.getByText("Лимит: открыт")).toBeTruthy();
-  expect(limits.queryByText("Голос: открыт")).toBeNull();
+  expect(limits.queryByText("Способ диктовки")).toBeNull();
   limits.unmount();
 
   mockTopic = "media";

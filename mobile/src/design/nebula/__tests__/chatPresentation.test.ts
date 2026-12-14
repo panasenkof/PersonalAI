@@ -34,3 +34,24 @@ it("legacy internal web-photo prompts render as a concise message without modify
   expect(legacy.text).toContain("Определи объект по фото");
   expect(presentChatRows([{...legacy,attachments:undefined}],false)[0].text).toBe(legacy.text);
 });
+
+it("old save notices no longer show the destination, user text and stored rows survive",()=>{
+  const text="Сохранено в разделе «Личный каталог».";
+  const old:ChatRow={id:"old",role:"info",text};
+  const rows=presentChatRows([old,{...user,text}],false);
+  expect(rows.map(row=>row.text)).toEqual(["Сохранено в памяти.",text]);
+  expect(old.text).toBe(text);
+});
+
+it("old provisional notices disappear without hiding errors or changing stored messages", () => {
+  const pending = { id:"p",role:"info" as const, text:"Запись ещё не сохранена. Проверьте текст ниже." };
+  const miss = { id:"m",role:"info" as const, text:"В памяти ничего не нашлось. Интернет-поиск выключен в настройках подключения — отвечу без него." };
+  const failure = { ...miss, id:"e", error:true };
+  const history = [user,miss,pending,answer,failure,{...user,id:"u2",text:miss.text},{...answer,id:"a2"}];
+  const visible = presentChatRows(history,false);
+  expect(visible.map(r=>r.id)).toEqual(["u1","db-id","e","u2","a2"]);
+  expect(visible[1].memoryProposal).toBe(true);
+  expect(visible[4].memoryProposal).toBeUndefined();
+  expect(history).toHaveLength(7);
+  expect(answer.memoryProposal).toBeUndefined();
+});

@@ -13,8 +13,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     build.onResolve({ filter: /^react-native$/ }, () => ({ path: path.join(qa, 'native.ts') }));
     build.onResolve({ filter: /^react-native-safe-area-context$/ }, () => ({ path: path.join(qa, 'safe-area.tsx') }));
     build.onResolve({ filter: /^\.\/conversations$/ }, args => args.importer.includes('/direct-agent/') ? ({ path: path.join(qa, 'conversations.ts') }) : undefined);
-    // UI acceptance runs without SQLCipher: only the file-import screen gets
-    // a browser-backed save implementation; native attachment code remains real.
+    build.onResolve({ filter: /^\.\/memory$/ }, args => args.importer.endsWith('/direct-agent/agent-host.ts')
+      ? ({ path: path.join(qa, 'agent-memory.ts') }) : undefined);
     build.onResolve({ filter: /^\.\.\/media\/attachments$/ }, args =>
       args.importer.includes('/screens/MemoryImportScreen.') ? ({ path: path.join(qa, 'media-attachments.ts') }) : undefined);
     build.onResolve({ filter: /^\.\/attachments$/ }, args => /media\/(MemoryCover|AttachmentView|AppendNoteAttachments)\./.test(args.importer) ? ({ path: path.join(qa, 'memory-previews.ts') }) : undefined);
@@ -26,12 +26,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     build.onResolve({ filter: /^react-native-(executorch|audio-api|blob-util)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
     build.onResolve({ filter: /^expo-(secure-store|local-authentication|constants|file-system(?:\/legacy)?|sharing|document-picker|video|image-manipulator|speech-recognition)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
   } }] });
-  fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}*{box-sizing:border-box}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><script>window.process={env:{NODE_ENV:"production",EXPO_OS:"web"}}</script><script src="entry.js"></script></body></html>');
+  fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}*{box-sizing:border-box}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><script>window.process={env:{NODE_ENV:"production",EXPO_OS:"web"}}</script><script src="entry.js"></script></body></html>');
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent((req.url || '/').split('?')[0]);
     const file = path.join(output, name === '/' ? 'index.html' : path.basename(name));
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-    res.setHeader('Content-Type', file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.png') ? 'image/png' : 'application/octet-stream'); fs.createReadStream(file).pipe(res);
+    res.setHeader('Content-Type', file.endsWith('.html') ? 'text/html' : file.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.endsWith('.png') ? 'image/png' : 'application/octet-stream'); fs.createReadStream(file).pipe(res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
@@ -44,14 +44,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       currentPage = page;
       const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error('UI runtime:', error.message); if (process.env.GITHUB_ACTIONS) console.log('::warning title=UI runtime::' + String(error.message).slice(0, 500).replace(/\n/g, '%0A')); });
       // Browser layout check for enlarged text; native font scaling and TalkBack remain device checks.
-      async function captureAction(name, label) {
+      async function captureAction(name, label, screen = page) {
         if (!process.env.SCREENSHOT_DIR) return;
-        const button = page.getByLabel(label, {exact:true}).first();
+        const button = screen.getByLabel(label, {exact:true}).first();
         await button.click({trial:true});
-        const capture = suffix => page.screenshot({animations:"disabled", path:path.join(process.env.SCREENSHOT_DIR, name+"-"+width+suffix+".png")});
+        const capture = suffix => screen.screenshot({animations:"disabled", path:path.join(process.env.SCREENSHOT_DIR, name+"-"+width+suffix+".png")});
         await capture("");
         if (width > 360) return;
-        await page.evaluate(() => {
+        await screen.evaluate(() => {
           const texts = [...document.querySelectorAll('div,span,textarea')].filter(el =>
             [...el.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()) || el.tagName === "TEXTAREA");
           window.__qaRestoreText = texts.map(el => [el, el.style.fontSize, el.style.lineHeight]);
@@ -64,7 +64,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           assert(box && box.x >= -1 && box.x + box.width <= width + 1, name+" enlarged action exceeds viewport");
           await capture("-large");
         } finally {
-          await page.evaluate(() => {
+          await screen.evaluate(() => {
             for (const [el,size,height] of window.__qaRestoreText) { el.style.fontSize=size; el.style.lineHeight=height; }
             delete window.__qaRestoreText;
           });
@@ -125,31 +125,44 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
        // Install controlled time only after the conversation store is ready:
        // UI timeout, session expiry and async-request tests below still use it.
        await page.clock.install();
-      // Use the ACTUAL tab navigator with no system bar, gesture navigation,
-      // and three-button navigation metrics, including a live metrics change.
+      const openSettings = () => page.getByLabel('Открыть настройки', { exact: true }).click();
+      const openLibrary = () => page.getByRole('button', { name: 'Управление памятью', exact: true }).click();
+      const leaveLibrary = () => page.getByLabel('Вернуться в настройки', { exact: true }).click();
+      const returnToChat = async () => {
+        await page.getByTestId('settings-overview').waitFor();
+        await page.getByLabel(/Чат, back/i).click();
+        await page.getByLabel('Открыть настройки', { exact: true }).waitFor();
+      };
+      assert.equal(await page.getByRole('tab').count(), 0, 'Chat is the single root');
+      assert.equal(await page.getByLabel('Добавить в память', { exact: true }).count(), 0);
+      // Chat itself now clears both gesture and three-button navigation areas.
       for (const bottom of [0, 24, 48]) {
         await page.evaluate(value => window.__insets(value), bottom);
         await page.waitForFunction(value => {
-          const box = document.querySelector('[aria-label="Вкладка Главная"]').getBoundingClientRect();
-          return box.bottom <= innerHeight - value && box.height >= 44;
+          const box = document.querySelector('[aria-label="Отправить запрос"]').getBoundingClientRect();
+          return box.bottom <= innerHeight - value && box.height >= 48;
         }, bottom);
-        for (const label of ['Вкладка Главная', 'Вкладка Память', 'Вкладка Настройки']) {
+        for (const label of ['История диалогов', 'Новый диалог', 'Открыть настройки', 'Отправить запрос']) {
           const box = await page.getByLabel(label, { exact: true }).boundingBox();
-          assert(box.height >= 44 && box.y + box.height <= 900 - bottom, `Tab ${label} must clear ${bottom}px system navigation`);
+          assert(box.width >= 48 && box.height >= 48 && box.x >= 0 && box.x + box.width <= width &&
+            box.y + box.height <= 900 - bottom, label + ' must clear system navigation');
         }
       }
+      await initialComposer.fill('Черновик без подключения');
       await page.evaluate(() => window.__insets(24));
       for (let visit = 0; visit < 3; visit++) {
-        await page.getByLabel('Вкладка Память', { exact: true }).click();
+        await openSettings(); await openLibrary();
         await page.getByLabel('Добавить в память', { exact: true }).waitFor();
         assert.equal(await page.getByLabel('Заголовок заметки', { exact: true }).count(), 0, 'The editor is separate from the memory overview');
-        await page.getByLabel('Вкладка Главная', { exact: true }).click();
+        await leaveLibrary(); await returnToChat();
+        assert.equal(await initialComposer.inputValue(), 'Черновик без подключения');
       }
+      await initialComposer.fill("");
       assert.equal(await page.evaluate(() => window.__qa.auth), 1);
       // Connection settings live in Settings, not the status header.
       assert.equal(await page.getByLabel('Выбрать модель и подключение', { exact: true }).count(), 0);
       await page.getByTestId('nebula-home-status').waitFor();
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await openSettings();
       await page.getByLabel('Модели и подключения', { exact: true }).click();
       await page.getByLabel('Название модели', { exact: true }).waitFor();
       await page.clock.runFor(500);
@@ -173,7 +186,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Название модели', { exact: true }).inputValue(), 'gpt-4.1',
         'Cancel connection removal keeps the edited model');
       await page.getByText('Сохранить настройки', { exact: true }).click();
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await returnToChat();
+      await page.getByTestId('nebula-home-empty-state').waitFor();
+      assert.equal(await page.getByLabel('Управление памятью',{exact:true}).count(),0);
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR, `chat-start-${width}.png`)});
       await page.getByLabel('Сообщение ассистенту', { exact: true }).waitFor();
       const prompt = page.getByLabel('Сообщение ассистенту', { exact: true });
       assert.equal(await page.getByLabel('Очистить сообщение', { exact: true }).count(), 0);
@@ -228,6 +244,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Сведения из файла',{exact:true}).waitFor();
       assert.equal(await page.getByLabel('Сведения из файла',{exact:true}).inputValue(),'Тестовая входящая заметка');
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')),notesBeforeShare,'Choosing memory does not autosave');
+      assert.equal(await page.getByLabel(/Выбрать коллекцию|Добавить теги|Определить раздел с ИИ/).count(),0);
       await page.getByLabel(/back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).waitFor();
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')), notesBeforeShare,
@@ -338,13 +355,46 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `composer-stop-${width}.png`) });
 
       await page.waitForFunction(() => /Подключаюсь|Думаю|Обрабатываю|Пишу ответ/.test(document.querySelector('[data-testid="nebula-home-status"]')?.textContent || ''));
-      await page.getByLabel('Вкладка Память', { exact: true }).click();
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await openSettings(); await openLibrary();
+      await leaveLibrary();
       assert.equal(await page.getByText('Безопасность', { exact: true }).count(), 0);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-overview-${width}.png`) });
       const settingsCanvas = await page.getByTestId('settings-overview').evaluate(el => getComputedStyle(el).backgroundColor);
       assert.equal(settingsCanvas, 'rgb(7, 13, 32)', 'Working screens use the approved dark theme regardless of OS appearance');
       assert(await page.getByLabel('Модели и подключения', { exact: true }).count());
+      const appearance = page.getByLabel('Оформление чата', { exact: true });
+      const motion = page.getByRole('switch', { name: 'Анимация чата', exact: true });
+      const background = page.getByRole('switch', { name: 'Движение фона', exact: true });
+      assert.equal(await appearance.count(), 1);
+      await appearance.click();
+      await page.getByTestId('chat-appearance').waitFor();
+      await background.waitFor();
+      const brightness = page.getByLabel('Яркость подсветки', { exact: true });
+      await page.waitForFunction(() => document.querySelector('[aria-label="Яркость подсветки"]')?.getBoundingClientRect().width > 120);
+      const sliderBox = await brightness.boundingBox();
+      assert(sliderBox && sliderBox.height >= 48);
+      await brightness.click({position: {x: 12, y: 24}});
+      await page.getByText('10%', {exact: true}).waitFor({timeout:4000});
+      await brightness.click({position: {x: Math.round(sliderBox.width * 0.66), y: 24}});
+      await page.getByText('70%', {exact: true}).waitFor({timeout:4000});
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({path: path.join(process.env.SCREENSHOT_DIR, `appearance-${width}.png`)});
+      for (const control of [motion, background, ...await page.getByRole('radio').all()]) {
+        const bounds = await control.boundingBox();
+        assert(bounds && bounds.height >= 48 && bounds.width >= 48 && bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
+      }
+      await page.getByRole('radio', { name: 'Волна' }).click();
+      assert.equal(await background.count(), 0);
+      await motion.click();
+      assert.equal(await page.getByRole('radio').count(), 0);
+      await page.getByLabel(/Настройки, back/i).click();
+      await appearance.click();
+      await motion.waitFor();
+      assert.equal(await motion.getAttribute('aria-checked'), 'false');
+      await motion.click();
+      assert.equal(await page.getByRole('radio', { name: 'Волна' }).getAttribute('aria-checked'), 'true');
+      await page.getByRole('radio', { name: 'Вместе' }).click();
+      await background.waitFor();
+      await page.getByLabel(/Настройки, back/i).click();
       // Settings is now an index of real screen-sized actions. A detail is
       // immediately expanded and Back returns to the same index, not the chat.
       await page.getByLabel('Распознавание файлов', { exact: true }).click();
@@ -356,7 +406,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await photoProvider.getAttribute('aria-checked'), 'true', 'The media choice uses one canonical writer');
       assert.equal(await page.getByText('Сохранить выбор для медиа', { exact: true }).count(), 0, 'There is no duplicate Save');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-media-${width}.png`) });
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
       await page.getByLabel('Работа ИИ', { exact: true }).click();
@@ -379,7 +429,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         'The detail Save clears the system inset in a reduced viewport');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `agent-limit-${width}.png`) });
       await page.setViewportSize({ width, height: 900 });
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
       await page.getByTestId('settings-overview').getByLabel('Голосовой ввод', { exact: true }).click();
@@ -390,12 +440,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByRole('radio', { name: 'Whisper на телефоне', exact: true }).isDisabled(), true);
       assert.equal(await page.getByText('Голос без интернета', { exact: true }).count(), 0, 'Whisper settings are hidden for system mode');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `voice-settings-${width}.png`) });
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await returnToChat();
       await page.getByLabel('Остановить запрос', { exact: true }).waitFor();
-      assert.equal(replyNumber, 1, 'Changing tabs must not restart the request');
+      assert.equal(replyNumber, 1, 'Changing screens must not restart the request');
       // Stages are shown to the person; agent-loop counters stay out of the UI.
       await page.waitForFunction(() => {
         const text = (document.querySelector('[data-testid="nebula-home-status"]')?.textContent || '').trim();
@@ -411,12 +461,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         'Assistant reply starts directly after the user turn');
       await page.reload();
       await page.getByText('Ответ 1', { exact: true }).waitFor();
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await openSettings();
       await page.getByLabel('Распознавание файлов', { exact: true }).click();
       await page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true }).getAttribute('aria-checked'), 'true',
         'Media selection persists after app reload');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
       await page.getByLabel('Работа ИИ', { exact: true }).click();
       assert.equal(await page.getByLabel('Лимит обращений к LLM на сообщение', { exact: true }).inputValue(), '6',
@@ -424,15 +474,15 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Увеличить лимит обращений к LLM', { exact: true }).click();
       await page.getByLabel('Сохранить лимит обращений к LLM', { exact: true }).click();
       await page.getByText('Лимит сохранён. Он действует для следующих сообщений.', { exact: true }).waitFor();
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
       await page.getByTestId('settings-overview').getByLabel('Голосовой ввод', { exact: true }).click();
       await page.getByRole('radio', { name: 'Системное распознавание', exact: true }).waitFor();
       assert.equal(await page.getByRole('radio', { name: 'Системное распознавание', exact: true }).getAttribute('aria-checked'), 'true',
         'Selected engine survives full application reload');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await returnToChat();
       await page.getByLabel('Новый диалог', { exact: true }).click();
       await page.getByText('Начать пустой диалог. Предыдущие диалоги останутся в истории.', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Сообщение ассистенту', { exact: true }).inputValue(), '', 'New-chat action opens an empty usable conversation');
@@ -453,19 +503,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Открыть диалог Второй вопрос', { exact: true }).click();
       await page.getByLabel('Поиск диалогов', { exact: true }).waitFor({ state: 'hidden' });
       await page.getByTestId('chat-message-list').getByText('Ответ 2', { exact: true }).waitFor();
-      await page.getByLabel('Вкладка Память', { exact: true }).click();
-      // Vivo report 06.11: helpers must be roughly HALF the screenshot buttons,
-      // not merely a few dp smaller than the previous PR. Regular CTAs stay 48dp.
-      await page.getByLabel('Открыть архив', { exact: true }).waitFor();
-      for (const [label, maxWidth] of [
-        ['Открыть архив', 80], ['Открыть корзину', 90], ['Все разделы', 110],
-      ]) {
-        const bounds = await page.getByLabel(label, {exact:true}).boundingBox();
-        assert(bounds && bounds.height >= 22 && bounds.height <= 30 && bounds.width < maxWidth,
-          `Half-size secondary action ${label} fits 24dp visual and expected short width`);
-      }
+      await openSettings(); await openLibrary();
+      // Search and recent notes come first. The same tools remain in one menu.
+      await page.getByLabel('Поиск по заметкам', {exact:true}).waitFor();
+      const tools = ['Открыть архив','Открыть корзину','Все разделы'];
+      for (const label of tools) assert.equal(await page.getByLabel(label,{exact:true}).count(),0);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({animations:'disabled',
-        path:path.join(process.env.SCREENSHOT_DIR,`memory-small-actions-${width}.png`)});
+        path:path.join(process.env.SCREENSHOT_DIR,`memory-home-${width}.png`)});
       // List/grid is a labelled real button only when two columns can actually fit.
       if (width >= 350) {
         const viewSwitch = page.getByLabel('Показать списком', { exact: true });
@@ -483,6 +527,16 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       } else {
         assert.equal(await page.getByLabel('Показать списком', { exact: true }).count(), 0);
       }
+      await page.getByLabel('Меню памяти', {exact:true}).click();
+      await page.getByLabel('Все разделы',{exact:true}).waitFor();
+      for (const label of tools) {
+        const action = page.getByLabel(label, {exact:true});
+        await action.click({ trial:true }); // wait for the sheet animation and hit testing
+        const bounds = await action.boundingBox();
+        assert(bounds && bounds.height >= 48 && bounds.width >= 48, 'Accessible menu action '+label);
+      }
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({animations:'disabled',
+        path:path.join(process.env.SCREENSHOT_DIR,`memory-tools-${width}.png`)});
       await page.getByLabel('Все разделы', { exact: true }).click();
 
       const beforeSection = await page.evaluate(() => window.__qa.modalShows || 0);
@@ -605,11 +659,11 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText('История изменений · версия 3', { exact: true }).waitFor();
       // Rejecting an unsaved edit must return to the list without overwriting the saved record.
       await page.getByLabel('Текст заметки', { exact: true }).fill('Черновик — НЕ СОХРАНЯТЬ');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Память, back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).click();
       assert.equal(await page.getByLabel('Текст заметки', { exact: true }).inputValue(),
         'Черновик — НЕ СОХРАНЯТЬ', 'Cancelling the Nebula exit confirmation keeps the draft');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Память, back/i).click();
       await page.getByLabel('Выйти без сохранения', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
@@ -620,6 +674,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // This note belongs to the «Рецепты» collection. Return to the root first:
       // archive/trash are global sections, not unrelated actions of that collection.
       await page.getByLabel('Ко всем записям', { exact: true }).click();
+      await page.getByLabel('Меню памяти', {exact:true}).click();
       await page.getByLabel('Открыть архив', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
       await page.getByLabel('Редактировать запись', { exact: true }).click();
@@ -635,7 +690,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Поиск по заметкам', { exact: true }).inputValue(), '', 'Clearing search returns to all records');
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       // Backup has one canonical entry in Settings → Data.
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await leaveLibrary();
       await page.getByRole('button', { name: 'Резервные копии', exact: true }).click();
       await page.getByLabel('Создать новый код восстановления', { exact: true }).waitFor();
       await page.getByLabel('Код восстановления для импорта', { exact: true }).fill('Z'.repeat(64));
@@ -645,8 +700,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Код восстановления для импорта', { exact: true }).fill('');
       await page.clock.runFor(500);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `memory-backup-${width}.png`) });
-      await page.getByLabel(/back/i).click();
-      await page.getByLabel('Вкладка Память', { exact: true }).click();
+      await page.getByLabel(/Настройки, back/i).click();
+      await openLibrary();
       await page.getByLabel('Добавить в память', { exact: true }).click();
       const authenticationCount = await page.evaluate(() => window.__qa.auth);
       await page.getByLabel('Файл', { exact: true }).click();
@@ -778,6 +833,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Действия с заметкой Индейка', { exact: true }).click();
       await page.getByText('В корзину', { exact: true }).click();
       await page.getByLabel('Подтвердить перемещение в корзину', { exact: true }).click();
+      await page.getByLabel('Меню памяти', {exact:true}).click();
       await page.getByLabel('Открыть корзину', { exact: true }).click();
       // The global command is contextual; the count covers the whole trash,
       // while the two-step confirmation must never purge without the final tap.
@@ -811,7 +867,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       // Narrow available height approximates the resized viewport, while the
       // native IME and gesture/three-button navigation still need phone QA.
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await leaveLibrary(); await returnToChat();
       await page.setViewportSize({ width, height: 470 });
       await page.getByLabel('Сообщение ассистенту', { exact: true }).fill('Черновик');
       const clearBox = await page.getByLabel('Очистить сообщение', { exact: true }).boundingBox();
@@ -872,9 +928,350 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText(/Черновик из ответа ИИ/).waitFor();
       await page.getByLabel('Сохранить запись', {exact:true}).waitFor();
       // No write occurs until the user explicitly saves the editable draft.
-      console.log(`PASS ${width}px: production app/navigation, 0/24/48px system insets, Android Modal focus events, named actions, persisted chats, work across tabs/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
+      console.log(`PASS ${width}px: browser QA, 0/24/48px simulated insets, simulated Android Modal focus events, named actions, persisted chats, work across screens/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
 
+      assert.equal(await page.getByLabel(/Выбрать раздел записи|Теги заметки/).count(),0);
       await page.close();
+      // Exercise the same entry point without a model first, then connect a
+      // scripted Responses provider. No pre-seeded assistant rows or note IDs.
+      const entry = await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
+      currentPage = entry;
+      entry.on('pageerror', error => errors.push(error.message));
+      entry.setDefaultTimeout(9000);
+      const action = label => entry.getByLabel(label,{exact:true});
+      const composer = action('Сообщение ассистенту');
+      const savedNotes = () => entry.evaluate(() => JSON.parse(localStorage.getItem('qa.notes') || '[]'));
+      const examples = [
+        {title:'Лён для фестиваля',body:'Купил лён на фестиваль за 840 ₽.',question:'Сколько стоила ткань?',query:'фестиваль'},
+        {title:'Птицы у воды',body:'У пруда на рассвете появились цапли.',question:'Кого я видел рано утром?',query:'цапли'},
+      ];
+      const requests = [];
+      const replies = [];
+      const webQueries = [];
+      await entry.route('https://**/*',async route=>{
+        const url = route.request().url();
+        requests.push(url);
+        if (url === "https://api.tavily.com/search") {
+          webQueries.push(route.request().postDataJSON().query);
+          await route.fulfill({json:{results:[]}});
+          return;
+        }
+        if (url.endsWith('/chat/completions')) {
+          await route.fulfill({json:{choices:[{message:{content:'{"queries":[]}'}}]}});
+          return;
+        }
+        const item = replies.shift();
+        if (!item || !url.endsWith('/responses')) {await route.abort();return;}
+        const request = route.request().postDataJSON();
+        assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
+        if (item.tool === 'search_local_notes') assert.match(JSON.stringify(request), /сам найди их через search_local_notes/);
+        if (item.source) assert(JSON.stringify(request.input).includes(item.source));
+        if (item.dictated) {
+          assert.match(JSON.stringify(request), /сразу подготовь запись для подтверждения/);
+          assert(JSON.stringify(request.input).includes(item.dictated));
+          assert.doesNotMatch(JSON.stringify(request), /input_audio|940 ₽/);
+        }
+        if (item.native !== undefined)
+          assert.equal(request.tools.some(t => t.type === "web_search"), item.native);
+        const output = item.tool
+          ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
+          : {type:'message',content:[{type:'output_text',text:item.answer}]};
+        await route.fulfill({json:{status:'completed',output:[output]}});
+      });
+      await entry.goto(`http://127.0.0.1:${server.address().port}`);
+      const unsent = 'Я ещё пишу…';
+      await composer.fill(unsent);
+      if (width === 320) {
+        await entry.waitForFunction(text => Object.entries(localStorage).some(([key, json]) =>
+          key.startsWith("qa.chats.") && JSON.parse(json).some(chat => chat.question === text)), unsent);
+        await entry.reload();
+        await composer.waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,"restored-draft-320.png")});
+      }
+      await action('Статус помощника: Без модели').waitFor();
+      assert(await action('Отправить запрос').isDisabled());
+      await action('Подключить модель').click();
+      await action('Закрыть панель Модель для чата').click();
+      // Start without online consent. This page uses synthetic speech events only.
+      const mic = entry.getByRole('button',{name:'Голосовой ввод',exact:true});
+      const consent = () => entry.evaluate(()=>localStorage.getItem('pia.voice.system-online-consent.v1'));
+      if (width===320) await entry.setViewportSize({width,height:355});
+      await mic.click();
+      const systemSpeech = action('Системное распознавание');
+      await systemSpeech.waitFor();
+      assert.equal(await consent(),null);
+      assert.equal(await systemSpeech.getAttribute('aria-checked'),'false');
+      assert.equal(await entry.getByText('Голосовой ввод',{exact:true}).count(),1);
+      await captureAction('voice-setup','Системное распознавание',entry);
+      await systemSpeech.click();
+      await action('Отмена').click();
+      assert.equal(await consent(),null);
+      await entry.getByLabel(/back/i).click();
+      await mic.waitFor();
+      assert.equal(await composer.inputValue(),unsent);
+      if (width===320) await entry.setViewportSize({width,height:800});
+      await mic.click();
+      await systemSpeech.click();
+      await action('Разрешить онлайн-распознавание').click();
+      await entry.waitForFunction(()=>localStorage.getItem('pia.voice.system-online-consent.v1')==='true');
+      await entry.getByLabel(/back/i).click();
+      await mic.waitFor();
+      async function dictate(input, phrase, misheard) {
+        await entry.evaluate(()=>{window.__qa.holdSpeech=true;});
+        const before = requests.length;
+        await mic.click();
+        await action('Остановить диктовку').waitFor();
+        const result = (transcript,isFinal) => entry.evaluate(({transcript,isFinal})=>
+          window.__speechEvent('result',{results:[{transcript}],isFinal}),{transcript,isFinal});
+        const interim = misheard || phrase.slice(0,6);
+        await result(interim,false);
+        await entry.waitForFunction(([field,text])=>field.value===text,[await input.elementHandle(),interim]);
+        if (misheard) {
+          await captureAction('voice-listening','Остановить диктовку',entry);
+          await input.fill(phrase);
+          await mic.waitFor();
+        }
+        await result(misheard || phrase,true);
+        await entry.evaluate(()=>window.__speechEvent('end',{}));
+        await mic.waitFor();
+        assert.equal(await input.inputValue(),phrase);
+        assert.equal(requests.length,before,'Dictation never calls the chat model or saves automatically');
+      }
+      assert.equal(await composer.inputValue(),unsent);
+      assert.equal(await entry.getByRole('tab').count(),0);
+      assert.equal(await action('Управление памятью').count(),0);
+      await action('Открыть настройки').click();
+      await captureAction('settings-memory','Управление памятью',entry);
+      await action('Управление памятью').click();
+      await action('Добавить в память').click();
+      await action('Текст или голос').click();
+      await action('Заголовок заметки').fill('Без сети');
+      await dictate(action('Текст заметки'),'Блокнот цвета индиго');
+      assert.equal((await savedNotes()).length,0);
+      await action('Выбрать раздел записи').waitFor();
+      await entry.getByTestId('note-metadata-toggle').click();
+      await action('Теги заметки').fill('личнаяметка');
+      await action('Сохранить запись').click();
+      await action('Поиск по заметкам').fill('индиго');
+      await action('Открыть заметку Без сети').click();
+      await entry.getByTestId('note-read-body').getByText('Блокнот цвета индиго',{exact:true}).waitFor();
+      await entry.getByLabel(/Память, back/i).click();
+      await action('Вернуться в настройки').click();
+      await entry.getByLabel(/Чат, back/i).click();
+      assert.equal(await composer.inputValue(),unsent);
+      assert.deepEqual(requests,[]);
+      await action('Открыть настройки').click();
+      await action('Модели и подключения').click();
+      await action('API-ключ LLM').fill('qa-key');
+      await action('Название модели').fill('gpt-4.1');
+      if (width === 320 || width === 390) {
+        await action('Развернуть: Интернет-поиск').click();
+        await action('Разрешить веб-поиск').click();
+        await action('Поиск Tavily').click();
+        await action('Ключ Tavily').fill('tvly-qa-only');
+      }
+      await entry.getByText('Сохранить настройки',{exact:true}).click();
+      await entry.getByLabel(/Чат, back/i).click();
+      assert.equal(await composer.inputValue(),unsent);
+      assert.deepEqual(requests,[]);
+      if (width === 320) {
+        const artwork = entry.getByTestId("nebula-home-empty-state").getByTestId("nebula-home-approved-art");
+        await composer.blur();
+        await artwork.waitFor();
+        await composer.focus();
+        await artwork.waitFor({state:"hidden"});
+        await composer.blur();
+        await artwork.waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+      }
+      async function openByQuestion(question,query,note) {
+        await action('Новый диалог').click();
+        replies.push({tool:'search_local_notes',args:{query}},{answer:'Нашлось в памяти.',source:note.id});
+        await composer.fill(question);
+        await action('Отправить запрос').click();
+        await entry.getByText('Нашлось в памяти.',{exact:true}).waitFor();
+        assert.equal(await entry.getByText(/В памяти ничего не нашлось/).count(),0);
+        await action('Сохранить ответ в заметки').waitFor();
+        await composer.fill(unsent);
+        await action('Открыть запись '+note.title).click();
+        await entry.getByTestId('note-read-body').getByText(note.payload.body,{exact:true}).waitFor();
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      }
+      for (const [i,{title,body,question,query}] of examples.entries()) {
+        await action('Новый диалог').click();
+        const draft = {tool:'draft_memory_fact',args:{title,body:i===1 ? 'Черновой текст' : body,kind:'note',date:i===1?'2026-12-11':null,person:i===1?'Лина':null}};
+        const dictated = 'Запомни. '+body;
+        replies.push({...draft,dictated},{answer:'Проверьте текст.'});
+        await dictate(composer,dictated,i===0 ? dictated.replace('840','940') : undefined);
+        assert.equal((await savedNotes()).length,i+1);
+        await action('Отправить запрос').click();
+        await entry.getByText('Проверьте текст.',{exact:true}).waitFor();
+        await action('Сохранить').waitFor();
+        assert.equal((await savedNotes()).length,i+1);
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+        assert.equal(await action('Сохранить ответ в заметки').count(),0);
+        assert.equal(await entry.getByText(/В памяти ничего не нашлось|Запись ещё не сохранена/).count(),0);
+        if (i===0) {
+          if (width===320) {
+            await entry.setViewportSize({width,height:355});
+            await action('Проверить запись').click();
+            assert.equal(await action('Текст черновика').inputValue(),body);
+            assert.equal(await action('Сохранить').count(),1);
+          }
+          await action('Отменить сохранение').click();
+          if (width===320) await entry.setViewportSize({width,height:800});
+          await action('Сохранить').waitFor({state:'hidden'});
+          assert.equal((await savedNotes()).length,1);
+          replies.push(draft,{answer:'Подтвердите запись.'});
+          await composer.fill('Всё же сохрани.');
+          await action('Отправить запрос').click();
+          await entry.getByText('Подтвердите запись.',{exact:true}).waitFor();
+        } else {
+          const calls = requests.length;
+          await action('Изменить запись перед сохранением').click();
+          await action('Текст черновика').fill(body);
+          assert(await action('Сохранить').isDisabled());
+          await action('Убрать связь').click();
+          await action('Дата события').fill('2026-02-29');
+          assert(await action('Сохранить').isDisabled());
+          await action('Дата события').fill('2026-12-18');
+          assert(await action('Сохранить').isEnabled());
+          if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`draft-correction-${width}.png`)});
+          await action('Закрыть панель Изменить запись').click();
+          await entry.getByTestId('chat-draft-card').getByText(body,{exact:true}).waitFor();
+          assert.equal((await savedNotes()).length,i+1);
+          assert.equal(requests.length,calls);
+        }
+        await entry.getByTestId("action-hint").waitFor({state:"hidden"});
+        // A new footer changes FlatList height. Wait for its own scroll to
+        // finish, without helping the page by scrolling the button into view.
+        await entry.waitForFunction(() => {
+          const save = document.querySelector('[aria-label="Сохранить"]')?.getBoundingClientRect();
+          const input = document.querySelector('[aria-label="Сообщение ассистенту"]')?.getBoundingClientRect();
+          const list = document.querySelector('[data-testid="chat-message-list"]')?.getBoundingClientRect();
+          return save && input && list && save.height > 0 && save.top >= list.top &&
+            save.bottom <= Math.min(input.top,list.bottom);
+        });
+        await captureAction(`save-${i}`, 'Сохранить', entry);
+        await action('Сохранить').click();
+        await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
+        if (i === 1) {
+          const notes = await savedNotes();
+          const saved = notes.find(n => n.title === title);
+          assert.equal(saved.payload.date, '2026-12-18');
+          assert.equal(saved.valid_from, saved.payload.date);
+          assert(!notes.some(n => n.title === 'Лина'));
+        }
+        assert.equal(await action('Сохранить ответ в заметки').count(),0);
+        assert.equal(await entry.getByText(/Запись ещё не сохранена/).count(),0);
+        assert.equal(await entry.getByTestId('chat-draft-card').count(),0);
+        if (i===0 && width===320) {
+          await entry.reload();
+          await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
+          assert.equal(await action('Сохранить ответ в заметки').count(),0);
+          assert.equal(await entry.getByText(/В памяти ничего не нашлось|Запись ещё не сохранена/).count(),0);
+        }
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`receipt-${width}-${i}.png`)});
+        const beforeOpen = requests.length;
+        await action('Открыть запись '+title).click();
+        await entry.getByTestId('note-read-body').getByText(body,{exact:true}).waitFor();
+        await entry.getByLabel(/back/i).click();
+        await action('Открыть запись '+title).waitFor();
+        assert.equal(requests.length,beforeOpen);
+        const notes = await savedNotes();
+        assert.equal(notes.length,i+2);
+        const note = notes.find(n=>n.title===title);
+        assert.equal(note.payload.body,body);
+        await openByQuestion(question,query,note);
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`source-${width}-${i}.png`)});
+        await entry.getByLabel(/back/i).click();
+        await action('Открыть запись '+title).waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+        assert.deepEqual(await savedNotes(),notes);
+      }
+      // Edit a manually tagged original from chat. Hidden fields must survive
+      // the edit, and saving locally must not require another model call.
+      const original = (await savedNotes()).find(n=>n.title==='Без сети');
+      assert.deepEqual(original.payload.tags,['личнаяметка']);
+      await openByQuestion('Какого оттенка моя записная книжка?','индиго',original);
+      const beforeEdit = requests.length;
+      await action('Редактировать запись').click();
+      const corrected = 'Блокнот цвета индиго с золотой каймой';
+      await action('Текст заметки').fill(corrected);
+      await entry.getByTestId('note-metadata-toggle').click();
+      assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      await action('Сохранить запись').click();
+      await action('Открыть запись Без сети').waitFor();
+      assert.equal(await composer.inputValue(),unsent);
+      const afterEdit = await savedNotes();
+      assert.equal(afterEdit.length,examples.length+1);
+      const revision = afterEdit.find(n=>n.id===original.id);
+      assert.equal(revision.collection_id,original.collection_id);
+      assert.equal(revision.record_version,original.record_version+1);
+      assert.equal(revision.payload.body,corrected);
+      assert.deepEqual(revision.payload.tags,original.payload.tags);
+      assert.equal(requests.length,beforeEdit);
+      assert.equal(replies.length,0);
+      assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
+      if (width === 320 || width === 390) {
+        for (const allow of [false,true]) {
+          const query = allow ? "Время работы музея" : "Адрес моей встречи";
+          const answer = allow ? "Проверка завершена" : "Продолжаю без поиска";
+          await action('Новый диалог').click();
+          replies.push({tool:'search_web',args:{query}}, {answer});
+          await composer.fill(allow ? "Уточни расписание музея" : "Где я встречаюсь с коллегой?");
+          await action('Отправить запрос').click();
+          await entry.getByText(query,{exact:true}).waitFor();
+          await entry.getByText(/Отправить поисковый запрос в Tavily/).waitFor();
+          await action('Статус помощника: Жду подтверждения').waitFor();
+          assert.deepEqual(webQueries,[]);
+          if (!allow) await captureAction("search-consent", "Продолжить без интернета", entry);
+          await action(allow ? 'Отправить один раз' : 'Продолжить без интернета').click();
+          await entry.getByText(answer,{exact:true}).waitFor();
+          assert.deepEqual(webQueries,allow ? [query] : []);
+        }
+        assert.equal(replies.length,0);
+        console.log(`PASS ${width}px: scripted search denial and exact single-query approval, intercepted transport`);
+      }
+      if (width === 390) {
+        await action('Открыть настройки').click();
+        await action('Модели и подключения').click();
+        if (await action('Развернуть: Интернет-поиск').count()) await action('Развернуть: Интернет-поиск').click();
+        await action('Поиск Встроенный OpenAI').click();
+        await entry.getByText('Сохранить настройки',{exact:true}).click();
+        await entry.getByLabel(/Чат, back/i).click();
+        for (const native of [true,false]) {
+          const answer = native ? "Поиск разрешён" : "Ответ без поиска";
+          replies.push({native, answer});
+          await composer.fill(native ? "Найди в интернете время заката" : "Что мы обсуждали?");
+          await action('Отправить запрос').click();
+          if (native) {
+            await action('Статус помощника: Жду подтверждения').waitFor();
+            await captureAction("native-consent", "Разрешить для этого ответа", entry);
+            await action('Разрешить для этого ответа').click();
+          }
+          await entry.getByText(answer,{exact:true}).waitFor();
+        }
+        for (const allow of [false, true]) {
+          const question = allow ? "Во сколько сегодня закат?" : "Когда откроется выставка?";
+          const answer = allow ? "Закат проверен" : "Расписание не проверено";
+          replies.push({native:false,tool:'request_online_access',args:{}}, {native:allow,answer});
+          await composer.fill(question);
+          await action('Отправить запрос').click();
+          await action('Статус помощника: Жду подтверждения').waitFor();
+          await entry.getByText(/Разрешить OpenAI поиск для этого ответа/).waitFor();
+          await action(allow ? 'Разрешить для этого ответа' : 'Продолжить без интернета').click();
+          await entry.getByText(answer,{exact:true}).waitFor();
+        }
+        assert.equal(replies.length,0);
+        console.log("PASS 390px: native search for explicit and ordinary questions, scoped approval and refusal");
+
+      }
+      assert.deepEqual(errors,[]);
+      console.log(`PASS ${width}px: scripted portions of X002/X011/X014 voice setup, dictated draft, manual correction, dismissal, one approval, source + Back, offline manual note and correction`);
+      await entry.close();
+
     }
   } catch (error) {
     // Synthetic QA data only; capture the actual failing production screen.

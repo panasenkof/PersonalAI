@@ -16,9 +16,9 @@ test("memory question set: no category drops below today's level, private notes 
 /** With the model's index words (п. 12): synonyms and questions through a
  * person reach their targets; nothing from «Документы» is ever sent. */
 const FLOORS_WITH_TERMS = { forms: 1, synonyms: 1, person: 1, meaning: 1, absent: 1, private: 1 };
-test("memory question set with index words from the model", async () => {
+test("memory question set with scripted index words", async () => {
   const report = await evaluateMemorySearch({ withTerms: true });
-  console.log("\nС индексными словами (п. 12):\n" + formatReport(report));
+  console.log("\nС заранее заданными индексными словами (п. 12):\n" + formatReport(report));
   for (const s of report.scores) expect({ [s.category]: s.rate >= FLOORS_WITH_TERMS[s.category] }).toEqual({ [s.category]: true });
   expect(report.extraWeb).toBe(0);
 }, 30_000);

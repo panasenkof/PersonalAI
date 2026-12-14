@@ -1,65 +1,46 @@
-// Jest resolves *.native for react-native tests: simulate the SQLite key-value
-// boundary rather than opening a real native SQLite database outside Android.
-jest.mock("expo-sqlite/kv-store", () => {
-  const values = new Map<string, string>();
-  return {
-    __esModule: true,
-    default: {
-      getItem: async (key: string) => values.get(key) ?? null,
-      setItem: async (key: string, value: string) => { values.set(key, value); },
-    },
-  };
+import Storage from "expo-sqlite/kv-store";
+import { defaultAppearance, NEBULA_VISUAL_MODE_KEY, parseAppearance } from "../visualMode";
+import { readAppearance, writeAppearance } from "../visualPreference.native";
+import { echoActive, lightSettings, orbAlpha, phaseGrade, rects, BAND } from "../dialogueLightEffects";
+
+jest.mock("expo-sqlite/kv-store", () => ({
+  __esModule: true, default: { getItem: jest.fn(), setItem: jest.fn() },
+}));
+
+test("the original device key preserves legacy OFF and the new settings round-trip", async () => {
+  expect(NEBULA_VISUAL_MODE_KEY).toBe("persai.nebula.home-render-mode.v1");
+  (Storage.getItem as jest.Mock).mockResolvedValueOnce("static");
+  const old = await readAppearance();
+  expect(old.mode).toBe("static");
+  const updated = { ...old, variant: "orb" as const, moving: false, brightness: 40 };
+  await writeAppearance(updated);
+  expect(Storage.setItem).toHaveBeenCalledWith(NEBULA_VISUAL_MODE_KEY, JSON.stringify(updated));
+  (Storage.getItem as jest.Mock).mockResolvedValueOnce((Storage.setItem as jest.Mock).mock.calls[0][1]);
+  expect(await readAppearance()).toEqual(updated);
+  expect(parseAppearance(null)).toEqual(defaultAppearance);
+  expect(parseAppearance("live")).toMatchObject({ mode: "live", variant: "both", brightness: 70 });
+  expect(parseAppearance('{"mode":"static","variant":"bad","brightness":1000}')).toEqual(old);
+  expect(parseAppearance("corrupt")).toEqual(old);
 });
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { DEFAULT_NEBULA_VISUAL_MODE, NEBULA_VISUAL_MODE_KEY, nebulaVisualModeDescription, parseNebulaVisualMode } from "../visualMode";
-import { getNebulaVisualMode, setNebulaVisualMode } from "../visualPreference";
+test("phase-specific color grades and waves, dim stationary background while reading", () => {
+  const phases = ["listening","transcribing","thinking","responding"] as const;
+  expect(phases.map(p => lightSettings(p).action)).toEqual([1,2,3,4]);
+  expect(new Set(phases.map(p => JSON.stringify(phaseGrade(p)))).size).toBe(4);
+  expect(phases.map(echoActive)).toEqual([true, true, true, false]);
+  expect(orbAlpha("responding", 1)).toBeLessThan(orbAlpha("thinking", 1));
+  for (const p of ["idle", "offline", "error"] as const) {
+    expect(lightSettings(p).power).toBe(0);
+    expect(phaseGrade(p)).toBeNull();
+    expect(echoActive(p)).toBe(false);
+  }
+});
 
-describe("Nebula Home A/B performance switch", () => {
-  it("defaults safely to live mode, accepts only the two supported values", () => {
-    expect(DEFAULT_NEBULA_VISUAL_MODE).toBe("live");
-    expect(parseNebulaVisualMode(undefined)).toBe("live");
-    expect(parseNebulaVisualMode(null)).toBe("live");
-    expect(parseNebulaVisualMode("corrupt")).toBe("live");
-    expect(parseNebulaVisualMode("")).toBe("live");
-    expect(parseNebulaVisualMode("static")).toBe("static");
-    expect(parseNebulaVisualMode("live")).toBe("live");
-    expect(NEBULA_VISUAL_MODE_KEY).toContain("nebula");
-    expect(nebulaVisualModeDescription.live).toContain("×5");
-    expect(nebulaVisualModeDescription.static).toContain("без таймера");
-  });
-  it("can persist and reverse native preference with a mocked SQLite boundary", async () => {
-    await setNebulaVisualMode("static");
-    expect(await getNebulaVisualMode()).toBe("static");
-    await setNebulaVisualMode("live");
-    expect(await getNebulaVisualMode()).toBe("live");
-    await expect(setNebulaVisualMode("broken" as any)).rejects.toThrow("Invalid");
-  });
-  it("uses persisted native storage only for graphics, never SQLCipher", () => {
-    const native = readFileSync(join(__dirname, "..", "visualPreference.native.ts"), "utf8");
-    expect(native).toContain('from "expo-sqlite/kv-store"');
-    expect(native).toContain("Storage.getItem(");
-    expect(native).toContain("Storage.setItem(");
-    expect(native).not.toContain("local-memory");
-    expect(native).not.toContain("secure-store");
-  });
-  it("fully removes the animation clock when static Home is chosen", () => {
-    const nativeHome = readFileSync(join(__dirname, "..", "NebulaHomeArtwork.native.tsx"), "utf8");
-    const skia = readFileSync(join(__dirname, "..", "NebulaSkiaExperiment.tsx"), "utf8");
-    expect(nativeHome).toContain("getNebulaVisualMode()");
-    expect(nativeHome).toContain("useFocusEffect(");
-    expect(nativeHome).toContain('pauseAnimation={mode === "static"}');
-    expect(skia).toContain("!pauseAnimation && scene.animateCore");
-    expect(skia).toContain("function StaticSkiaOrb");
-    expect(skia).toContain("...getFilamentUniforms(phase, false)");
-  });
-  it("places an accessible A/B toggle in developer diagnostics, not on Home", () => {
-    const diagnostics = readFileSync(join(__dirname, "..", "..", "..", "screens", "DiagnosticLogsScreen.tsx"), "utf8");
-    const home = readFileSync(join(__dirname, "..", "..", "..", "screens", "HomeScreen.tsx"), "utf8");
-    expect(diagnostics).toContain('control("Анимация Nebula на главной"');
-    expect(diagnostics).toContain("setNebulaVisualMode(enabled");
-    expect(diagnostics).toContain("nebulaMode === \"live\"");
-    expect(home).not.toContain("setNebulaVisualMode");
-  });
+test("frame is four non-overlapping strips even during keyboard resize", () => {
+  for (const width of [1, 320, 360, 390, 430, 768]) for (const height of [1, 32, 90, 487]) {
+    const bands = rects(width, height);
+    const b = Math.min(BAND, width/2, height/2);
+    expect(bands.every(([x,y,w,h]) => x >= 0 && y >= 0 && w >= 0 && h >= 0 && x+w <= width && y+h <= height)).toBe(true);
+    expect(bands.reduce((sum,[,,w,h]) => sum+w*h, 0)).toBe(width*height - (width-2*b)*(height-2*b));
+  }
 });

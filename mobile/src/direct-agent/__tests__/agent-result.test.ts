@@ -25,10 +25,8 @@ test("ARCH-6a: pure answer mapper keeps notice order, proposals and canonical ro
     photoAction: "prepare",
     contextCandidate: { topic: "Новый вопрос", sectionSlug: "notes", reason: "Пользователь сменил тему" },
   }, c, sections, "2026-11-13T11:00:00.000Z");
-  expect(answer.notices).toEqual([
-    "Запись подготовлена, но ещё не сохранена. Подтвердите её в карточке предложения.",
-    "Интернет недоступен",
-  ]);
+  expect(answer.notices).toEqual(["Интернет недоступен"]);
+  expect(answer.row.memoryProposal).toBe(true);
   expect(answer.row).toMatchObject({
     role: "assistant", text: "Тестовый ответ", sources: ["https://example.org"],
     photoAction: "prepare",

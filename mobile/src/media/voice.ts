@@ -61,8 +61,8 @@ export const startTimeoutMessage = (choice?: ServiceChoice) => {
     (diagnosis || " Проверьте, что приложение Google включено и обновлено, и повторите.");
 };
 
-/** Dictation may bound the new phrase, never discard an existing note or its formatting. */
-export function appendDictation(base: string, transcript: string, maxLength: number): string {
+/** A clipped phrase can silently change a number or split a character. */
+export function appendDictation(base: string, transcript: string, maxLength: number): string | null {
   const combined = base + (base && !/\s$/.test(base) ? " " : "") + transcript;
-  return combined.slice(0, Math.max(maxLength, base.length));
+  return combined.length <= maxLength ? combined : null;
 }

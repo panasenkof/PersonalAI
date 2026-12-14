@@ -25,6 +25,7 @@ export const closeLocalMemory = async () => { stats.closes++; };
 export const onLocalMemorySessionChange = (_listener: (unlocked: boolean) => void) => () => {};
 export const localMemorySessionUnlocked = () => Boolean(stats.authorized);
 export const cacheDirectory = "file:///qa-cache/";
+export const getFreeDiskStorageAsync = async () => 1024 ** 3;
 export const EncodingType = { Base64: "base64", UTF8: "utf8" };
 export const getInfoAsync = async () => ({ exists: true, isDirectory: false, size: 100 });
 export const readAsStringAsync = async (_uri: string, options?: any) => options?.encoding === "base64" ? "dGVzdA==" : "Рецепт: индейка, чеснок, паприка. Запекать до готовности.";

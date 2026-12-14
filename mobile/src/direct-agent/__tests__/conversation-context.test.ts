@@ -19,7 +19,7 @@ test("first turn: user-selected collection names are validated by slug, context 
     change:{topic:"Аккумулятор автомобиля",previousTopic:null,sectionName:"Авто",previousSectionSlug:null},
   });
   if("change" in result && result.change)
-    expect(contextChangeLabel(result.change)).toBe("Тема: Аккумулятор автомобиля · Раздел: Авто");
+    expect(contextChangeLabel(result.change)).toBe("Тема: Аккумулятор автомобиля");
 });
 
 test("topic switch is historical, while short clarifications keep existing category",()=>{
@@ -31,7 +31,7 @@ test("topic switch is historical, while short clarifications keep existing categ
     previousTopic:"Аккумулятор автомобиля",previousSectionSlug:"cars",sectionName:"Рецепты",
   }});
   if("change" in changed && changed.change)
-    expect(contextChangeLabel(changed.change)).toBe("Раздел изменён: Авто → Рецепты · Новая тема: Лазанья");
+    expect(contextChangeLabel(changed.change)).toBe("Тема изменена: Лазанья");
 
   const same=applyContextCandidate(old,
     {topic:"Аккумулятор автомобиля",sectionSlug:"cars",reason:"Короткое уточнение цены"},

@@ -3,22 +3,20 @@ import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachmen
 import * as Crypto from "expo-crypto";
 import { mergeTaskReceipts, recordEvidence } from "./task-state";
 
-import { runDirectAgent } from "./engine";
+import { runDirectAgent, type WebRequest } from "./engine";
 import { runDocumentSynthesis } from "./document-synthesis";
 import type { DialogueSummaryScope } from "./dialogue-summary";
 import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
 import { hostOf } from "./net";
-import { proposableMemorySections, saveApprovedNote } from "./memory";
+import { saveApprovedNote } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
-import { DEFAULT_SECTIONS } from "./fact-tool";
-import type { MemorySection } from "./fact-tool";
 import { conversationRepository } from "./conversations";
-import type { ChatDraft, ConversationRepository, SavedConversation } from "./conversations";
+import type { ChatDraft, DraftField, ConversationRepository, SavedConversation } from "./conversations";
 import type { DirectAgentSettings } from "./settings";
-import { waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
+import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt } from "./proposals";
@@ -27,26 +25,45 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
 /** `progressSince` is when the current stage began, for the elapsed timer. */
-export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; movingRowId?: string; deleting?: boolean };
+export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
-/** `sections` are the memory sections a proposal can go to, the user's own included. */
-export type ChatSnapshot = { ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null; sections: MemorySection[] };
-/** Where a proposal will be saved: its section, the new one, or «Заметки». */
-export function draftSectionName(draft: ChatDraft, sections: MemorySection[]): string {
-  if (draft.section) return sections.find(s => s.slug === draft.section)?.name || DEFAULT_SECTIONS.find(s => s.slug === draft.section)?.name || "Заметки";
-  return draft.newSection || "Заметки";
-}
-
+// Lives in the UI snapshot only. Never serialize a grant or its callback.
+type WebApproval = WebRequest & { decide: (allow: boolean) => void };
+export type ChatSnapshot = { webApproval?: WebApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
 /** Owns work independently of the navigation tree. Only an explicit Stop or
  * a profile change aborts the model; focus/blur and overlays never do. */
 export class DirectChatStore {
-  private snapshot: ChatSnapshot = { ready: false, error: "", notice: "", conversations: [], activeId: null, sections: DEFAULT_SECTIONS };
+  private snapshot: ChatSnapshot = { ready: false, error: "", notice: "", conversations: [], activeId: null };
   private skipped = 0;
   private listeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
+  private webEpoch = 0;
+  cancelWebApproval() {
+    this.webEpoch++;
+    this.snapshot.webApproval?.decide(false);
+  }
+  private async requestWebApproval(id: string, epoch: number, signal: AbortSignal, request: WebRequest) {
+    const current = () => !this.disposed && !signal.aborted && this.snapshot.activeId === id &&
+      this.webEpoch === epoch && this.requests.get(id)?.signal === signal && localMemorySessionUnlocked();
+    if (!current() || this.snapshot.webApproval) return false;
+    const granted = await new Promise<boolean>(resolve => {
+      const cancel = () => decide(false);
+      const decide = (allow: boolean) => {
+        if (this.snapshot.webApproval?.decide !== decide) return;
+        signal.removeEventListener("abort", cancel);
+        this.publish({ webApproval:undefined });
+        resolve(allow);
+      };
+      signal.addEventListener("abort", cancel, {once:true});
+      this.publish({ webApproval:{...request, decide} });
+    });
+    return granted && current();
+  }
   private disposed = false;
   private initializing = false;
   private lifetime = new AbortController();
+  private draftTimer?: ReturnType<typeof setTimeout>;
+  private dirtyChat?: string;
   private writes: Promise<void> = Promise.resolve();
   private repository: ConversationRepository;
   private readonly inboxTriage: InboxTriageChatAccess;
@@ -58,20 +75,13 @@ export class DirectChatStore {
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
+          this.cancelWebApproval();
           this.inboxTriage.revokeAll();
           for (const id of this.activeInboxTurns) this.requests.get(id)?.abort();
         } })
       : () => {};
   }
   getSnapshot = () => this.snapshot;
-  /** Re-reads the user's sections; on failure the previous list stays. */
-  async refreshSections(): Promise<MemorySection[]> {
-    try {
-      const sections = await proposableMemorySections(this.profile);
-      if (Array.isArray(sections) && sections.length) this.publish({ sections });
-    } catch { /* memory locked or unavailable: keep the known list */ }
-    return this.snapshot.sections;
-  }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(patch: Partial<ChatSnapshot>) {
     if (this.disposed) return;
@@ -87,6 +97,7 @@ export class DirectChatStore {
     return next;
   }
   private persist(conversation: LiveConversation): Promise<void> {
+    if (conversation.id === this.dirtyChat) this.clearDraftTimer();
     if (conversation.deleting) return Promise.resolve();
     // Capture immutable state NOW, serialize all writes, and wait through app
     // locking. A late save can never overwrite a newer message or resurrect a deleted chat.
@@ -118,13 +129,14 @@ export class DirectChatStore {
         notice: this.skipped ? `Не удалось прочитать диалогов: ${this.skipped}. Остальные открыты; повреждённые записи сохранены без изменений.` : "" });
       for (const c of conversations.filter(c => records.find(r => r.id === c.id)?.interrupted)) await this.persist(c);
       if (!conversations.length) this.create();
-      void this.refreshSections();
     } catch {
       this.publish({ ready: false, error: "Не удалось открыть историю диалогов. Повторите загрузку." });
     } finally { this.initializing = false; }
   }
   create() {
     if (!this.snapshot.ready || this.disposed) return;
+    this.flushDraft();
+    this.cancelWebApproval();
     const conversation = newConversation();
     this.inboxTriage.revokeAll();
     for(const id of this.activeInboxTurns)this.requests.get(id)?.abort();
@@ -134,14 +146,33 @@ export class DirectChatStore {
   select(id: string) {
     if (this.snapshot.conversations.some(c => c.id === id)) {
       if (id !== this.snapshot.activeId) {
+        this.flushDraft();
+        this.cancelWebApproval();
         this.inboxTriage.revokeAll();
         for(const active of this.activeInboxTurns)this.requests.get(active)?.abort();
       }
       this.publish({ activeId: id, error: "" });
     }
   }
+  private clearDraftTimer() {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
+    this.dirtyChat = undefined;
+  }
+  private updateDraft(id: string, patch: Partial<LiveConversation>) {
+    if (!this.update(id, {...patch, updatedAt:new Date().toISOString()})) return;
+    this.clearDraftTimer();
+    this.dirtyChat = id;
+    this.draftTimer = setTimeout(() => this.flushDraft(), 250);
+  }
+  flushDraft() {
+    if (!this.dirtyChat) return;
+    const chat = this.snapshot.conversations.find(c => c.id === this.dirtyChat);
+    this.clearDraftTimer();
+    if (chat && !this.disposed) void this.persist(chat).catch(() => {});
+  }
   setQuestion(question: string) {
-    if (this.snapshot.activeId) this.update(this.snapshot.activeId, { question });
+    if (this.snapshot.activeId) this.updateDraft(this.snapshot.activeId, { question });
   }
   private validateDraftAttachments(current: LiveConversation, files: ChatAttachment[]) {
     const checked = checkedChatAttachments(files);
@@ -167,17 +198,18 @@ export class DirectChatStore {
     const patch = this.sharedDraft(id, text, files);
     this.update(id, patch, true);
   }
-  async checkpoint() {
-    const ids = this.snapshot.conversations.map(c => c.id);
+  async checkpoint(scope: "all" | "active" = "all") {
+    const ids = this.snapshot.conversations.filter(c => scope === "all" || c.id === this.snapshot.activeId).map(c => c.id);
     for (const id of ids) {
       const current = this.snapshot.conversations.find(c => c.id === id);
       if (current) await this.persist(current);
     }
-    this.publish({ error: "" });
+    if (scope === "all") this.publish({ error: "" });
   }
   async remove(id: string) {
     const conversation = this.snapshot.conversations.find(c => c.id === id);
     if (!conversation || conversation.busy || conversation.savingDraft || conversation.deleting) return;
+    if (this.dirtyChat === id) this.flushDraft();
     this.inboxTriage.revoke(id);
     this.update(id, { deleting: true });
     const work = this.writes.catch(() => {}).then(async () => {
@@ -237,6 +269,7 @@ export class DirectChatStore {
     });
     if (!drafted) return;
     const { prompt, displayPrompt, draftFiles, privatePhoto, attachments, documentPlan } = drafted;
+    const webEpoch = this.webEpoch;
     const trace = diagnosticTrace(this.profile, id, Crypto.randomUUID());
     const startedAt = Date.now();
     const inboxTurnId = Crypto.randomUUID();
@@ -264,11 +297,6 @@ export class DirectChatStore {
       trace("turn.question_persisted");
       if (this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
-      // The model must see the sections as they are now, including ones the
-      // user created a minute ago in the memory screen.
-      const sections = await this.refreshSections();
-      trace("turn.sections_ready", { count: sections.length });
-      if (aborter.signal.aborted) throw new Error("aborted");
       beforeModelError = "Запрос не отправлен: не удалось прочитать лимит обращений к LLM. Откройте Настройки → Работа ИИ и сохраните лимит.";
       const maxRequests = await loadModelCallLimit(this.profile);
       if (this.disposed || aborter.signal.aborted) throw new Error("aborted");
@@ -282,6 +310,7 @@ export class DirectChatStore {
       }
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments,
+        confirmWeb: request => this.requestWebApproval(id, webEpoch, aborter.signal, request),
         skipLocalMemory: Boolean(internetPhotoId), history: privatePhoto
           ? history.map(turn => ({...turn, attachments: undefined})) : history,
         previousSources, taskState, privatePhoto,
@@ -297,7 +326,7 @@ export class DirectChatStore {
             proposeInboxTriage: proposal => this.inboxTriage.proposeForTurn(
               id,inboxTurnId,proposal,aborter.signal)} : {}),
         },
-        onText, sections, trace, host,
+        onText, trace, host,
         disposed: () => this.disposed,
         getConversation: () => this.snapshot.conversations.find(c => c.id === id),
         getWritableConversation: () => this.snapshot.conversations.find(c => c.id === id && !c.deleting),
@@ -315,11 +344,10 @@ export class DirectChatStore {
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");
       const updatedAt=new Date().toISOString();
-      // The same in-turn context candidate is checked once against current
-      // sections; private web-photo turns do not classify conversation context.
+      // Preserve a legacy pin locally, without reading or disclosing the folder tree.
       const view = assistantRowFromResult(
         internetPhotoId ? {...result, contextCandidate: undefined} : result,
-        c, sections, updatedAt,
+        c, [], updatedAt,
       );
       const patch: Partial<LiveConversation> = {
         retryPhoto: privatePhoto && result.photoAction
@@ -334,7 +362,7 @@ export class DirectChatStore {
       };
       if (view.change) {
         // Commit metadata and the answer atomically in the existing encrypted
-        // conversation snapshot BEFORE UI claims that the section changed.
+        // conversation snapshot BEFORE UI claims that the topic changed.
         await this.persist({...c,...patch});
         if(this.disposed || aborter.signal.aborted ||
           !this.snapshot.conversations.some(row=>row.id===id&&!row.deleting))
@@ -367,13 +395,6 @@ export class DirectChatStore {
       if (final) await this.persist(final).catch(() => {});
     }
   }
-  /** Explicit UI pin: never changes memory-record sensitivity or moves notes. */
-  setContextPinned(pinned:boolean, conversationId=this.snapshot.activeId):void{
-    const c=this.snapshot.conversations.find(row=>row.id===conversationId);
-    if(!c || !c.context || c.busy || c.deleting || this.disposed)return;
-    this.update(c.id,{context:{...c.context,pinned}},true);
-  }
-
   /** Re-runs the last submitted question after a failed answer.
    * The user bubble stays single: the question is put back into the draft slot
    * and send() runs its normal guarded path with `rerun` set. */
@@ -406,21 +427,25 @@ export class DirectChatStore {
     });
   }
   stop(id = this.snapshot.activeId) { if (id && this.requests.has(id)) { this.update(id, { progress: "Останавливаю запрос…" }); this.requests.get(id)?.abort(); } }
-  /** The user moves a proposed note to another section before saving it. */
-  /** `section` is an existing slug, or null for the new section the model proposed. */
-  setDraftSection(draft: ChatDraft, section: string | null) {
+  // Manual corrections stay local. Model-facing receipts carry only the
+  // proposal ID and decision. The note itself still requires an authorized read.
+  editDraft(id: string, field: DraftField, value: string) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
-    if (c && c.savingDraft !== draft.id) this.update(c.id, { drafts: c.drafts.map(d => {
-      if (d.id !== draft.id) return d;
-      const { section: _old, ...rest } = d;
-      return section ? { ...rest, section } : rest;
-    }) }, true);
+    if (!c || c.deleting || c.savingDraft || this.disposed || !c.drafts.some(d => d.id === id)) return;
+    this.updateDraft(c.id, { draftError:undefined, drafts: c.drafts.map(d => {
+      if (d.id !== id) return d;
+      if (field === "date") return { ...d, date:value || undefined, reviewDate:undefined };
+      if (field === "person") return { ...d, person:value || undefined, reviewPerson:undefined };
+      if (value === d[field]) return d;
+      return { ...d, [field]:value, ...(d.date ? {reviewDate:true} : {}), ...(d.person ? {reviewPerson:true} : {}) };
+    }) });
   }
   dismiss(draft: ChatDraft) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     if (c && c.savingDraft !== draft.id && c.drafts.some(d => d.id === draft.id)) this.update(c.id, {
       drafts: c.drafts.filter(d => d.id !== draft.id),
-      ...(c.taskState ? { taskState: recordEvidence(c.taskState, { tool: "draft_memory_fact", outcome: "dismissed", subject: draft.id, excerpt: draft.title }) } : {}),
+      ...(c.draftError?.id === draft.id ? { draftError: undefined } : {}),
+      ...(c.taskState ? { taskState: recordEvidence(c.taskState, { tool: "draft_memory_fact", outcome: "dismissed", subject: draft.id, excerpt: "" }) } : {}),
     }, true);
   }
   /** The same user-click confirmation lifecycle for a move or a section action.
@@ -478,7 +503,6 @@ export class DirectChatStore {
           ? { context: { ...latest.context, sectionSlug: null, pinned: false } } : {}),
       });
       if (patch) await this.persist(patch);
-      if (handler.refreshSectionsAfterConfirm) await this.refreshSections();
       this.afterSave?.();
     } catch (error) {
       this.publish({ error: memoryErrorMessage(error) + handler.confirmErrorSuffix });
@@ -541,31 +565,31 @@ export class DirectChatStore {
     }
   }
 
-  /** Backward-compatible entry points for existing screens and tests. */
-  async confirmSectionProposal(rowId: string): Promise<void> { return this.confirmProposal(rowId); }
-  cancelSectionProposal(rowId: string): void { this.dismissProposal(rowId); }
-  async confirmMoveProposal(rowId: string): Promise<void> { return this.confirmProposal(rowId); }
-  cancelMoveProposal(rowId: string): void { this.dismissProposal(rowId); }
-  async undoConfirmedMove(rowId: string): Promise<void> { return this.undoProposal(rowId); }
-
-  async approve(draft: ChatDraft) {
+  async approve({id}: ChatDraft) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
-    if (!c || c.savingDraft || c.deleting || !c.drafts.some(d => d.id === draft.id)) return;
-    this.update(c.id, { savingDraft: draft.id });
+    const draft = c?.drafts.find(d => d.id === id);
+    if (!c || !draft || c.savingDraft || c.deleting || this.disposed) return;
+    if (draft.reviewDate || draft.reviewPerson) {
+      this.update(c.id, { draftError:{id, message:"Проверьте данные после правки текста."} });
+      return;
+    }
+    this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
-      await saveApprovedNote(this.profile, draft);
-      if (draft.newSection && !draft.section) void this.refreshSections();
+      const noteId = await saveApprovedNote(this.profile, draft);
       this.afterSave?.();
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (latest) this.update(c.id, {
-        ...(latest.taskState ? { taskState: recordEvidence(latest.taskState, { tool: "draft_memory_fact", outcome: "saved", subject: draft.id, excerpt: draft.title }) } : {}),
+        ...(latest.taskState ? { taskState: recordEvidence(latest.taskState, { tool: "draft_memory_fact", outcome: "saved", subject: draft.id, excerpt: "" }) } : {}),
         drafts: latest.drafts.filter(d => d.id !== draft.id), rows: [...latest.rows,
-        { id: Crypto.randomUUID(), role: "info", text: "Сохранено в разделе «" + draftSectionName(draft, this.snapshot.sections) + "»" +
-          (draft.person && draft.kind !== "person" ? " и связано с записью «" + draft.person + "» в «Люди»." : ".") }] }, true);
-    } catch (error) { this.publish({ error: memoryErrorMessage(error) }); }
-    finally { this.update(c.id, { savingDraft: undefined }); }
+        { id: Crypto.randomUUID(), role: "info", text: "Сохранено в памяти.",
+          memory: [{ id: noteId, title: draft.title.trim() || "Открыть запись", via: "assistant" }] }] }, true);
+    } catch (error) {
+      this.update(c.id, { draftError: {id, message: memoryErrorMessage(error)} }, true);
+    } finally { this.update(c.id, { savingDraft: undefined }); }
   }
   dispose() {
+    this.clearDraftTimer();
+    this.cancelWebApproval();
     this.disposed = true;
     this.lifetime.abort();
     for (const request of this.requests.values()) request.abort();

@@ -3,14 +3,13 @@ import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/r
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import type { MemoryRepository } from "../local-memory/types";
-import { collectionPath, ensureSections, orderCollections } from "../local-memory/sections";
+import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, normalizeAlias as normalizeName } from "../local-memory/search-index";
-import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, findSection, proposableSections, validDate } from "./fact-tool";
+import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSections, validDate } from "./fact-tool";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
-/** `section` is the name of the memory section the note lives in. */
-export type MemorySnippet = { id: string; title: string; body: string; section?: string; version?: number; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = { id: string; title: string; body: string; version?: number; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
 /** Return complete ordinary notes when possible, but bound the total data sent to an external LLM. */
 const FULL_NOTE_CHARS = 12_000;
 const MAX_CONTEXT_NOTE_CHARS = 24_000;
@@ -68,18 +67,16 @@ export async function searchApprovedNotes(
     // the SAME unlocked SQLCipher snapshot on the real device. A collection
     // reclassified mid-query cannot become a stale privacy grant.
     const collections=await db.listCollections();
-    const standards=collections.filter(c=>c.sensitivity==="standard").map(c=>c.id);
-    if(!standards.length)return [];
+    const standards=standardCollectionIds(collections);
+    if(!standards.size)return [];
     const hits=await db.searchMemory(query,{
-      collectionIds:standards,sensitivities:["standard","inherit"],limit:12,
+      collectionIds:[...standards],sensitivities:["standard","inherit"],limit:12,
       ...(values&&space?{vector:{model:space,values}}:{}),
     });
-    const allowed=hits.filter(({entity})=>standards.includes(entity.collection_id)&&
+    const allowed=hits.filter(({entity})=>standards.has(entity.collection_id)&&
       entity.record_status==="active"&&["standard","inherit"].includes(entity.sensitivity));
     let remaining=MAX_CONTEXT_NOTE_CHARS;
     return allowed.map(({entity,chunk},index)=>{
-      const sectionRecord=collections.find(c=>c.id===entity.collection_id);
-      const section=sectionRecord ? collectionPath(sectionRecord,collections) : undefined;
       const body=memoryText(entity.payload);
       const available=Math.max(0,remaining-(allowed.length-index-1)*EXCERPT_CHARS);
       const complete=body.length<=FULL_NOTE_CHARS&&body.length<=available;
@@ -96,7 +93,6 @@ export async function searchApprovedNotes(
         body:text,
         ...(complete?{}:{excerptOnly:true,totalChars:body.length}),
         ...(sourceOffset>=0 ? {excerptStartChar:sourceOffset} : {}),
-        ...(section?{section:section.slice(0,60)}:{}),
       };
     });
   };
@@ -134,8 +130,7 @@ export async function readApprovedNote(
         !["standard", "inherit"].includes(entity.sensitivity)) {
       throw new Error("memory_read_not_available");
     }
-    const collection = (await db.listCollections()).find(c => c.id === entity.collection_id);
-    if (!collection || collection.sensitivity !== "standard") throw new Error("memory_read_not_available");
+    if (!standardCollectionIds(await db.listCollections()).has(entity.collection_id)) throw new Error("memory_read_not_available");
     if (entity.record_version !== expectedVersion) throw new Error("stale_memory_version");
     const body = memoryText(entity.payload);
     if (offset > body.length) throw new Error("invalid_memory_read_range");
@@ -177,32 +172,15 @@ export async function saveApprovedNote(
   if (!title && !body) throw new Error("Пустую заметку сохранить нельзя");
   const db = repository || await localMemoryRepository(profile);
   const all = await ensureSections(db);
-  let col = proposal.section ? all.find(c => c.slug === proposal.section) : undefined;
-  const requested = proposal.newSection?.trim().slice(0, 2048);
-  let newSection: string | undefined;
-  let newSectionParentId: string | null = null;
-  if (!col && requested) {
-    // Resolve a model-suggested path before any write. Only the final leaf is
-    // created, and only when its parent already exists.
-    const existing = findSection(requested, proposableSections(all));
-    if (existing) col = all.find(c => c.slug === existing.slug);
-    else {
-      const components = requested.split("/").map(value => value.trim()).filter(Boolean);
-      if (components.length > 1) {
-        const parentPath = components.slice(0,-1).join(" / ").toLocaleLowerCase();
-        const parent = all.find(c => collectionPath(c,all).toLocaleLowerCase()===parentPath);
-        if (!parent) throw new Error("Родительский раздел не найден. Создайте его сначала.");
-        newSectionParentId = parent.id;
-      }
-      newSection = components[components.length-1];
-    }
-  }
-  col ||= all.find(c => c.id === newSectionParentId) || all.find(c => c.slug === "notes");
-  if (!col) throw new Error("Раздел для заметки не найден");
-  const plannedSensitivity = newSection && !newSectionParentId ? "standard" : col.sensitivity;
-  // A proposal may land in a personal section (e.g. documents) but never in a
-  // secret or unclassified one: those are only filled by the user directly.
-  if (plannedSensitivity !== "standard" && plannedSensitivity !== "sensitive") throw new Error("Раздел «" + col.name + "» ограничен по доступу");
+  // Only a restored draft can specify a destination. Never create an
+  // unreviewed folder or expose a stale/unknown destination to a provider.
+  const previous = proposal.section && all.find(c => c.slug === proposal.section);
+  const col = previous || all.find(c => c.slug === "notes");
+  if (!col || (col.sensitivity !== "standard" && col.sensitivity !== "sensitive"))
+    throw new Error("Доступ к памяти ограничен. Запись не сохранена.");
+  const legacyFallback = !previous && Boolean(proposal.section || proposal.newSection);
+  const allowed = standardCollectionIds(all);
+  const plannedSensitivity = legacyFallback || !allowed.has(col.id) ? "sensitive" : "standard";
   const kind = proposal.kind && (PROPOSABLE_KINDS as readonly string[]).includes(proposal.kind) ? proposal.kind : undefined;
   const person = proposal.person?.trim();
   // Resolve identity BEFORE writing any note. A name match is not a stable ID.
@@ -210,7 +188,7 @@ export async function saveApprovedNote(
   let target: Awaited<ReturnType<MemoryRepository["entitiesByAlias"]>>[number] | undefined;
   if (person && kind !== "person") {
     if (plannedSensitivity !== "standard") {
-      throw new Error("Связь с человеком в закрытом разделе требует отдельного подтверждения. Сохраните без связи.");
+      throw new Error("Для связи с человеком нужен отдельный доступ. Сохраните без связи.");
     }
     const matches = await db.entitiesByAlias(person, "person");
     if (matches.length > 1) {
@@ -218,18 +196,12 @@ export async function saveApprovedNote(
     }
     target = matches[0];
     if (target) {
-      const currentSection = all.find(c => c.id === target!.collection_id);
       if (target.record_status !== "active" ||
-          currentSection?.sensitivity !== "standard" ||
+          !allowed.has(target.collection_id) ||
           !["standard","inherit"].includes(target.sensitivity)) {
         throw new Error("Автоматическая связь с этим человеком недоступна. Сохраните запись без связи.");
       }
     }
-  }
-  if (newSection) {
-    col = await db.createCollection({ name: newSection,
-      slug: "section-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
-      sensitivity: plannedSensitivity, parentId: newSectionParentId });
   }
   const saved = await db.createEntity({
     collection_id: col.id, domain: "notes", title,

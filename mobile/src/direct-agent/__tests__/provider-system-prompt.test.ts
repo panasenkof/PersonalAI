@@ -51,7 +51,10 @@ async function request(provider: Provider, extra: Partial<DirectAgentOptions> = 
 
 test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instructions for identical tools", async () => {
   const common: Partial<DirectAgentOptions> = {
-    context: { topic: "Личные заметки", sectionSlug: "notes", pinned: true },
+    context: { topic: "Личные заметки", sectionSlug: "canary-pin", pinned: true },
+    sections: Array.from({length:50},(_,i)=>({
+      slug:"canary-"+i,name:"Маркер"+i,path:"Скрытая ветка / Маркер"+i,hint:"Подсказка"+i,
+    })),
     read: jest.fn(), list: jest.fn(), count: jest.fn(),
     searchSources: jest.fn(), listSources: jest.fn(), readSource: jest.fn(),
     previewMove: jest.fn(), previewSectionAction: jest.fn(),
@@ -64,7 +67,7 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
   expect(responses.system).toBe(compatible.system);
   expect(compatible.system).toBe(anthropic.system);
   expect(responses.system).toContain("selected_article_read_coverage");
-  expect(responses.system).toContain("раздел закреплён пользователем");
+  expect(responses.system).toContain("Личные заметки");
   const expectedNames = responses.body.tools.map((tool: any) => tool.name);
   // Tool count depends on article cursor / enabled host adapters. Assert
   // the actual advertised registry, not a fragile hard-coded fixture size.
@@ -72,6 +75,12 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
   for (const item of [responses, compatible, anthropic]) {
     const names = item.body.tools.map((tool: any) => tool.function?.name || tool.name);
     expect(names).toEqual(expectedNames);
+    expect(JSON.stringify(item.body)).not.toMatch(/canary-|Маркер|Скрытая ветка|Подсказка|Дела и проекты/);
+    const tools = item.body.tools.map((tool:any) => tool.function || tool);
+    for (const name of ["draft_memory_fact", "set_conversation_context"]) {
+      const tool = tools.find((t:any) => t.name === name);
+      expect(JSON.stringify(tool.parameters || tool.input_schema)).not.toMatch(/section|tags/i);
+    }
   }
 });
 
@@ -100,7 +109,7 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
 );
 
 test("ARCH-3c2: built-in native web_search is both advertised and described only when allowed", async () => {
-  const allowed = await request("openai", { prompt: "Поищи в интернете новости технологий" },
+  const allowed = await request("openai", { confirmWeb:async () => true, prompt: "Поищи в интернете новости технологий" },
     { allowWeb: true, searchProvider: "builtin" });
   expect(allowed.body.tools).toEqual(expect.arrayContaining([
     expect.objectContaining({ type: "web_search" }),

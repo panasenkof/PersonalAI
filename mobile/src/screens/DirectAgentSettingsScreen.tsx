@@ -255,7 +255,7 @@ export function DirectAgentSettingsScreen() {
         <Collapsible id="connection.search" card={false} title="Интернет-поиск" summary={selected.allowWeb ? "Включён · " + SEARCH_OPTIONS.find(o => o.id === search)!.name : "Выключен"}>
         <View style={card}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Text style={{ color: t.text, flex: 1 }}>Искать в интернете, если в памяти ничего нет</Text>
+            <Text style={{ color: t.text, flex: 1 }}>Разрешить модели предлагать поиск в интернете</Text>
             <Switch disabled={busy} accessibilityLabel="Разрешить веб-поиск" value={selected.allowWeb} onValueChange={allowWeb => update({ allowWeb })} />
           </View>
           {selected.allowWeb ? <>
@@ -265,7 +265,10 @@ export function DirectAgentSettingsScreen() {
                 <Text style={{ color: search === o.id ? t.secondary : t.text, fontWeight: search === o.id ? "700" : "400" }}>{search === o.id ? "● " : "○ "}{o.name}</Text>
               </Pressable>)}
             </View>
-            <Text style={small}>{SEARCH_OPTIONS.find(o => o.id === search)!.hint} У каждого способа поиска свой ключ; при переключении ключи сохраняются.</Text>
+            <Text style={small}>{search === "builtin"
+              ? "Если для ответа нужен интернет, вы сможете разрешить поиск один раз или отказаться. OpenAI сам формирует запросы с учётом контекста."
+              : "Перед каждой отправкой вы увидите поисковый запрос или ссылку и сможете отказаться."}</Text>
+            <Text style={small}>{SEARCH_OPTIONS.find(o => o.id === search)!.hint} Ключи сервисов сохраняются раздельно.</Text>
             {search === "tavily" ? <TextInput editable={!busy} accessibilityLabel="Ключ Tavily" secureTextEntry autoCapitalize="none" autoCorrect={false}
               value={keys.tavily || ""} onChangeText={key => setSearchKey("tavily", key)} placeholder="Ключ Tavily (tvly-…)" placeholderTextColor={t.muted} style={field} /> : null}
             {search === "tavily" && usage ? <Text selectable accessibilityLabel="Остаток запросов Tavily" style={{ color: usage.ok ? t.muted : t.err, fontSize: 13 }}>{usage.text}</Text> : null}
@@ -283,7 +286,7 @@ export function DirectAgentSettingsScreen() {
               {searching ? <ActivityIndicator accessibilityLabel="Проверка поиска" /> : <Text style={{ color: t.secondary, fontWeight: "700" }}>Проверить поиск</Text>}
             </Pressable> : null}
             {searchCheck ? <Text selectable accessibilityRole="alert" style={{ color: searchCheck.ok ? t.ok : t.err }}>{searchCheck.ok ? "Поиск работает: найдено ссылок — " + searchCheck.count + (searchCheck.first ? ", первая: " + searchCheck.first : "") + "." : searchCheck.message}</Text> : null}
-          </> : <Text style={small}>Помощник всегда сначала ищет в памяти телефона. С поиском он сообщит, что в памяти пусто, и поищет в интернете.</Text>}
+          </> : <Text style={small}>Модель сможет запросить внешние сведения. Пустая память сама по себе не запускает поиск.</Text>}
         </View>
         </Collapsible>
 

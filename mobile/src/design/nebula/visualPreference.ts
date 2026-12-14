@@ -1,13 +1,6 @@
-import type { NebulaVisualMode } from "./visualMode";
-import { DEFAULT_NEBULA_VISUAL_MODE } from "./visualMode";
+import { defaultAppearance, type ChatAppearance } from "./visualMode";
 
-/** Browser QA fallback only: native resolves visualPreference.native.ts.
- * No Android GPU tests can be inferred from this in-memory preference. */
-let current: NebulaVisualMode = DEFAULT_NEBULA_VISUAL_MODE;
-export async function getNebulaVisualMode(): Promise<NebulaVisualMode> {
-  return current;
-}
-export async function setNebulaVisualMode(mode: NebulaVisualMode): Promise<void> {
-  if (mode !== "live" && mode !== "static") throw new Error("Invalid Nebula graphics mode");
-  current = mode;
-}
+// Browser QA adapter. Native uses the existing SQLite device preference.
+let current = defaultAppearance;
+export async function readAppearance() { return current; }
+export async function writeAppearance(value: ChatAppearance) { current = value; }

@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 
 test("Google speech data transfer requires a separate explicit consent; cancel never enables it", async () => {
-  const ui = render(<VoiceModelCard defaultOpen />);
+  const ui = render(<VoiceModelCard />);
   fireEvent.press(ui.getByLabelText("Google — системное окно"));
   await waitFor(() => ui.getByLabelText("Разрешить онлайн-распознавание"));
   expect(grantOnlineSpeechConsent).not.toHaveBeenCalled();
@@ -47,7 +47,7 @@ test("Google speech data transfer requires a separate explicit consent; cancel n
 });
 
 test("Whisper download and delete never begin before Nebula confirmation", async () => {
-  const absent = render(<VoiceModelCard defaultOpen />);
+  const absent = render(<VoiceModelCard />);
   fireEvent.press(absent.getByLabelText("Скачать модель распознавания"));
   expect(downloadWhisper).not.toHaveBeenCalled();
   fireEvent.press(absent.getByLabelText("Отмена"));
@@ -58,7 +58,7 @@ test("Whisper download and delete never begin before Nebula confirmation", async
   expect(downloadWhisper).toHaveBeenCalledWith("base");
   absent.unmount();
   (useWhisperStatus as jest.Mock).mockReturnValue({ state: "ready", id: "base" });
-  const installed = render(<VoiceModelCard defaultOpen />);
+  const installed = render(<VoiceModelCard />);
   fireEvent.press(installed.getByLabelText("Удалить модель распознавания"));
   expect(deleteWhisper).not.toHaveBeenCalled();
   fireEvent.press(installed.getByLabelText("Отмена"));
@@ -70,7 +70,7 @@ test("Whisper download and delete never begin before Nebula confirmation", async
 
 test("failure to save Google consent is shown in context and never switches ASR", async () => {
   (grantOnlineSpeechConsent as jest.Mock).mockRejectedValueOnce(new Error("SecureStore unavailable"));
-  const ui = render(<VoiceModelCard defaultOpen />);
+  const ui = render(<VoiceModelCard />);
   fireEvent.press(ui.getByLabelText("Google — системное окно"));
   await waitFor(() => ui.getByLabelText("Разрешить онлайн-распознавание"));
   fireEvent.press(ui.getByLabelText("Разрешить онлайн-распознавание"));

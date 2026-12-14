@@ -6,7 +6,7 @@ export const DIALOGUE_GUIDE =
   "Найденные заметки — кандидаты, а не доказательство достаточности ответа. Ссылка или фрагмент не заменяют текст источника. " +
   "Сам выбирай следующий шаг: ответить, search_local_notes, search_web/web_search или read_web_page из доступных инструментов. " +
   "После каждого результата оцени, хватает ли данных для текущего вопроса; при необходимости меняй запрос или источник. " +
-  "Для личных сведений используй память; для свежих фактов, внешних источников и недостающих сведений — разрешённый интернет-поиск. " +
+  "Для личных сведений используй память; для свежих публичных фактов и внешних источников — разрешённый интернет-поиск. " +
   "Поисковый запрос формулируй полно, с учётом истории, а не как короткую реплику пользователя. Не отправляй личные данные из памяти поисковику без необходимости и разрешения пользователя. " +
   "После ошибки чтения ссылки попробуй поиск по теме, если он разрешён. Не повторяй без изменений неудачный вызов. " +
   "Для сложного продолжения используй update_task_state, чтобы сохранить цель, выбор и открытые вопросы; при смене темы очисти прежний выбор. Статусы действий устанавливает приложение, не твоя уверенность. " +
@@ -14,6 +14,8 @@ export const DIALOGUE_GUIDE =
 
 const DENY = /не\s+(?:ищи|искать|используй|использовать).{0,25}(?:интернет|поиск)|без\s+интернета|\b(?:no web|without internet)\b/iu;
 const ALLOW = /(?:ищи|поищи|найди|используй|можно|разрешаю).{0,25}(?:интернет|в сети)|\bsearch (?:the )?web\b/iu;
+// Only a cue to show a confirmation. Neither text nor history grants access.
+export const asksForWeb = (prompt: string) => ALLOW.test(prompt) && !DENY.test(prompt);
 export function webPreference(options: Pick<DirectAgentOptions, "prompt" | "history" | "taskState">): "allow" | "deny" {
   let allowed = options.taskState?.webPreference !== "deny";
   for (const turn of [...(options.taskState?.webPreference ? [] : options.history), { role: "user", content: options.prompt }]) {
@@ -24,7 +26,8 @@ export function webPreference(options: Pick<DirectAgentOptions, "prompt" | "hist
   return allowed ? "allow" : "deny";
 }
 export function webAllowed(options: DirectAgentOptions): boolean {
-  return options.settings.allowWeb && webPreference(options) === "allow";
+  return options.settings.allowWeb && Boolean(options.confirmWeb) &&
+    !options.contextOnly && !options.listInboxForTriage && webPreference(options) === "allow";
 }
 
 /** Keep the end (often an offered next action) as well as the beginning. */

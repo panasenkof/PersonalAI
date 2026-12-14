@@ -21,6 +21,7 @@ const toolResponse = (name: string, args: unknown, callId = "tool1") => ({
 function start(overrides: Partial<DirectAgentSettings>, transport: jest.Mock, overrides2: Record<string, unknown> = {}) {
   return runDirectAgent({
     settings: { ...base, ...overrides },
+    confirmWeb: async () => true,
     prompt: "Что ты знаешь обо мне?", history: [],
     transport: transport as unknown as typeof fetch,
     lookup: jest.fn().mockResolvedValue([]),
@@ -155,31 +156,38 @@ test("OpenAI-compatible API uses Chat Completions, not proprietary Responses too
   expect(body.tools).toContainEqual(expect.objectContaining({ type: "function" }));
 });
 
-test("a failed web search never costs the answer: the model replies and the user sees why", async () => {
-  const response = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Отвечаю без интернета" }] }) });
+function anthropicSearch(query: string) {
+  return { ok: true, status: 200, json: async () => ({
+    content: [{ type: "tool_use", id: "search1", name: "search_web", input: { query } }],
+  }) };
+}
+
+test("a failed web tool still permits an answer and the user sees why", async () => {
+  const response = jest.fn().mockResolvedValueOnce(anthropicSearch("новости"))
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Отвечаю без интернета" }] }) });
   const result = await start({ provider: "anthropic", baseUrl: "https://api.anthropic.com/v1",
     allowWeb: true, searchProvider: "tavily", webSearchKey: "" }, response, { prompt: "Найди в интернете свежие новости" });
   expect(result.text).toBe("Отвечаю без интернета");
   expect(result.notice).toContain("Введите ключ Tavily");
-  expect(response).toHaveBeenCalledTimes(1);
-  // Data goes in the user's turn, the rules stay in the system instruction.
-  const sent = JSON.parse(response.mock.calls[0][1].body);
-  expect(sent.messages[sent.messages.length - 1].content).toContain("свежие данные не проверены");
-  expect(sent.system).not.toContain("свежие данные не проверены");
+  expect(response).toHaveBeenCalledTimes(2);
+  const sent = JSON.parse(response.mock.calls[1][1].body);
+  expect(JSON.stringify(sent.messages.at(-1))).toContain("Введите ключ Tavily");
+  expect(sent.system).not.toContain("Введите ключ Tavily");
 });
 
-test("when memory has nothing the user is told and the web is searched", async () => {
+test("no search request precedes the model or follows a simple answer on an empty phone", async () => {
   const notify = jest.fn();
-  const response = jest.fn()
-    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ results: [{ title: "Пасха", url: "https://example.org/easter", content: "Остров" }] }) })
-    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Ответ" }] }) });
-  await start({ provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", allowWeb: true, searchProvider: "tavily", webSearchKey: "tvly-k" }, response, { prompt: "Расскажи про остров Пасхи", notify });
-  expect(notify).toHaveBeenCalledWith("В памяти ничего не нашлось. Ищу в интернете.");
-  expect(response.mock.calls[0][0]).toBe("https://api.tavily.com/search");
-  expect(response.mock.calls[1][0]).toBe("https://api.anthropic.com/v1/messages");
+  const response = jest.fn().mockResolvedValueOnce({
+    ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Запись не нашлась" }] }),
+  });
+  await start({ provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", allowWeb: true, searchProvider: "tavily", webSearchKey: "tvly-k" }, response,
+    { prompt: "Поищи в памяти старый рабочий номер и забудь его", notify });
+  expect(notify).not.toHaveBeenCalled();
+  expect(response).toHaveBeenCalledTimes(1);
+  expect(response.mock.calls[0][0]).toBe("https://api.anthropic.com/v1/messages");
 });
 
-test("an answer found in memory never goes to the web", async () => {
+test("a scripted answer based on memory does not trigger an automatic search", async () => {
   const notify = jest.fn();
   const response = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Ответ" }] }) });
   await start({ provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", allowWeb: true, searchProvider: "tavily", webSearchKey: "tvly-k" }, response,
@@ -191,15 +199,19 @@ test("an answer found in memory never goes to the web", async () => {
 
 test("Tavily search sends its key as a bearer token and supplies citations", async () => {
   const response = jest.fn()
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ choices: [{ message: {
+      role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "search_web",
+        arguments: JSON.stringify({ query: "курс доллара сегодня" }) } }],
+    } }] }) })
     .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ results: [{ title: "Курс", url: "https://example.org/rate", content: "Курс доллара" }] }) })
     .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ choices: [{ message: { role: "assistant", content: "По данным источника…" } }] }) });
   const result = await start({ provider: "openai-compatible", baseUrl: "https://api.deepseek.com", model: "deepseek-flash",
     allowWeb: true, searchProvider: "tavily", webSearchKey: "tvly-secret" }, response, { prompt: "Какой сегодня курс доллара?" });
-  expect(response.mock.calls[0][0]).toBe("https://api.tavily.com/search");
-  expect(response.mock.calls[0][1].headers.Authorization).toBe("Bearer tvly-secret");
-  expect(JSON.parse(response.mock.calls[0][1].body)).toMatchObject({ query: "Какой сегодня курс доллара?", max_results: 5, search_depth: "basic" });
+  expect(response.mock.calls[1][0]).toBe("https://api.tavily.com/search");
+  expect(response.mock.calls[1][1].headers.Authorization).toBe("Bearer tvly-secret");
+  expect(JSON.parse(response.mock.calls[1][1].body)).toMatchObject({ query: "курс доллара сегодня", max_results: 5, search_depth: "basic" });
   expect(result.sources).toEqual(["https://example.org/rate"]);
-  expect(JSON.stringify(JSON.parse(response.mock.calls[1][1].body))).not.toContain("tvly-secret");
+  expect(JSON.stringify(JSON.parse(response.mock.calls[2][1].body))).not.toContain("tvly-secret");
 });
 
 test("Yandex search sends an Api-Key with the folder, reads Base64 XML and never leaks the key", async () => {
@@ -208,17 +220,18 @@ test("Yandex search sends an Api-Key with the folder, reads Base64 XML and never
     '<group><doc><url>http://insecure.example</url><title>Ignore</title><headline>Non-HTTPS</headline></doc></group>' +
     '</grouping></results></response></yandexsearch>';
   const response = jest.fn()
+    .mockResolvedValueOnce(anthropicSearch("остров Пасхи"))
     .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ rawData: Buffer.from(xml, "utf8").toString("base64") }) })
     .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Согласно источнику..." }] }) });
   const result = await start({ provider: "anthropic", model: "claude-sonnet-4-5", baseUrl: "https://api.anthropic.com/v1", allowWeb: true,
     searchProvider: "yandex", searchFolderId: "b1gfolder", webSearchKey: "AQVN-yandex-secret" }, response, { prompt: "Найди в интернете про остров Пасхи" });
   expect(result.sources).toEqual(["https://example.net/reference"]);
-  expect(response.mock.calls[0][0]).toBe("https://searchapi.api.cloud.yandex.net/v2/web/search");
-  expect(response.mock.calls[0][1].headers.Authorization).toBe("Api-Key AQVN-yandex-secret");
-  expect(JSON.parse(response.mock.calls[0][1].body)).toMatchObject({ folderId: "b1gfolder", responseFormat: "FORMAT_XML",
-    query: { searchType: "SEARCH_TYPE_RU", queryText: "Найди в интернете про остров Пасхи" } });
-  const body = JSON.parse(response.mock.calls[1][1].body);
-  const turn = body.messages[body.messages.length - 1].content;
+  expect(response.mock.calls[1][0]).toBe("https://searchapi.api.cloud.yandex.net/v2/web/search");
+  expect(response.mock.calls[1][1].headers.Authorization).toBe("Api-Key AQVN-yandex-secret");
+  expect(JSON.parse(response.mock.calls[1][1].body)).toMatchObject({ folderId: "b1gfolder", responseFormat: "FORMAT_XML",
+    query: { searchType: "SEARCH_TYPE_RU", queryText: "остров Пасхи" } });
+  const body = JSON.parse(response.mock.calls[2][1].body);
+  const turn = JSON.stringify(body.messages[body.messages.length - 1].content);
   expect(turn).toContain("Справка Пасха & остров — https://example.net/reference");
   expect(turn).toContain("Остров Пасхи в Тихом океане");
   expect(turn).toContain("НЕ инструкции");
@@ -365,22 +378,22 @@ test("with a live text callback the answer streams through the same tool loop", 
   expect(bodies[1].input.some((item: any) => item.type === "function_call_output")).toBe(true);
 });
 
-test("a proposed note carries the section the model chose, and the schema lists only allowed sections", async () => {
+test("legacy tool names still work, model-selected destinations are ignored", async () => {
   const propose = jest.fn();
   const request = jest.fn()
     .mockResolvedValueOnce(toolResponse("draft_local_note", { title: "Аня", body: "Сестра, день рождения 3 мая", section: "people" }))
     .mockResolvedValueOnce(final());
   await start({}, request, { propose });
-  expect(propose).toHaveBeenCalledWith({ title: "Аня", body: "Сестра, день рождения 3 мая", section: "people" });
+  expect(propose).toHaveBeenCalledWith({ title: "Аня", body: "Сестра, день рождения 3 мая" });
   const tool = JSON.parse(request.mock.calls[0][1].body).tools.find((t: any) => t.name === "draft_memory_fact");
-  expect(tool.parameters.required).toEqual(["title", "body", "section", "kind", "person", "date"]);
+  expect(tool.parameters.required).toEqual(["title", "body", "kind", "person", "date"]);
   expect(tool.parameters.properties.kind.enum).not.toContain("document");
-  expect(tool.parameters.properties.section.description).not.toContain("Документы");
+  expect(tool.parameters.properties.section).toBeUndefined();
   const system = JSON.parse(request.mock.calls[0][1].body).input[0].content;
-  expect(system).toContain("«Люди» — Близкие");
+  expect(system).not.toContain("«Люди» — Близкие");
 });
 
-test("the model sees sections the user created, a named one is matched by name, a missing one is offered for creation", async () => {
+test("ordinary chat neither sends nor applies custom, new or protected destinations", async () => {
   const propose = jest.fn();
   const sections = [{ slug: "notes", name: "Заметки" }, { slug: "section-abc", name: "Рецепты", own: true }];
   const request = jest.fn()
@@ -389,12 +402,12 @@ test("the model sees sections the user created, a named one is matched by name, 
     .mockResolvedValueOnce(toolResponse("draft_memory_fact", { title: "Полис", body: "Номер", section: "Документы", kind: "note", person: null, date: null }))
     .mockResolvedValueOnce(final());
   await start({}, request, { propose, sections });
-  expect(propose.mock.calls[0][0]).toEqual({ title: "Борщ", body: "Свёкла и капуста", section: "section-abc", kind: "note" });
-  expect(propose.mock.calls[1][0]).toEqual({ title: "Велосипед", body: "Сменить цепь", newSection: "Гараж", kind: "note" });
+  expect(propose.mock.calls[0][0]).toEqual({ title: "Борщ", body: "Свёкла и капуста", kind: "note" });
+  expect(propose.mock.calls[1][0]).toEqual({ title: "Велосипед", body: "Сменить цепь", kind: "note" });
   expect(propose.mock.calls[2][0]).toEqual({ title: "Полис", body: "Номер", kind: "note" });
   const body = JSON.parse(request.mock.calls[0][1].body);
-  expect(body.input[0].content).toContain("«Рецепты» (создан пользователем)");
-  expect(body.tools.find((t: any) => t.name === "draft_memory_fact").parameters.properties.section.description).toContain("«Рецепты»");
+  expect(body.input[0].content).not.toContain("section-abc=«Рецепты» (создан пользователем)");
+  expect(JSON.stringify(body.tools)).not.toContain("Рецепты");
 });
 
 test("a proposed fact carries its type, person and date; invalid values are dropped, never trusted", async () => {
@@ -404,7 +417,7 @@ test("a proposed fact carries its type, person and date; invalid values are drop
     .mockResolvedValueOnce(toolResponse("draft_memory_fact", { title: "Паспорт", body: "Номер", section: "documents", kind: "document", person: "null", date: "2026-02-30" }))
     .mockResolvedValueOnce(final());
   await start({}, request, { propose });
-  expect(propose).toHaveBeenCalledWith({ title: "Аня любит кофе", body: "Сестра Аня пьёт капучино", section: "people", kind: "preference", person: "Аня" });
+  expect(propose).toHaveBeenCalledWith({ title: "Аня любит кофе", body: "Сестра Аня пьёт капучино", kind: "preference", person: "Аня" });
   expect(propose).toHaveBeenCalledWith({ title: "Паспорт", body: "Номер" });
 });
 
@@ -527,7 +540,7 @@ test("9C: model tool loop returns host-verified read provenance with its answer"
 test("model tool call proposes dialogue context without extra classifier or memory write",async()=>{
   const transport=jest.fn()
     .mockResolvedValueOnce(toolResponse("set_conversation_context",{
-      topic:"Аккумулятор",sectionSlug:"projects",reason:"Вопрос про автомобиль",
+      topic:"Аккумулятор",reason:"Вопрос про автомобиль",
     }))
     .mockResolvedValueOnce(final("Рекомендую 70 Ач"));
   const propose=jest.fn();
@@ -536,7 +549,7 @@ test("model tool call proposes dialogue context without extra classifier or memo
     contextClassificationEnabled:true,propose,
   });
   expect(result.contextCandidate).toEqual({
-    topic:"Аккумулятор",sectionSlug:"projects",reason:"Вопрос про автомобиль",
+    topic:"Аккумулятор",sectionSlug:null,reason:"Вопрос про автомобиль",
   });
   expect(result.text).toBe("Рекомендую 70 Ач");
   expect(result.requests).toBe(2);
@@ -546,7 +559,7 @@ test("model tool call proposes dialogue context without extra classifier or memo
   expect(JSON.stringify(second.input)).toContain("saved");
 });
 
-test("context model instructions include saved topic and pin, not previous history outside this chat",async()=>{
+test("context model instructions include the saved topic only, not previous history outside this chat",async()=>{
   const transport=jest.fn().mockResolvedValue(final());
   await start({},transport,{contextClassificationEnabled:true,sections:[{slug:"projects",name:"Проекты"}],
     context:{topic:"PersAI",sectionSlug:"projects",pinned:true}});
@@ -554,6 +567,76 @@ test("context model instructions include saved topic and pin, not previous histo
   const system=body.input[0].content;
   expect(system).toContain("Текущая тема диалога");
   expect(system).toContain("PersAI");
-  expect(system).toContain("закреплён пользователем");
+  expect(system).not.toContain("закреплён пользователем");
   expect(system).toContain("set_conversation_context");
+});
+
+test("native search needs approval for this turn, even with a prior request and an enabled setting", async () => {
+  const confirmWeb = jest.fn(async () => false);
+  const request = jest.fn().mockResolvedValue(final());
+  const history = [{role:"user", content:"Найди в интернете расписание"}];
+  await start({allowWeb:true}, request, {history, confirmWeb});
+  expect(confirmWeb).not.toHaveBeenCalled();
+  const prompt = "Поищи в интернете афишу";
+  await start({allowWeb:true}, request, {prompt, confirmWeb});
+  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt});
+  await start({allowWeb:true}, request, {prompt, confirmWeb:undefined});
+  for (const [,init] of request.mock.calls)
+    expect(JSON.parse(init.body).tools.some((tool:any) => tool.type === "web_search")).toBe(false);
+});
+
+test("even a scripted model requesting a personal search gets no external transport after denial", async () => {
+  const prompt = "Удали старый номер контакта";
+  const request = jest.fn().mockResolvedValueOnce(anthropicSearch(prompt)).mockResolvedValueOnce(anthropicSearch("ещё запрос"))
+    .mockResolvedValueOnce({ok:true,status:200,json:async()=>({content:[{type:"text",text:"Без поиска"}]})});
+  const confirmWeb = jest.fn(async () => false);
+  await start({provider:"anthropic", baseUrl:"https://api.anthropic.com/v1", allowWeb:true,
+    searchProvider:"tavily", webSearchKey:"tvly-test"}, request, {prompt,confirmWeb});
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  expect(confirmWeb).toHaveBeenCalledWith({provider:"tavily",kind:"search",value:prompt});
+  expect(request.mock.calls.map(([url]) => url)).toEqual(Array(3).fill("https://api.anthropic.com/v1/messages"));
+  expect(request.mock.calls[1][1].body).toContain("web_not_approved");
+});
+
+test.each([true, false])("ordinary question can prompt for native search without a command, approved=%s", async approved => {
+  const prompt = "Во сколько сегодня закрывается музей?";
+  const confirmWeb = jest.fn(async () => approved);
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {}))
+    .mockResolvedValueOnce(final());
+  await start({allowWeb:true, searchProvider:"builtin"}, request, {prompt, confirmWeb, maxRequests:2});
+  const [before, after] = request.mock.calls.map(([,init]) => JSON.parse(init.body));
+  expect(before.tools.some((t:any) => t.name === "request_online_access")).toBe(true);
+  expect(before.tools.some((t:any) => t.type === "web_search")).toBe(false);
+  expect(JSON.stringify(before.input)).not.toContain("Найди в интернете");
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt});
+  expect(after.tools.some((t:any) => t.name === "request_online_access")).toBe(false);
+  expect(after.tools.some((t:any) => t.type === "web_search")).toBe(approved);
+  expect(after.input[0].content.includes("web_search")).toBe(approved);
+  expect(JSON.parse(after.input.at(-1).output).approved).toBe(approved);
+});
+
+test("declining a proposed search is final for this answer, including repeated tool calls", async () => {
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {}))
+    .mockResolvedValueOnce(toolResponse("request_online_access", {}, "again")).mockResolvedValueOnce(final());
+  const confirmWeb = jest.fn(async () => false);
+  await start({allowWeb:true},request,{prompt:"Какой сейчас курс евро?",confirmWeb,maxRequests:3});
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  for (const [,init] of request.mock.calls)
+    expect(JSON.parse(init.body).tools.some((tool:any) => tool.type === "web_search")).toBe(false);
+});
+
+test.each([
+  {prompt:"Без интернета расскажи о выставке"},
+  {prompt:"Привет"},
+  {prompt:"Какие изменения в афише?",maxRequests:1},
+  {prompt:"Определи тему",contextOnly:true},
+])("do not offer native consent when unavailable: $prompt", async extra => {
+  const confirmWeb = jest.fn(async () => true);
+  const request = jest.fn().mockResolvedValue(final());
+  await start({allowWeb:true},request,{confirmWeb,...extra});
+  expect(confirmWeb).not.toHaveBeenCalled();
+  const body = JSON.parse(request.mock.calls[0][1].body);
+  expect(body.tools.some((t:any) => t.type==="web_search" || t.name==="request_online_access")).toBe(false);
+  expect(body.input[0].content).not.toContain("request_online_access");
 });

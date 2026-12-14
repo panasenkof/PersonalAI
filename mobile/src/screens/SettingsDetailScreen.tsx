@@ -10,6 +10,7 @@ import { useProfile } from "../profile/ProfileContext";
 import { useTheme } from "../theme";
 import { loadDirectConnections, type DirectConnection } from "../direct-agent/settings";
 import { MediaSettings } from "../media/MediaSettings";
+import { ChatAppearanceSettings } from "../components/ChatAppearanceSettings";
 import { VoiceModelCard } from "../components/VoiceModelCard";
 import { SmartSearchCard } from "../components/SmartSearchCard";
 import { AgentLimitsCard } from "../components/AgentLimitsCard";
@@ -18,7 +19,7 @@ import { PhotoResultsSettings } from "../components/PhotoResultsSettings";
 import { NebulaAction, NebulaSection } from "../design/nebula/components";
 import { nebulaSpacing, nebulaTypography } from "../design/nebula/tokens";
 
-export type SettingsTopic = "voice" | "smart-search" | "limits" | "photos" | "media";
+export type SettingsTopic = "appearance" | "voice" | "smart-search" | "limits" | "photos" | "media";
 
 export function SettingsDetailScreen() {
   const route = useRoute<RouteProp<RootStackParams, "SettingsDetail">>();
@@ -57,7 +58,8 @@ function SettingsDetailContent({ topic }: { topic: SettingsTopic }) {
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       contentContainerStyle={{ padding: nebulaSpacing.md, gap: nebulaSpacing.sm,
         paddingBottom: insets.bottom + nebulaSpacing.xl }}>
-      {topic === "voice" ? <VoiceModelCard defaultOpen /> : null}
+      {topic === "appearance" ? <ChatAppearanceSettings /> : null}
+      {topic === "voice" ? <VoiceModelCard /> : null}
       {topic === "smart-search" ? <SmartSearchCard defaultOpen /> : null}
       {topic === "limits" ? <AgentLimitsCard key={profile} defaultOpen title="Лимит обращений" /> : null}
       {topic === "photos" ? <>
