@@ -920,6 +920,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('Заголовок заметки').fill('Без сети');
       await action('Текст заметки').fill('Блокнот цвета индиго');
       await action('Выбрать раздел записи').waitFor();
+      await entry.getByTestId('note-metadata-toggle').click();
+      await action('Теги заметки').fill('личнаяметка');
       await action('Сохранить запись').click();
       await action('Поиск по заметкам').fill('индиго');
       await action('Открыть заметку Без сети').click();
@@ -936,6 +938,17 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('Вкладка Главная').click();
       assert.equal(await composer.inputValue(),unsent);
       assert.deepEqual(requests,[]);
+      async function openByQuestion(question,query,note) {
+        await action('Новый диалог').click();
+        replies.push({tool:'search_local_notes',args:{query}},{answer:'Нашлось в памяти.',source:note.id});
+        await composer.fill(question);
+        await action('Отправить запрос').click();
+        await entry.getByText('Нашлось в памяти.',{exact:true}).waitFor();
+        await composer.fill(unsent);
+        await action('Открыть запись '+note.title).click();
+        await entry.getByTestId('note-read-body').getByText(note.payload.body,{exact:true}).waitFor();
+        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      }
       for (const [i,{title,body,question,query}] of examples.entries()) {
         await action('Новый диалог').click();
         const draft = {tool:'draft_memory_fact',args:{title,body,kind:'note',date:null,person:null}};
@@ -956,9 +969,15 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           await entry.getByText('Подтвердите запись.',{exact:true}).waitFor();
         }
         await entry.getByTestId("action-hint").waitFor({state:"hidden"});
-        const confirm = await action("Сохранить").boundingBox();
-        const input = await composer.boundingBox();
-        assert(confirm && input && confirm.y >= 0 && confirm.y+confirm.height <= input.y);
+        // A new footer changes FlatList height. Wait for its own scroll to
+        // finish, without helping the page by scrolling the button into view.
+        await entry.waitForFunction(() => {
+          const save = document.querySelector('[aria-label="Сохранить"]')?.getBoundingClientRect();
+          const input = document.querySelector('[aria-label="Сообщение ассистенту"]')?.getBoundingClientRect();
+          const list = document.querySelector('[data-testid="chat-message-list"]')?.getBoundingClientRect();
+          return save && input && list && save.height > 0 && save.top >= list.top &&
+            save.bottom <= Math.min(input.top,list.bottom);
+        });
         if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`save-${width}-${i}.png`)});
         await action('Сохранить').click();
         await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
@@ -966,25 +985,39 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         assert.equal(notes.length,i+2);
         const note = notes.find(n=>n.title===title);
         assert.equal(note.payload.body,body);
-        await action('Новый диалог').click();
-        replies.push({tool:'search_local_notes',args:{query}},{answer:'Нашлось в памяти.',source:note.id});
-        await composer.fill(question);
-        await action('Отправить запрос').click();
-        await entry.getByText('Нашлось в памяти.',{exact:true}).waitFor();
-        await composer.fill(unsent);
-        await action('Открыть запись '+title).click();
-        await entry.getByTestId('note-read-body').getByText(body,{exact:true}).waitFor();
+        await openByQuestion(question,query,note);
         if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`source-${width}-${i}.png`)});
-        assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
         await entry.getByLabel(/back/i).click();
         await action('Открыть запись '+title).waitFor();
         assert.equal(await composer.inputValue(),unsent);
         assert.deepEqual(await savedNotes(),notes);
       }
+      // Edit a manually tagged original from chat. Hidden fields must survive
+      // the edit, and saving locally must not require another model call.
+      const original = (await savedNotes()).find(n=>n.title==='Без сети');
+      assert.deepEqual(original.payload.tags,['личнаяметка']);
+      await openByQuestion('Какого оттенка моя записная книжка?','индиго',original);
+      const beforeEdit = requests.length;
+      await action('Редактировать запись').click();
+      const corrected = 'Блокнот цвета индиго с золотой каймой';
+      await action('Текст заметки').fill(corrected);
+      await entry.getByTestId('note-metadata-toggle').click();
+      assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      await action('Сохранить запись').click();
+      await action('Открыть запись Без сети').waitFor();
+      assert.equal(await composer.inputValue(),unsent);
+      const afterEdit = await savedNotes();
+      assert.equal(afterEdit.length,examples.length+1);
+      const revision = afterEdit.find(n=>n.id===original.id);
+      assert.equal(revision.collection_id,original.collection_id);
+      assert.equal(revision.record_version,original.record_version+1);
+      assert.equal(revision.payload.body,corrected);
+      assert.deepEqual(revision.payload.tags,original.payload.tags);
+      assert.equal(requests.length,beforeEdit);
       assert.equal(replies.length,0);
       assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
       assert.deepEqual(errors,[]);
-      console.log(`PASS ${width}px: X002/X011/X014 chat draft, dismissal, one approval, source + Back, offline manual note`);
+      console.log(`PASS ${width}px: X002/X011/X014 chat draft, dismissal, one approval, source + Back, offline manual note and correction`);
       await entry.close();
 
     }
