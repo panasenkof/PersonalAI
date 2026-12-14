@@ -52,9 +52,7 @@ function NebulaHomeContent() {
   const profile = useProfile();
   const { store, ready, error, notice: historyNotice, conversations, active } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
-  const [notice, setNotice] = useState<string | { voiceSetup: string }>("");
-  const voiceSetup = !error && typeof notice === "object" ? notice.voiceSetup : "";
-  const noticeText = error || (typeof notice === "string" ? notice : "") || historyNotice;
+  const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
   const [cameraBusy,setCameraBusy] = useState(false);
   const [selectedPhotoId,setSelectedPhotoId]=useState<string|null>(null);
@@ -414,13 +412,8 @@ function NebulaHomeContent() {
     </BottomSheet>
     {error || notice || historyNotice ? <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
       <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
-        {voiceSetup ? <View style={{ flex: 1, gap: nebulaSpacing.xs }}>
-          <Text accessibilityLiveRegion="polite" style={{ color: t.text }}>{voiceSetup}</Text>
-          <NebulaAction icon="mic" label="Настроить голос" onPress={() => {
-            setNotice(""); Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "voice" });
-          }} />
-        </View> : <Text accessibilityRole="alert" style={{ flex:1,color: error || notice ? t.err : t.muted }}>{noticeText}</Text>}
-        {notice ? <Pressable accessibilityRole="button" accessibilityLabel={voiceSetup ? "Скрыть настройку голоса" : "Закрыть сообщение об ошибке"} onPress={() => setNotice("")}
+        <Text accessibilityRole="alert" style={{ flex:1,color: error || notice ? t.err : t.muted }}>{error || notice || historyNotice}</Text>
+        {notice ? <Pressable accessibilityRole="button" accessibilityLabel="Закрыть сообщение об ошибке" onPress={() => setNotice("")}
           style={{minWidth:48,minHeight:48,justifyContent:"center",alignItems:"center"}}>
           <Feather name="x" size={18} color={t.secondary}/>
         </Pressable> : null}
@@ -463,7 +456,7 @@ function NebulaHomeContent() {
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}
-      onVoiceSetup={message => setNotice({ voiceSetup: message })}
+      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "voice" }); }}
       onVoiceBegin={() => { normalization.reset(); setNotice(""); }}
       onVoicePhaseChange={setVoicePhase}
       onToggleNormalization={() => { void normalization.toggle(settings); }}

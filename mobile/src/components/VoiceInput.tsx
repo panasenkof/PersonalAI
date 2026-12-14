@@ -18,7 +18,7 @@ const PHRASE_TOO_LONG = "Фраза не поместилась. Раздели�
 export function VoiceInput({ value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: {
   maxLength?: number;
   value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void;
-  onSetupRequired?: (message: string) => void;
+  onSetupRequired?: () => void;
   onBegin?: () => void; onActiveChange?: (active: boolean) => void;
   /** Real native recognizer stage for the decorative Home orb. */
   onPhaseChange?: (phase: "idle" | "starting" | "listening" | "finishing") => void;
@@ -49,7 +49,7 @@ export function VoiceInput({ value, onChange, disabled = false, onError, onSetup
     timer.current = watchdog.current = finalTimer.current = null;
   };
   const suggestSetup = (message: string) => onSetupRequired
-    ? onSetupRequired(message)
+    ? onSetupRequired()
     : onError(message + " Откройте «Настройки → Голосовой ввод».");
   const report = (message: string) => onError(message + (
     message.includes(NO_SERVICE_MESSAGE) && (whisper.state === "absent" || whisper.state === "error")
@@ -174,7 +174,7 @@ export function VoiceInput({ value, onChange, disabled = false, onError, onSetup
       const consent = await hasOnlineSpeechConsent();
       if (token !== generation.current) return;
       if (!consent) {
-        suggestSetup("Выберите, где распознавать речь — на телефоне или через интернет.");
+        suggestSetup("Для системной диктовки разрешите распознавание речи через интернет.");
         return;
       }
       onBegin?.();

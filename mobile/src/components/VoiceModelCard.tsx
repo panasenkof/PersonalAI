@@ -5,12 +5,11 @@ import type { WhisperId } from "../media/whisper-core";
 import { cancelWhisperDownload, deleteWhisper, downloadWhisper, useWhisperStatus } from "../media/whisper";
 import { grantOnlineSpeechConsent, hasOnlineSpeechConsent, resolveVoiceEngine, setVoiceEngine, useVoiceEngine } from "../media/voice-engine";
 import { useTheme } from "../theme";
-import { Collapsible } from "./Collapsible";
 import { NebulaConfirmSheet } from "./NebulaConfirmSheet";
 import { NebulaAction } from "../design/nebula/components";
 
 /** Dictation engine choice and independently managed on-device Whisper model. */
-export function VoiceModelCard({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
+export function VoiceModelCard() {
   const t = useTheme();
   const status = useWhisperStatus();
   const voice = useVoiceEngine();
@@ -88,19 +87,18 @@ export function VoiceModelCard({ defaultOpen = false }: { defaultOpen?: boolean 
     }
   };
 
-  const summary = (selected === "whisper" ? "Whisper на телефоне" : googleOnAndroid ? "Google · системное окно · через интернет" : "Системное распознавание · через интернет") +
-    (status.state === "ready" ? " · модель " + (WHISPER_CHOICES.find(c => c.id === status.id)?.name || "") + " скачана" : status.state === "downloading" ? ` · скачивается ${status.progress}%` : "");
-  return <><Collapsible icon="mic" id="settings.voice" title="Голосовой ввод" summary={summary} defaultOpen={defaultOpen} forceOpen={defaultOpen}>
-    <Text style={{ color: t.muted, lineHeight: 20 }}>Выберите способ диктовки для чата и заметок. Выбор сохраняется; скачанную модель Whisper можно использовать снова в любой момент.</Text>
+  return <>
+    <Text style={{ color: t.muted, lineHeight: 20 }}>Выберите способ диктовки для чата и заметок.</Text>
     <View accessibilityRole="radiogroup" accessibilityLabel="Способ распознавания речи" style={{ gap: 8 }}>
       {([
-        { id: "system", name: systemLabel, detail: googleOnAndroid ? "При нажатии микрофона сразу открывается системное окно распознавания Android. Через интернет; разрешение подтверждается здесь один раз." : "Распознавание через системную службу. Разрешение на обработку речи через интернет подтверждается здесь один раз." },
-        { id: "whisper", name: "Whisper на телефоне", detail: "Без интернета. Нужна скачанная модель ниже." },
+        { id: "system", name: systemLabel, detail: googleOnAndroid ? "Google может обрабатывать речь через интернет." : "Речь может передаваться через интернет." },
+        { id: "whisper", name: "Whisper на телефоне", detail: status.state === "unsupported" ? "Недоступно на этом устройстве."
+          : status.state === "ready" ? "Без интернета. Модель уже на телефоне." : "Без интернета. Нужно скачать модель." },
       ] as const).map(option => {
-        const checked = voice.loaded && selected === option.id;
+        const checked = voice.loaded && selected === option.id && (option.id !== "system" || googleConsent === true);
         const unavailable = option.id === "whisper" && status.state === "unsupported";
         const disabled = !voice.loaded || voice.saving || unavailable;
-        return <Pressable key={option.id} accessibilityRole="radio" accessibilityLabel={option.name} aria-checked={checked} accessibilityState={{ disabled }} disabled={disabled}
+        return <Pressable key={option.id} accessibilityRole="radio" accessibilityLabel={option.name} accessibilityHint={option.detail} aria-checked={checked} accessibilityState={{ disabled }} disabled={disabled}
           onPress={() => { void selectEngine(option.id); }}
           style={{ minHeight: 56, padding: 12, gap: 4, borderRadius: 14, borderWidth: 1, borderColor: checked ? t.accent : t.line, backgroundColor: checked ? t.soft : t.panel, opacity: unavailable ? 0.5 : 1 }}>
           <Text style={{ color: checked ? t.secondary : t.text, fontWeight: "600" }}>{checked ? "● " : "○ "}{option.name}</Text>
@@ -111,8 +109,6 @@ export function VoiceModelCard({ defaultOpen = false }: { defaultOpen?: boolean 
     {!voice.loaded ? <Text style={{ color: t.muted }}>Загружаю настройки голоса…</Text> : null}
     {voice.error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{voice.error}</Text> : null}
     {notice ? <Text accessibilityRole="alert" style={{ color: t.err }}>{notice}</Text> : null}
-    {voice.loaded && selected === "system" && googleConsent === false ?
-      <Text style={{ color: t.secondary }}>Для первого запуска нажмите «{systemLabel}» и разрешите онлайн-распознавание. В чате дополнительных вопросов не будет.</Text> : null}
     {voice.loaded && !voice.error && selected === "whisper" && status.state !== "ready" && status.state !== "unsupported" ?
       <Text style={{ color: t.secondary }}>Для диктовки Whisper скачайте модель ниже или дождитесь завершения скачивания.</Text> : null}
     {selected === "system" && status.state === "downloading" ? <Text style={{ color: t.muted }}>Модель Whisper скачивается в фоне: {status.progress}%.</Text> : null}
@@ -145,7 +141,6 @@ export function VoiceModelCard({ defaultOpen = false }: { defaultOpen?: boolean 
       </>}
     </>}
     </> : null}
-  </Collapsible>
     <NebulaConfirmSheet visible={approval !== null}
       title={approval?.kind === "google" ? (googleOnAndroid ? "Распознавание Google" : "Системное распознавание") :
         approval?.kind === "delete" ? "Удалить модель распознавания?" : "Скачать модель Whisper?"}

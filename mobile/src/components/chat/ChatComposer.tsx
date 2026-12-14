@@ -63,7 +63,7 @@ export function ChatComposer({
   onCaptureCamera: () => void;
   onVoiceChange: (value: string) => void;
   onVoiceError: (message: string) => void;
-  onVoiceSetup: (message: string) => void;
+  onVoiceSetup: () => void;
   onVoiceBegin: () => void;
   onVoicePhaseChange: (phase: NebulaVoicePhase) => void;
   onToggleNormalization: () => void;
