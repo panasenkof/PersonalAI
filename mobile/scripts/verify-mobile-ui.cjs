@@ -514,7 +514,9 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Меню памяти', {exact:true}).click();
       await page.getByLabel('Все разделы',{exact:true}).waitFor();
       for (const label of tools) {
-        const bounds = await page.getByLabel(label, {exact:true}).boundingBox();
+        const action = page.getByLabel(label, {exact:true});
+        await action.click({ trial:true }); // wait for the sheet animation and hit testing
+        const bounds = await action.boundingBox();
         assert(bounds && bounds.height >= 48 && bounds.width >= 48, 'Accessible menu action '+label);
       }
       if (process.env.SCREENSHOT_DIR) await page.screenshot({animations:'disabled',
@@ -949,6 +951,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await entry.goto(`http://127.0.0.1:${server.address().port}`);
       const unsent = 'Я ещё пишу…';
       await composer.fill(unsent);
+      if (width === 320) {
+        await entry.waitForFunction(text => Object.entries(localStorage).some(([key, json]) =>
+          key.startsWith("qa.chats.") && JSON.parse(json).some(chat => chat.question === text)), unsent);
+        await entry.reload();
+        await composer.waitFor();
+        assert.equal(await composer.inputValue(),unsent);
+        if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,"restored-draft-320.png")});
+      }
       await action('Статус помощника: Без модели').waitFor();
       assert(await action('Отправить запрос').isDisabled());
       await action('Подключить модель').click();
@@ -993,7 +1003,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       }
       for (const [i,{title,body,question,query}] of examples.entries()) {
         await action('Новый диалог').click();
-        const draft = {tool:'draft_memory_fact',args:{title,body:i===1 ? 'Черновой текст' : body,kind:'note',date:null,person:null}};
+        const draft = {tool:'draft_memory_fact',args:{title,body:i===1 ? 'Черновой текст' : body,kind:'note',date:i===1?'2026-12-11':null,person:i===1?'Лина':null}};
         replies.push(draft,{answer:'Проверьте текст.'});
         await composer.fill('Запомни. '+body);
         await action('Отправить запрос').click();
@@ -1022,6 +1032,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           const calls = requests.length;
           await action('Изменить запись перед сохранением').click();
           await action('Текст черновика').fill(body);
+          assert(await action('Сохранить').isDisabled());
+          await action('Убрать связь').click();
+          await action('Дата события').fill('2026-02-29');
+          assert(await action('Сохранить').isDisabled());
+          await action('Дата события').fill('2026-12-18');
+          assert(await action('Сохранить').isEnabled());
+          if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`draft-correction-${width}.png`)});
           await action('Закрыть панель Изменить запись').click();
           await entry.getByTestId('chat-draft-card').getByText(body,{exact:true}).waitFor();
           assert.equal((await savedNotes()).length,i+1);
@@ -1040,6 +1057,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         await captureAction(`save-${i}`, 'Сохранить', entry);
         await action('Сохранить').click();
         await entry.getByText('Сохранено в памяти.',{exact:true}).waitFor();
+        if (i === 1) {
+          const notes = await savedNotes();
+          const saved = notes.find(n => n.title === title);
+          assert.equal(saved.payload.date, '2026-12-18');
+          assert.equal(saved.valid_from, saved.payload.date);
+          assert(!notes.some(n => n.title === 'Лина'));
+        }
         assert.equal(await action('Сохранить ответ в заметки').count(),0);
         assert.equal(await entry.getByText(/Запись ещё не сохранена/).count(),0);
         assert.equal(await entry.getByTestId('chat-draft-card').count(),0);

@@ -3,8 +3,8 @@ import Feather from "@expo/vector-icons/Feather";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { useTheme } from "../../theme";
 import { PROVIDER_PRESETS } from "../../direct-agent/settings";
-import { MAX_NOTE_BODY_CHARS } from "../../direct-agent/fact-tool";
-import type { ChatDraft } from "../../direct-agent/conversations";
+import { MAX_NOTE_BODY_CHARS, validDate } from "../../direct-agent/fact-tool";
+import type { ChatDraft, DraftField } from "../../direct-agent/conversations";
 import { NebulaAction } from "../../design/nebula/components";
 import { NebulaHomeArtwork } from "../../design/nebula/NebulaHomeArtwork";
 import { nebulaSpacing, nebulaTouch } from "../../design/nebula/tokens";
@@ -48,7 +48,7 @@ type DraftActions = {
   t: ReturnType<typeof useTheme>;
   onApprove: (draft: ChatDraft) => void;
   onDismiss: (draft: ChatDraft) => void;
-  onChange: (id: string, field: "title" | "body", value: string) => void;
+  onChange: (id: string, field: DraftField, value: string) => void;
   onEdit?: (id: string) => void;
 };
 
@@ -56,10 +56,14 @@ function DraftCard({ draft, savingDraft, draftError, t, onApprove, onDismiss, on
   const field = { color: t.text, fontSize: 16, minHeight: nebulaTouch.minimum, padding: 12,
     backgroundColor: t.soft, borderRadius: 12 };
   const disabled = Boolean(savingDraft);
+  const invalidDate = Boolean(draft.date && !validDate(draft.date));
+  const review = Boolean(draft.reviewDate || draft.reviewPerson);
   const details = <>
-    {draft.person || draft.date ? <Text style={{ color: t.muted, fontSize: 13 }}>{[
+    {invalidDate ? <Text accessibilityRole="alert" style={{color:t.err}}>Укажите существующую дату в формате ГГГГ-ММ-ДД или очистите поле.</Text> : null}
+    {review ? <Text style={{color:t.accent}}>Текст изменился. Проверьте {draft.reviewDate && draft.reviewPerson ? "дату и имя" : draft.reviewDate ? "дату" : "имя"} в редакторе.</Text> : null}
+    {onEdit && (draft.person || draft.date) ? <Text style={{ color: t.muted, fontSize: 13 }}>{[
       draft.person && (draft.kind === "person" ? "Имя: " : "Связать с записью о человеке: ") + draft.person,
-      draft.date && new Date(draft.date + "T00:00:00").toLocaleDateString(),
+      draft.date && (invalidDate ? draft.date : new Date(draft.date + "T00:00:00").toLocaleDateString()),
     ].filter(Boolean).join(" · ")}</Text> : null}
     <Text style={{ color: t.muted, fontSize: 13, lineHeight: 18 }}>
       {draft.section === "documents" || (draft.newSection && !draft.section) ? "Только на телефоне." :
@@ -67,7 +71,7 @@ function DraftCard({ draft, savingDraft, draftError, t, onApprove, onDismiss, on
     </Text>
   </>;
   const save = <NebulaAction label={savingDraft === draft.id ? "Сохранение…" : "Сохранить"} variant="primary"
-    disabled={disabled || !(draft.title.trim() || draft.body.trim())}
+    disabled={disabled || review || invalidDate || !(draft.title.trim() || draft.body.trim())}
     onPress={() => onApprove(draft)} />;
   return <View testID="chat-draft-card" style={onEdit ? { backgroundColor: t.panel, borderWidth: 1, borderColor: t.accent,
     borderRadius: 20, paddingHorizontal: nebulaSpacing.sm, paddingBottom: nebulaSpacing.sm, gap: 6 } : { gap: nebulaSpacing.sm }}>
@@ -87,6 +91,20 @@ function DraftCard({ draft, savingDraft, draftError, t, onApprove, onDismiss, on
       <TextInput accessibilityLabel="Текст черновика" value={draft.body} placeholder="Текст"
         editable={!disabled} placeholderTextColor={t.muted} multiline maxLength={MAX_NOTE_BODY_CHARS} textAlignVertical="top"
         style={{ ...field, minHeight: 112, maxHeight: 264 }} onChangeText={v => onChange(draft.id, "body", v)} />
+      <Text style={{color:t.text}}>Дата события</Text>
+      <TextInput accessibilityLabel="Дата события" value={draft.date ?? ""} placeholder="ГГГГ-ММ-ДД"
+        editable={!disabled} maxLength={10} placeholderTextColor={t.muted} style={field}
+        onChangeText={v => onChange(draft.id, "date", v)} />
+      {draft.reviewDate && !invalidDate ? <NebulaAction label="Оставить дату" disabled={disabled}
+        onPress={() => onChange(draft.id, "date", draft.date ?? "")} /> : null}
+      <Text style={{color:t.text}}>{draft.kind === "person" ? "Другое имя" : "С кем связать запись"}</Text>
+      <TextInput accessibilityLabel="Имя человека" value={draft.person ?? ""} placeholder="Необязательно"
+        editable={!disabled} maxLength={80} placeholderTextColor={t.muted} style={field}
+        onChangeText={v => onChange(draft.id, "person", v)} />
+      {draft.reviewPerson ? <NebulaAction label="Оставить имя" disabled={disabled}
+        onPress={() => onChange(draft.id, "person", draft.person ?? "")} /> : null}
+      {draft.person ? <NebulaAction label={draft.kind === "person" ? "Убрать другое имя" : "Убрать связь"} disabled={disabled}
+        onPress={() => onChange(draft.id, "person", "")} /> : null}
     </>}
     {details}
     {draftError?.id === draft.id ? <Text accessibilityRole="alert" style={{ color: t.err }}>{draftError.message}</Text> : null}

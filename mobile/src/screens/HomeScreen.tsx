@@ -26,7 +26,7 @@ import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals"
 import { DialogueLight } from "../design/nebula/DialogueLight";
 import { NebulaHomeHeader } from "../design/nebula/NebulaHomeHeader";
 import { ConversationHistorySheet } from "../design/nebula/ConversationHistorySheet";
-import type { ChatDraft } from "../direct-agent/conversations";
+import type { ChatDraft, DraftField } from "../direct-agent/conversations";
 import { ChatDraftFooter, ChatEmptyState } from "../components/chat/ChatListExtras";
 import { nebulaEmptyOrbSize } from "../design/nebula/homeArtLayout";
 import { resolveNebulaHomePhase, resolveNebulaStatus, type NebulaVoicePhase } from "../design/nebula/homePhase";
@@ -338,7 +338,7 @@ function NebulaHomeContent() {
   const draftActions = {
     t, savingDraft: active?.savingDraft, draftError: active?.draftError,
     onApprove: (draft: ChatDraft) => { void store.approve(draft); },
-    onChange: (id: string, field: "title" | "body", value: string) => store.editDraft(id, field, value),
+    onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
     onDismiss: (draft: ChatDraft) => store.dismiss(draft),
   };
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.
@@ -463,7 +463,7 @@ function NebulaHomeContent() {
       onPreviewSelectedPhoto={() => { if (selectedPhoto) setPreviewPhotoId(selectedPhoto.id); }}
       onQuestionChange={value => store.setQuestion(value)}
       onClearQuestion={() => { normalization.reset(); setVoiceReset(n => n + 1); }}
-      onFocusChange={setComposerFocused}
+      onFocusChange={focused => { setComposerFocused(focused); if (!focused) store.flushDraft(); }}
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}

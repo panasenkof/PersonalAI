@@ -565,3 +565,57 @@ test("one allowed model request keeps ordinary answer available and does not off
   expect(c.context).toBeUndefined();
   store.dispose();
 });
+
+test("text corrections require a new decision on the date and person, even across a restart", async () => {
+  jest.useFakeTimers();
+  const { repo } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    const id = opts.propose({ title:"Билет", body:"Встреча 11 декабря", date:"2026-12-11", person:"Лина" });
+    return { text:"Проверьте.", proposalIds:[id], sources:[], requests:1 };
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  const reopened = new DirectChatStore("guest", repo);
+  try {
+    await store.initialize();
+    store.setQuestion("Запомни"); await store.send(settings);
+    const original = store.getSnapshot().conversations[0].drafts[0];
+    store.editDraft(original.id, "body", "Встреча 18 декабря");
+    store.setQuestion("Ещё один");
+    store.setQuestion("Ещё один вопрос");
+    await jest.advanceTimersByTimeAsync(300);
+    store.dispose();
+    await reopened.initialize();
+    const current = reopened.getSnapshot().conversations[0];
+    expect(current.question).toBe("Ещё один вопрос");
+    expect(current.drafts[0]).toMatchObject({body:"Встреча 18 декабря", reviewDate:true, reviewPerson:true});
+    await reopened.approve(original);
+    reopened.editDraft(original.id, "date", "2026-12-18");
+    await reopened.approve(original);
+    expect(saveApprovedNote).not.toHaveBeenCalled();
+    reopened.editDraft(original.id, "person", "");
+    await reopened.approve(original);
+    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}));
+    await jest.advanceTimersByTimeAsync(300);
+    expect(reopened.getSnapshot().conversations[0].drafts).toEqual([]);
+  } finally { store.dispose(); reopened.dispose(); jest.useRealTimers(); }
+});
+
+test("switching flushes the old composer immediately and a pending timer cannot undo Send", async () => {
+  jest.useFakeTimers();
+  const { repo, records } = repository();
+  const runner = jest.fn(async () => ({text:"Ответ", sources:[], requests:1}));
+  const store = new DirectChatStore("guest", repo, runner);
+  try {
+    await store.initialize();
+    const first = store.getSnapshot().activeId!;
+    store.setQuestion("Не отправлено");
+    store.create();
+    const second = store.getSnapshot().activeId!;
+    store.setQuestion("Отправлено");
+    await store.send(settings);
+    await jest.advanceTimersByTimeAsync(500);
+    expect(records.get(first)?.question).toBe("Не отправлено");
+    expect(records.get(second)?.question).toBe("");
+    expect(records.get(second)?.rows.at(-1)?.text).toBe("Ответ");
+  } finally { store.dispose(); jest.useRealTimers(); }
+});
