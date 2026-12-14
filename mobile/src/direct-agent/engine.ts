@@ -36,7 +36,14 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate; importTags?: string[] };
 
+export type WebRequest = {
+  provider: import("./settings").SearchProvider;
+  kind: "search" | "read" | "builtin";
+  value: string;
+};
 export type DirectAgentOptions = {
+  /** One local decision for the exact external operation, never model arguments. */
+  confirmWeb?: (request: WebRequest) => Promise<boolean>;
   settings: DirectAgentSettings;
   prompt: string;
   history: AgentTurn[];

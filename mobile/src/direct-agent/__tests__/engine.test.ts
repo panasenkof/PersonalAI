@@ -21,6 +21,7 @@ const toolResponse = (name: string, args: unknown, callId = "tool1") => ({
 function start(overrides: Partial<DirectAgentSettings>, transport: jest.Mock, overrides2: Record<string, unknown> = {}) {
   return runDirectAgent({
     settings: { ...base, ...overrides },
+    confirmWeb: async () => true,
     prompt: "Что ты знаешь обо мне?", history: [],
     transport: transport as unknown as typeof fetch,
     lookup: jest.fn().mockResolvedValue([]),
@@ -186,7 +187,7 @@ test("no search request precedes the model or follows a simple answer on an empt
   expect(response.mock.calls[0][0]).toBe("https://api.anthropic.com/v1/messages");
 });
 
-test("an answer found in memory never goes to the web", async () => {
+test("a scripted answer based on memory does not trigger an automatic search", async () => {
   const notify = jest.fn();
   const response = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ content: [{ type: "text", text: "Ответ" }] }) });
   await start({ provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", allowWeb: true, searchProvider: "tavily", webSearchKey: "tvly-k" }, response,
@@ -568,4 +569,31 @@ test("context model instructions include the saved topic only, not previous hist
   expect(system).toContain("PersAI");
   expect(system).not.toContain("закреплён пользователем");
   expect(system).toContain("set_conversation_context");
+});
+
+test("native search needs approval for this turn, even with a prior request and an enabled setting", async () => {
+  const confirmWeb = jest.fn(async () => false);
+  const request = jest.fn().mockResolvedValue(final());
+  const history = [{role:"user", content:"Найди в интернете расписание"}];
+  await start({allowWeb:true}, request, {history, confirmWeb});
+  expect(confirmWeb).not.toHaveBeenCalled();
+  const prompt = "Поищи в интернете афишу";
+  await start({allowWeb:true}, request, {prompt, confirmWeb});
+  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt});
+  await start({allowWeb:true}, request, {prompt, confirmWeb:undefined});
+  for (const [,init] of request.mock.calls)
+    expect(JSON.parse(init.body).tools.some((tool:any) => tool.type === "web_search")).toBe(false);
+});
+
+test("even a scripted model requesting a personal search gets no external transport after denial", async () => {
+  const prompt = "Удали старый номер контакта";
+  const request = jest.fn().mockResolvedValueOnce(anthropicSearch(prompt)).mockResolvedValueOnce(anthropicSearch("ещё запрос"))
+    .mockResolvedValueOnce({ok:true,status:200,json:async()=>({content:[{type:"text",text:"Без поиска"}]})});
+  const confirmWeb = jest.fn(async () => false);
+  await start({provider:"anthropic", baseUrl:"https://api.anthropic.com/v1", allowWeb:true,
+    searchProvider:"tavily", webSearchKey:"tvly-test"}, request, {prompt,confirmWeb});
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  expect(confirmWeb).toHaveBeenCalledWith({provider:"tavily",kind:"search",value:prompt});
+  expect(request.mock.calls.map(([url]) => url)).toEqual(Array(3).fill("https://api.anthropic.com/v1/messages"));
+  expect(request.mock.calls[1][1].body).toContain("web_not_approved");
 });

@@ -22,9 +22,11 @@ import { anonymousLocalAllowed, loadDirectConnections, searchKeyOf } from "../di
 import { searchProviderOf } from "../direct-agent/web-search";
 import type { DirectAgentSettings } from "../direct-agent/settings";
 import type { RootStackParams } from "../navigation";
+import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals";
+import { DialogueLight } from "../design/nebula/DialogueLight";
 import { NebulaHomeHeader } from "../design/nebula/NebulaHomeHeader";
 import { ConversationHistorySheet } from "../design/nebula/ConversationHistorySheet";
-import type { ChatDraft } from "../direct-agent/conversations";
+import type { ChatDraft, DraftField } from "../direct-agent/conversations";
 import { ChatDraftFooter, ChatEmptyState } from "../components/chat/ChatListExtras";
 import { nebulaEmptyOrbSize } from "../design/nebula/homeArtLayout";
 import { resolveNebulaHomePhase, resolveNebulaStatus, type NebulaVoicePhase } from "../design/nebula/homePhase";
@@ -50,7 +52,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active } = useDirectChat();
+  const { store, ready, error, notice: historyNotice, conversations, active, webApproval } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -104,6 +106,7 @@ function NebulaHomeContent() {
   const dictating = voicePhase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [listWidth, setListWidth] = useState(0);
   const [listViewportHeight, setListViewportHeight] = useState(0);
   const rows = useMemo(() => presentChatRows(active?.rows || [], Boolean(active?.busy), active?.streamText),
     [active?.rows, active?.busy, active?.streamText]);
@@ -123,6 +126,8 @@ function NebulaHomeContent() {
     // Browser QA / React Native Web may omit the native Keyboard module.
     // Native Android still reports keyboardDidShow/Hide; focus is the fallback.
     if (!isFocused) {
+      store.flushDraft();
+      store.cancelWebApproval();
       setKeyboardOpen(false);
       setComposerFocused(false);
       return;
@@ -135,7 +140,7 @@ function NebulaHomeContent() {
       setComposerFocused(false);
     });
     return () => { shown.remove(); hidden.remove(); };
-  }, [isFocused]);
+  }, [isFocused, store]);
   const normalization = useDraftNormalization(store, profile, setNotice);
   useFocusEffect(useCallback(() => {
     let alive = true;
@@ -156,7 +161,8 @@ function NebulaHomeContent() {
   const busy = active?.busy || false;
   const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
-  const statusText = normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
+  const statusText = webApproval ? "Жду подтверждения"
+    : normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
   const composerOccluded = keyboardOpen || composerFocused;
   const artLayout = { listHeight: listViewportHeight, windowHeight: height,
     windowWidth: width, composerOccluded };
@@ -164,6 +170,12 @@ function NebulaHomeContent() {
   const selectedPhoto:ChatAttachment|undefined =
     active?.attachments?.find(f=>f.id===selectedPhotoId && f.kind==="image");
   const previewPhoto=active?.attachments?.find(f=>f.id===previewPhotoId && f.kind==="image");
+  const drafts = active?.drafts || [];
+  const editing = drafts.filter(d => editingIds.includes(d.id));
+  const visuals = useHomeVisuals(orbPhase,
+    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length && !webApproval,
+    viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
+
   async function captureToDraft() {
     if(cameraController.current || !ready || !active?.id || busy || pickingAttachment || dictating)return;
     const conversationId=active.id;
@@ -325,13 +337,11 @@ function NebulaHomeContent() {
   const openConnections = (presetId?: string) => navigation.navigate("ModelConnections", presetId ? { presetId } : undefined);
   // A short list can show just the bottom of a card. Keep the decision
   // together with its text in one keyboard-aware sheet in that case.
-  const drafts = active?.drafts || [];
   const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
-  const editing = drafts.filter(d => editingIds.includes(d.id));
   const draftActions = {
     t, savingDraft: active?.savingDraft, draftError: active?.draftError,
     onApprove: (draft: ChatDraft) => { void store.approve(draft); },
-    onChange: (id: string, field: "title" | "body", value: string) => store.editDraft(id, field, value),
+    onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
     onDismiss: (draft: ChatDraft) => store.dismiss(draft),
   };
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.
@@ -339,6 +349,7 @@ function NebulaHomeContent() {
   // so the keyboard relayout must not be interpreted as a user scroll.
   return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: keyboardOpen ? 0 : insets.bottom, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <StatusBar style={isFocused ? "light" : "auto"} />
+    <ArtworkVisibility.Provider value={visuals}>
     <NebulaHomeHeader statusText={statusText} onHistory={() => setHistoryOpen(true)}
       onSettings={() => navigation.navigate("Settings")}
       onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
@@ -353,10 +364,13 @@ function NebulaHomeContent() {
     {!ready ? <View style={{ padding: 20, gap: 12 }}>{!error ? <ActivityIndicator accessibilityLabel="Загрузка диалогов" /> : null}
       {error ? <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact" onPress={() => void store.initialize()} /> : null}</View> : null}
     <View style={{ flex: 1 }}>
+    {visuals.light ? <DialogueLight width={listWidth} height={listViewportHeight}
+      phase={orbPhase} appearance={visuals.light} /> : null}
     <FlatList key={active?.id || "empty"} ref={viewport.list} data={rows} keyExtractor={item => item.viewKey}
       testID="chat-message-list" style={{ flex: 1 }} removeClippedSubviews={false}
       CellRendererComponent={ChatCell}
       onLayout={event => {
+        setListWidth(Math.round(event.nativeEvent.layout.width));
         const nextHeight = Math.round(event.nativeEvent.layout.height);
         setListViewportHeight(previous => previous === nextHeight ? previous : nextHeight);
         viewport.onViewport(nextHeight);
@@ -373,7 +387,7 @@ function NebulaHomeContent() {
       contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: active?.drafts.length ? nebulaSpacing.xs : nebulaSpacing.md, gap: nebulaSpacing.sm, flexGrow: 1 }}
       ListEmptyComponent={<ChatEmptyState ready={ready} needsSetup={needsSetup} busy={busy}
         orbPhase={orbPhase} artworkSize={artworkSize} t={t} onOpenConnections={openConnections} />}
-      renderItem={({ item }) => <ChatRowView
+      renderItem={({ item }) => <ChatRowView translucent={visuals.translucent}
         item={item} t={t} profile={profile} photoResultCount={photoResultCount}
         ready={ready} busy={busy} canSend={canSend} settings={settings}
         retryPhoto={active?.retryPhoto} movingRowId={active?.movingRowId}
@@ -405,6 +419,20 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
+    {webApproval ? <BottomSheet visible={isFocused} title="Поиск в интернете" onClose={() => webApproval.decide(false)}>
+      <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
+        {webApproval.kind === "builtin"
+          ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы и может использовать сведения из диалога и памяти. Проверить запросы заранее нельзя."
+          : "Отправить " + (webApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
+            " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[webApproval.provider] + "?"}
+      </Text>
+      <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
+        {webApproval.value}
+      </Text>
+      <NebulaAction label={webApproval.kind === "builtin" ? "Разрешить для этого ответа" : "Отправить один раз"}
+        onPress={() => webApproval.decide(true)} />
+      <NebulaAction label="Продолжить без интернета" onPress={() => webApproval.decide(false)} />
+    </BottomSheet> : null}
     <BottomSheet visible={editing.length > 0} title={editing.length > 1 ? "Проверить записи" : "Изменить запись"} onClose={() => {
       setEditingIds([]);
       void store.checkpoint("active").catch(() => {});
@@ -453,7 +481,7 @@ function NebulaHomeContent() {
       onPreviewSelectedPhoto={() => { if (selectedPhoto) setPreviewPhotoId(selectedPhoto.id); }}
       onQuestionChange={value => store.setQuestion(value)}
       onClearQuestion={() => { normalization.reset(); setVoiceReset(n => n + 1); }}
-      onFocusChange={setComposerFocused}
+      onFocusChange={focused => { setComposerFocused(focused); if (!focused) store.flushDraft(); }}
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}
@@ -505,6 +533,7 @@ function NebulaHomeContent() {
       ])}
       onNewChat={() => { store.create(); setHistoryOpen(false); }}
     />
+    </ArtworkVisibility.Provider>
   </KeyboardAvoidingView>;
 }
 

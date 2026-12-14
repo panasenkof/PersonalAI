@@ -34,6 +34,14 @@ async function verify() {
   }
   const uniforms = Array.from({ length: effect.getUniformCount() },
     (_, index) => effect.getUniformName(index));
+  const light = fs.readFileSync(path.resolve(__dirname, "../src/design/nebula/dialogueLightEffects.ts"), "utf8")
+    .match(/export const LIGHT_SKSL = `([\s\S]*?)`;/);
+  assert.ok(light, "Chat light shader not found");
+  const frame = CanvasKit.RuntimeEffect.Make(light[1], msg => errors.push(String(msg)));
+  assert.ok(frame, "Chat light failed to compile: " + errors.join("\n"));
+  assert.deepEqual(Array.from({ length: frame.getUniformCount() }, (_, i) => frame.getUniformName(i)),
+    ["w", "h", "time", "action", "power", "amount"]);
+  console.log("PASS Chat light shader compiles in CanvasKit WASM");
   console.log("PASS Nebula shader compiles in CanvasKit WASM");
   console.log("Compiled uniforms:", uniforms.join(", "));
   for (const name of ["uTime", "uSize", "uEnergy", "uOffline"]) {

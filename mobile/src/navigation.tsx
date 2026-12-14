@@ -39,8 +39,6 @@ export type RootStackParams = {
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;
-  /** Research-only native graphics screen (not a bottom tab). */
-  NebulaLab: undefined;
 };
 const navigationRef = createNavigationContainerRef<RootStackParams>();
 const Stack = createNativeStackNavigator<RootStackParams>();
@@ -67,18 +65,13 @@ function ThemedRootNavigator() {
         <Stack.Screen name="MemoryNote" component={MemoryNoteScreen} options={{ title: "Запись" }} />
         <Stack.Screen name="PhotoSearchSettings" component={PhotoSearchSettingsScreen} options={{title:"Поиск фотографий"}} />
         <Stack.Screen name="SettingsDetail" component={SettingsDetailScreen}
-          options={({ route }) => ({ title: ({ voice: "Голосовой ввод", "smart-search": "Умный поиск",
+          options={({ route }) => ({ title: ({ appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Умный поиск",
             limits: "Работа ИИ", photos: "Фото и поиск", media: "Распознавание файлов" } as Record<SettingsTopic, string>)[route.params.topic] })} />
         <Stack.Screen name="MemoryBackup" component={MemoryBackupScreen} options={{ title: "Резервные копии" }} />
         <Stack.Screen name="MemoryTemporalReview" component={MemoryTemporalReviewScreen} options={{ title: "На проверке" }} />
         <Stack.Screen name="ModelConnections" component={DirectAgentSettingsScreen} options={{ title: "Модели и подключения" }} />
         <Stack.Screen name="DiagnosticLogs" component={DiagnosticLogsScreen} options={{ title: "Диагностика" }} />
         <Stack.Screen name="TelegramSettings" component={TelegramSettingsScreen} options={{ title: "Telegram" }} />
-        {/* Lazily require the experimental native shader only when the lab is opened.
-            Keep Skia out of the initial navigation path. */}
-        <Stack.Screen name="NebulaLab"
-          getComponent={() => require("./design/nebula/NebulaSkiaLabScreen").NebulaSkiaLabScreen}
-          options={{ title: "Лаборатория Nebula" }} />
       </Stack.Navigator>
     </NavigationContainer>
   );

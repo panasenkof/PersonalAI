@@ -34,6 +34,7 @@ export type AgentHostInput = {
   current: LiveConversation;
   settings: AgentOptions["settings"];
   maxRequests: number;
+  confirmWeb?: AgentOptions["confirmWeb"];
   prompt: string;
   attachments: ChatAttachment[];
   skipLocalMemory: boolean;
@@ -67,7 +68,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
   } = input;
   let stage = "";
   return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
-    ...(inboxTriage || {}), maxRequests, prompt, attachments, skipLocalMemory:Boolean(skipLocalMemory), history:privatePhoto ? history.map(turn=>({...turn,attachments:undefined})) : history, previousSources, taskState, pendingNotes: skipLocalMemory ? [] : current.drafts,
+    confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, skipLocalMemory:Boolean(skipLocalMemory), history:privatePhoto ? history.map(turn=>({...turn,attachments:undefined})) : history, previousSources, taskState, pendingNotes: skipLocalMemory ? [] : current.drafts,
     photoQueryAvailable:Boolean(privatePhoto),
     ...(!skipLocalMemory && articleContinuation ? {articleContinuation} : {}),
     ...(!skipLocalMemory && articleSelection ? {articleSelection} : {}),

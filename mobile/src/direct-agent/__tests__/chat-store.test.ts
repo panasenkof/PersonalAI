@@ -7,7 +7,7 @@ import { loadModelCallLimit } from "../agent-preferences";
 import { planDocumentSynthesis } from "../document-synthesis";
 import { planDialogueSummary } from "../dialogue-summary";
 
-jest.mock("../../local-memory/storage", () => ({ waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
+jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => true, waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
 jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(async () => "note") }));
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
 jest.mock("../agent-preferences", () => ({ loadModelCallLimit: jest.fn(async () => 4) }));
@@ -563,5 +563,87 @@ test("one allowed model request keeps ordinary answer available and does not off
   const c=records.get(store.getSnapshot().activeId!)!;
   expect(c.rows.at(-1)?.text).toBe("Ответ в одном обращении");
   expect(c.context).toBeUndefined();
+  store.dispose();
+});
+
+test("text corrections require a new decision on the date and person, even across a restart", async () => {
+  jest.useFakeTimers();
+  const { repo } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    const id = opts.propose({ title:"Билет", body:"Встреча 11 декабря", date:"2026-12-11", person:"Лина" });
+    return { text:"Проверьте.", proposalIds:[id], sources:[], requests:1 };
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  const reopened = new DirectChatStore("guest", repo);
+  try {
+    await store.initialize();
+    store.setQuestion("Запомни"); await store.send(settings);
+    const original = store.getSnapshot().conversations[0].drafts[0];
+    store.editDraft(original.id, "body", "Встреча 18 декабря");
+    store.setQuestion("Ещё один");
+    store.setQuestion("Ещё один вопрос");
+    await jest.advanceTimersByTimeAsync(300);
+    store.dispose();
+    await reopened.initialize();
+    const current = reopened.getSnapshot().conversations[0];
+    expect(current.question).toBe("Ещё один вопрос");
+    expect(current.drafts[0]).toMatchObject({body:"Встреча 18 декабря", reviewDate:true, reviewPerson:true});
+    await reopened.approve(original);
+    reopened.editDraft(original.id, "date", "2026-12-18");
+    await reopened.approve(original);
+    expect(saveApprovedNote).not.toHaveBeenCalled();
+    reopened.editDraft(original.id, "person", "");
+    await reopened.approve(original);
+    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}));
+    await jest.advanceTimersByTimeAsync(300);
+    expect(reopened.getSnapshot().conversations[0].drafts).toEqual([]);
+  } finally { store.dispose(); reopened.dispose(); jest.useRealTimers(); }
+});
+
+test("switching flushes the old composer immediately and a pending timer cannot undo Send", async () => {
+  jest.useFakeTimers();
+  const { repo, records } = repository();
+  const runner = jest.fn(async () => ({text:"Ответ", sources:[], requests:1}));
+  const store = new DirectChatStore("guest", repo, runner);
+  try {
+    await store.initialize();
+    const first = store.getSnapshot().activeId!;
+    store.setQuestion("Не отправлено");
+    store.create();
+    const second = store.getSnapshot().activeId!;
+    store.setQuestion("Отправлено");
+    await store.send(settings);
+    await jest.advanceTimersByTimeAsync(500);
+    expect(records.get(first)?.question).toBe("Не отправлено");
+    expect(records.get(second)?.question).toBe("");
+    expect(records.get(second)?.rows.at(-1)?.text).toBe("Ответ");
+  } finally { store.dispose(); jest.useRealTimers(); }
+});
+
+test.each(["switch","stop","lock","allow"])("web approval is scoped to an active, unlocked turn (%s)", async mode => {
+  const { repo, records } = repository();
+  const requested = deferred<void>();
+  let granted: boolean | undefined;
+  const runner = jest.fn(async (opts:any) => {
+    const approval = opts.confirmWeb({kind:"search",provider:"tavily",value:"тестовый запрос"});
+    requested.resolve();
+    granted = await approval;
+    return {text:"Готово",sources:[],requests:1};
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  store.setQuestion("Уточни");
+  const sending = store.send({...settings, allowWeb:true});
+  await requested.promise;
+  const approval = store.getSnapshot().webApproval!;
+  expect(approval.value).toBe("тестовый запрос");
+  if (mode === "switch") store.create();
+  if (mode === "stop") store.stop();
+  if (mode === "lock") require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
+  approval.decide(true);
+  await sending;
+  expect(granted).toBe(mode === "allow");
+  expect(store.getSnapshot().webApproval).toBeUndefined();
+  expect(JSON.stringify([...records.values()])).not.toContain("тестовый запрос");
   store.dispose();
 });

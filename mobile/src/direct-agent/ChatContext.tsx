@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import { AppState } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
 import { DirectChatStore } from "./chat-store";
 import { scheduleIndexTerms } from "./enrich-runner";
@@ -13,7 +14,10 @@ export function DirectChatProvider({ children }: { children: React.ReactNode }) 
     // Older records get index words in the background after the app opens.
     scheduleIndexTerms(profile, 8000);
     scheduleVectors(profile, 10000);
-    return () => store.dispose();
+    const subscription = AppState.addEventListener("change", state => {
+      if (state !== "active") { store.flushDraft(); store.cancelWebApproval(); }
+    });
+    return () => { subscription.remove(); store.dispose(); };
   }, [store]);
   return <ChatContext.Provider value={store}>{children}</ChatContext.Provider>;
 }

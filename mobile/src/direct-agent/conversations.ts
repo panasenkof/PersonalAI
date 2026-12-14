@@ -53,7 +53,8 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   /** A private Inbox result is displayed locally but never replayed to a future model. */
   inboxTriageResult?: boolean; contextChange?: ContextChange };
 const VIA = new Set(["search", "rewrite", "assistant"]);
-export type ChatDraft = NoteProposal & { id: string };
+export type DraftField = "title" | "body" | "date" | "person";
+export type ChatDraft = NoteProposal & { id: string; reviewDate?: boolean; reviewPerson?: boolean };
 export type SavedConversation = {
   id: string; title: string; createdAt: string; updatedAt: string;
   attachments?: ChatAttachment[]; rows: ChatRow[]; drafts: ChatDraft[]; question: string; interrupted?: boolean; taskState?: TaskState;
@@ -204,7 +205,12 @@ export function parseConversation(json: string): SavedConversation | null {
     .map((d: any) => {
       // Re-validate the stored proposal exactly like a fresh one from the model.
       // Re-validated, not looked up again: the section was resolved when proposed.
-      return { id: d.id, title: d.title, body: d.body, ...restoredProposal(d) };
+      const proposal = restoredProposal(d);
+      // An unfinished manual date must stay visible and block approval after restart.
+      return { id: d.id, title: d.title, body: d.body, ...proposal,
+        ...(typeof d.date === "string" && d.date && d.date.length <= 10 ? { date:d.date } : {}),
+        ...(d.reviewDate === true && typeof d.date === "string" && d.date && d.date.length <= 10 ? { reviewDate:true } : {}),
+        ...(d.reviewPerson === true && proposal.person ? { reviewPerson:true } : {}) };
     });
   return {
     id: value.id, title: typeof value.title === "string" && value.title ? value.title : "Диалог",

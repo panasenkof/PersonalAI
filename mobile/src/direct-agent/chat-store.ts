@@ -3,7 +3,7 @@ import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachmen
 import * as Crypto from "expo-crypto";
 import { mergeTaskReceipts, recordEvidence } from "./task-state";
 
-import { runDirectAgent } from "./engine";
+import { runDirectAgent, type WebRequest } from "./engine";
 import { runDocumentSynthesis } from "./document-synthesis";
 import type { DialogueSummaryScope } from "./dialogue-summary";
 import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
@@ -14,9 +14,9 @@ import { saveApprovedNote } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
 import { conversationRepository } from "./conversations";
-import type { ChatDraft, ConversationRepository, SavedConversation } from "./conversations";
+import type { ChatDraft, DraftField, ConversationRepository, SavedConversation } from "./conversations";
 import type { DirectAgentSettings } from "./settings";
-import { waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
+import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt } from "./proposals";
@@ -27,7 +27,9 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 /** `progressSince` is when the current stage began, for the elapsed timer. */
 export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
-export type ChatSnapshot = { ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+// Lives in the UI snapshot only. Never serialize a grant or its callback.
+type WebApproval = WebRequest & { decide: (allow: boolean) => void };
+export type ChatSnapshot = { webApproval?: WebApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
 /** Owns work independently of the navigation tree. Only an explicit Stop or
  * a profile change aborts the model; focus/blur and overlays never do. */
 export class DirectChatStore {
@@ -35,9 +37,33 @@ export class DirectChatStore {
   private skipped = 0;
   private listeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
+  private webEpoch = 0;
+  cancelWebApproval() {
+    this.webEpoch++;
+    this.snapshot.webApproval?.decide(false);
+  }
+  private async requestWebApproval(id: string, epoch: number, signal: AbortSignal, request: WebRequest) {
+    const current = () => !this.disposed && !signal.aborted && this.snapshot.activeId === id &&
+      this.webEpoch === epoch && this.requests.get(id)?.signal === signal && localMemorySessionUnlocked();
+    if (!current() || this.snapshot.webApproval) return false;
+    const granted = await new Promise<boolean>(resolve => {
+      const cancel = () => decide(false);
+      const decide = (allow: boolean) => {
+        if (this.snapshot.webApproval?.decide !== decide) return;
+        signal.removeEventListener("abort", cancel);
+        this.publish({ webApproval:undefined });
+        resolve(allow);
+      };
+      signal.addEventListener("abort", cancel, {once:true});
+      this.publish({ webApproval:{...request, decide} });
+    });
+    return granted && current();
+  }
   private disposed = false;
   private initializing = false;
   private lifetime = new AbortController();
+  private draftTimer?: ReturnType<typeof setTimeout>;
+  private dirtyChat?: string;
   private writes: Promise<void> = Promise.resolve();
   private repository: ConversationRepository;
   private readonly inboxTriage: InboxTriageChatAccess;
@@ -49,6 +75,7 @@ export class DirectChatStore {
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
+          this.cancelWebApproval();
           this.inboxTriage.revokeAll();
           for (const id of this.activeInboxTurns) this.requests.get(id)?.abort();
         } })
@@ -70,6 +97,7 @@ export class DirectChatStore {
     return next;
   }
   private persist(conversation: LiveConversation): Promise<void> {
+    if (conversation.id === this.dirtyChat) this.clearDraftTimer();
     if (conversation.deleting) return Promise.resolve();
     // Capture immutable state NOW, serialize all writes, and wait through app
     // locking. A late save can never overwrite a newer message or resurrect a deleted chat.
@@ -107,6 +135,8 @@ export class DirectChatStore {
   }
   create() {
     if (!this.snapshot.ready || this.disposed) return;
+    this.flushDraft();
+    this.cancelWebApproval();
     const conversation = newConversation();
     this.inboxTriage.revokeAll();
     for(const id of this.activeInboxTurns)this.requests.get(id)?.abort();
@@ -116,14 +146,33 @@ export class DirectChatStore {
   select(id: string) {
     if (this.snapshot.conversations.some(c => c.id === id)) {
       if (id !== this.snapshot.activeId) {
+        this.flushDraft();
+        this.cancelWebApproval();
         this.inboxTriage.revokeAll();
         for(const active of this.activeInboxTurns)this.requests.get(active)?.abort();
       }
       this.publish({ activeId: id, error: "" });
     }
   }
+  private clearDraftTimer() {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
+    this.dirtyChat = undefined;
+  }
+  private updateDraft(id: string, patch: Partial<LiveConversation>) {
+    if (!this.update(id, {...patch, updatedAt:new Date().toISOString()})) return;
+    this.clearDraftTimer();
+    this.dirtyChat = id;
+    this.draftTimer = setTimeout(() => this.flushDraft(), 250);
+  }
+  flushDraft() {
+    if (!this.dirtyChat) return;
+    const chat = this.snapshot.conversations.find(c => c.id === this.dirtyChat);
+    this.clearDraftTimer();
+    if (chat && !this.disposed) void this.persist(chat).catch(() => {});
+  }
   setQuestion(question: string) {
-    if (this.snapshot.activeId) this.update(this.snapshot.activeId, { question });
+    if (this.snapshot.activeId) this.updateDraft(this.snapshot.activeId, { question });
   }
   private validateDraftAttachments(current: LiveConversation, files: ChatAttachment[]) {
     const checked = checkedChatAttachments(files);
@@ -160,6 +209,7 @@ export class DirectChatStore {
   async remove(id: string) {
     const conversation = this.snapshot.conversations.find(c => c.id === id);
     if (!conversation || conversation.busy || conversation.savingDraft || conversation.deleting) return;
+    if (this.dirtyChat === id) this.flushDraft();
     this.inboxTriage.revoke(id);
     this.update(id, { deleting: true });
     const work = this.writes.catch(() => {}).then(async () => {
@@ -219,6 +269,7 @@ export class DirectChatStore {
     });
     if (!drafted) return;
     const { prompt, displayPrompt, draftFiles, privatePhoto, attachments, documentPlan } = drafted;
+    const webEpoch = this.webEpoch;
     const trace = diagnosticTrace(this.profile, id, Crypto.randomUUID());
     const startedAt = Date.now();
     const inboxTurnId = Crypto.randomUUID();
@@ -259,6 +310,7 @@ export class DirectChatStore {
       }
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments,
+        confirmWeb: request => this.requestWebApproval(id, webEpoch, aborter.signal, request),
         skipLocalMemory: Boolean(internetPhotoId), history: privatePhoto
           ? history.map(turn => ({...turn, attachments: undefined})) : history,
         previousSources, taskState, privatePhoto,
@@ -377,10 +429,16 @@ export class DirectChatStore {
   stop(id = this.snapshot.activeId) { if (id && this.requests.has(id)) { this.update(id, { progress: "Останавливаю запрос…" }); this.requests.get(id)?.abort(); } }
   // Manual corrections stay local. Model-facing receipts carry only the
   // proposal ID and decision. The note itself still requires an authorized read.
-  editDraft(id: string, field: "title" | "body", value: string) {
+  editDraft(id: string, field: DraftField, value: string) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     if (!c || c.deleting || c.savingDraft || this.disposed || !c.drafts.some(d => d.id === id)) return;
-    this.update(c.id, { drafts: c.drafts.map(d => d.id === id ? { ...d, [field]: value } : d) });
+    this.updateDraft(c.id, { draftError:undefined, drafts: c.drafts.map(d => {
+      if (d.id !== id) return d;
+      if (field === "date") return { ...d, date:value || undefined, reviewDate:undefined };
+      if (field === "person") return { ...d, person:value || undefined, reviewPerson:undefined };
+      if (value === d[field]) return d;
+      return { ...d, [field]:value, ...(d.date ? {reviewDate:true} : {}), ...(d.person ? {reviewPerson:true} : {}) };
+    }) });
   }
   dismiss(draft: ChatDraft) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
@@ -511,6 +569,10 @@ export class DirectChatStore {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     const draft = c?.drafts.find(d => d.id === id);
     if (!c || !draft || c.savingDraft || c.deleting || this.disposed) return;
+    if (draft.reviewDate || draft.reviewPerson) {
+      this.update(c.id, { draftError:{id, message:"Проверьте данные после правки текста."} });
+      return;
+    }
     this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
       const noteId = await saveApprovedNote(this.profile, draft);
@@ -526,6 +588,8 @@ export class DirectChatStore {
     } finally { this.update(c.id, { savingDraft: undefined }); }
   }
   dispose() {
+    this.clearDraftTimer();
+    this.cancelWebApproval();
     this.disposed = true;
     this.lifetime.abort();
     for (const request of this.requests.values()) request.abort();

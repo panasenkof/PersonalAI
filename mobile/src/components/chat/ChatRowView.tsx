@@ -33,10 +33,11 @@ function sourceParts(url: string) {
 
 /** One existing bubble; layout and all callbacks remain owned by HomeScreen. */
 export function ChatRowView({
-  item, t, profile, photoResultCount, ready, busy, canSend, settings, retryPhoto, movingRowId,
+  translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, retryPhoto, movingRowId,
   onSaveReply, onOpenNote, onRetryRequest, onRetryPhoto, onPhotoAction,
   onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource,
 }: {
+  translucent?: boolean;
   item: PresentedChatRow;
   t: ReturnType<typeof useTheme>;
   profile: string;
@@ -72,7 +73,10 @@ export function ChatRowView({
   </Pressable>;
   const reply = item.role === "assistant" ? <MarkdownText text={item.text} style={{color:t.text, lineHeight:23}}
     articleReadReport={item.articleReadReport} onArticleSourcePress={id => onOpenNote(id)} /> : null;
-  return <View testID={"chat-message-" + item.role} accessibilityLiveRegion={item.streaming ? "polite" : undefined} style={{ alignSelf: item.role === "user" ? "flex-end" : "stretch", backgroundColor: item.role === "user" ? t.userBubble : item.role === "info" ? t.soft : t.panel,
+  // Home uses six-digit theme tokens. Only the bubble is translucent, never its text.
+  const backgroundColor = item.role === "user" ? t.userBubble + (translucent ? "CF" : "")
+    : item.role === "info" ? t.soft : t.panel + (translucent ? "BD" : "");
+  return <View testID={"chat-message-" + item.role} accessibilityLiveRegion={item.streaming ? "polite" : undefined} style={{ alignSelf: item.role === "user" ? "flex-end" : "stretch", backgroundColor,
         borderWidth: item.role === "assistant" ? 1 : 0, borderColor: t.line, borderRadius: 20, padding: 15, gap: 10 }}>
         {item.role === "assistant" && item.memoryProposal ? reply :
           item.role === "assistant" ? <Pressable

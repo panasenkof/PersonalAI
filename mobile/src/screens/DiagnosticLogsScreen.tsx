@@ -1,5 +1,4 @@
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
-import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import { useFocusEffect } from "@react-navigation/native";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Constants from "expo-constants";
 import { ActivityIndicator, Pressable, ScrollView, Switch, Text, View } from "react-native";
@@ -8,19 +7,15 @@ import { useProfile } from "../profile/ProfileContext";
 import { useTheme } from "../theme";
 import { NebulaConfirmSheet } from "../components/NebulaConfirmSheet";
 import { NebulaAction } from "../design/nebula/components";
-import type { RootStackParams } from "../navigation";
 import { withNativeInteraction } from "../security/native-interaction";
 import { DEFAULT_DIAGNOSTICS, deleteDiagnosticFiles, getDiagnosticSettings, listDiagnosticFiles, setDiagnosticSettings, shareDiagnosticFile } from "../direct-agent/diagnostics";
 import type { DiagnosticFile, DiagnosticSettings } from "../direct-agent/diagnostics";
-import { getNebulaVisualMode, setNebulaVisualMode } from "../design/nebula/visualPreference";
-import type { NebulaVisualMode } from "../design/nebula/visualMode";
 import { recentAndroidCrashes, shareAndroidCrashReport, systemCrashDiagnosticsAvailable } from "../direct-agent/android-crash-diagnostics";
 import type { AndroidCrash } from "../direct-agent/android-crash-diagnostics";
 
 /** Temporary QA-only screen. Files are private; nothing is uploaded automatically. */
 export function DiagnosticLogsScreen() {
   const profile = useProfile();
-  const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const [prefs, setPrefs] = useState<DiagnosticSettings>(DEFAULT_DIAGNOSTICS);
@@ -34,14 +29,13 @@ export function DiagnosticLogsScreen() {
   // A pending destructive confirmation must never survive a profile switch.
   useEffect(() => { setClearScope(null); }, [profile]);
   const [ready, setReady] = useState(false);
-  const [nebulaMode, setNebulaMode] = useState<NebulaVisualMode>("live");
   const card = { backgroundColor: t.panel, borderWidth: 1, borderColor: t.line, borderRadius: 18, padding: 16 };
   const refresh = useCallback(async () => {
     if (!profile) return;
-    const [settings, files, mode] = await Promise.all([
-      getDiagnosticSettings(profile), listDiagnosticFiles(profile), getNebulaVisualMode(),
+    const [settings, files] = await Promise.all([
+      getDiagnosticSettings(profile), listDiagnosticFiles(profile),
     ]);
-    setPrefs(settings); setLogs(files); setNebulaMode(mode);
+    setPrefs(settings); setLogs(files);
     const native = systemCrashDiagnosticsAvailable();
     setCrashAvailable(native); setCrashes(native ? recentAndroidCrashes() : []);
     setReady(true);
@@ -50,10 +44,10 @@ export function DiagnosticLogsScreen() {
     let current = true;
     if (profile) {
       void Promise.all([
-        getDiagnosticSettings(profile), listDiagnosticFiles(profile), getNebulaVisualMode(),
-      ]).then(([settings, files, mode]) => {
+        getDiagnosticSettings(profile), listDiagnosticFiles(profile),
+      ]).then(([settings, files]) => {
         if (current) {
-          setPrefs(settings); setLogs(files); setNebulaMode(mode);
+          setPrefs(settings); setLogs(files);
           try {
             const native = systemCrashDiagnosticsAvailable();
             setCrashAvailable(native); setCrashes(native ? recentAndroidCrashes() : []);
@@ -63,7 +57,7 @@ export function DiagnosticLogsScreen() {
           }
           setReady(true);
         }
-      }).catch(() => { if (current) { setNotice("Не удалось прочитать диагностику или режим Nebula"); setReady(true); } });
+      }).catch(() => { if (current) { setNotice("Не удалось прочитать диагностику"); setReady(true); } });
     }
     return () => { current = false; setClearScope(null); };
   }, [profile]));
@@ -116,29 +110,6 @@ export function DiagnosticLogsScreen() {
   return <><ScrollView style={{ flex: 1, backgroundColor: t.bg }} contentContainerStyle={{ padding: 18, paddingBottom: insets.bottom + 30, gap: 14 }}>
     <Text style={{ color: t.text, fontSize: 24, fontWeight: "800" }}>Диагностика PersAI</Text>
     <Text style={{ color: t.muted, lineHeight: 21 }}>Временная функция для тестирования PersAI. Журналы JSONL сохраняются только во внутреннем хранилище приложения. Они не отправляются разработчикам автоматически.</Text>
-    <View style={{ gap: 8 }}>
-      <Text accessibilityRole="header" style={{ color: t.text, fontSize: 18, fontWeight: "700" }}>Для разработчика</Text>
-      <Pressable testID="open-nebula-lab" accessibilityRole="button"
-        accessibilityLabel="Открыть лабораторию Nebula"
-        accessibilityHint="Экспериментальный экран Skia, не влияет на переписку и память"
-        onPress={() => navigation.navigate("NebulaLab")}
-        style={{ ...card, gap: 6, minHeight: 48 }}>
-        <Text style={{ color: t.secondary, fontSize: 16, fontWeight: "700" }}>Лаборатория Nebula →</Text>
-        <Text style={{ color: t.muted, lineHeight: 20 }}>
-          Сфера B+C: состояния, размеры 44/168 dp, отключение движения. Экспериментальная графика Skia для сравнения с главной.
-        </Text>
-      </Pressable>
-      {control("Анимация Nebula на главной",
-        "A/B тест производительности: включено — живая B+C; выключено — та же статичная Skia-сфера с цветом состояния, без анимационного таймера. Изменение применяется после возвращения на главную, данные и диалоги не затрагиваются.",
-        nebulaMode === "live", false, enabled => {
-          void run(() => setNebulaVisualMode(enabled ? "live" : "static"),
-            enabled ? "Живая Nebula включена. Вернитесь на главную." : "Статичная Nebula включена. Вернитесь на главную.");
-        })}
-      <Text style={{ color: t.muted, lineHeight: 20 }}>
-        Для сравнения расхода батареи переключайте режимы на одном телефоне при одинаковой яркости,
-        сети и длительности сценария. Системное «Уменьшение движения» имеет приоритет.
-      </Text>
-    </View>
     {control("Записывать диагностические события",
       "Этапы обработки вопроса, решения о поиске, вызовы LLM, инструменты, время и ошибки. По умолчанию отключено.",
       prefs.enabled, false, enabled => update({ enabled, includeContent: enabled && prefs.includeContent }))}

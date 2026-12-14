@@ -42,6 +42,14 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
   options.history.filter(t => t.role === "user").forEach(t => addText(t.content));
   addText(options.prompt);
   addNotes(notes);
+  let declined = false;
+  async function approved(kind: "search" | "read", value: string) {
+    if (declined || !webAllowed(options) || options.signal?.aborted) return false;
+    const granted = await options.confirmWeb?.({provider, kind, value});
+    if (granted !== true) declined = true;
+    return !declined && !options.signal?.aborted && webAllowed(options);
+  }
+  const denied = {error:"web_not_approved", hint:"Продолжи без интернета. Не повторяй запрос."};
   const queries = new Set<string>();
   let searches = 0, pages = 0;
   let searchError: string | undefined;
@@ -56,6 +64,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
       if (query.length < 2) return { error: "invalid_search_query" };
       if (queries.has(query.toLowerCase())) return { error: "duplicate_search", hint: "Измени запрос или используй уже полученные результаты." };
       if (searches >= 3) return { error: "search_budget_exhausted" };
+      if (!await approved("search", query)) return denied;
       searches++; queries.add(query.toLowerCase());
       options.status?.("Ищу в интернете");
       options.diagnostic?.("web.tool_search_started", { provider, search: searches }, { query });
@@ -78,6 +87,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
       if (!allowed.has(url)) return { error: "url_not_from_search_results", hint: "Ссылка должна происходить из поиска, найденной заметки или сообщения пользователя. Используй search_web по теме, затем открой полученный источник." };
       if (readUrls.has(url)) return { error: "duplicate_page_read", hint: "Используй полученный текст или найди другой источник." };
       if (pages >= 3) return { error: "too_many_pages" };
+      if (!await approved("read", url)) return denied;
       pages++; readUrls.add(url);
       options.status?.("Читаю страницу " + new URL(url).host);
       options.diagnostic?.("web.page_read_started", { host: new URL(url).host, page: pages }, { url });

@@ -6,7 +6,7 @@ import { DEEPSEEK_FETCH_URL, DEEPSEEK_SEARCH_URL } from "../web-search";
 const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "test", apiKey: "key", webSearchKey: "", allowWeb: true, searchProvider: "deepseek" as const };
 const json = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
 const note = { id: "1", title: "Салат", body: "Ссылка: https://recipe.example/trout" };
-const opts = () => ({ settings, prompt: "Давай с форелью и огурцами", history: [{ role: "assistant" as const, content: "Описание ".repeat(300) + "Хотите рецепт с форелью и огурцами?" }], lookup: jest.fn(async () => [note]), propose: jest.fn() });
+const opts = () => ({ settings, confirmWeb: async () => true, prompt: "Давай с форелью и огурцами", history: [{ role: "assistant" as const, content: "Описание ".repeat(300) + "Хотите рецепт с форелью и огурцами?" }], lookup: jest.fn(async () => [note]), propose: jest.fn() });
 function reply(protocol: string, name?: string, args?: object) {
   if (protocol === "openai") return json({ status: "completed", output: name ? [{ type: "function_call", name, call_id: name, arguments: JSON.stringify(args) }] : [{ type: "message", content: [{ type: "output_text", text: "Рецепт" }] }] });
   if (protocol === "anthropic") return json({ content: name ? [{ type: "tool_use", name, id: name, input: args }] : [{ type: "text", text: "Рецепт" }] });
@@ -97,4 +97,19 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s updates wor
   expect(first.taskState).toMatchObject({ goal: "Ужин на двоих", selection: "Форель", turnStatus: "answered" });
   const second = await runDirectAgent({ ...options, prompt: "Без огурцов", history: [], lookup: async () => [], taskState: first.taskState });
   expect(second.taskState?.selection).toBe("Форель"); expect(step).toBe(3);
+});
+
+test("a single search grant cannot be reused to read a URL or run another search", async () => {
+  const transport = jest.fn(async () => json({results:[{url:"https://example.test/a", title:"A", summary:"Пример"}]}));
+  const confirmWeb = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const tools = createWebTools({...opts(), confirmWeb, transport:transport as unknown as typeof fetch}, [], [note]);
+  await tools.run("search_web", {query:"  расписание    встреч "});
+  const url = "https://recipe.example/trout";
+  expect(await tools.run("read_web_page", {url})).toMatchObject({error:"web_not_approved"});
+  expect(await tools.run("search_web", {query:"любой другой запрос"})).toMatchObject({error:"web_not_approved"});
+  expect(confirmWeb.mock.calls.map(([request]) => request)).toEqual([
+    {kind:"search",provider:"deepseek",value:"расписание встреч"},
+    {kind:"read",provider:"deepseek",value:url},
+  ]);
+  expect(transport).toHaveBeenCalledTimes(1);
 });
