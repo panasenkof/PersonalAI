@@ -1003,7 +1003,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await composer.inputValue(),unsent);
       assert.deepEqual(requests,[]);
       if (width === 320) {
-        const artwork = entry.getByTestId("nebula-home-approved-art");
+        const artwork = entry.getByTestId("nebula-home-empty-state").getByTestId("nebula-home-approved-art");
         await composer.blur();
         await artwork.waitFor();
         await composer.focus();

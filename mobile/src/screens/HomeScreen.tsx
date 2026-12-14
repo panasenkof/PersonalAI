@@ -172,7 +172,7 @@ function NebulaHomeContent() {
   const drafts = active?.drafts || [];
   const editing = drafts.filter(d => editingIds.includes(d.id));
   const visuals = useHomeVisuals(orbPhase,
-    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length,
+    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length && !webApproval,
     viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
 
   async function captureToDraft() {
