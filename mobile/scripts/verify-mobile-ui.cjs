@@ -125,31 +125,44 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
        // Install controlled time only after the conversation store is ready:
        // UI timeout, session expiry and async-request tests below still use it.
        await page.clock.install();
-      // Use the ACTUAL tab navigator with no system bar, gesture navigation,
-      // and three-button navigation metrics, including a live metrics change.
+      const openSettings = () => page.getByLabel('Открыть настройки', { exact: true }).click();
+      const openLibrary = () => page.getByRole('button', { name: 'Управление памятью', exact: true }).click();
+      const leaveLibrary = () => page.getByLabel('Вернуться в настройки', { exact: true }).click();
+      const returnToChat = async () => {
+        await page.getByTestId('settings-overview').waitFor();
+        await page.getByLabel(/Чат, back/i).click();
+        await page.getByLabel('Открыть настройки', { exact: true }).waitFor();
+      };
+      assert.equal(await page.getByRole('tab').count(), 0, 'Chat is the single root');
+      assert.equal(await page.getByLabel('Добавить в память', { exact: true }).count(), 0);
+      // Chat itself now clears both gesture and three-button navigation areas.
       for (const bottom of [0, 24, 48]) {
         await page.evaluate(value => window.__insets(value), bottom);
         await page.waitForFunction(value => {
-          const box = document.querySelector('[aria-label="Вкладка Главная"]').getBoundingClientRect();
-          return box.bottom <= innerHeight - value && box.height >= 44;
+          const box = document.querySelector('[aria-label="Отправить запрос"]').getBoundingClientRect();
+          return box.bottom <= innerHeight - value && box.height >= 48;
         }, bottom);
-        for (const label of ['Вкладка Главная', 'Вкладка Память', 'Вкладка Настройки']) {
+        for (const label of ['История диалогов', 'Новый диалог', 'Открыть настройки', 'Отправить запрос']) {
           const box = await page.getByLabel(label, { exact: true }).boundingBox();
-          assert(box.height >= 44 && box.y + box.height <= 900 - bottom, `Tab ${label} must clear ${bottom}px system navigation`);
+          assert(box.width >= 48 && box.height >= 48 && box.x >= 0 && box.x + box.width <= width &&
+            box.y + box.height <= 900 - bottom, label + ' must clear system navigation');
         }
       }
+      await initialComposer.fill('Черновик без подключения');
       await page.evaluate(() => window.__insets(24));
       for (let visit = 0; visit < 3; visit++) {
-        await page.getByLabel('Вкладка Память', { exact: true }).click();
+        await openSettings(); await openLibrary();
         await page.getByLabel('Добавить в память', { exact: true }).waitFor();
         assert.equal(await page.getByLabel('Заголовок заметки', { exact: true }).count(), 0, 'The editor is separate from the memory overview');
-        await page.getByLabel('Вкладка Главная', { exact: true }).click();
+        await leaveLibrary(); await returnToChat();
+        assert.equal(await initialComposer.inputValue(), 'Черновик без подключения');
       }
+      await initialComposer.fill("");
       assert.equal(await page.evaluate(() => window.__qa.auth), 1);
       // Connection settings live in Settings, not the status header.
       assert.equal(await page.getByLabel('Выбрать модель и подключение', { exact: true }).count(), 0);
       await page.getByTestId('nebula-home-status').waitFor();
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await openSettings();
       await page.getByLabel('Модели и подключения', { exact: true }).click();
       await page.getByLabel('Название модели', { exact: true }).waitFor();
       await page.clock.runFor(500);
@@ -173,7 +186,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Название модели', { exact: true }).inputValue(), 'gpt-4.1',
         'Cancel connection removal keeps the edited model');
       await page.getByText('Сохранить настройки', { exact: true }).click();
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await returnToChat();
+      await page.getByTestId('nebula-home-empty-state').waitFor();
+      assert.equal(await page.getByLabel('Управление памятью',{exact:true}).count(),0);
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR, `chat-start-${width}.png`)});
       await page.getByLabel('Сообщение ассистенту', { exact: true }).waitFor();
       const prompt = page.getByLabel('Сообщение ассистенту', { exact: true });
       assert.equal(await page.getByLabel('Очистить сообщение', { exact: true }).count(), 0);
@@ -339,8 +355,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `composer-stop-${width}.png`) });
 
       await page.waitForFunction(() => /Подключаюсь|Думаю|Обрабатываю|Пишу ответ/.test(document.querySelector('[data-testid="nebula-home-status"]')?.textContent || ''));
-      await page.getByLabel('Вкладка Память', { exact: true }).click();
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await openSettings(); await openLibrary();
+      await leaveLibrary();
       assert.equal(await page.getByText('Безопасность', { exact: true }).count(), 0);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-overview-${width}.png`) });
       const settingsCanvas = await page.getByTestId('settings-overview').evaluate(el => getComputedStyle(el).backgroundColor);
@@ -357,7 +373,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await photoProvider.getAttribute('aria-checked'), 'true', 'The media choice uses one canonical writer');
       assert.equal(await page.getByText('Сохранить выбор для медиа', { exact: true }).count(), 0, 'There is no duplicate Save');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-media-${width}.png`) });
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
       await page.getByLabel('Работа ИИ', { exact: true }).click();
@@ -380,7 +396,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         'The detail Save clears the system inset in a reduced viewport');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `agent-limit-${width}.png`) });
       await page.setViewportSize({ width, height: 900 });
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
       await page.getByTestId('settings-overview').getByLabel('Голосовой ввод', { exact: true }).click();
@@ -391,12 +407,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByRole('radio', { name: 'Whisper на телефоне', exact: true }).isDisabled(), true);
       assert.equal(await page.getByText('Голос без интернета', { exact: true }).count(), 0, 'Whisper settings are hidden for system mode');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `voice-settings-${width}.png`) });
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await returnToChat();
       await page.getByLabel('Остановить запрос', { exact: true }).waitFor();
-      assert.equal(replyNumber, 1, 'Changing tabs must not restart the request');
+      assert.equal(replyNumber, 1, 'Changing screens must not restart the request');
       // Stages are shown to the person; agent-loop counters stay out of the UI.
       await page.waitForFunction(() => {
         const text = (document.querySelector('[data-testid="nebula-home-status"]')?.textContent || '').trim();
@@ -412,12 +428,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         'Assistant reply starts directly after the user turn');
       await page.reload();
       await page.getByText('Ответ 1', { exact: true }).waitFor();
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await openSettings();
       await page.getByLabel('Распознавание файлов', { exact: true }).click();
       await page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true }).getAttribute('aria-checked'), 'true',
         'Media selection persists after app reload');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
       await page.getByLabel('Работа ИИ', { exact: true }).click();
       assert.equal(await page.getByLabel('Лимит обращений к LLM на сообщение', { exact: true }).inputValue(), '6',
@@ -425,15 +441,15 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Увеличить лимит обращений к LLM', { exact: true }).click();
       await page.getByLabel('Сохранить лимит обращений к LLM', { exact: true }).click();
       await page.getByText('Лимит сохранён. Он действует для следующих сообщений.', { exact: true }).waitFor();
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
       await page.getByTestId('settings-overview').getByLabel('Голосовой ввод', { exact: true }).click();
       await page.getByRole('radio', { name: 'Системное распознавание', exact: true }).waitFor();
       assert.equal(await page.getByRole('radio', { name: 'Системное распознавание', exact: true }).getAttribute('aria-checked'), 'true',
         'Selected engine survives full application reload');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await returnToChat();
       await page.getByLabel('Новый диалог', { exact: true }).click();
       await page.getByText('Начать пустой диалог. Предыдущие диалоги останутся в истории.', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Сообщение ассистенту', { exact: true }).inputValue(), '', 'New-chat action opens an empty usable conversation');
@@ -454,7 +470,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Открыть диалог Второй вопрос', { exact: true }).click();
       await page.getByLabel('Поиск диалогов', { exact: true }).waitFor({ state: 'hidden' });
       await page.getByTestId('chat-message-list').getByText('Ответ 2', { exact: true }).waitFor();
-      await page.getByLabel('Вкладка Память', { exact: true }).click();
+      await openSettings(); await openLibrary();
       // Search and recent notes come first. The same tools remain in one menu.
       await page.getByLabel('Поиск по заметкам', {exact:true}).waitFor();
       const tools = ['Открыть архив','Открыть корзину','Все разделы'];
@@ -608,11 +624,11 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText('История изменений · версия 3', { exact: true }).waitFor();
       // Rejecting an unsaved edit must return to the list without overwriting the saved record.
       await page.getByLabel('Текст заметки', { exact: true }).fill('Черновик — НЕ СОХРАНЯТЬ');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Память, back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).click();
       assert.equal(await page.getByLabel('Текст заметки', { exact: true }).inputValue(),
         'Черновик — НЕ СОХРАНЯТЬ', 'Cancelling the Nebula exit confirmation keeps the draft');
-      await page.getByLabel(/back/i).click();
+      await page.getByLabel(/Память, back/i).click();
       await page.getByLabel('Выйти без сохранения', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
@@ -639,7 +655,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Поиск по заметкам', { exact: true }).inputValue(), '', 'Clearing search returns to all records');
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       // Backup has one canonical entry in Settings → Data.
-      await page.getByLabel('Вкладка Настройки', { exact: true }).click();
+      await leaveLibrary();
       await page.getByRole('button', { name: 'Резервные копии', exact: true }).click();
       await page.getByLabel('Создать новый код восстановления', { exact: true }).waitFor();
       await page.getByLabel('Код восстановления для импорта', { exact: true }).fill('Z'.repeat(64));
@@ -649,8 +665,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Код восстановления для импорта', { exact: true }).fill('');
       await page.clock.runFor(500);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `memory-backup-${width}.png`) });
-      await page.getByLabel(/back/i).click();
-      await page.getByLabel('Вкладка Память', { exact: true }).click();
+      await page.getByLabel(/Настройки, back/i).click();
+      await openLibrary();
       await page.getByLabel('Добавить в память', { exact: true }).click();
       const authenticationCount = await page.evaluate(() => window.__qa.auth);
       await page.getByLabel('Файл', { exact: true }).click();
@@ -816,7 +832,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       // Narrow available height approximates the resized viewport, while the
       // native IME and gesture/three-button navigation still need phone QA.
-      await page.getByLabel('Вкладка Главная', { exact: true }).click();
+      await leaveLibrary(); await returnToChat();
       await page.setViewportSize({ width, height: 470 });
       await page.getByLabel('Сообщение ассистенту', { exact: true }).fill('Черновик');
       const clearBox = await page.getByLabel('Очистить сообщение', { exact: true }).boundingBox();
@@ -877,7 +893,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText(/Черновик из ответа ИИ/).waitFor();
       await page.getByLabel('Сохранить запись', {exact:true}).waitFor();
       // No write occurs until the user explicitly saves the editable draft.
-      console.log(`PASS ${width}px: production app/navigation, 0/24/48px system insets, Android Modal focus events, named actions, persisted chats, work across tabs/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
+      console.log(`PASS ${width}px: production app/navigation, 0/24/48px system insets, Android Modal focus events, named actions, persisted chats, work across screens/dialogs, memory CRUD, profiles, picker, five-minute session and reduced viewport`);
 
       assert.equal(await page.getByLabel(/Выбрать раздел записи|Теги заметки/).count(),0);
       await page.close();
@@ -907,8 +923,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         if (!item || !url.endsWith('/responses')) {await route.abort();return;}
         const request = route.request().postDataJSON();
         assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
+        if (item.tool === 'search_local_notes') assert.match(JSON.stringify(request), /сам найди их через search_local_notes/);
         if (item.source) assert(JSON.stringify(request.input).includes(item.source));
         if (item.dictated) {
+          assert.match(JSON.stringify(request), /сразу подготовь запись для подтверждения/);
           assert(JSON.stringify(request.input).includes(item.dictated));
           assert.doesNotMatch(JSON.stringify(request), /input_audio|940 ₽/);
         }
@@ -970,7 +988,11 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         assert.equal(requests.length,before,'Dictation never calls the chat model or saves automatically');
       }
       assert.equal(await composer.inputValue(),unsent);
-      await action('Вкладка Память').click();
+      assert.equal(await entry.getByRole('tab').count(),0);
+      assert.equal(await action('Управление памятью').count(),0);
+      await action('Открыть настройки').click();
+      await captureAction('settings-memory','Управление памятью',entry);
+      await action('Управление памятью').click();
       await action('Добавить в память').click();
       await action('Текст или голос').click();
       await action('Заголовок заметки').fill('Без сети');
@@ -983,16 +1005,17 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('Поиск по заметкам').fill('индиго');
       await action('Открыть заметку Без сети').click();
       await entry.getByTestId('note-read-body').getByText('Блокнот цвета индиго',{exact:true}).waitFor();
-      await entry.getByLabel(/back/i).click();
-      await action('Вкладка Главная').click();
+      await entry.getByLabel(/Память, back/i).click();
+      await action('Вернуться в настройки').click();
+      await entry.getByLabel(/Чат, back/i).click();
       assert.equal(await composer.inputValue(),unsent);
       assert.deepEqual(requests,[]);
-      await action('Вкладка Настройки').click();
+      await action('Открыть настройки').click();
       await action('Модели и подключения').click();
       await action('API-ключ LLM').fill('qa-key');
       await action('Название модели').fill('gpt-4.1');
       await entry.getByText('Сохранить настройки',{exact:true}).click();
-      await action('Вкладка Главная').click();
+      await entry.getByLabel(/Чат, back/i).click();
       assert.equal(await composer.inputValue(),unsent);
       assert.deepEqual(requests,[]);
       async function openByQuestion(question,query,note) {
