@@ -62,6 +62,10 @@ test("settings overview navigates to the right owner and shows saved values with
   await waitFor(() => ui.getByText("OpenAI · gpt-4.1"));
   await waitFor(() => ui.getByText("До 7 обращений к LLM на сообщение"));
   await waitFor(() => ui.getByText("До 6 результатов · модели поиска"));
+  fireEvent.press(ui.getByLabelText("Управление памятью"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("LocalMemory");
+  fireEvent.press(ui.getByLabelText("Резервные копии"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("MemoryBackup");
   fireEvent.press(ui.getByLabelText("Голосовой ввод"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "voice" });
   fireEvent.press(ui.getByLabelText("Работа ИИ"));

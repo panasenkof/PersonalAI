@@ -337,9 +337,10 @@ function NebulaHomeContent() {
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.
   // Keep the composer on screen with height avoidance; FlatList follows only finger gestures,
   // so the keyboard relayout must not be interpreted as a user scroll.
-  return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+  return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: keyboardOpen ? 0 : insets.bottom, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <StatusBar style={isFocused ? "light" : "auto"} />
     <NebulaHomeHeader statusText={statusText} onHistory={() => setHistoryOpen(true)}
+      onSettings={() => navigation.navigate("Settings")}
       onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
       showOrb={ready} orbPhase={orbPhase}
       newChatEnabled={ready} onNewChat={() => store.create()} />

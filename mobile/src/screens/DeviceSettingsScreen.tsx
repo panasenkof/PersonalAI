@@ -61,8 +61,16 @@ export function DeviceSettingsScreen() {
       <NebulaSettingRow icon="sliders" title="Работа ИИ"
         summary={limit !== null ? `До ${limit} обращений к LLM на сообщение` : "Лимит обращений к модели"}
         onPress={() => open("limits")} />
+    </NebulaSection>
+    <NebulaSection title="Данные">
+      <NebulaSettingRow icon="database" title="Управление памятью"
+        summary="Поиск, добавление, архив и корзина"
+        onPress={() => navigation.navigate("LocalMemory")} />
       <NebulaSettingRow icon="search" title="Умный поиск по памяти"
         summary="Поиск по смыслу и дополнительные слова" onPress={() => open("smart-search")} />
+      <NebulaSettingRow icon="archive" title="Резервные копии"
+        summary="Записи и диалоги · перенос на другой телефон"
+        onPress={() => navigation.navigate("MemoryBackup")} />
     </NebulaSection>
     <NebulaSection title="Мультимедиа">
       <NebulaSettingRow icon="image" title="Фото и поиск"
@@ -74,11 +82,6 @@ export function DeviceSettingsScreen() {
     <NebulaSection title="Интеграции">
       <NebulaSettingRow icon="send" title="Telegram" summary="Аккаунт · резервный бот · синхронизация"
         onPress={() => navigation.navigate("TelegramSettings")} />
-    </NebulaSection>
-    <NebulaSection title="Данные">
-      <NebulaSettingRow icon="archive" title="Резервные копии"
-        summary="Записи и диалоги · перенос на другой телефон"
-        onPress={() => navigation.navigate("MemoryBackup")} />
     </NebulaSection>
     <NebulaSection title="Обслуживание">
       <NebulaSettingRow icon="activity" title="Диагностика и сбои"

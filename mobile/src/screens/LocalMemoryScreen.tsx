@@ -431,7 +431,7 @@ export function LocalMemoryScreen() {
         if (!busy) openParent();
         return true;
       }
-      return false;
+      return busy;
     });
     return () => sub.remove();
   }, [selecting, busy, actionsOpen, moveOpen, mergeOpen, hygieneReviewOpen,
@@ -551,16 +551,20 @@ export function LocalMemoryScreen() {
           status={status} tag={tagFilter} disabled={selecting || busy || loading}
           onTagChange={setTagFilter} onError={setError} />;
   const actionButton = { ...button, alignItems: "flex-start" as const, borderBottomWidth: 1, borderBottomColor: t.line };
-  return <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top }}>
+  return <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top,
+    paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}>
     {selecting ? <View testID="memory-selection-toolbar" style={{ paddingHorizontal: 16, backgroundColor: t.panel, borderBottomWidth: 1, borderBottomColor: t.line, flexDirection: "row", alignItems: "center", flexWrap: "wrap", minHeight: 56, gap: 4 }}>
       <NebulaAction icon="x" label="Отмена" size="compact" accessibilityLabel="Отменить выбор записей" onPress={cancelSelection} disabled={busy} />
       <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: t.text }}>Выбрано: {selectedIds.length}</Text>
       <NebulaAction icon="more-horizontal" label="Действия" accessibilityLabel="Действия с выбранными записями" variant="primary" onPress={() => setActionsOpen(true)} disabled={busy || !selectedIds.length} />
     </View> : <View testID="memory-normal-toolbar" style={{ paddingHorizontal: 16, minHeight: 56, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
-          {status !== "active" || collectionId ? <Pressable accessibilityRole="button" accessibilityLabel={status !== "active" || !collections.find(c => c.id === collectionId)?.parent_id ? "Ко всем записям" : "На уровень выше"} disabled={busy} onPress={openParent}
+          <Pressable accessibilityRole="button"
+            accessibilityLabel={status === "active" && !collectionId ? "Вернуться в настройки" :
+              status !== "active" || !collections.find(c => c.id === collectionId)?.parent_id ? "Ко всем записям" : "На уровень выше"}
+            disabled={busy} onPress={status !== "active" || collectionId ? openParent : () => navigation.goBack()}
             style={{ ...button, paddingHorizontal: nebulaSpacing.sm, minWidth: nebulaTouch.minimum }}>
             <Feather name="arrow-left" size={22} color={t.secondary} />
-          </Pressable> : null}
+          </Pressable>
           <Text accessibilityRole="header" numberOfLines={2} style={{ flex: 1, color: t.text, fontSize: 26, fontWeight: "800" }}>
             {status === "archived" ? "Архив" : status === "trashed" ? "Корзина" :
               collectionId ? collections.find(c => c.id === collectionId)?.name || "Раздел" : "Память"}
