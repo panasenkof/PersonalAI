@@ -1149,6 +1149,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           await action('Отправить запрос').click();
           await entry.getByText(query,{exact:true}).waitFor();
           await entry.getByText(/Отправить поисковый запрос в Tavily/).waitFor();
+          await action('Статус помощника: Жду подтверждения').waitFor();
           assert.deepEqual(webQueries,[]);
           if (!allow) await captureAction("search-consent", "Продолжить без интернета", entry);
           await action(allow ? 'Отправить один раз' : 'Продолжить без интернета').click();
@@ -1171,6 +1172,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           await composer.fill(native ? "Найди в интернете время заката" : "Что мы обсуждали?");
           await action('Отправить запрос').click();
           if (native) {
+            await action('Статус помощника: Жду подтверждения').waitFor();
             await captureAction("native-consent", "Разрешить для этого ответа", entry);
             await action('Разрешить для этого ответа').click();
           }
