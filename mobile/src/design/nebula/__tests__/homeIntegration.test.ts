@@ -40,19 +40,18 @@ describe("Native Home integration remains isolated and accessible", () => {
   const header = readFileSync(join(base, "NebulaHomeHeader.tsx"), "utf8");
   const native = readFileSync(join(base, "NebulaHomeArtwork.native.tsx"), "utf8");
   const web = readFileSync(join(base, "NebulaHomeArtwork.tsx"), "utf8");
-  const skia = readFileSync(join(base, "NebulaSkiaExperiment.tsx"), "utf8");
+  const skia = readFileSync(join(base, "NebulaOrb.native.tsx"), "utf8");
   const theme = readFileSync(join(base, "..", "..", "theme.ts"), "utf8");
   const voice = readFileSync(join(base, "..", "..", "components", "VoiceInput.tsx"), "utf8");
   const tabs = readFileSync(join(base, "..", "..", "navigation.tsx"), "utf8");
 
   it("uses actual Skia native animation, no circular stage or PNG sticker", () => {
-    expect(native).toContain("<NebulaSkiaExperiment");
-    expect(native).toContain("clipToCircle={false}");
-    expect(native).toContain("homeCanvas");
-    expect(native).toContain("useIsFocused()");
+    expect(native).toContain("<NebulaOrb");
+    expect(native).toContain("useContext(ArtworkVisibility)");
+    expect(home).toContain("useIsFocused()");
     expect(native).not.toContain("borderRadius: size / 2");
     expect(web).toContain("REF-ORB-B");
-    expect(skia).toContain("homeCanvas ? 1 : 0");
+    expect(skia).toContain("uHomeCanvas: 1");
   });
   it("preserves chat actions while listening/finishing/streaming feed orb", () => {
     expect(home).toContain("resolveNebulaHomePhase");

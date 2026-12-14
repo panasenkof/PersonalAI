@@ -5,6 +5,7 @@ import { nebulaSpacing } from "./tokens";
 import { NebulaAction } from "./components";
 import { IconAction } from "../../components/IconAction";
 import { NebulaHomeArtwork } from "./NebulaHomeArtwork";
+import { NEBULA_FILAMENT } from "./phaseFilament";
 import type { NebulaPhase } from "./motion";
 
 /** Status lives next to the orb. Model/provider selection lives in Settings. */
@@ -26,6 +27,7 @@ export function NebulaHomeHeader({
   orbPhase?: NebulaPhase;
 }) {
   const t = useTheme();
+  const filament = NEBULA_FILAMENT[orbPhase];
   return <View testID="nebula-home-header" style={{
     height: 72, flexDirection: "row", alignItems: "center",
     gap: nebulaSpacing.xxs, backgroundColor: t.panel,
@@ -46,7 +48,7 @@ export function NebulaHomeHeader({
       accessibilityLiveRegion="polite"
       style={{ flex: 1, minWidth: 0, justifyContent: "center", paddingHorizontal: 2 }}>
       <Text numberOfLines={2} ellipsizeMode="tail"
-        style={{ color: t.text, fontSize: 12, lineHeight: 16, fontWeight: "600" }}>
+        style={{ color: filament.animated ? filament.colorHex ?? t.text : t.text, fontSize: 12, lineHeight: 16, fontWeight: "600" }}>
         {statusText}
       </Text>
     </View>

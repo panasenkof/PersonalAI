@@ -22,6 +22,8 @@ import { anonymousLocalAllowed, loadDirectConnections, searchKeyOf } from "../di
 import { searchProviderOf } from "../direct-agent/web-search";
 import type { DirectAgentSettings } from "../direct-agent/settings";
 import type { RootStackParams } from "../navigation";
+import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals";
+import { DialogueLight } from "../design/nebula/DialogueLight";
 import { NebulaHomeHeader } from "../design/nebula/NebulaHomeHeader";
 import { ConversationHistorySheet } from "../design/nebula/ConversationHistorySheet";
 import type { ChatDraft } from "../direct-agent/conversations";
@@ -104,6 +106,7 @@ function NebulaHomeContent() {
   const [voicePhase, setVoicePhase] = useState<NebulaVoicePhase>("idle");
   const [composerFocused, setComposerFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [listWidth, setListWidth] = useState(0);
   const [listViewportHeight, setListViewportHeight] = useState(0);
   const rows = useMemo(() => presentChatRows(active?.rows || [], Boolean(active?.busy), active?.streamText),
     [active?.rows, active?.busy, active?.streamText]);
@@ -164,6 +167,12 @@ function NebulaHomeContent() {
   const selectedPhoto:ChatAttachment|undefined =
     active?.attachments?.find(f=>f.id===selectedPhotoId && f.kind==="image");
   const previewPhoto=active?.attachments?.find(f=>f.id===previewPhotoId && f.kind==="image");
+  const drafts = active?.drafts || [];
+  const editing = drafts.filter(d => editingIds.includes(d.id));
+  const visuals = useHomeVisuals(orbPhase,
+    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length,
+    viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
+
   async function captureToDraft() {
     if(cameraController.current || !ready || !active?.id || busy || pickingAttachment || dictating)return;
     const conversationId=active.id;
@@ -325,9 +334,7 @@ function NebulaHomeContent() {
   const openConnections = (presetId?: string) => navigation.navigate("ModelConnections", presetId ? { presetId } : undefined);
   // A short list can show just the bottom of a card. Keep the decision
   // together with its text in one keyboard-aware sheet in that case.
-  const drafts = active?.drafts || [];
   const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
-  const editing = drafts.filter(d => editingIds.includes(d.id));
   const draftActions = {
     t, savingDraft: active?.savingDraft, draftError: active?.draftError,
     onApprove: (draft: ChatDraft) => { void store.approve(draft); },
@@ -339,6 +346,7 @@ function NebulaHomeContent() {
   // so the keyboard relayout must not be interpreted as a user scroll.
   return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <StatusBar style={isFocused ? "light" : "auto"} />
+    <ArtworkVisibility.Provider value={visuals}>
     <NebulaHomeHeader statusText={statusText} onHistory={() => setHistoryOpen(true)}
       onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
       showOrb={ready} orbPhase={orbPhase}
@@ -352,10 +360,13 @@ function NebulaHomeContent() {
     {!ready ? <View style={{ padding: 20, gap: 12 }}>{!error ? <ActivityIndicator accessibilityLabel="Загрузка диалогов" /> : null}
       {error ? <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact" onPress={() => void store.initialize()} /> : null}</View> : null}
     <View style={{ flex: 1 }}>
+    {visuals.light ? <DialogueLight width={listWidth} height={listViewportHeight}
+      phase={orbPhase} appearance={visuals.light} /> : null}
     <FlatList key={active?.id || "empty"} ref={viewport.list} data={rows} keyExtractor={item => item.viewKey}
       testID="chat-message-list" style={{ flex: 1 }} removeClippedSubviews={false}
       CellRendererComponent={ChatCell}
       onLayout={event => {
+        setListWidth(Math.round(event.nativeEvent.layout.width));
         const nextHeight = Math.round(event.nativeEvent.layout.height);
         setListViewportHeight(previous => previous === nextHeight ? previous : nextHeight);
         viewport.onViewport(nextHeight);
@@ -372,7 +383,7 @@ function NebulaHomeContent() {
       contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: active?.drafts.length ? nebulaSpacing.xs : nebulaSpacing.md, gap: nebulaSpacing.sm, flexGrow: 1 }}
       ListEmptyComponent={<ChatEmptyState ready={ready} needsSetup={needsSetup} busy={busy}
         orbPhase={orbPhase} artworkSize={artworkSize} t={t} onOpenConnections={openConnections} />}
-      renderItem={({ item }) => <ChatRowView
+      renderItem={({ item }) => <ChatRowView translucent={visuals.translucent}
         item={item} t={t} profile={profile} photoResultCount={photoResultCount}
         ready={ready} busy={busy} canSend={canSend} settings={settings}
         retryPhoto={active?.retryPhoto} movingRowId={active?.movingRowId}
@@ -504,6 +515,7 @@ function NebulaHomeContent() {
       ])}
       onNewChat={() => { store.create(); setHistoryOpen(false); }}
     />
+    </ArtworkVisibility.Provider>
   </KeyboardAvoidingView>;
 }
 

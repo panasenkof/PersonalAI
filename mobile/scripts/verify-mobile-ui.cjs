@@ -346,6 +346,39 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       const settingsCanvas = await page.getByTestId('settings-overview').evaluate(el => getComputedStyle(el).backgroundColor);
       assert.equal(settingsCanvas, 'rgb(7, 13, 32)', 'Working screens use the approved dark theme regardless of OS appearance');
       assert(await page.getByLabel('Модели и подключения', { exact: true }).count());
+      const appearance = page.getByLabel('Оформление чата', { exact: true });
+      const motion = page.getByRole('switch', { name: 'Анимация чата', exact: true });
+      const background = page.getByRole('switch', { name: 'Движение фона', exact: true });
+      assert.equal(await appearance.count(), 1);
+      await appearance.click();
+      await page.getByTestId('chat-appearance').waitFor();
+      await background.waitFor();
+      const brightness = page.getByLabel('Яркость подсветки', { exact: true });
+      await page.waitForFunction(() => document.querySelector('[aria-label="Яркость подсветки"]')?.getBoundingClientRect().width > 120);
+      const sliderBox = await brightness.boundingBox();
+      assert(sliderBox && sliderBox.height >= 48);
+      await brightness.click({position: {x: 12, y: 24}});
+      await page.getByText('10%', {exact: true}).waitFor({timeout:4000});
+      await brightness.click({position: {x: Math.round(sliderBox.width * 0.66), y: 24}});
+      await page.getByText('70%', {exact: true}).waitFor({timeout:4000});
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({path: path.join(process.env.SCREENSHOT_DIR, `appearance-${width}.png`)});
+      for (const control of [motion, background, ...await page.getByRole('radio').all()]) {
+        const bounds = await control.boundingBox();
+        assert(bounds && bounds.height >= 48 && bounds.width >= 48 && bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
+      }
+      await page.getByRole('radio', { name: 'Волна' }).click();
+      assert.equal(await background.count(), 0);
+      await motion.click();
+      assert.equal(await page.getByRole('radio').count(), 0);
+      await page.getByLabel(/back/i).click();
+      await appearance.click();
+      await motion.waitFor();
+      assert.equal(await motion.getAttribute('aria-checked'), 'false');
+      await motion.click();
+      assert.equal(await page.getByRole('radio', { name: 'Волна' }).getAttribute('aria-checked'), 'true');
+      await page.getByRole('radio', { name: 'Вместе' }).click();
+      await background.waitFor();
+      await page.getByLabel(/back/i).click();
       // Settings is now an index of real screen-sized actions. A detail is
       // immediately expanded and Back returns to the same index, not the chat.
       await page.getByLabel('Распознавание файлов', { exact: true }).click();
