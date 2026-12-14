@@ -1253,8 +1253,19 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           }
           await entry.getByText(answer,{exact:true}).waitFor();
         }
+        for (const allow of [false, true]) {
+          const question = allow ? "Во сколько сегодня закат?" : "Когда откроется выставка?";
+          const answer = allow ? "Закат проверен" : "Расписание не проверено";
+          replies.push({native:false,tool:'request_online_access',args:{}}, {native:allow,answer});
+          await composer.fill(question);
+          await action('Отправить запрос').click();
+          await action('Статус помощника: Жду подтверждения').waitFor();
+          await entry.getByText(/Разрешить OpenAI поиск для этого ответа/).waitFor();
+          await action(allow ? 'Разрешить для этого ответа' : 'Продолжить без интернета').click();
+          await entry.getByText(answer,{exact:true}).waitFor();
+        }
         assert.equal(replies.length,0);
-        console.log("PASS 390px: native web is advertised only for the approved turn");
+        console.log("PASS 390px: native search for explicit and ordinary questions, scoped approval and refusal");
 
       }
       assert.deepEqual(errors,[]);

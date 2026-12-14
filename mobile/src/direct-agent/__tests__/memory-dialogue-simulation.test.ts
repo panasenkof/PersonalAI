@@ -314,3 +314,62 @@ test("X014: owner keeps old records, only the ordinary control reaches the provi
     expect(outbound).not.toMatch(/CLOSED_|Старый личный каталог|Закрытый каталог/);
   } finally {f.sql.close();}
 });
+
+// Transfer across domains in one profile. The provider chooses scripted clues,
+// so this measures continuity and the real SQL path, not model comprehension.
+const transferCases = [
+ { title:"Настройка клавесина", body:"В мастерской «Сапфир» клавесин настроили к премьере сюиты. Стоимость 4200 рублей.", queries:["Сапфир","клавесин","сюиты"], question:"Где готовили старинный инструмент для постановки?" },
+ { title:"Условия хранения", body:"Капсулы лишайника хранятся в контейнере Нордик при температуре восемь градусов. Инвентарная метка XR82.",queries:["лишайника","Нордик","XR82"],question:"Where did we put the biological samples?" },
+ { title:"Резервная декорация", body:"Для спектакля взяли трафарет Вега, оттенок баклажан. Хранят его в пенале.", queries:["Вега","баклажан","пенале"],question:"Чем делали запасные узоры для сцены?" }
+];
+for(const order of [transferCases,[...transferCases].reverse()]) test("Transfer / re-entry / stable original, first = "+order[0].title,async()=>{
+ const f=fixture();
+ const ids=new Map<string,string>();
+ const count=async()=>Number((await f.sql.getFirstAsync<any>("select count(*) as n from memory_entities")).n);
+ try{
+  for(const [i,c] of order.entries()){
+   const before=await count();
+   const draft=await f.run("Хочу иметь под рукой. "+c.body,[
+    {tool:"draft_memory_fact",args:{title:c.title,body:c.body,kind:"note",date:null,person:null},inspect:p=>{
+     expect(JSON.stringify(p)).not.toMatch(/Дела и проекты|Разделы памяти пользователя/);
+     const t=p.tools.find((t:any)=>t.function.name==="draft_memory_fact");
+     expect(t.function.parameters.properties).not.toHaveProperty("section");
+    }},
+    {answer:"Проверьте перед сохранением."}
+   ]);
+   expect(draft.answer.proposalIds).toHaveLength(1);
+   expect(await count()).toBe(before);
+   expect(f.proposals[i]).not.toHaveProperty("section");
+   const id=await saveApprovedNote("dialogue-fixture",f.proposals[i],f.repo);
+   ids.set(c.title,id);
+   expect(await count()).toBe(before+1);
+  }
+  for(const c of transferCases){
+   const id=ids.get(c.title)!;
+   for(const query of c.queries){
+    const hits=await searchApprovedNotes("dialogue-fixture",query,f.repo);
+    expect(hits.map(hit=>hit.id)).toEqual([id]);
+   }
+   const turn=await f.run(c.question,[
+    {tool:"search_local_notes",args:{query:c.queries[0]}},
+    {tool:"read_local_note",args:{id,version:1,offset:0,budget:1200},inspect:p=>{
+      const result=JSON.parse(p.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(result.notes.map((n:any)=>n.id)).toEqual([id]);
+    }},
+    {answer:"Подходящий оригинал найден.",inspect:p=>{
+      const original=JSON.parse(p.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(original.content).toContain(c.body);
+      expect(original.evidence).toMatchObject({recordId:id,recordVersion:1});
+    }}
+   ]);
+   expect(turn.answer.memory?.some(note=>note.id===id)).toBe(true);
+  }
+  expect(await count()).toBe(3);
+  const target=transferCases[0];
+  const id=ids.get(target.title)!;
+  await f.repo.reviseEntity(id,1,{type:"note",title:target.title,body:"Клавесин теперь в мастерской Малахит."},"Исправление");
+  expect(await searchApprovedNotes("dialogue-fixture","Сапфир",f.repo)).toEqual([]);
+  expect((await searchApprovedNotes("dialogue-fixture","Малахит",f.repo)).map(x=>[x.id,x.version])).toEqual([[id,2]]);
+  expect(await count()).toBe(3);
+ }finally{f.sql.close();}
+},30000);

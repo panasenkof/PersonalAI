@@ -6,6 +6,7 @@ import { runCompatibleAgent } from "./compatible";
 import { prepareDirectContext, withData } from "./context";
 import type { UsedNote } from "./context";
 import { createToolCatalog } from "./tool-catalog";
+import { REQUEST_BUILTIN } from "./web-tools";
 import { buildAgentSystemPrompt } from "./prompt";
 import type { TaskState } from "./task-state";
 import { dialogueHistory } from "./dialogue";
@@ -203,36 +204,40 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   // The same authoritative registry both advertises and executes tools.
   // Build the model's instructions only AFTER its allowed tools are known.
   const toolSources: string[] = [];
-  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used);
-  const nativeWeb = initial.builtinWeb;
-  const systemText = buildAgentSystemPrompt({
-    protocol: "responses",
-    contextOnly: options.contextOnly,
-    importTagsEnabled: options.importTagsEnabled,
-    context: options.context,
-    contextEnabled: options.contextClassificationEnabled,
-    tools: [...catalog.guidance, ...(nativeWeb ? [{ name: "web_search" }] : [])],
-  });
-  options.diagnostic?.("agent.prompt", { chars: systemText.length });
+  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin);
+  let nativeWeb = initial.builtinWeb;
+  let offerBuiltin = initial.offerBuiltin;
   const input: unknown[] = [
-    { role: "system", content: systemText },
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, "responses")})),
     { role: "user", content: chatContent(withData(initial.context, prompt), options.attachments, "responses") },
   ];
-  const tools: object[] = catalog.definitions.map(t => ({ type: "function", ...t, strict: true }));
-  options.diagnostic?.("agent.tools_available", { names: [...catalog.definitions.map(t => t.name), ...(nativeWeb ? ["web_search"] : [])] });
-  if (nativeWeb) tools.push({ type: "web_search", search_context_size: "low", external_web_access: true });
   const collected = new Set<string>();
   const memory = catalog.memory;
   const reasoning = isReasoningModel(settings.model);
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
+    // After a decision, remove the invitation from both the schema and the
+    // prompt. Do not offer a permission when no follow-up call remains.
+    const advertise = (tool: {name:string}) =>
+      tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt < maxRequests);
+    const guidance = catalog.guidance.filter(advertise);
+    const tools: object[] = catalog.definitions.filter(advertise).map(t => ({ type:"function", ...t, strict:true }));
+    if (nativeWeb) {
+      guidance.push({ name:"web_search" });
+      tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
+    }
+    const systemText = buildAgentSystemPrompt({
+      protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
+      context:options.context, contextEnabled:options.contextClassificationEnabled, tools:guidance,
+    });
+    options.diagnostic?.("agent.prompt", { chars: systemText.length });
+    options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name) });
     status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     const data = await requestModel(options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
-        model: validateModel(settings.model), input, tools, store: false,
+        model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...input], tools, store: false,
         include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
         max_output_tokens: reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
       }, "responses", reasoning) as Response;
@@ -268,10 +273,14 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     for (const call of calls.slice(0, 5)) {
       if (signal?.aborted) throw new Error("Запрос остановлен");
       if (!call.call_id) throw new Error("Инструмент не содержит идентификатор вызова");
-      let result: object;
+      let result: Record<string, unknown>;
       try {
         const args = toolArguments(call.arguments);
         result = await catalog.run(call.name || "", args);
+        if (call.name === REQUEST_BUILTIN && offerBuiltin && result.outcome === "state_updated") {
+          offerBuiltin = false;
+          nativeWeb = result.approved === true;
+        }
         toolSources.forEach(url => collected.add(url));
       } catch {
         if (signal?.aborted) throw new Error("Запрос остановлен");

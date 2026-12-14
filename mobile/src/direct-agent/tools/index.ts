@@ -15,9 +15,10 @@ import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
 import { createTurnState } from "./turn-state";
 import { text } from "./helpers";
+import { builtinConsentTool } from "../web-tools";
 export type { ToolDefinition, ToolSpec } from "./types";
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
-export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[]) {
+export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false) {
   const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
   const {web,used,articleCoverage,readNotes,photoMatches,emit,observe,proposalIds,
     selectedArticleHandles} = turn;
@@ -43,6 +44,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     proposals.draft,
     conversations.taskTool,
     ...conversations.workspace,
+    ...(offerBuiltin ? [builtinConsentTool(options)] : []),
     ...web.definitions.map((definition): ToolSpec => ({ definition, effect: "read", execute: args => web.run(definition.name, args) as Promise<Record<string, unknown>>,
       verify: r => definition.name === "search_web"
         ? Array.isArray(r.sources) && typeof r.context === "string" ? r.sources.length ? "found" : "empty" : "failed"

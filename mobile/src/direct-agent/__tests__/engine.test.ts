@@ -597,3 +597,46 @@ test("even a scripted model requesting a personal search gets no external transp
   expect(request.mock.calls.map(([url]) => url)).toEqual(Array(3).fill("https://api.anthropic.com/v1/messages"));
   expect(request.mock.calls[1][1].body).toContain("web_not_approved");
 });
+
+test.each([true, false])("ordinary question can prompt for native search without a command, approved=%s", async approved => {
+  const prompt = "Во сколько сегодня закрывается музей?";
+  const confirmWeb = jest.fn(async () => approved);
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {}))
+    .mockResolvedValueOnce(final());
+  await start({allowWeb:true, searchProvider:"builtin"}, request, {prompt, confirmWeb, maxRequests:2});
+  const [before, after] = request.mock.calls.map(([,init]) => JSON.parse(init.body));
+  expect(before.tools.some((t:any) => t.name === "request_online_access")).toBe(true);
+  expect(before.tools.some((t:any) => t.type === "web_search")).toBe(false);
+  expect(JSON.stringify(before.input)).not.toContain("Найди в интернете");
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt});
+  expect(after.tools.some((t:any) => t.name === "request_online_access")).toBe(false);
+  expect(after.tools.some((t:any) => t.type === "web_search")).toBe(approved);
+  expect(after.input[0].content.includes("web_search")).toBe(approved);
+  expect(JSON.parse(after.input.at(-1).output).approved).toBe(approved);
+});
+
+test("declining a proposed search is final for this answer, including repeated tool calls", async () => {
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {}))
+    .mockResolvedValueOnce(toolResponse("request_online_access", {}, "again")).mockResolvedValueOnce(final());
+  const confirmWeb = jest.fn(async () => false);
+  await start({allowWeb:true},request,{prompt:"Какой сейчас курс евро?",confirmWeb,maxRequests:3});
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  for (const [,init] of request.mock.calls)
+    expect(JSON.parse(init.body).tools.some((tool:any) => tool.type === "web_search")).toBe(false);
+});
+
+test.each([
+  {prompt:"Без интернета расскажи о выставке"},
+  {prompt:"Привет"},
+  {prompt:"Какие изменения в афише?",maxRequests:1},
+  {prompt:"Определи тему",contextOnly:true},
+])("do not offer native consent when unavailable: $prompt", async extra => {
+  const confirmWeb = jest.fn(async () => true);
+  const request = jest.fn().mockResolvedValue(final());
+  await start({allowWeb:true},request,{confirmWeb,...extra});
+  expect(confirmWeb).not.toHaveBeenCalled();
+  const body = JSON.parse(request.mock.calls[0][1].body);
+  expect(body.tools.some((t:any) => t.type==="web_search" || t.name==="request_online_access")).toBe(false);
+  expect(body.input[0].content).not.toContain("request_online_access");
+});

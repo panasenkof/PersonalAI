@@ -35,7 +35,7 @@ const TOOL_REFERENCES = new Set([
   ...Object.keys(TOOL_GUIDANCE),
   "propose_delete_memory_section", "list_local_notes", "count_local_notes",
   "draft_memory_fact", "update_task_state", "workspace_list", "workspace_get",
-  "workspace_clear", "read_web_page", "web_search", "propose_import_metadata",
+  "workspace_clear", "read_web_page", "request_online_access", "web_search", "propose_import_metadata",
 ]);
 const TOOL_WORD = /[a-z][a-z0-9]*(?:_[a-z0-9]+)+/g;
 const SHARED_PROMPT_HEAD =
@@ -116,7 +116,7 @@ export function buildSystemPrompt(input: {
   // The historical dialogue guide lists BOTH web tool spellings. Never drop
   // the entire next-step policy just because one provider does not offer one.
   // Format the choice sentence from the advertised tools.
-  const choiceNames = ["search_local_notes", "search_web", "web_search", "read_web_page"]
+  const choiceNames = ["search_local_notes", "search_web", "web_search", "request_online_access", "read_web_page"]
     .filter(name => active.has(name));
   const dialogue = DIALOGUE_GUIDE.replace(
     "Сам выбирай следующий шаг: ответить, search_local_notes, search_web/web_search или read_web_page из доступных инструментов. ",

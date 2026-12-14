@@ -1,8 +1,34 @@
 import type { DirectAgentOptions } from "./engine";
+import type { ToolSpec } from "./tools/types";
 import type { MemorySnippet } from "./memory";
 import { webAllowed } from "./dialogue";
 import { searchKeyOf } from "./settings";
 import { fetchWebContext, fetchWebPage, searchProviderOf } from "./web-search";
+
+export const REQUEST_BUILTIN = "request_online_access";
+
+/** A model can propose a search, never authorize one or provide the text of
+ * the consent panel. This decision exists only for this Responses loop. */
+export function builtinConsentTool(options: DirectAgentOptions): ToolSpec {
+  let asked = false;
+  return {
+    definition: {
+      name: REQUEST_BUILTIN,
+      description: "Если для ответа нужны актуальные публичные данные, запроси у человека разрешение на встроенный поиск. Сам вызов ничего не ищет. При отказе продолжи без интернета.",
+      parameters: { type:"object", properties:{}, required:[], additionalProperties:false },
+    },
+    effect: "conversation",
+    async execute(args) {
+      if (asked || Object.keys(args).length || options.signal?.aborted || !webAllowed(options) ||
+          options.settings.provider !== "openai" || searchProviderOf(options.settings) !== "builtin")
+        return { error:"tool_not_allowed" };
+      asked = true;
+      const approved = await options.confirmWeb?.({provider:"builtin", kind:"builtin", value:options.prompt});
+      return { approved: approved === true && !options.signal?.aborted && webAllowed(options) };
+    },
+    verify: result => typeof result.approved === "boolean" ? "state_updated" : "failed",
+  };
+}
 
 export const SEARCH_WEB_TOOL = {
   name: "search_web", description: "Поиск в интернете, в том числе после поиска в памяти. Передай самостоятельный запрос с учётом диалога, без лишних личных данных.",
