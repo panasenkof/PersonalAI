@@ -4,13 +4,13 @@ import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { nebulaRadii, nebulaSpacing, nebulaTouch } from "../design/nebula/tokens";
 import { useTheme } from "../theme";
 
-type PhotoActionId = "internet" | "note" | "preview";
+type PhotoActionId = "note" | "preview";
 type PhotoAction = { id: PhotoActionId; label: string; run: () => void };
 const icons: Record<PhotoActionId, React.ComponentProps<typeof Feather>["name"]> = {
-  internet: "globe", note: "bookmark", preview: "maximize-2",
+  note: "bookmark", preview: "maximize-2",
 };
 const subtitles: Record<PhotoActionId, string> = {
-  internet: "Узнать об объекте", note: "В коллекцию", preview: "Открыть снимок",
+  note: "В коллекцию", preview: "Открыть снимок",
 };
 
 /** Nebula glass actions: compact 2-column grid, visible Cancel, no separate search store.

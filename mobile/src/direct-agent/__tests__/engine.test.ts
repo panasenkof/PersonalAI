@@ -678,3 +678,16 @@ test.each([
   expect(body.tools.some((t:any) => t.type==="web_search" || t.name==="request_online_access")).toBe(false);
   expect(body.input[0].content).not.toContain("request_online_access");
 });
+
+test("X016: revocation after native approval closes search before dispatch",async()=>{
+  let current=true;
+  const confirmWeb=jest.fn(async()=>true);
+  const transport=jest.fn().mockResolvedValueOnce(toolResponse("request_online_access",{})).mockResolvedValueOnce(final());
+  await expect(start({allowWeb:true,searchProvider:"builtin"},transport,{
+    prompt:"Во сколько сегодня закат?",confirmWeb,maxRequests:2,
+    transferAvailable:()=>current,
+    phase:(phase:string)=>{if(phase==="connecting" && confirmWeb.mock.calls.length)current=false;},
+  })).rejects.toThrow("Разрешение на передачу истекло");
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(transport.mock.calls[0][1].body).tools.some((t:any)=>t.type==="web_search")).toBe(false);
+});

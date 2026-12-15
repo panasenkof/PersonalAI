@@ -41,16 +41,19 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
 export type WebRequest = {
   provider: import("./settings").SearchProvider;
   kind: "search" | "read" | "builtin";
+  publicOnly?: boolean;
   value: string;
 };
 export type DirectAgentOptions = {
+  /** Recheck a pending transfer against the same active, unlocked turn. */
+  transferAvailable?: () => boolean;
   /** One local decision for the exact external operation, never model arguments. */
   confirmWeb?: (request: WebRequest) => Promise<boolean>;
   settings: DirectAgentSettings;
   prompt: string;
   history: AgentTurn[];
   attachments?: ChatAttachment[];
-  /** Explicit image-to-web action bypasses unrelated personal-memory prefetch. */
+  /** Restricted imports and document synthesis skip personal-memory prefetch. */
   skipLocalMemory?: boolean;
   taskState?: TaskState;
   onTaskState?: (state: TaskState) => void;
@@ -213,6 +216,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   const toolSources: string[] = [];
   const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin);
   let nativeWeb = initial.builtinWeb;
+  let publicQuery: string | undefined;
   let offerBuiltin = initial.offerBuiltin;
   const input: unknown[] = [
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, "responses")})),
@@ -226,8 +230,13 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (signal?.aborted) throw new Error("Запрос остановлен");
     // After a decision, remove the invitation from both the schema and the
     // prompt. Do not offer a permission when no follow-up call remains.
+    if (options.transferAvailable?.() === false) {
+      nativeWeb = false;
+      publicQuery = undefined;
+    }
+    const photos = catalog.takePhotos();
     const advertise = (tool: {name:string}) =>
-      catalog.available(tool, attempt < maxRequests) &&
+      !publicQuery && catalog.available(tool, attempt < maxRequests) &&
       (tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt < maxRequests));
     const guidance = catalog.guidance.filter(advertise);
     const tools: object[] = catalog.definitions.filter(advertise).map(t => ({ type:"function", ...t, strict:true }));
@@ -237,18 +246,22 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     }
     const systemText = buildAgentSystemPrompt({
       protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
-      context:options.context, contextEnabled:options.contextClassificationEnabled, tools:guidance,
+      context:publicQuery ? undefined : options.context,
+      contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
     });
     options.diagnostic?.("agent.prompt", { chars: systemText.length });
     options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name) });
     status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
+    // A public query is the complete, displayed scope of this one web call.
+    // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
+    const scope = publicQuery ? [{role:"user", content:publicQuery}] : input;
     const data = await requestModel(options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
-        model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...input], tools, store: false,
+        model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...scope], tools, store: false,
         include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
         max_output_tokens: reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
-      }, "responses", reasoning, catalog.takePhotos()) as Response;
+      }, "responses", reasoning, photos) as Response;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
@@ -275,6 +288,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       if (!text) throw new Error("Модель не вернула текст ответа");
       return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish() };
     }
+    if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
     if (attempt === maxRequests) {
       throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
     }
@@ -288,6 +302,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
         if (call.name === REQUEST_BUILTIN && offerBuiltin && result.outcome === "state_updated") {
           offerBuiltin = false;
           nativeWeb = result.approved === true;
+          if (nativeWeb && typeof result.publicQuery === "string") publicQuery = result.publicQuery;
         }
         toolSources.forEach(url => collected.add(url));
       } catch {

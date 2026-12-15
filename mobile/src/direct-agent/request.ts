@@ -29,8 +29,17 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
   options.diagnostic?.("llm.request_started", { protocol, host, model: payload.model, reasoning,
     inputChars: JSON.stringify(payload).length, streaming, maxOutputTokens: payload.max_output_tokens || payload.max_tokens || null,
     connectTimeoutMs: timeouts.connectMs, idleTimeoutMs: timeouts.idleMs, totalTimeoutMs: timeouts.totalMs });
+  // A paused or superseded turn cannot reuse a granted operation even on
+  // a transport fallback. A normal text reply may continue in the background.
+  const limited = photos.length > 0 || (Array.isArray(payload.tools) &&
+    payload.tools.some(tool=>tool.type === "web_search"));
+  function checkTransfer() {
+    if (limited && options.transferAvailable?.() === false)
+      throw new Error("Разрешение на передачу истекло. Повторите запрос.");
+  }
   try {
     if (streaming) {
+      checkTransfer();
       const send = (stream: boolean) => postModel(url, headers, payload, {
         protocol, stream, onText, onPhase: options.phase, signal, xhr: options.streamXhr, timeouts, secrets,
       });
@@ -38,7 +47,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       try { result = await send(Boolean(onText)); }
       catch (e) {
         // Some compatible servers reject the stream parameter: one retry without it.
-        if (!photos.length && onText && e instanceof ModelRequestError && e.status === 400 && /stream/i.test(e.message)) {
+        if (!limited && onText && e instanceof ModelRequestError && e.status === 400 && /stream/i.test(e.message)) {
           options.diagnostic?.("llm.stream_fallback", { protocol, host, httpStatus: e.status });
           result = await send(false);
         } else throw e;
@@ -47,6 +56,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       return result;
     }
     options.phase?.("connecting");
+    checkTransfer();
     const response = await fetchWithTimeout(options.transport || fetch, url,
       { method: "POST", headers, body: JSON.stringify(payload), signal }, timeouts, secrets);
     if (!response.ok) {

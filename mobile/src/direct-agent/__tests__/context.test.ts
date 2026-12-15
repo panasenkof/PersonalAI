@@ -128,3 +128,17 @@ test("the agent prefetch keeps the end of a long user question", async () => {
   await prepareDirectContext(options("Найди документы о покупке. ".repeat(10) + tail, lookup, jest.fn()));
   expect(lookup).toHaveBeenCalledWith(expect.stringContaining(tail));
 });
+
+test("X016: invalid scope or a change during external consent never reaches transport",async()=>{
+  const transport=jest.fn();
+  const opts=options("Уточни цену",jest.fn(async()=>[]),transport);
+  let current=true;
+  const confirmWeb=jest.fn(async()=>{current=false;return true;});
+  const catalog=createToolCatalog({...opts,confirmWeb,transferAvailable:()=>current},[],[],[]);
+  for(const args of [{query:"a".repeat(129)},{query:"велосипед",file:"other.jpg"}])
+    expect(await catalog.run("search_web",args)).toMatchObject({error:"invalid_search_query"});
+  expect(confirmWeb).not.toHaveBeenCalled();
+  expect(await catalog.run("search_web",{query:"цена велосипеда"})).toMatchObject({error:"web_not_approved"});
+  expect(confirmWeb).toHaveBeenCalledTimes(1);
+  expect(transport).not.toHaveBeenCalled();
+});

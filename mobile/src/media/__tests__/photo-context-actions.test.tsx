@@ -10,7 +10,6 @@ test("Nebula actions expose remaining explicit actions and an explicit safe canc
   const onCancel=jest.fn();
   const run=jest.fn();
   const actions=[
-    {id:"internet" as const,label:"В интернете",run},
     {id:"note" as const,label:"Сохранить заметку",run},
     {id:"preview" as const,label:"Посмотреть",run},
   ];

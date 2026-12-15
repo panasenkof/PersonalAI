@@ -99,12 +99,17 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
     specs,
     // A grant, a refusal or a local comparison ends the original photo task.
     canClarify: () => usage === "available",
+    // The model must receive the approved material before it can propose
+    // a separate public query. A simultaneous tool call cannot skip this step.
+    canProposeWeb: () => !options.localPhotoCount || (usage === "reading" && !approved),
     available: (tool: {name:string}, hasNext: boolean) =>
       tool.name !== REQUEST_PHOTOS || (hasNext && usage === "available"),
     takePhotos() {
       const read = approved;
       approved = undefined;
-      return read?.() ?? [];
+      const files = read?.() ?? [];
+      if (read && !files.length) usage = "declined";
+      return files;
     },
   };
 }

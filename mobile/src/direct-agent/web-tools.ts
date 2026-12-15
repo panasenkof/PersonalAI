@@ -17,20 +17,28 @@ export function builtinWebRequest({prompt, attachments}: Pick<DirectAgentOptions
  * the consent panel. This decision exists only for this Responses loop. */
 export function builtinConsentTool(options: DirectAgentOptions): ToolSpec {
   let asked = false;
+  const needsQuery = Boolean(options.localPhotoCount);
   return {
     definition: {
       name: REQUEST_BUILTIN,
-      description: "Если для ответа нужны актуальные публичные данные, запроси у человека разрешение на встроенный поиск. Сам вызов ничего не ищет. При отказе продолжи без интернета.",
-      parameters: { type:"object", properties:{}, required:[], additionalProperties:false },
+      description: "Если для ответа нужны актуальные публичные данные, запроси у человека разрешение на встроенный поиск. Сам вызов ничего не ищет. При отказе продолжи без интернета." +
+        (needsQuery ? " Предложи самостоятельный публичный запрос без личных данных. Будет передан только этот текст." : ""),
+      parameters: needsQuery ? SEARCH_WEB_TOOL.parameters :
+        { type:"object", properties:{}, required:[], additionalProperties:false },
     },
     effect: "conversation",
     async execute(args) {
-      if (asked || Object.keys(args).length || options.signal?.aborted || !webAllowed(options) ||
+      const publicQuery = needsQuery ? checkedQuery(args) : undefined;
+      if (asked || (needsQuery ? !publicQuery : Object.keys(args).length) || options.signal?.aborted || !webAllowed(options) ||
           options.settings.provider !== "openai" || searchProviderOf(options.settings) !== "builtin")
         return { error:"tool_not_allowed" };
       asked = true;
-      const approved = await options.confirmWeb?.(builtinWebRequest(options));
-      return { approved: approved === true && !options.signal?.aborted && webAllowed(options) };
+      const request: WebRequest = publicQuery
+        ? {provider:"builtin",kind:"builtin",value:publicQuery,publicOnly:true}
+        : builtinWebRequest(options);
+      const granted = await options.confirmWeb?.(request);
+      const approved = granted === true && !options.signal?.aborted && webAllowed(options);
+      return {approved, ...(approved && publicQuery ? {publicQuery} : {})};
     },
     verify: result => typeof result.approved === "boolean" ? "state_updated" : "failed",
   };
@@ -44,6 +52,11 @@ export const READ_PAGE_TOOL = {
   name: "read_web_page", description: "Прочитать страницу по ссылке из результатов поиска, найденной заметки или сообщения пользователя",
   parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false },
 };
+function checkedQuery(args:Record<string,unknown>): string {
+  if (Object.keys(args).length !== 1 || typeof args.query !== "string") return "";
+  const query = args.query.replace(/\s+/g," ").trim();
+  return query.length >= 2 && query.length <= 128 ? query : "";
+}
 function normalizedUrl(raw: string): string | null {
   try {
     const u = new URL(raw);
@@ -53,7 +66,8 @@ function normalizedUrl(raw: string): string | null {
         host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") ||
         /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return null;
     u.hash = "";
-    return u.toString();
+    const url = u.toString();
+    return url.length <= 8192 ? url : null;
   } catch { return null; }
 }
 
@@ -92,8 +106,8 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
     if (!enabled) return { error: "web_disabled" };
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
     if (name === SEARCH_WEB_TOOL.name && canSearch) {
-      const query = typeof args.query === "string" ? args.query.replace(/\s+/g, " ").trim().slice(0, 128) : "";
-      if (query.length < 2) return { error: "invalid_search_query" };
+      const query = checkedQuery(args);
+      if (!query) return { error: "invalid_search_query" };
       if (queries.has(query.toLowerCase())) return { error: "duplicate_search", hint: "Измени запрос или используй уже полученные результаты." };
       if (searches >= 3) return { error: "search_budget_exhausted" };
       if (!await approved("search", query)) return denied;
@@ -101,6 +115,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
       options.status?.("Ищу в интернете");
       options.diagnostic?.("web.tool_search_started", { provider, search: searches }, { query });
       try {
+        if (!webAllowed(options)) return denied;
         const result = await fetchWebContext(query, options.settings, options.transport || fetch, options.signal);
         searchError = undefined;
         result.sources.forEach(url => { add(url); remember(url); });
@@ -114,7 +129,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
       }
     }
     if (name === READ_PAGE_TOOL.name && key) {
-      const url = typeof args.url === "string" ? normalizedUrl(args.url.trim()) : null;
+      const url = Object.keys(args).length === 1 && typeof args.url === "string" ? normalizedUrl(args.url.trim()) : null;
       if (!url) return { error: "invalid_url" };
       if (!allowed.has(url)) return { error: "url_not_from_search_results", hint: "Ссылка должна происходить из поиска, найденной заметки или сообщения пользователя. Используй search_web по теме, затем открой полученный источник." };
       if (readUrls.has(url)) return { error: "duplicate_page_read", hint: "Используй полученный текст или найди другой источник." };
@@ -124,6 +139,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
       options.status?.("Читаю страницу " + new URL(url).host);
       options.diagnostic?.("web.page_read_started", { host: new URL(url).host, page: pages }, { url });
       try {
+        if (!webAllowed(options)) return denied;
         const page = await fetchWebPage(url, key, options.transport || fetch, options.signal);
         if (!page.content.trim()) return { error: "empty_page", hint: "Найди другой источник через search_web." };
         remember(url);

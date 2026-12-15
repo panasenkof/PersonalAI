@@ -21,7 +21,7 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
     normalizationBusy:false,normalizationNormalized:false,normalizationAlternate:false,
     onCancelAttachmentPreparation:noop,onPickAttachment:noop,onDismissFailure:noop,
     onSelectImage:noop,onRemoveAttachment:noop,onCancelSelectedPhoto:noop,
-    onFindSelectedOnline:noop,onSaveSelectedPhotoNote:noop,
+    onSaveSelectedPhotoNote:noop,
     onPreviewSelectedPhoto:noop,onQuestionChange:noop,onClearQuestion:noop,
     onFocusChange:noop,onCaptureCamera:noop,onVoiceChange:noop,onVoiceError:noop,
     onVoiceSetup:noop,onVoiceBegin:noop,onVoicePhaseChange:noop,onToggleNormalization:noop,
