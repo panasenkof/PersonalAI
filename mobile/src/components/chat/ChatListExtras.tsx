@@ -4,6 +4,8 @@ import { Pressable, Text, TextInput, View } from "react-native";
 import type { useTheme } from "../../theme";
 import { PROVIDER_PRESETS } from "../../direct-agent/settings";
 import { MAX_NOTE_BODY_CHARS, validDate } from "../../direct-agent/fact-tool";
+import { ChatAttachmentList } from "../../media/ChatAttachmentList";
+import type { ChatAttachment } from "../../direct-agent/chat-attachments";
 import type { ChatDraft, DraftField } from "../../direct-agent/conversations";
 import { NebulaAction } from "../../design/nebula/components";
 import { NebulaHomeArtwork } from "../../design/nebula/NebulaHomeArtwork";
@@ -46,23 +48,49 @@ type DraftActions = {
   savingDraft?: string;
   draftError?: {id: string; message: string};
   t: ReturnType<typeof useTheme>;
+  photosFor: (draftId:string) => ChatAttachment[];
+  onIncludePhotos: (draft:ChatDraft,include:boolean) => void;
   onApprove: (draft: ChatDraft) => void;
   onDismiss: (draft: ChatDraft) => void;
   onChange: (id: string, field: DraftField, value: string) => void;
   onEdit?: (id: string) => void;
 };
 
-function DraftCard({ draft, savingDraft, draftError, t, onApprove, onDismiss, onChange, onEdit }: DraftActions & {draft: ChatDraft}) {
+function DraftCard({ draft, savingDraft, draftError, t, photosFor, onIncludePhotos, onApprove, onDismiss, onChange, onEdit }: DraftActions & {draft: ChatDraft}) {
   const field = { color: t.text, fontSize: 16, minHeight: nebulaTouch.minimum, padding: 12,
     backgroundColor: t.soft, borderRadius: 12 };
   const disabled = Boolean(savingDraft);
   const invalidDate = Boolean(draft.date && !validDate(draft.date));
   const review = Boolean(draft.reviewDate || draft.reviewPerson);
+  const photos = draft.photos;
+  const available = photos ? photosFor(draft.id) : [];
+  const missing = photos && available.length !== photos.count;
   const details = <>
+    {draft.textSource ? <Text style={{color:t.muted}}>Из файла доступен текст. Исходный файл в заметку не войдёт.</Text> : null}
+    {photos ? <>
+      {missing ? <Text accessibilityRole="alert" style={{color:t.err}}>
+        Фото недоступно. Чтобы сохранить с фото, прикрепите его заново.
+      </Text> : <>
+        <ChatAttachmentList files={available}/>
+        <Text style={{color:t.muted}}>{[
+          photos.originals ? "Оригиналов с камеры — "+photos.originals : "",
+          photos.count>photos.originals ? "Копий из чата — "+(photos.count-photos.originals) : "",
+        ].filter(Boolean).join(" · ")}</Text>
+      </>}
+      <Pressable accessibilityRole="checkbox" accessibilityState={{checked:Boolean(photos.include)}}
+        accessibilityLabel="Сохранить вместе с фото" disabled={disabled || Boolean(missing && !photos.include)}
+        onPress={()=>onIncludePhotos(draft,!photos.include)}
+        style={{minHeight:nebulaTouch.minimum,flexDirection:"row",alignItems:"center",gap:nebulaSpacing.sm}}>
+        <Feather name={photos.include?"check-square":"square"} size={22} color={t.accent}/>
+        <Text style={{color:t.text,flex:1}}>Сохранить вместе с фото</Text>
+      </Pressable>
+      {photos.include && (draft.person || draft.date || draft.kind && draft.kind!=="note") ?
+        <Text style={{color:t.muted}}>С фото получится одна заметка. Имя и дата войдут в текст без отдельных связей.</Text> : null}
+    </> : null}
     {invalidDate ? <Text accessibilityRole="alert" style={{color:t.err}}>Укажите существующую дату в формате ГГГГ-ММ-ДД или очистите поле.</Text> : null}
     {review ? <Text style={{color:t.accent}}>Текст изменился. Проверьте {draft.reviewDate && draft.reviewPerson ? "дату и имя" : draft.reviewDate ? "дату" : "имя"} в редакторе.</Text> : null}
     {onEdit && (draft.person || draft.date) ? <Text style={{ color: t.muted, fontSize: 13 }}>{[
-      draft.person && (draft.kind === "person" ? "Имя: " : "Связать с записью о человеке: ") + draft.person,
+      draft.person && (photos?.include ? "Имя в тексте: " : draft.kind === "person" ? "Имя: " : "Связать с записью о человеке: ") + draft.person,
       draft.date && (invalidDate ? draft.date : new Date(draft.date + "T00:00:00").toLocaleDateString()),
     ].filter(Boolean).join(" · ")}</Text> : null}
     <Text style={{ color: t.muted, fontSize: 13, lineHeight: 18 }}>
@@ -71,7 +99,7 @@ function DraftCard({ draft, savingDraft, draftError, t, onApprove, onDismiss, on
     </Text>
   </>;
   const save = <NebulaAction label={savingDraft === draft.id ? "Сохранение…" : "Сохранить"} variant="primary"
-    disabled={disabled || review || invalidDate || !(draft.title.trim() || draft.body.trim())}
+    disabled={disabled || review || invalidDate || Boolean(missing && photos?.include) || !(draft.title.trim() || draft.body.trim())}
     onPress={() => onApprove(draft)} />;
   return <View testID="chat-draft-card" style={onEdit ? { backgroundColor: t.panel, borderWidth: 1, borderColor: t.accent,
     borderRadius: 20, paddingHorizontal: nebulaSpacing.sm, paddingBottom: nebulaSpacing.sm, gap: 6 } : { gap: nebulaSpacing.sm }}>
@@ -97,7 +125,7 @@ function DraftCard({ draft, savingDraft, draftError, t, onApprove, onDismiss, on
         onChangeText={v => onChange(draft.id, "date", v)} />
       {draft.reviewDate && !invalidDate ? <NebulaAction label="Оставить дату" disabled={disabled}
         onPress={() => onChange(draft.id, "date", draft.date ?? "")} /> : null}
-      <Text style={{color:t.text}}>{draft.kind === "person" ? "Другое имя" : "С кем связать запись"}</Text>
+      <Text style={{color:t.text}}>{photos?.include ? "Имя в тексте" : draft.kind === "person" ? "Другое имя" : "С кем связать запись"}</Text>
       <TextInput accessibilityLabel="Имя человека" value={draft.person ?? ""} placeholder="Необязательно"
         editable={!disabled} maxLength={80} placeholderTextColor={t.muted} style={field}
         onChangeText={v => onChange(draft.id, "person", v)} />

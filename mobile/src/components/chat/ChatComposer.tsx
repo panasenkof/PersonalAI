@@ -7,7 +7,6 @@ import type { NebulaVoicePhase } from "../../design/nebula/homePhase";
 import type { useTheme } from "../../theme";
 import { ChatAttachmentIssues } from "../../media/ChatAttachmentIssues";
 import { ChatAttachmentList } from "../../media/ChatAttachmentList";
-import { PhotoContextActions } from "../../media/PhotoContextActions";
 import { PromptInput } from "../PromptInput";
 import { VoiceInput } from "../VoiceInput";
 import { IconAction } from "../IconAction";
@@ -17,13 +16,11 @@ import { NebulaAction } from "../../design/nebula/components";
  * owned by HomeScreen and pass through the same callbacks as before ARCH-6b. */
 export function ChatComposer({
   t, pickingAttachment, audioPreparing, draftImageSupport, failedFiles,
-  ready, busy, dictating, cameraBusy, attachments, selectedPhoto,
+  ready, busy, dictating, cameraBusy, attachments,
   question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
   onCancelAttachmentPreparation, onPickAttachment, onDismissFailure, onDismissPhotoReply,
-  onSelectImage, onRemoveAttachment, onCancelSelectedPhoto,
-  onSaveSelectedPhotoNote,
-  onPreviewSelectedPhoto, onQuestionChange, onClearQuestion,
+  onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
   onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
 }: {
@@ -37,7 +34,6 @@ export function ChatComposer({
   dictating: boolean;
   cameraBusy: boolean;
   attachments?: ChatAttachment[];
-  selectedPhoto?: ChatAttachment;
   question: string;
   activeId?: string;
   voiceReset: number;
@@ -51,11 +47,8 @@ export function ChatComposer({
   onCancelAttachmentPreparation: () => void;
   onPickAttachment: () => void;
   onDismissFailure: (index: number) => void;
-  onSelectImage: (id: string) => void;
+  onPreview: (id: string) => void;
   onRemoveAttachment: (id: string) => void;
-  onCancelSelectedPhoto: () => void;
-  onSaveSelectedPhotoNote: () => void;
-  onPreviewSelectedPhoto: () => void;
   onQuestionChange: (value: string) => void;
   onClearQuestion: () => void;
   onFocusChange: (focused: boolean) => void;
@@ -87,18 +80,12 @@ export function ChatComposer({
         onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
       {attachments?.length ? <>
         <ChatAttachmentList files={attachments} disabled={busy || cameraBusy || pickingAttachment}
-          selectedImageId={selectedPhoto?.id} onSelectImage={onSelectImage}
+          onPreview={onPreview}
           onRemove={onRemoveAttachment}/>
         {!busy && canSend && settings && !question.trim() && attachments.some(file=>file.kind==="text") ?
           <Text accessibilityLiveRegion="polite" style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
             Подпись необязательна. По кнопке «Отправить» текст файлов получит модель «{settings.model}».
           </Text> : null}
-        {selectedPhoto ? <PhotoContextActions disabled={busy || cameraBusy || pickingAttachment}
-          onCancel={onCancelSelectedPhoto}
-          actions={[
-            {id:"note",label:"Сохранить заметку",run:onSaveSelectedPhotoNote},
-            {id:"preview",label:"Посмотреть",run:onPreviewSelectedPhoto},
-          ]} /> : null}
       </> : null}
       <PromptInput value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
       <View testID="composer-actions" style={{ zIndex: 1, flexDirection: "row", alignItems: "center", gap: 4 }}>

@@ -14,7 +14,7 @@ import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
 import { selectSavedAiArticles } from "./article-selection";
 import type { ChatAttachment } from "./chat-attachments";
-import type { ChatArticlePage, SavedConversation } from "./conversations";
+import type { ChatArticlePage, ChatDraft, SavedConversation } from "./conversations";
 import type { LiveConversation } from "./chat-store";
 import { checkedChatAttachments } from "./chat-attachments";
 import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-synthesis";
@@ -40,6 +40,8 @@ export type AgentHostInput = {
   previousSources: string[];
   taskState: NonNullable<AgentOptions["taskState"]>;
   localPhotos: ChatAttachment[];
+  pendingPhotoDraft?: string;
+  bindPhotos: (draftId:string) => ChatDraft["photos"];
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   articleContinuation?: ChatArticlePage;
   articleSelection?: ChatArticlePage;
@@ -65,11 +67,13 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     articleSelection, signal, onText, trace, host, disposed,
     getConversation, getWritableConversation, update, persist, inboxTriage,
   } = input;
+  let photoDraftId = input.pendingPhotoDraft;
   const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
   return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
-    history, previousSources, taskState, pendingNotes: current.drafts,
+    history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
+      localPhotos.length ? d.id===photoDraftId : !d.photos),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
     ...(articleContinuation ? {articleContinuation} : {}),
     ...(articleSelection ? {articleSelection} : {}),
@@ -184,7 +188,11 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       const c = getConversation();
       if (c && !signal.aborted) {
         const draftId = Crypto.randomUUID();
-        update( { drafts: [...c.drafts, { ...note, id: draftId }] }, true);
+        if (localPhotos.length && !transferAvailable()) return;
+        const photos = !photoDraftId && localPhotos.length ? input.bindPhotos(draftId) : undefined;
+        if (photos) photoDraftId = draftId;
+        update({drafts:[...c.drafts, { ...note, id:draftId, ...(photos ? {photos} : {}),
+          ...(attachments.length ? {textSource:true as const} : {}) }]}, true);
         return draftId;
       }
     },

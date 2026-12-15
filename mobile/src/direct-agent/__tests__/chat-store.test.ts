@@ -309,7 +309,10 @@ test("editing a proposal changes only its text and one approval links the actual
   await store.checkpoint("active");
   expect(records.get(c.id)?.drafts[0]).toMatchObject({body:"Новый текст", section:"documents"});
   expect(saveApprovedNote).not.toHaveBeenCalled();
-  await Promise.all([store.approve(original), store.approve(original)]);
+  await store.approve(original);
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  const reviewed=store.getSnapshot().conversations[0].drafts[0];
+  await Promise.all([store.approve(reviewed), store.approve(reviewed)]);
   await store.checkpoint();
   expect(saveApprovedNote).toHaveBeenCalledTimes(1);
   expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, title:"Исправлено", body:"Новый текст" });
@@ -601,12 +604,12 @@ test("text corrections require a new decision on the date and person, even acros
     const current = reopened.getSnapshot().conversations[0];
     expect(current.question).toBe("Ещё один вопрос");
     expect(current.drafts[0]).toMatchObject({body:"Встреча 18 декабря", reviewDate:true, reviewPerson:true});
-    await reopened.approve(original);
+    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
     reopened.editDraft(original.id, "date", "2026-12-18");
-    await reopened.approve(original);
+    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
     expect(saveApprovedNote).not.toHaveBeenCalled();
     reopened.editDraft(original.id, "person", "");
-    await reopened.approve(original);
+    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
     expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}));
     await jest.advanceTimersByTimeAsync(300);
     expect(reopened.getSnapshot().conversations[0].drafts).toEqual([]);

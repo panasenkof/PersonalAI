@@ -54,7 +54,8 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   inboxTriageResult?: boolean; contextChange?: ContextChange };
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
-export type ChatDraft = NoteProposal & { id: string; reviewDate?: boolean; reviewPerson?: boolean };
+export type ChatDraft = NoteProposal & { id: string; reviewDate?: boolean; reviewPerson?: boolean;
+  textSource?:true; photos?:{count:number; originals:number; include?:true} };
 export type SavedConversation = {
   id: string; title: string; createdAt: string; updatedAt: string;
   attachments?: ChatAttachment[]; rows: ChatRow[]; drafts: ChatDraft[]; question: string; interrupted?: boolean; taskState?: TaskState;
@@ -210,7 +211,12 @@ export function parseConversation(json: string): SavedConversation | null {
       // Re-validated, not looked up again: the section was resolved when proposed.
       const proposal = restoredProposal(d);
       // An unfinished manual date must stay visible and block approval after restart.
+      const photos = d.photos;
       return { id: d.id, title: d.title, body: d.body, ...proposal,
+        ...(d.textSource===true ? {textSource:true as const} : {}),
+        ...(Number.isInteger(photos?.count) && photos.count>0 && photos.count<=MAX_CHAT_FILES &&
+          Number.isInteger(photos.originals) && photos.originals>=0 && photos.originals<=photos.count
+          ? {photos:{count:photos.count,originals:photos.originals,...(photos.include===true ? {include:true as const} : {})}} : {}),
         ...(typeof d.date === "string" && d.date && d.date.length <= 10 ? { date:d.date } : {}),
         ...(d.reviewDate === true && typeof d.date === "string" && d.date && d.date.length <= 10 ? { reviewDate:true } : {}),
         ...(d.reviewPerson === true && proposal.person ? { reviewPerson:true } : {}) };

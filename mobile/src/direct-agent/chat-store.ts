@@ -11,6 +11,9 @@ import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
 import { hostOf } from "./net";
+import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
+import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
+import { MAX_NOTE_BODY_CHARS, validDate } from "./fact-tool";
 import { saveApprovedNote } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
@@ -69,6 +72,7 @@ export class DirectChatStore {
     });
     return granted && current();
   }
+  private readonly notePhotos = new ChatNotePhotos();
   private disposed = false;
   private initializing = false;
   private lifetime = new AbortController();
@@ -86,8 +90,9 @@ export class DirectChatStore {
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
           this.cancelTransferApproval();
+          this.notePhotos.release();
           for (const chat of this.snapshot.conversations) {
-            if (chat.turnPhotos) this.update(chat.id, {turnPhotos:undefined});
+            if (chat.turnPhotos || chat.drafts.some(d=>d.photos)) this.update(chat.id, {turnPhotos:undefined});
           }
           this.inboxTriage.revokeAll();
           for (const id of this.activeInboxTurns) this.requests.get(id)?.abort();
@@ -107,6 +112,11 @@ export class DirectChatStore {
     const next = { ...previous, ...patch };
     if (next.turnPhotos?.awaitingReply && (next.attachments?.length ||
         next.rows.at(-1)?.id !== next.turnPhotos.rowId)) next.turnPhotos = undefined;
+    if (patch.drafts || patch.busy===false || "turnPhotos" in patch || "attachments" in patch)
+      this.notePhotos.release(id,(photo,draftId)=>draftId
+        ? next.drafts.some(d=>d.id===draftId)
+        : next.busy || [next.attachments,next.turnPhotos?.files].some(files=>
+            files?.some(f=>f.id===photo.id && f.data===photo.data)));
     this.publish({ conversations: this.snapshot.conversations.map(c => c.id === id ? next : c) });
     if (persist) void this.persist(next).catch(() => {});
     return next;
@@ -196,14 +206,18 @@ export class DirectChatStore {
   }
   private validateDraftAttachments(current: LiveConversation, files: ChatAttachment[]) {
     const checked = checkedChatAttachments(files);
-    const total = [...current.rows.flatMap(r => r.attachments || []), ...checked].reduce((sum, f) => sum + f.size, 0);
+    if (new Set(checked.map(file=>file.id)).size !== checked.length)
+      throw new Error("Вложение уже добавлено.");
+    const total = this.notePhotos.pendingBytes(current.id) + [...current.rows.flatMap(r => r.attachments || []), ...checked].reduce((sum, f) => sum + f.size, 0);
     if (total > MAX_CONVERSATION_FILE_BYTES) throw new Error("Вложения этого диалога занимают больше 24 МБ. Начните новый диалог.");
     return checked;
   }
-  setAttachments(id: string, files: ChatAttachment[]) {
+  setAttachments(id: string, files: ChatAttachment[], camera?:CameraPhotoDraft83) {
     const current = this.snapshot.conversations.find(c => c.id === id);
     if (!current || current.busy || current.deleting || this.disposed) return;
-    this.update(id, {attachments:this.validateDraftAttachments(current, files)}, true);
+    const attachments = this.validateDraftAttachments(current, files);
+    if (camera) this.notePhotos.capture(id,camera);
+    this.update(id, {attachments}, true);
   }
   /** Validate without mutation for the Share chooser; repeat atomically on confirmation. */
   sharedDraft(id: string, text: string, files: ChatAttachment[]) {
@@ -236,6 +250,7 @@ export class DirectChatStore {
       await waitForApplicationSession(this.lifetime.signal);
       if (this.disposed) return;
       await this.repository.remove(id);
+      this.notePhotos.release(id);
       const remaining = this.snapshot.conversations.filter(c => c.id !== id);
       this.publish({ conversations: remaining, activeId: this.snapshot.activeId === id ? remaining[0]?.id || null : this.snapshot.activeId });
       if (!remaining.length) this.create();
@@ -342,6 +357,8 @@ export class DirectChatStore {
             return granted ? () => currentTransfer() ? localPhotos : [] : undefined;
           } : undefined,
         transferAvailable: currentTransfer, history, previousSources, taskState, localPhotos,
+        pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),
+        bindPhotos:draftId=>this.notePhotos.bind(id,draftId,localPhotos),
         articleContinuation, articleSelection, signal: aborter.signal,
         inboxTriage: {
           requestInboxTriageApproval: limit => {
@@ -468,7 +485,7 @@ export class DirectChatStore {
   }
   dismiss(draft: ChatDraft) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
-    if (c && c.savingDraft !== draft.id && c.drafts.some(d => d.id === draft.id)) this.update(c.id, {
+    if (c && c.savingDraft !== draft.id && c.drafts.includes(draft)) this.update(c.id, {
       drafts: c.drafts.filter(d => d.id !== draft.id),
       ...(c.draftError?.id === draft.id ? { draftError: undefined } : {}),
       ...(c.taskState ? { taskState: recordEvidence(c.taskState, { tool: "draft_memory_fact", outcome: "dismissed", subject: draft.id, excerpt: "" }) } : {}),
@@ -591,24 +608,45 @@ export class DirectChatStore {
     }
   }
 
-  async approve({id}: ChatDraft) {
+  draftPhotos(draftId:string) {
+    return this.notePhotos.files(this.snapshot.activeId || "", draftId);
+  }
+  includeDraftPhotos(draft:ChatDraft, include:boolean) {
+    const c = this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
+    const photos = draft.photos;
+    if (!c || c.deleting || c.savingDraft || !photos || !c.drafts.includes(draft) ||
+        (include && this.draftPhotos(draft.id).length !== photos.count)) return;
+    this.update(c.id, {draftError:undefined, drafts:c.drafts.map(d=>d===draft
+      ? {...d,photos:{...photos,include:include ? true : undefined}} : d)},true);
+  }
+  async approve(approved: ChatDraft) {
+    const {id} = approved;
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     const draft = c?.drafts.find(d => d.id === id);
     if (!c || !draft || c.savingDraft || c.deleting || this.disposed) return;
+    if (approved !== draft) {
+      this.update(c.id, { draftError:{id,message:"Черновик изменился. Проверьте его и подтвердите ещё раз."} });
+      return;
+    }
     if (draft.reviewDate || draft.reviewPerson) {
       this.update(c.id, { draftError:{id, message:"Проверьте данные после правки текста."} });
       return;
     }
     this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
-      const noteId = await saveApprovedNote(this.profile, draft);
-      this.afterSave?.();
+      const withPhotos = draft.photos?.include;
+      if (withPhotos && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
+          draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))
+        throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
+      const noteId = withPhotos ? await this.notePhotos.save(this.profile,c.id,draft)
+        : await saveApprovedNote(this.profile, draft);
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (latest) this.update(c.id, {
         ...(latest.taskState ? { taskState: recordEvidence(latest.taskState, { tool: "draft_memory_fact", outcome: "saved", subject: draft.id, excerpt: "" }) } : {}),
         drafts: latest.drafts.filter(d => d.id !== draft.id), rows: [...latest.rows,
         { id: Crypto.randomUUID(), role: "info", text: "Сохранено в памяти.",
           memory: [{ id: noteId, title: draft.title.trim() || "Открыть запись", via: "assistant" }] }] }, true);
+      this.afterSave?.();
     } catch (error) {
       this.update(c.id, { draftError: {id, message: memoryErrorMessage(error)} }, true);
     } finally { this.update(c.id, { savingDraft: undefined }); }
@@ -618,6 +656,7 @@ export class DirectChatStore {
     this.cancelTransferApproval();
     this.disposed = true;
     this.lifetime.abort();
+    this.notePhotos.release();
     for (const request of this.requests.values()) request.abort();
     this.inboxTriage.revokeAll(); this.activeInboxTurns.clear(); this.stopInboxSessionWatch();
     this.requests.clear(); this.listeners.clear();

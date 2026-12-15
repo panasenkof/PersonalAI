@@ -4,7 +4,7 @@ import type { DirectChatStore } from '../direct-agent/chat-store';
 import { pickChatAttachmentsWithResults } from './pickChatAttachments';
 import type { ChatFileFailure } from './pickChatAttachments';
 import { MAX_CHAT_FILES, chatAttachmentAdmissionIssue, type ChatAttachment } from '../direct-agent/chat-attachments';
-export function useChatAttachments(store: DirectChatStore, conversationId: string | undefined, focused: boolean, onError: (message:string)=>void, onPhotoPicked?: (id:string)=>void) {
+export function useChatAttachments(store: DirectChatStore, conversationId: string | undefined, focused: boolean, onError: (message:string)=>void) {
   const [picking,setPicking]=useState(false);
   const [audioPreparing,setAudioPreparing]=useState(false);
   // Ephemeral UI diagnostics only. Not written to the encrypted conversation
@@ -55,8 +55,6 @@ export function useChatAttachments(store: DirectChatStore, conversationId: strin
       }
       if(accepted.length) {
         store.setAttachments(conversationId,[...existing,...accepted]);
-        const photo=[...accepted].reverse().find(file=>file.kind==="image");
-        if(photo)onPhotoPicked?.(photo.id);
       }
       // Accepted files remain available for Send even when another fails.
       // Dismissible per-file issues are shown alongside the composer, not as

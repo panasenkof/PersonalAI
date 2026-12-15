@@ -50,7 +50,6 @@ import Feather from "@expo/vector-icons/Feather";
 import { useWhisperStatus } from "../media/whisper";
 import { scheduleIndexTerms } from "../direct-agent/enrich-runner";
 import { scheduleVectors } from "../media/vector-runner";
-import { discardCameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { autoIndexNotePhotos83 } from "../media/auto-index-note-photos";
 
 const IMPORT_KIND_LABELS: Record<string, string> = {
@@ -439,35 +438,7 @@ export function MemoryImportScreen() {
     finally { if (alive.current) setPreparing(false); }
   }
   useEffect(() => {
-    const uri=route.params?.initialPhotoUri;
-    if(!uri || cameraStarted.current)return;
-    cameraStarted.current=true;
-    const folder=Paths.cache.uri.replace(/\/$/,"")+"/persai-camera-drafts/";
-    if(!uri.startsWith(folder) || uri.slice(folder.length).includes("/")){
-      setNotice("Недопустимый источник снимка.");return;
-    }
-    setPreparing(true);
-    void (async()=>{
-      let target:File|undefined;
-      try{
-        const dir=new Directory(Paths.cache,"persai-incoming");
-        dir.create({intermediates:true,idempotent:true});
-        const extension=uri.match(/\.(jpg|jpeg|png|webp)$/i)?.[0]?.toLowerCase() || ".jpg";
-        const mime=extension===".png"?"image/png":extension===".webp"?"image/webp":"image/jpeg";
-        target=new File(dir,Crypto.randomUUID()+extension);
-        await FileSystem.copyAsync({from:uri,to:target.uri});
-        if(!alive.current){if(target.exists)target.delete();return;}
-        ownedFiles.current.push(target.uri);
-        setFiles([{uri:target.uri,name:"Снимок"+extension,mimeType:mime}]);
-        setTitle("Снимок");setSourceChoice("photo");setSourcePickerOpen(false);
-        setProcessingOptionsOpen(false);setKeepOriginal(true);
-        setExtractedText("");setBody("");setNotice("");
-      }catch(e){if(target?.exists)target.delete();if(alive.current)setNotice(memoryErrorMessage(e));}
-      finally{discardCameraPhotoDraft83(uri);if(alive.current)setPreparing(false);}
-    })();
-  },[route.params?.initialPhotoUri]);
-  useEffect(() => {
-    if (cameraStarted.current || incoming || route.params?.initialPhotoUri) return;
+    if (cameraStarted.current || incoming) return;
     const source = route.params?.camera ? "camera" : route.params?.source;
     if (source !== "camera" && source !== "gallery" && source !== "file") return;
     cameraStarted.current = true;

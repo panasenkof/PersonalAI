@@ -1,5 +1,5 @@
 import React from "react";
-import { Image, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { Image, Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import type { ChatAttachment } from "../direct-agent/chat-attachments";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing } from "../design/nebula/tokens";
@@ -30,7 +30,7 @@ export function chatAttachmentRailHeight(
     const actions = Number(removable);
     const children = 1 + Number(image) + Number(description) + actions;
     return 2 * nebulaSpacing.xs + (children - 1) * nebulaSpacing.xs
-      + titleHeight + (image ? 114 : 0) + (description ? descriptionHeight : 0)
+      + (!image && removable ? Math.max(48,titleHeight) : titleHeight) + (image ? 114 : 0) + (description ? descriptionHeight : 0)
       + actions * actionHeight + 4; // Small native font/layout rounding allowance
   }));
 }
@@ -39,14 +39,14 @@ export function chatAttachmentRailHeight(
  * an explicit height can stretch to the FlatList viewport on Android and leave
  * huge empty coloured rectangles as the user scrolls.
  */
-export function ChatAttachmentList({files, onRemove, onSelectImage, selectedImageId, disabled=false}: {
+export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}: {
   files: ChatAttachment[]; onRemove?: (id:string)=>void;
-  onSelectImage?: (id:string)=>void; selectedImageId?:string; disabled?:boolean;
+  onPreview?: (id:string)=>void; disabled?:boolean;
 }) {
   const t=useTheme();
   const { fontScale } = useWindowDimensions();
   if (!files.length) return null;
-  const interactive=Boolean(onRemove || onSelectImage);
+  const interactive=Boolean(onRemove || onPreview);
   const height=chatAttachmentRailHeight(files,Boolean(onRemove),fontScale);
   return <ScrollView horizontal
     style={{height,flexGrow:0,flexShrink:0,alignSelf:"flex-start",maxWidth:"100%"}}
@@ -55,20 +55,19 @@ export function ChatAttachmentList({files, onRemove, onSelectImage, selectedImag
     {files.map((file,index) => <View key={file.id}
       style={{width:160,padding:nebulaSpacing.xs,borderRadius:nebulaRadii.field,
         backgroundColor:t.soft,gap:nebulaSpacing.xs}}>
-      {file.kind === "image" ? <Pressable accessibilityRole="button" disabled={disabled || !onSelectImage}
-        accessibilityLabel={"Выбрать фото "+file.name}
-        accessibilityState={{selected:selectedImageId===file.id}}
-        onPress={()=>onSelectImage?.(file.id)}
-        style={{borderWidth:selectedImageId===file.id?2:0,borderColor:t.accent,
+      <Pressable accessible={Boolean(onPreview)} accessibilityRole={onPreview ? "button" : undefined}
+        disabled={disabled || !onPreview} onPress={()=>onPreview?.(file.id)}
+        accessibilityLabel={onPreview ? "Открыть "+file.name : undefined}
+        style={{minHeight:onPreview?48:undefined,justifyContent:"center",gap:nebulaSpacing.xs,
           borderRadius:nebulaRadii.field,overflow:"hidden"}}>
-        <Image source={{uri:`data:${file.mime};base64,${file.data}`}}
+        {file.kind === "image" ? <Image source={{uri:`data:${file.mime};base64,${file.data}`}}
           accessibilityLabel={"Изображение "+file.name}
           style={{width:"100%",height:110,backgroundColor:t.panel}}
-          resizeMode="contain"/>
-      </Pressable> : null}
-      <Text numberOfLines={1} ellipsizeMode="middle" style={{color:t.text,fontSize:12}}>
-        {interactive ? file.name : file.kind==="image" ? `Фотография ${index+1}` : file.name}
-      </Text>
+          resizeMode="contain"/> : null}
+        <Text numberOfLines={1} ellipsizeMode="middle" style={{color:t.text,fontSize:12}}>
+          {interactive ? file.name : file.kind==="image" ? `Фотография ${index+1}` : file.name}
+        </Text>
+      </Pressable>
       {file.kind === "text" && file.name.startsWith("Текст PDF: ") ? <Text style={{color:t.muted,fontSize:12,lineHeight:17}}>
         Только текст PDF · оригинал не отправится
       </Text> : null}
@@ -80,4 +79,18 @@ export function ChatAttachmentList({files, onRemove, onSelectImage, selectedImag
         onPress={()=>onRemove(file.id)} /> : null}
     </View>)}
   </ScrollView>;
+}
+
+export function ChatAttachmentPreview({file,onClose}:{file?:ChatAttachment;onClose:()=>void}) {
+  if (!file) return null;
+  return <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <View style={{flex:1,backgroundColor:"rgba(0,0,0,0.94)",justifyContent:"center",padding:24,gap:12}}>
+      {file.kind==="image" ? <Image source={{uri:`data:${file.mime};base64,${file.data}`}}
+        style={{width:"100%",height:"75%"}} resizeMode="contain" accessibilityLabel="Просмотр фотографии"/> :
+        <ScrollView style={{maxHeight:"75%"}} accessibilityLabel={file.name}>
+          <Text selectable style={{color:"white",fontSize:16,lineHeight:24}}>{file.data}</Text>
+        </ScrollView>}
+      <NebulaAction icon="x" label="Закрыть" accessibilityLabel="Закрыть просмотр" onPress={onClose}/>
+    </View>
+  </Modal>;
 }

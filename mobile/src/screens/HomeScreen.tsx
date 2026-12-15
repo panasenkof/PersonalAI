@@ -1,12 +1,12 @@
 import { BottomSheet } from "../components/BottomSheet";
 import Feather from "@expo/vector-icons/Feather";
 import { useChatAttachments } from "../media/useChatAttachments";
-import { capturePhotoDraft83, discardCameraPhotoDraft83, stageChatImageForNote83 } from "../media/vision-chat-camera";
+import { capturePhotoDraft83, discardCameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { MAX_CHAT_FILES } from "../direct-agent/chat-attachments";
 import { planDocumentSynthesis } from "../direct-agent/document-synthesis";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
 import { imageCapability } from "../direct-agent/attachment-capabilities";
-import type { ChatAttachment } from "../direct-agent/chat-attachments";
+import { ChatAttachmentPreview } from "../media/ChatAttachmentList";
 import { loadPhotoResultCount, DEFAULT_PHOTO_RESULT_COUNT } from "../media/photo-result-preferences";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { onLocalMemorySessionChange } from "../local-memory/storage";
@@ -14,7 +14,7 @@ import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/n
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { ActivityIndicator, Alert, FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDirectChat } from "../direct-agent/ChatContext";
@@ -57,30 +57,15 @@ function NebulaHomeContent() {
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
   const [cameraBusy,setCameraBusy] = useState(false);
-  const [selectedPhotoId,setSelectedPhotoId]=useState<string|null>(null);
-  const [previewPhotoId,setPreviewPhotoId]=useState<string|null>(null);
-  const cameraOriginal=useRef(new Map<string,{conversationId:string;uri:string}>());
-  const releaseCameraOriginal=(id?:string)=>{
-    for(const [key,photo] of cameraOriginal.current){
-      if(id && key!==id)continue;
-      discardCameraPhotoDraft83(photo.uri);
-      cameraOriginal.current.delete(key);
-    }
-  };
+  const [previewId,setPreviewId]=useState<string|null>(null);
   const cameraController = useRef<AbortController|null>(null);
   useEffect(() => {
     const off=onLocalMemorySessionChange(unlocked => {
-      if(!unlocked){cameraController.current?.abort();releaseCameraOriginal();}
+      if(!unlocked){cameraController.current?.abort();setPreviewId(null);}
     });
-    return () => {cameraController.current?.abort();releaseCameraOriginal();off();};
+    return () => {cameraController.current?.abort();off();};
   },[profile]);
-  const {picking: pickingAttachment, pick: pickAttachment, audioPreparing, cancel: cancelAttachmentPreparation, failedFiles, dismissFailure} = useChatAttachments(store, active?.id, isFocused, setNotice, setSelectedPhotoId);
-  useEffect(()=>{
-    for(const [id,original] of cameraOriginal.current){
-      if(original.conversationId!==active?.id || !active?.attachments?.some(f=>f.id===id))
-        releaseCameraOriginal(id);
-    }
-  },[active?.id,active?.attachments]);
+  const {picking: pickingAttachment, pick: pickAttachment, audioPreparing, cancel: cancelAttachmentPreparation, failedFiles, dismissFailure} = useChatAttachments(store, active?.id, isFocused, setNotice);
   const [summaryId, setSummaryId] = useState<string | null>(null);
   const [summaryScope, setSummaryScope] = useState<DialogueSummaryScope>("last10");
   const [summaryLimit, setSummaryLimit] = useState<number | null>(null);
@@ -168,13 +153,11 @@ function NebulaHomeContent() {
   const artLayout = { listHeight: listViewportHeight, windowHeight: height,
     windowWidth: width, composerOccluded };
   const artworkSize = nebulaEmptyOrbSize(artLayout);
-  const selectedPhoto:ChatAttachment|undefined =
-    active?.attachments?.find(f=>f.id===selectedPhotoId && f.kind==="image");
-  const previewPhoto=active?.attachments?.find(f=>f.id===previewPhotoId && f.kind==="image");
+  const preview=active?.attachments?.find(f=>f.id===previewId);
   const drafts = active?.drafts || [];
   const editing = drafts.filter(d => editingIds.includes(d.id));
   const visuals = useHomeVisuals(orbPhase,
-    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length && !transferApproval,
+    isFocused && ready && !historyOpen && !summaryId && !preview && !editing.length && !transferApproval,
     viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
 
   async function captureToDraft() {
@@ -197,40 +180,13 @@ function NebulaHomeContent() {
       if(!current || current.busy || current.deleting || (current.attachments?.length || 0)>=MAX_CHAT_FILES){
         discardCameraPhotoDraft83(draft.originalUri);return;
       }
-      try{store.setAttachments(conversationId,[...(current.attachments || []),draft.attachment]);}
+      try{store.setAttachments(conversationId,[...(current.attachments || []),draft.attachment],draft);}
       catch(e){discardCameraPhotoDraft83(draft.originalUri);throw e;}
-      cameraOriginal.current.set(draft.attachment.id,{conversationId,uri:draft.originalUri});
-      setSelectedPhotoId(draft.attachment.id);
       Keyboard.dismiss();
       setComposerFocused(false);
     } catch(e) {
       if(!controller.signal.aborted)Alert.alert("Камера",memoryErrorMessage(e),[{text:"Закрыть"}]);
     } finally {cameraController.current=null;setCameraBusy(false);}
-  }
-  function discardSelectedPhoto() {
-    if(!selectedPhoto || busy || cameraBusy || !active?.id)return;
-    const photoId=selectedPhoto.id;
-    const conversationId=active.id;
-    const current=store.getSnapshot().conversations.find(c=>c.id===conversationId);
-    if(!current || current.busy || current.deleting)return;
-    store.setAttachments(conversationId,(current.attachments||[]).filter(file=>file.id!==photoId));
-    releaseCameraOriginal(photoId);
-    setPreviewPhotoId(value=>value===photoId?null:value);
-    setSelectedPhotoId(null);
-  }
-  async function saveSelectedPhotoNote() {
-    if(!selectedPhoto || !active?.id || busy || cameraBusy)return;
-    const photo=selectedPhoto;
-    const conversationId=active.id;
-    const matched=cameraOriginal.current.get(photo.id);
-    const original=matched?.conversationId===conversationId ? matched.uri : null;
-    let staged=original;
-    try {
-      if(!staged)staged=await stageChatImageForNote83(photo);
-      if(store.getSnapshot().activeId!==conversationId){discardCameraPhotoDraft83(staged);return;}
-      if(original)cameraOriginal.current.delete(photo.id); // ownership moves to MemoryImport
-      navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged});
-    }catch(e){if(staged)discardCameraPhotoDraft83(staged);setNotice(memoryErrorMessage(e));}
   }
   const sendOrStop = () => {
     if (busy) { store.stop(); return; }
@@ -309,6 +265,8 @@ function NebulaHomeContent() {
   const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
   const draftActions = {
     t, savingDraft: active?.savingDraft, draftError: active?.draftError,
+    photosFor: (id:string) => store.draftPhotos(id),
+    onIncludePhotos: (draft:ChatDraft, include:boolean) => store.includeDraftPhotos(draft,include),
     onApprove: (draft: ChatDraft) => { void store.approve(draft); },
     onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
     onDismiss: (draft: ChatDraft) => store.dismiss(draft),
@@ -429,7 +387,7 @@ function NebulaHomeContent() {
       pickingAttachment={pickingAttachment} audioPreparing={audioPreparing}
       draftImageSupport={draftImageSupport} failedFiles={failedFiles}
       ready={ready} busy={busy} dictating={dictating} cameraBusy={cameraBusy}
-      attachments={active?.attachments} selectedPhoto={selectedPhoto}
+      attachments={active?.attachments}
       question={question} activeId={active?.id} voiceReset={voiceReset}
       showWhisperImprove={showWhisperImprove} normalizationBusy={normalization.busy}
       normalizationNormalized={Boolean(normalization.normalized)}
@@ -440,17 +398,12 @@ function NebulaHomeContent() {
       onCancelAttachmentPreparation={cancelAttachmentPreparation}
       onPickAttachment={() => { void pickAttachment(); }}
       onDismissFailure={dismissFailure}
-      onSelectImage={setSelectedPhotoId}
+      onPreview={setPreviewId}
       onRemoveAttachment={id => { try {
-        releaseCameraOriginal(id);
         setNotice("");
         if (active) store.setAttachments(active.id, active.attachments!.filter(f => f.id !== id));
-        if (previewPhotoId === id) setPreviewPhotoId(null);
-        if (selectedPhotoId === id) setSelectedPhotoId(null);
+        if (previewId === id) setPreviewId(null);
       } catch (e) { setNotice((e as Error).message); } }}
-      onCancelSelectedPhoto={discardSelectedPhoto}
-      onSaveSelectedPhotoNote={() => { void saveSelectedPhotoNote(); }}
-      onPreviewSelectedPhoto={() => { if (selectedPhoto) setPreviewPhotoId(selectedPhoto.id); }}
       onQuestionChange={value => store.setQuestion(value)}
       onClearQuestion={() => { normalization.reset(); setVoiceReset(n => n + 1); }}
       onFocusChange={focused => { setComposerFocused(focused); if (!focused) store.flushDraft(); }}
@@ -463,14 +416,7 @@ function NebulaHomeContent() {
       onToggleNormalization={() => { void normalization.toggle(settings); }}
       onSendOrStop={sendOrStop}
     />
-    <Modal visible={Boolean(previewPhoto)} transparent animationType="fade" onRequestClose={()=>setPreviewPhotoId(null)}>
-      <View style={{flex:1,backgroundColor:"rgba(0,0,0,0.94)",justifyContent:"center",padding:16,gap:12}}>
-        {previewPhoto ? <Image source={{uri:`data:${previewPhoto.mime};base64,${previewPhoto.data}`}}
-          style={{width:"100%",height:"75%"}} resizeMode="contain" accessibilityLabel="Просмотр фотографии"/> : null}
-        <NebulaAction icon="x" label="Закрыть" size="compact" accessibilityLabel="Закрыть просмотр фото"
-          onPress={()=>setPreviewPhotoId(null)} />
-      </View>
-    </Modal>
+    <ChatAttachmentPreview file={preview} onClose={()=>setPreviewId(null)}/>
     <BottomSheet visible={Boolean(summaryId)} title="Итог диалога" onClose={() => setSummaryId(null)}>
       {summary.plan && summary.plan.totalRows <= 10 ? null :
         <NebulaAction icon="list" size="compact" label={summaryScope === "all" ? "Выбрать последние 10 сообщений" : "Выбрать весь диалог"}
