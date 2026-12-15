@@ -28,7 +28,6 @@ jest.mock("../move-proposal",()=>({
   previewMove:jest.fn(),confirmMove:jest.fn(),undoMove:jest.fn(),
 }));
 jest.mock("../../media/vision-chat-search",()=>({
-  localPhotoIntent83:jest.fn(()=>null),
   searchLocalPhotosFromChat83:jest.fn(),
 }));
 jest.mock("expo-crypto",()=>({randomUUID:()=>
@@ -77,10 +76,11 @@ function fixture(responses:unknown[]){
     if(!value)throw new Error("scripted LLM budget exceeded");
     return value;
   });
+  const diagnostic=jest.fn();
   const runner=jest.fn((options:any)=>runDirectAgent({
-    ...options,transport:transport as unknown as typeof fetch,
+    ...options,diagnostic,transport:transport as unknown as typeof fetch,
   }));
-  return {records,repo,transport,runner,store:new DirectChatStore("guest",repo,runner)};
+  return {records,repo,transport,runner,diagnostic,store:new DirectChatStore("guest",repo,runner)};
 }
 beforeEach(()=>{
   jest.clearAllMocks();
@@ -123,7 +123,7 @@ test("X016: an uncaptioned turn survives reopen, then a dictated comparison carr
   expect(searchApprovedNotes).not.toHaveBeenCalled();
   const first=records.get(id)!;
   expect(first.title).toBe("Вложения");
-  expect(first.rows[0]).toMatchObject({role:"user",text:"",attachments:[{id:image.id},{id:receiptFile.id}]});
+  expect(first.rows[0]).toMatchObject({role:"user",text:"",photoCount:1,attachments:[{id:receiptFile.id}]});
   expect(JSON.stringify(first)).not.toContain("Посмотри приложенные файлы");
   store.dispose();
 
@@ -136,8 +136,10 @@ test("X016: an uncaptioned turn survives reopen, then a dictated comparison carr
   expect(transport).toHaveBeenCalledTimes(2);
   const [before,after]=transport.mock.calls.map(([,init])=>JSON.parse(init.body).input);
   expect(before.at(-1).content.filter((block:any)=>block.text?.startsWith("Вложение:")).map((block:any)=>block.text))
-    .toEqual(["Вложение: "+image.name,"Вложение: "+receiptFile.name]);
-  expect(JSON.stringify(before)).toContain(image.data);
+    .toEqual(["Вложение: "+receiptFile.name]);
+  expect(JSON.stringify(before)).toContain("Локальных фото в сообщении: 1");
+  expect(JSON.stringify([before,first])).not.toContain(image.data);
+  expect(JSON.stringify([before,first])).not.toContain(image.name);
   expect(JSON.stringify(after)).not.toContain("Посмотри приложенные файлы");
   const [previous,current]=after.filter((row:any)=>row.role==="user");
   expect(JSON.stringify(previous)).toContain(receiptFile.data);
@@ -272,22 +274,108 @@ test("9T3-C1: host rejects stale preview after model receives a valid note handl
   store.dispose();
 });
 
-test("9T3-C1: photo query uses the one local search adapter through LLM without sending original bytes",async()=>{
-  const {store,transport}=fixture([
-    tool("search_local_photos",{mode:"image",description:""},"photo"),
-    answer("Нашёл фото велосипеда в памяти телефона."),
+// Exercise the real transport encoders and tool loop, including a supported
+// vision model. The adapter may return only the approved result handles.
+const connections = [
+  ["openai","https://api.openai.com/v1","gpt-4.1-mini","Найди похожие фотографии в моей памяти"],
+  ["openai-compatible","https://api.deepseek.com","deepseek-flash","Сравни с моими фото на телефоне. Есть ли совпадения?"],
+  ["anthropic","https://api.anthropic.com/v1","claude-test","Проверь, я уже снимал такое?"],
+];
+function step(provider:string, name?:string, args:object={}) {
+  if(provider==="openai")return name ? tool(name,args,name) : answer("Готово");
+  const reply=provider==="anthropic"
+    ? {content:[name ? {type:"tool_use",id:name,name,input:args} : {type:"text",text:"Готово"}]}
+    : {choices:[{message:{role:"assistant",content:name ? null : "Готово",
+        ...(name ? {tool_calls:[{id:name,type:"function",function:{name,arguments:JSON.stringify(args)}}]} : {})}}]};
+  return {ok:true,status:200,json:async()=>reply};
+}
+function expectPrivate(...parts:unknown[]) {
+  const serialized=JSON.stringify(parts);
+  for(const secret of [image.id,image.name,image.data,"private-vector-marker","file:///original.jpg"])
+    expect(serialized).not.toContain(secret);
+}
+
+test.each(connections)("X016 %s: paraphrases expose only the local match, even on an attempted escalation",async(provider,baseUrl,model,question)=>{
+  const {store,transport,diagnostic,records}=fixture([
+    step(provider,"search_local_photos",{mode:"image",description:""}),
+    step(provider,"request_photo_access"),step(provider),
+  ]);
+  (searchLocalPhotosFromChat83 as jest.Mock).mockResolvedValueOnce({
+    text:"Есть совпадение",memory:[{id:"saved",title:"Велосипед",via:"search",photo:true,
+      photoAttachmentId:"photo-bike",vector:"private-vector-marker",path:"file:///original.jpg"}],
+  });
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const decisions=jest.fn();
+  store.subscribe(()=>{const a=store.getSnapshot().transferApproval;if(a){decisions();a.decide(false);}});
+  store.setAttachments(id,[image]);
+  store.setQuestion(question);
+  await store.send({...settings,provider,baseUrl,model,allowWeb:true});
+  expect(searchLocalPhotosFromChat83).toHaveBeenCalledWith("guest",
+    {mode:"image",description:""},[image],expect.any(Object));
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(decisions).not.toHaveBeenCalled();
+  expect(diagnostic).toHaveBeenCalled();
+  expectPrivate(transport.mock.calls,diagnostic.mock.calls,records.get(id));
+  expect(transport.mock.calls[2][1].body).toContain("tool_not_allowed");
+  expect(records.get(id)?.rows.at(-1)?.memory?.[0]).toEqual({
+    id:"saved",title:"Велосипед",via:"search",photo:true,photoAttachmentId:"photo-bike"});
+  store.dispose();
+});
+
+test.each(connections)("X016 %s: a single host grant permits just the next model request",async(provider,baseUrl,model)=>{
+  const {store,transport,diagnostic,records}=fixture([
+    step(provider,"request_photo_access"),step(provider,"request_photo_access"),step(provider),
   ]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
+  const decisions:string[]=[];
+  store.subscribe(()=>{
+    const a=store.getSnapshot().transferApproval;
+    if(a){decisions.push(a.value);a.decide(a.kind==="photos");}
+  });
   store.setAttachments(id,[image]);
-  await store.searchPhotosWithAgent(settings,image,id);
-  expect(searchLocalPhotosFromChat83).toHaveBeenCalledWith("guest",
-    {mode:"image",description:""},[image],expect.any(Object));
-  expect(transport).toHaveBeenCalledTimes(2);
-  const outbound=transport.mock.calls.map(call=>JSON.stringify(JSON.parse(call[1].body)));
-  expect(outbound.join("")).not.toContain(image.data);
-  expect(outbound.join("")).not.toContain("image_url");
-  expect(store.getSnapshot().conversations[0].rows.at(-1)?.memory?.[0])
-    .toMatchObject({photo:true,photoAttachmentId:"photo-bike"});
+  store.setQuestion("Прочитай сумму на чеке");
+  await store.send({...settings,provider,baseUrl,model});
+  expect(decisions).toEqual([expect.stringContaining(model)]);
+  expect(decisions[0]).toContain(new URL(baseUrl).hostname);
+  const bodies=transport.mock.calls.map(([,init])=>init.body);
+  expect(bodies).toHaveLength(3);
+  expect(bodies[1]).toContain(image.data);
+  expect(bodies[1]).not.toContain(image.name);
+  expectPrivate(bodies[0],bodies[2],diagnostic.mock.calls,records.get(id));
+  expect(records.get(id)?.rows.at(-1)?.text).toBe("Готово");
   store.dispose();
+});
+
+test("X016: a retry on another model rechecks consent, preserves new text and expires on reopen",async()=>{
+  const {store,repo,runner,transport,diagnostic,records}=fixture([
+    tool("request_photo_access",{},"first"), {ok:false,status:503},
+    step("openai-compatible","request_photo_access"), {ok:false,status:503},
+  ]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const decisions:string[]=[];
+  store.subscribe(()=>{
+    const a=store.getSnapshot().transferApproval;
+    if(a){decisions.push(a.value);a.decide(false);}
+  });
+  store.setAttachments(id,[image]);
+  await store.send(settings);
+  const first=records.get(id)!.rows.at(-1)!;
+  expect(first.error).toBe(true);
+  store.setQuestion("Новый черновик");
+  await store.retry({...settings,provider:"openai-compatible",baseUrl:"https://api.deepseek.com",
+    model:"deepseek-flash"},id,first.id);
+  expect(decisions).toEqual([expect.stringContaining(settings.model),expect.stringContaining("deepseek-flash")]);
+  expect(records.get(id)?.rows.filter(r=>r.role==="user")).toHaveLength(1);
+  expect(records.get(id)?.question).toBe("Новый черновик");
+  expectPrivate(transport.mock.calls,diagnostic.mock.calls,records.get(id));
+  store.dispose();
+  const reopened=new DirectChatStore("guest",repo,runner);
+  await reopened.initialize();
+  await reopened.retry(settings,id,records.get(id)!.rows.at(-1)!.id);
+  expect(reopened.getSnapshot().notice).toContain("Прикрепите");
+  expect(transport).toHaveBeenCalledTimes(4);
+  reopened.dispose();
 });

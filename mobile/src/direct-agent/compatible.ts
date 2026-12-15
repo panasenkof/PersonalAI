@@ -56,13 +56,13 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   options.diagnostic?.("agent.prompt", { chars: systemText.length });
   const messages: Array<Record<string, unknown>> = conversation(options, search.context, systemText);
   const memory = catalog.memory;
-  const tools = catalog.definitions;
-  options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
   const anthropic = settings.provider === "anthropic";
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
+    const tools = catalog.definitions.filter(tool => catalog.available(tool, attempt < maxRequests));
+    options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
     const payload = anthropic
       ? {
           model, system: String(messages[0].content), max_tokens: MAX_OUTPUT_TOKENS,
@@ -84,7 +84,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       : { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: "Bearer " + settings.apiKey } : {}),
           // Yandex AI Studio identifies the cloud folder from the model URI.
           ...(yandexFolder(model) ? { "OpenAI-Project": yandexFolder(model)! } : {}) },
-      payload, anthropic ? "anthropic" : "chat") as Record<string, any>;
+      payload, anthropic ? "anthropic" : "chat", false, catalog.takePhotos()) as Record<string, any>;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error) { options.diagnostic?.("llm.provider_error", { protocol: anthropic ? "anthropic" : "chat", attempt });
       throw new Error("Модель не смогла обработать запрос"); }

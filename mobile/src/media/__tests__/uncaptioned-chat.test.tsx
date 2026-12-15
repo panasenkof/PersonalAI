@@ -34,6 +34,10 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
   expect(send).toHaveBeenCalledTimes(1);
   ui.rerender(<ChatComposer {...props} question="Прочти итог"/>);
   expect(ui.queryByText(/Подпись необязательна/)).toBeNull();
+  ui.rerender(<ChatComposer {...props} draftImageSupport="supported"
+    attachments={[{id:"i",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}]}/>);
+  expect(ui.getByText(/Фото останутся на телефоне/)).toBeTruthy();
+  expect(ui.queryByText(/получит модель/)).toBeNull();
   ui.rerender(<ChatComposer {...props} attachments={[]}/>);
   expect(ui.getByLabelText("Отправить запрос").props.accessibilityState.disabled).toBe(true);
 });
@@ -42,7 +46,7 @@ test("X016: the user bubble shows the attachment without an empty line or a subs
   const props:React.ComponentProps<typeof ChatRowView>={
     t,item:{id:"row",viewKey:"row",role:"user",text:"",attachments},
     profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
-    onSaveReply:noop,onOpenNote:noop,onRetryRequest:noop,onRetryPhoto:noop,onPhotoAction:noop,
+    onSaveReply:noop,onOpenNote:noop,onRetryRequest:noop,onPhotoAction:noop,
     onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,
   };
   const ui=render(<ChatRowView {...props}/>);
@@ -50,4 +54,7 @@ test("X016: the user bubble shows the attachment without an empty line or a subs
   expect(ui.getByTestId("chat-message-user").children).toHaveLength(1);
   ui.rerender(<ChatRowView {...props} item={{...props.item,text:"Сравни цены"}}/>);
   expect(ui.getByText("Сравни цены")).toBeTruthy();
+  ui.rerender(<ChatRowView {...props} item={{...props.item,attachments:undefined,photoCount:1}}/>);
+  expect(ui.getByText("Фото в сообщении: 1")).toBeTruthy();
+  expect(ui.getByTestId("chat-message-user").children).toHaveLength(1);
 });

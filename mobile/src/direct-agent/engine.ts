@@ -77,7 +77,10 @@ export type DirectAgentOptions = {
   /** 9T1: optional host-only bridge to the existing ACL-scoped text-to-photo
    * search. No image bytes, vectors or duplicate search index reach the LLM. */
   /** The model sees only that a selected local photo exists, never its bytes. */
-  photoQueryAvailable?: boolean;
+  localPhotoCount?: number;
+  /** A one-request capability, rechecked immediately before serialization.
+   * Neither the capability nor the images are tool results. */
+  requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
   searchPhotos?: (query: {mode:"text"|"image";description:string}) => Promise<{
     text: string; memory: ChatMemoryRef[];
     photoAction?: "model" | "import" | "prepare";
@@ -194,7 +197,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   // Validate the same complete turn before any lookup or provider-specific work.
   const prompt = options.prompt.trim();
   const attachments = checkedChatAttachments(options.attachments);
-  if (!prompt && !attachments.length) throw new Error("Введите вопрос");
+  if (!prompt && !attachments.length && !options.localPhotoCount) throw new Error("Введите вопрос");
   if (prompt.length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
   options = { ...options, prompt, attachments };
   options.diagnostic?.("agent.route", { provider: settings.provider, model: settings.model });
@@ -223,7 +226,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     // After a decision, remove the invitation from both the schema and the
     // prompt. Do not offer a permission when no follow-up call remains.
     const advertise = (tool: {name:string}) =>
-      tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt < maxRequests);
+      catalog.available(tool, attempt < maxRequests) &&
+      (tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt < maxRequests));
     const guidance = catalog.guidance.filter(advertise);
     const tools: object[] = catalog.definitions.filter(advertise).map(t => ({ type:"function", ...t, strict:true }));
     if (nativeWeb) {
@@ -243,7 +247,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
         model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...input], tools, store: false,
         include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
         max_output_tokens: reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
-      }, "responses", reasoning) as Response;
+      }, "responses", reasoning, catalog.takePhotos()) as Response;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");

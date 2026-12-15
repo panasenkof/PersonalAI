@@ -2,7 +2,6 @@ import React from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { Pressable, Text, View } from "react-native";
 import type { PresentedChatRow } from "../../design/nebula/chatPresentation";
-import type { LiveConversation } from "../../direct-agent/chat-store";
 import type { DirectAgentSettings } from "../../direct-agent/settings";
 import type { useTheme } from "../../theme";
 import { MarkdownText } from "../Markdown";
@@ -33,8 +32,8 @@ function sourceParts(url: string) {
 
 /** One existing bubble; layout and all callbacks remain owned by HomeScreen. */
 export function ChatRowView({
-  translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, retryPhoto, movingRowId,
-  onSaveReply, onOpenNote, onRetryRequest, onRetryPhoto, onPhotoAction,
+  translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, movingRowId,
+  onSaveReply, onOpenNote, onRetryRequest, onPhotoAction,
   onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource,
 }: {
   translucent?: boolean;
@@ -46,12 +45,10 @@ export function ChatRowView({
   busy: boolean;
   canSend: boolean;
   settings: DirectAgentSettings | null;
-  retryPhoto?: LiveConversation["retryPhoto"];
   movingRowId?: string;
   onSaveReply: (rowId: string) => void;
   onOpenNote: (noteId: string, photoAttachmentId?: string) => void;
   onRetryRequest?: () => void;
-  onRetryPhoto: (rowId: string) => void;
   onPhotoAction: (action: NonNullable<PresentedChatRow["photoAction"]>) => void;
   onConfirmProposal: (rowId: string, selectedInboxIds?:readonly string[]) => void;
   onDismissProposal: (rowId: string) => void;
@@ -103,7 +100,7 @@ export function ChatRowView({
               onPress={onRetryRequest} />
           </View> : null}
         </View> :
-          item.role === "user" && !item.text && item.attachments?.length ? null :
+          item.role === "user" && !item.text && (item.attachments?.length || item.photoCount) ? null :
           <Text selectable style={{ color: item.role === "user" ? t.userText : item.role === "info" ? t.muted : t.text, lineHeight: 23 }}>{item.text}</Text>)}
         {item.role === "assistant" && !item.streaming && item.contextChange ? <Text
           testID="chat-context-change" accessibilityRole="text"
@@ -113,9 +110,11 @@ export function ChatRowView({
             accessibilityLabel="Сохранить ответ в заметки" hint="Открыть черновик заметки без нового запроса ИИ"
             onPress={() => onSaveReply(item.id)} />
         </View> : null}
-        {retryPhoto?.rowId === item.id && retryPhoto ?
+        {item.role === "user" && item.photoCount ?
+          <Text style={{color:t.userText,lineHeight:22}}>Фото в сообщении: {item.photoCount}</Text> : null}
+        {item.photoAction && onRetryRequest ?
           <NebulaAction icon="refresh-cw" label="Повторить поиск по фото" size="compact"
-            disabled={busy || !canSend} onPress={() => onRetryPhoto(item.id)} /> : null}
+            disabled={busy || !canSend} onPress={onRetryRequest} /> : null}
         {item.photoAction ? <NebulaAction
           icon={item.photoAction === "import" ? "plus-circle" : "settings"}
           label={item.photoAction === "model" ? "Выбрать модель" : item.photoAction === "import" ? "Добавить фото в память" : "Подготовить фото"}

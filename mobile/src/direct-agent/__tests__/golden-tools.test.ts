@@ -39,7 +39,7 @@ const full = (): DirectAgentOptions => ({
   selectArticles: jest.fn(), searchPhotos: jest.fn(),
   previewMove: jest.fn(), previewSectionAction: jest.fn(),
   saveWorkspace: jest.fn(), workspaceAvailable: jest.fn(() => true),
-  contextClassificationEnabled: true, photoQueryAvailable: true,
+  contextClassificationEnabled: true, localPhotoCount: 1, requestPhotoAccess: jest.fn(),
   articleContinuation: article, articleSelection: article,
 });
 const modes: Array<{ name: string; options: () => DirectAgentOptions }> = [
@@ -73,6 +73,7 @@ test("ARCH-0: complete tool names and their order are readable without a snapsho
   expect(names).toEqual([
     "set_conversation_context",
     "search_local_notes",
+    "request_photo_access",
     "search_local_photos",
     "read_local_note",
     "search_local_source_segments",

@@ -40,7 +40,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const { settings, signal, status } = options;
   const check = () => { if (signal?.aborted) throw new Error("Запрос остановлен"); };
   check();
-  if (!options.attachments?.length && isSocialTurn(options.prompt)) {
+  if (!options.localPhotoCount && !options.attachments?.length && isSocialTurn(options.prompt)) {
     options.diagnostic?.("context.social_turn");
     return { context: todayLine(options.now) + "\nПользователь только приветствует, благодарит или прощается. Ответь кратко по смыслу. Память и интернет для этой реплики не проверялись и не требуются. Не предлагай посторонние личные записи из прошлых ответов.", builtinWeb: false, offerBuiltin: false, notes: [] as MemorySnippet[], used: [] as UsedNote[] };
   }
@@ -100,6 +100,8 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const context = [
     todayLine(options.now),
     taskContext(options.taskState),
+    options.localPhotoCount ? "Локальных фото в сообщении: " + options.localPhotoCount +
+      ". Содержимое пока недоступно. Учитывай цель разговора. Если человек просто делится, поддержи разговор. Если цель неясна, задай один короткий вопрос. Не проси доступ ради определения цели." : "",
     !allowed ? "Интернет запрещён настройками или просьбой пользователя; не вызывай веб-инструменты." : "",
     options.skipLocalMemory ? "Для этого явного запроса фотографии в интернет личная память не проверялась." :
       !prefetch ? "Вложения без подписи. Первичный поиск в памяти не выполнялся." :

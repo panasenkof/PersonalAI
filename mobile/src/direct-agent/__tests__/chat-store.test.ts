@@ -406,7 +406,9 @@ test("internet photo action sends only selected photo, requests web and preserve
   // The selected photo is consumed; unrelated draft files are preserved.
   expect(result.attachments).toHaveLength(1);
   expect(result.attachments?.[0].id).toBe("note");
-  expect(result.rows[0].attachments).toHaveLength(1);
+  expect(result.rows[0].photoCount).toBe(1);
+  expect(result.rows[0].attachments).toBeUndefined();
+  expect(JSON.stringify(records.get(id))).not.toContain(data);
   expect(result.rows[0].text).toBe("Что изображено на фото? Найти информацию в интернете");
   expect(result.title).not.toContain("Найди в интернете сведения");
   expect(records.get(id)?.rows.at(-1)?.sources).toEqual(["https://example.org/source"]);
@@ -427,12 +429,12 @@ test("internet photo action needs the exact selected image and enabled web, neve
 const tinyImage={id:"i",name:"bike.png",mime:"image/png" as const,kind:"image" as const,
   data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVz8AAAAASUVORK5CYII=",size:68};
 const deepseekPro={...settings,provider:"openai-compatible" as const,baseUrl:"https://api.deepseek.com",model:"deepseek-v4-pro"};
-test("H5: switching to a documented text-only model never consumes or uploads a pending photo",async()=>{
+test("H5: text-only endpoint rejects an explicit upload and preserves the entire draft",async()=>{
   const {repo,records}=repository(),runner=jest.fn();
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   const id=store.getSnapshot().activeId!;
   store.setQuestion("Посмотри фото");store.setAttachments(id,[tinyImage]);
-  await store.send(deepseekPro);
+  await store.send({...deepseekPro,allowWeb:true},tinyImage.id);
   expect(runner).not.toHaveBeenCalled();
   const draft=store.getSnapshot().conversations[0];
   expect(draft.question).toBe("Посмотри фото");
@@ -443,13 +445,13 @@ test("H5: switching to a documented text-only model never consumes or uploads a 
   // Draft can already be encrypted/persisted; only a network/model call is forbidden.
   store.dispose();
 });
-test("H5: a text-only model can answer a new text turn without uploading historical photos",async()=>{
+test.each(["deepseek-v4-pro","deepseek-flash","custom"])("H5: no historical photos go to %s",async model=>{
   const {repo,records}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Без фото ответить нельзя",sources:[],requests:1}));
   records.set("old",{id:"old",title:"Фото",createdAt:"2026-11-02",updatedAt:"2026-11-02",
     rows:[{id:"oldphoto",role:"user",text:"Найди велосипед",attachments:[tinyImage]}],
     drafts:[],question:"",interrupted:false});
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  store.setQuestion("О чём говорили?");await store.send(deepseekPro);
+  store.setQuestion("О чём говорили?");await store.send({...deepseekPro,model});
   expect(runner).toHaveBeenCalledTimes(1);
   const history=runner.mock.calls[0][0].history;
   expect(history[0].content).toContain("Изображения из этого старого сообщения не переданы");
@@ -457,14 +459,14 @@ test("H5: a text-only model can answer a new text turn without uploading histori
   expect(records.get("old")!.rows[0].attachments).toEqual([tinyImage]);
   store.dispose();
 });
-test("H5: explicit supported Flash model can pass a photo to the existing runner",async()=>{
-  const {repo}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Велосипед",sources:[],requests:1}));
+test("H5: a text-only model can use a local photo without permission to view it",async()=>{
+  const {repo}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Поиск",sources:[],requests:1}));
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   const id=store.getSnapshot().activeId!;
-  store.setQuestion("Что на фото?");store.setAttachments(id,[tinyImage]);
-  await store.send({...deepseekPro,model:"deepseek-flash"});
-  expect(runner).toHaveBeenCalledTimes(1);
-  expect(runner.mock.calls[0][0].attachments).toEqual([tinyImage]);
+  store.setQuestion("Это у меня уже было?");store.setAttachments(id,[tinyImage]);
+  await store.send(deepseekPro);
+  expect(runner.mock.calls[0][0]).toMatchObject({localPhotoCount:1,attachments:[]});
+  expect(runner.mock.calls[0][0].requestPhotoAccess).toBeUndefined();
   store.dispose();
 });
 
@@ -706,7 +708,7 @@ test.each(["switch","stop","lock","allow"])("web approval is scoped to an active
   store.setQuestion("Уточни");
   const sending = store.send({...settings, allowWeb:true});
   await requested.promise;
-  const approval = store.getSnapshot().webApproval!;
+  const approval = store.getSnapshot().transferApproval!;
   expect(approval.value).toBe("тестовый запрос");
   if (mode === "switch") store.create();
   if (mode === "stop") store.stop();
@@ -714,7 +716,31 @@ test.each(["switch","stop","lock","allow"])("web approval is scoped to an active
   approval.decide(true);
   await sending;
   expect(granted).toBe(mode === "allow");
-  expect(store.getSnapshot().webApproval).toBeUndefined();
+  expect(store.getSnapshot().transferApproval).toBeUndefined();
   expect(JSON.stringify([...records.values()])).not.toContain("тестовый запрос");
+  store.dispose();
+});
+
+
+test("X016: AppLock revokes a photo grant between approval and serialization",async()=>{
+  const {repo,records}=repository();
+  const runner=jest.fn(async(opts:any)=>{
+    const permission=opts.requestPhotoAccess();
+    const sheet=store.getSnapshot().transferApproval!;
+    sheet.decide(true);
+    const take=await permission;
+    const session=require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0];
+    session(false);
+    session(true);
+    sheet.decide(true);
+    expect(take()).toEqual([]);
+    return {text:"Без снимка",sources:[],requests:1};
+  });
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setAttachments(id,[tinyImage]);
+  await store.send({...deepseekPro,model:"deepseek-flash"});
+  expect(records.get(id)?.rows.at(-1)?.text).toBe("Без снимка");
+  expect(JSON.stringify(records.get(id))).not.toContain(tinyImage.data);
   store.dispose();
 });

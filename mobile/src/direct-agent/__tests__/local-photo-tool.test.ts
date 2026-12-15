@@ -249,7 +249,7 @@ test("9T1-R2 regression: ordinary memory references retain the previous eight-no
 
 test("9T-R2: one local-photo tool serves selected image and text; image never goes to LLM",async()=>{
   const search=jest.fn().mockResolvedValue({text:"Нашёл",memory:found});
-  const catalog=harness(search,{photoQueryAvailable:true});
+  const catalog=harness(search,{localPhotoCount:1});
   const descriptor=catalog.definitions.find(t=>t.name==="search_local_photos");
   expect(descriptor?.parameters).toMatchObject({
     properties:{mode:{enum:["text","image"]}},

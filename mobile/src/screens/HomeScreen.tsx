@@ -53,7 +53,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active, webApproval } = useDirectChat();
+  const { store, ready, error, notice: historyNotice, conversations, active, transferApproval } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -128,7 +128,7 @@ function NebulaHomeContent() {
     // Native Android still reports keyboardDidShow/Hide; focus is the fallback.
     if (!isFocused) {
       store.flushDraft();
-      store.cancelWebApproval();
+      store.cancelTransferApproval();
       setKeyboardOpen(false);
       setComposerFocused(false);
       return;
@@ -162,7 +162,7 @@ function NebulaHomeContent() {
   const busy = active?.busy || false;
   const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
-  const statusText = webApproval ? "Жду подтверждения"
+  const statusText = transferApproval ? "Жду подтверждения"
     : normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
   const composerOccluded = keyboardOpen || composerFocused;
   const artLayout = { listHeight: listViewportHeight, windowHeight: height,
@@ -174,7 +174,7 @@ function NebulaHomeContent() {
   const drafts = active?.drafts || [];
   const editing = drafts.filter(d => editingIds.includes(d.id));
   const visuals = useHomeVisuals(orbPhase,
-    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length && !webApproval,
+    isFocused && ready && !historyOpen && !summaryId && !previewPhoto && !editing.length && !transferApproval,
     viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
 
   async function captureToDraft() {
@@ -247,7 +247,10 @@ function NebulaHomeContent() {
     const conversationId=active.id;
     Alert.alert("Поиск в интернете","Фотография будет отправлена выбранной модели. Она определит объект и попробует найти сведения в интернете.",
       [{text:"Отмена",style:"cancel"},{text:"Найти",onPress:()=>{
-        if(store.getSnapshot().activeId===conversationId)void store.send(settings,id);
+        const snapshot = store.getSnapshot();
+        if(snapshot.activeId === conversationId &&
+          snapshot.conversations.find(c=>c.id===conversationId)?.attachments === active.attachments)
+          void store.send(settings,id);
       }}]);
   }
   async function saveSelectedPhotoNote() {
@@ -391,14 +394,12 @@ function NebulaHomeContent() {
       renderItem={({ item }) => <ChatRowView translucent={visuals.translucent}
         item={item} t={t} profile={profile} photoResultCount={photoResultCount}
         ready={ready} busy={busy} canSend={canSend} settings={settings}
-        retryPhoto={active?.retryPhoto} movingRowId={active?.movingRowId}
+        movingRowId={active?.movingRowId}
         onSaveReply={saveReplyToNotes}
         onOpenNote={(noteId, photoAttachmentId) => navigation.navigate("MemoryNote",
           {entityId:noteId, fromChat:true, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
-        onRetryRequest={active && settings && item.error && canRetryTurn(active, item.id)
+        onRetryRequest={active && settings && (item.error || item.photoAction) && canRetryTurn(active, item.id)
           ? () => { void store.retry(settings, active.id, item.id); } : undefined}
-        onRetryPhoto={() => { if (settings && active?.retryPhoto)
-          void store.searchPhotosWithAgent(settings, active.retryPhoto.image, active.id); }}
         onPhotoAction={action => action === "import" ? navigation.navigate("MemoryImport", {source:"photo"}) : navigation.navigate("PhotoSearchSettings")}
         onConfirmProposal={(rowId, selectedInboxIds) => { void store.confirmProposal(rowId, settings || undefined, selectedInboxIds); }}
         onDismissProposal={rowId => store.dismissProposal(rowId)}
@@ -421,19 +422,21 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
-    {webApproval ? <BottomSheet visible={isFocused} title="Поиск в интернете" onClose={() => webApproval.decide(false)}>
+    {transferApproval ? <BottomSheet visible={isFocused} title={transferApproval.kind === "photos" ? "Показать фото модели?" : "Поиск в интернете"} onClose={() => transferApproval.decide(false)}>
       <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
-        {webApproval.kind === "builtin"
+        {transferApproval.kind === "photos"
+          ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
+          : transferApproval.kind === "builtin"
           ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы и может использовать сведения из диалога и памяти. Проверить запросы заранее нельзя."
-          : "Отправить " + (webApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
-            " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[webApproval.provider] + "?"}
+          : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
+            " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[transferApproval.provider] + "?"}
       </Text>
       <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
-        {webApproval.value}
+        {transferApproval.value}
       </Text>
-      <NebulaAction label={webApproval.kind === "builtin" ? "Разрешить для этого ответа" : "Отправить один раз"}
-        onPress={() => webApproval.decide(true)} />
-      <NebulaAction label="Продолжить без интернета" onPress={() => webApproval.decide(false)} />
+      <NebulaAction label={transferApproval.kind === "builtin" ? "Разрешить для этого ответа" : "Отправить один раз"}
+        onPress={() => transferApproval.decide(true)} />
+      <NebulaAction label={transferApproval.kind === "photos" ? "Продолжить без фото" : "Продолжить без интернета"} onPress={() => transferApproval.decide(false)} />
     </BottomSheet> : null}
     <BottomSheet visible={editing.length > 0} title={editing.length > 1 ? "Проверить записи" : "Изменить запись"} onClose={() => {
       setEditingIds([]);
