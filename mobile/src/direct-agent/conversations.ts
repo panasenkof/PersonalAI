@@ -1,6 +1,6 @@
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
-import { withLocalMemoryDatabase } from "../local-memory/storage";
+import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
 import type { NoteProposal } from "./memory";
 import { parseTaskState } from "./task-state";
 import type { TaskState } from "./task-state";
@@ -61,7 +61,21 @@ export type SavedConversation = {
   attachments?: ChatAttachment[]; rows: ChatRow[]; drafts: ChatDraft[]; question: string; interrupted?: boolean; taskState?: TaskState;
   context?: ConversationContext;
 };
+/** Local selection only. Reads do not grant display or model access. The caller
+ * supplies the currently permitted conversations, never an LLM-supplied scope. */
+export type HistoryReadScope = {
+  currentId:string;
+  conversationIds:readonly string[];
+  signal:AbortSignal;
+  canRead:(profile:string,conversationId:string,rowId?:string)=>boolean;
+};
+export type HistoryExcerpt = {
+  conversationId:string; rowId:string; role:"user"|"assistant"; text:string;
+};
+export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean};
+
 export interface ConversationRepository {
+  readHistory?(scope:HistoryReadScope):AsyncGenerator<HistoryPage>;
   load(): Promise<SavedConversation[]>;
   save(conversation: SavedConversation): Promise<void>;
   remove(id: string): Promise<void>;
@@ -231,11 +245,97 @@ export function parseConversation(json: string): SavedConversation | null {
   };
 }
 
+// Local read ceiling, not a provider context allowance. Reject oversized
+// snapshots inside SQLite before they can cross the device bridge.
+const HISTORY_CONVERSATIONS = 32;
+const HISTORY_PAGE_SIZE = 4;
+const HISTORY_SNAPSHOT_BYTES = 512 * 1024;
+const HISTORY_ROWS = 24;
+const HISTORY_CHARS = 480;
+type HistorySnapshot = {id:string; updated_at:string; snapshot:string|null};
+
+/** Old records did not have per-message timestamps. A conversation timestamp
+ * is only a seek key. Unsupported/derived provenance is deliberately excluded. */
+function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope,profile:string,page:HistoryPage) {
+  let snapshot;
+  try { snapshot = source.snapshot && JSON.parse(source.snapshot); }
+  catch { page.incomplete=true; return; }
+  if (!snapshot || snapshot.id!==source.id || !Array.isArray(snapshot.rows) ||
+      typeof snapshot.createdAt!=="string" || snapshot.updatedAt!==source.updated_at) {
+    page.incomplete=true;
+    return;
+  }
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const row of snapshot.rows) {
+    if (typeof row?.id!=="string") continue;
+    if (seen.has(row.id)) repeated.add(row.id);
+    seen.add(row.id);
+  }
+  let remaining = HISTORY_ROWS;
+  for (let i=snapshot.rows.length-1; i>=0; i--) {
+    const row = snapshot.rows[i];
+    if (!row || typeof row.id!=="string" || !row.id || row.id.length>128 || repeated.has(row.id) ||
+        typeof row.text!=="string" || !row.text.trim() ||
+        (row.role!=="user" && row.role!=="assistant") ||
+        !scope.canRead(profile,source.id,row.id)) continue;
+    // Keep only plain utterances. No files, inbox results, tool receipts,
+    // summaries, derived memory text, links or unknown legacy annotations.
+    if (Object.keys(row).some(key=>key!=="id" && key!=="role" && key!=="text" &&
+        !(key==="sources" && Array.isArray(row.sources) && row.sources.length===0))) continue;
+    if (!remaining) { page.incomplete=true; break; }
+    remaining--;
+    if (row.text.length>HISTORY_CHARS) page.incomplete=true;
+    page.excerpts.push({conversationId:source.id,rowId:row.id,role:row.role,
+      text:row.text.slice(0,HISTORY_CHARS).replace(/[\uD800-\uDBFF]$/,"")});
+  }
+}
+
+async function* readHistory(profile:string,scope:HistoryReadScope):AsyncGenerator<HistoryPage> {
+  const {currentId,signal,canRead} = scope;
+  const active = ()=>!signal.aborted && localMemorySessionUnlocked();
+  if (!active() || !currentId) return;
+  // The iterator owns the continuation. A new task cannot supply a cursor
+  // from another profile. Recheck permissions before each page and after IO.
+  const allowed = new Set<string>();
+  let clipped = false;
+  for (const id of scope.conversationIds) {
+    if (!active()) return;
+    if (!id || id.length>128 || id===currentId || allowed.has(id) || !canRead(profile,id)) continue;
+    if (allowed.size===HISTORY_CONVERSATIONS) {clipped=true; break;}
+    allowed.add(id);
+  }
+  let cursor:Pick<HistorySnapshot,"id"|"updated_at"> | undefined;
+  while (active() && allowed.size) {
+    const page:HistoryPage = {excerpts:[],incomplete:clipped};
+    const batch:HistorySnapshot[] = await withLocalMemoryDatabase(profile,async db=>{
+      const ids = [...allowed].filter(id=>canRead(profile,id));
+      if (!active() || !ids.length) return [];
+      return db.getAllAsync<HistorySnapshot>(
+        "SELECT id,updated_at,CASE WHEN length(CAST(snapshot_json AS BLOB))<=? THEN snapshot_json END AS snapshot "+
+        "FROM direct_conversations WHERE id IN (SELECT value FROM json_each(?)) "+
+        (cursor ? "AND (updated_at<? OR (updated_at=? AND id>?)) " : "")+
+        "ORDER BY updated_at DESC,id ASC LIMIT ?",
+        [HISTORY_SNAPSHOT_BYTES,JSON.stringify(ids),...(cursor?[cursor.updated_at,cursor.updated_at,cursor.id]:[]),HISTORY_PAGE_SIZE]);
+    });
+    if (!active() || !batch.length) return;
+    for (const item of batch) {
+      allowed.delete(item.id);
+      if (canRead(profile,item.id)) readHistorySnapshot(item,scope,profile,page);
+    }
+    const last = batch[batch.length-1];
+    cursor = {id:last.id,updated_at:last.updated_at};
+    if (active() && (page.excerpts.length || page.incomplete)) yield page;
+    if (batch.length<HISTORY_PAGE_SIZE) return;
+  }
+}
+
 /** No plaintext files or SecureStore-sized chat blobs: full messages, sources
  * and pending note proposals use the existing per-profile SQLCipher database.
  * Unreadable records stay in the database untouched and are only reported. */
-export function conversationRepository(profile: string, onSkipped?: (count: number) => void): ConversationRepository {
+export function conversationRepository(profile: string, onSkipped?: (count: number) => void) {
   return {
+    readHistory:(scope:HistoryReadScope)=>readHistory(profile,scope),
     load: () => withLocalMemoryDatabase(profile, async db => {
       const rows = await db.getAllAsync<{ snapshot_json: string }>(
         "SELECT snapshot_json FROM direct_conversations ORDER BY updated_at DESC, id",
@@ -255,5 +355,5 @@ export function conversationRepository(profile: string, onSkipped?: (count: numb
     remove: id => withLocalMemoryDatabase(profile, async db => {
       await db.runAsync("DELETE FROM direct_conversations WHERE id=?", [id]);
     }),
-  };
+  } satisfies ConversationRepository;
 }
