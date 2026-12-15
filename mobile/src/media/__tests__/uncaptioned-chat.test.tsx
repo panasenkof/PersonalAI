@@ -8,6 +8,10 @@ import {ChatRowView} from "../../components/chat/ChatRowView";
 import {themeFor} from "../../theme";
 import {defaultDirectPreferences} from "../../direct-agent/settings";
 
+jest.mock("react-native-safe-area-context",()=>({
+  SafeAreaProvider:({children}:any)=>children,
+  useSafeAreaInsets:()=>({top:24,bottom:48,left:0,right:0}),
+}));
 jest.mock("../../design/nebula/NebulaHomeArtwork",()=>({NebulaHomeArtwork:()=>null}));
 jest.mock("@expo/vector-icons/Feather",()=>() => null);
 jest.mock("../../components/VoiceInput",()=>({VoiceInput:()=>null}));
@@ -80,10 +84,10 @@ test("X016: Android Back and Close only dismiss the attachment preview",()=>{
   fireEvent(ui.UNSAFE_getByType(Modal),"requestClose");
   ui.rerender(<ChatAttachmentPreview file={{id:"p",kind:"image",name:"img.jpg",mime:"image/jpeg",data:"/9j/2Q==",size:4}} onClose={close}/>);
   expect(ui.getByLabelText("Просмотр фотографии")).toBeTruthy();
-  fireEvent.press(ui.getByLabelText("Закрыть просмотр"));
+  fireEvent.press(ui.getByLabelText("Закрыть панель Вложение"));
   expect(close).toHaveBeenCalledTimes(2);
   ui.rerender(<ChatAttachmentPreview onClose={close}/>);
-  expect(ui.queryByLabelText("Закрыть просмотр")).toBeNull();
+  expect(ui.queryByLabelText("Закрыть панель Вложение")).toBeNull();
 });
 
 test("X016: review prepared copy and extracted text, opt in and block a lost photo without silently saving text",()=>{

@@ -1,8 +1,9 @@
 import React from "react";
-import { Image, Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { Image, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import type { ChatAttachment } from "../direct-agent/chat-attachments";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing } from "../design/nebula/tokens";
+import { BottomSheet } from "../components/BottomSheet";
 import { NebulaAction } from "../design/nebula/components";
 
 /** Bound the horizontal rail to its tallest real card, including multiline
@@ -82,15 +83,13 @@ export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}:
 }
 
 export function ChatAttachmentPreview({file,onClose}:{file?:ChatAttachment;onClose:()=>void}) {
+  const t = useTheme();
+  const {height} = useWindowDimensions();
   if (!file) return null;
-  return <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-    <View style={{flex:1,backgroundColor:"rgba(0,0,0,0.94)",justifyContent:"center",padding:24,gap:12}}>
-      {file.kind==="image" ? <Image source={{uri:`data:${file.mime};base64,${file.data}`}}
-        style={{width:"100%",height:"75%"}} resizeMode="contain" accessibilityLabel="Просмотр фотографии"/> :
-        <ScrollView style={{maxHeight:"75%"}} accessibilityLabel={file.name}>
-          <Text selectable style={{color:"white",fontSize:16,lineHeight:24}}>{file.data}</Text>
-        </ScrollView>}
-      <NebulaAction icon="x" label="Закрыть" accessibilityLabel="Закрыть просмотр" onPress={onClose}/>
-    </View>
-  </Modal>;
+  return <BottomSheet visible title="Вложение" onClose={onClose}>
+    <Text numberOfLines={2} ellipsizeMode="middle" style={{color:t.muted}}>{file.name}</Text>
+    {file.kind==="image" ? <Image source={{uri:`data:${file.mime};base64,${file.data}`}}
+      style={{width:"100%",height:height*0.58}} resizeMode="contain" accessibilityLabel="Просмотр фотографии"/> :
+      <Text selectable style={{color:t.text,fontSize:16,lineHeight:24}}>{file.data}</Text>}
+  </BottomSheet>;
 }
