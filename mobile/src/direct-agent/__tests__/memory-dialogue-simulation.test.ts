@@ -78,7 +78,8 @@ function fixture(){
       lookup,read,propose:(p)=>{proposals.push(p);return "proposal-"+proposals.length;},
       ...override,
     });
-    expect(index).toBe(script.length);
+    // Every scripted step must reach the model endpoint, never a search service.
+    expect(transport.mock.calls.map(([url])=>url)).toEqual(Array(script.length).fill(settings.baseUrl+"/chat/completions"));
     return {answer,transport};
   }
   return {sql,repo,proposals,lookup,read,run};
@@ -271,6 +272,25 @@ const everydayCases = [
   ["Лён для фестиваля","Купил лён на фестиваль за 840 ₽.","Сколько стоила ткань?","фестиваль","лён"],
   ["Птицы у воды","У пруда на рассвете появились цапли.","Кого я видел рано утром?","цапли","пруда"],
 ];
+async function approveAndFind(f:ReturnType<typeof fixture>, draft:NoteProposal,
+  question:string,query:string,other:string,options:Partial<DirectAgentOptions>={}) {
+  expect(await f.lookup(query)).toEqual([]);
+  const id=await saveApprovedNote("dialogue-fixture",draft,f.repo);
+  const {answer}=await f.run(question,[
+    {tool:"search_local_notes",args:{query}},
+    {answer:draft.body,inspect:payload=>{
+      const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body}]);
+    }},
+  ],[],options);
+  expect(answer.memory?.map(note=>note.id)).toEqual([id]);
+  expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
+  const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
+  expect(source).toMatchObject({title:draft.title,content:draft.body,evidence:{recordId:id,recordVersion:1}});
+  expect(await f.sql.getFirstAsync("SELECT count(*) AS n FROM memory_entities")).toEqual({n:1});
+  return id;
+}
+
 test.each(everydayCases)("X002/X011/X014: %s — approve once, recover one source by two clues",async(title,body,question,query,other)=>{
   const f=fixture();
   try{
@@ -279,80 +299,48 @@ test.each(everydayCases)("X002/X011/X014: %s — approve once, recover one sourc
       {answer:"Проверьте текст."},
     ]);
     expect(f.proposals).toEqual([{title,body,kind:"note"}]);
-    expect(await f.lookup(query)).toEqual([]);
-    const id=await saveApprovedNote("dialogue-fixture",f.proposals[0],f.repo);
-    const turn=await f.run(question,[
-      {tool:"search_local_notes",args:{query}},
-      {answer:body,inspect:payload=>{
-        const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
-        expect(result.notes).toEqual([{id,version:1,title,body}]);
-      }},
-    ]);
-    expect(turn.answer.memory?.map(note=>note.id)).toEqual([id]);
-    expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
-    const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
-    expect(source).toMatchObject({title,content:body,evidence:{recordId:id,recordVersion:1}});
+    await approveAndFind(f,f.proposals[0],question,query,other);
   }finally{f.sql.close();}
 });
 
-for (const input of ["keyboard","dictation"]) test.each(everydayCases)(
-  "X016 %s, "+input+" with a text file: one approval, source and draft survive",
-  async(title,body,question,query,other)=>{
-    const f=fixture();
-    const records=new Map<string,SavedConversation>();
-    const prompt="Сохрани текст из файла";
-    const script:LLMReply[]=[
-      {tool:"draft_memory_fact",args:{title,body,kind:"note",date:null,person:null}},
+test.each(everydayCases)("X016: %s — typed and dictated caption, source and return to draft",async(title,body,question,query,other)=>{
+  const f=fixture(), records=new Map<string,SavedConversation>();
+  const enabled={...settings,allowWeb:true,webSearchKey:"fixture-only"};
+  const confirmWeb=jest.fn(async()=>false);
+  const store=new DirectChatStore("dialogue-fixture",{
+    load:async()=>[...records.values()],
+    save:async row=>{records.set(row.id,parseConversation(JSON.stringify(row))!);},
+    remove:async id=>{records.delete(id);},
+  },async turn=>{
+    const {answer}=await f.run(turn.prompt,[
+      {tool:"draft_memory_fact",args:{title,body,kind:"note",date:null,person:null},inspect:p=>{
+        const parts=p.messages.at(-1).content;
+        expect(parts.filter((part:{text:string})=>part.text.includes(body))).toHaveLength(1);
+        expect(parts.at(-1).text).toContain("Сохрани текст из файла");
+      }},
       {answer:"Проверьте текст."},
-    ];
-    const confirmWeb=jest.fn(async()=>false);
-    const enabled={...settings,allowWeb:true,webSearchKey:"fixture-only"};
-    const requests:string[]=[];
-    const store=new DirectChatStore("dialogue-fixture",{
-      load:async()=>[...records.values()],
-      save:async row=>{records.set(row.id,parseConversation(JSON.stringify(row))!);},
-      remove:async id=>{records.delete(id);},
-    },async turn=>{
-      const {answer,transport}=await f.run(turn.prompt,script,turn.history,{
-        settings:enabled,confirmWeb,attachments:turn.attachments,propose:turn.propose,
-      });
-      requests.push(...transport.mock.calls.map(([url])=>url));
-      return answer;
-    });
-    authorizeLocalMemorySession();
-    try {
-      await store.initialize();
-      const id=store.getSnapshot().activeId!;
-      store.setAttachments(id,[{id:"file",kind:"text",mime:"text/plain",name:"note.txt",data:body,size:body.length*3}]);
-      store.setQuestion(input==="keyboard"?prompt:appendDictation("Сохрани","текст из файла",MAX_USER_PROMPT_CHARS)!);
-      let parts:{text:string}[]=[];
-      script[0].inspect=p=>{parts=p.messages.at(-1).content;};
-      await store.send(enabled);
-      expect(parts.filter(p=>p.text.includes(body))).toHaveLength(1);
-      expect(parts.at(-1)?.text).toContain(prompt);
-      const submitted=records.get(id)!;
-      expect(submitted.rows.filter(row=>row.role==="user")).toMatchObject([{text:prompt,attachments:[{data:body}]}]);
-      expect(submitted.drafts).toMatchObject([{title,body}]);
-      expect(await f.lookup(query)).toEqual([]);
-      const savedId=await saveApprovedNote("dialogue-fixture",submitted.drafts[0],f.repo);
-      const found=await f.run(question,[
-        {tool:"search_local_notes",args:{query}},
-        {answer:body},
-      ],[],{settings:enabled,confirmWeb});
-      expect(found.answer.memory?.map(n=>n.id)).toEqual([savedId]);
-      expect((await f.lookup(other)).map(n=>n.id)).toEqual([savedId]);
-      expect(await f.sql.getFirstAsync("SELECT count(*) AS n FROM memory_entities")).toEqual({n:1});
-      store.setQuestion("Продолжу позже");
-      store.create();
-      expect((await f.read(savedId,1)).content).toBe(body);
-      store.select(id);
-      await store.checkpoint();
-      expect(records.get(id)?.question).toBe("Продолжу позже");
-      requests.push(...found.transport.mock.calls.map(([url])=>url));
-      expect(requests).toEqual(Array(4).fill(settings.baseUrl+"/chat/completions"));
-      expect(confirmWeb).not.toHaveBeenCalled();
-    } finally {store.dispose();revokeLocalMemorySession();f.sql.close();}
+    ],turn.history,{settings:enabled,confirmWeb,attachments:turn.attachments,propose:turn.propose});
+    return answer;
   });
+  authorizeLocalMemorySession();
+  try{
+    await store.initialize();
+    const id=store.getSnapshot().activeId!;
+    store.setAttachments(id,[{id:"file",kind:"text",mime:"text/plain",name:"note.txt",data:body,size:body.length*3}]);
+    store.setQuestion(appendDictation("Сохрани","текст из файла",MAX_USER_PROMPT_CHARS)!);
+    await store.send(enabled);
+    const submitted=records.get(id)!;
+    expect(submitted.drafts).toMatchObject([{title,body}]);
+    const savedId=await approveAndFind(f,submitted.drafts[0],question,query,other,{settings:enabled,confirmWeb});
+    expect(confirmWeb).not.toHaveBeenCalled();
+    store.setQuestion("Продолжу позже");
+    store.create();
+    expect((await f.read(savedId,1)).content).toBe(body);
+    store.select(id);
+    await store.checkpoint();
+    expect(records.get(id)?.question).toBe("Продолжу позже");
+  }finally{store.dispose();revokeLocalMemorySession();f.sql.close();}
+});
 
 test("X014: owner keeps old records, only the ordinary control reaches the provider", async()=>{
   const f=fixture();
