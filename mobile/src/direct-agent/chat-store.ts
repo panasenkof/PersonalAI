@@ -30,6 +30,13 @@ export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string;
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
 type WebApproval = WebRequest & { decide: (allow: boolean) => void };
 export type ChatSnapshot = { webApproval?: WebApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+/** Only the current failed turn owns a retry. Private photos use their local action. */
+export function canRetryTurn(conversation: LiveConversation, errorRowId: string): boolean {
+  const last = conversation.rows.at(-1);
+  return last?.role === "info" && last.error === true && last.id === errorRowId &&
+    conversation.retryPhoto?.rowId !== errorRowId;
+}
+
 /** Owns work independently of the navigation tree. Only an explicit Stop or
  * a profile change aborts the model; focus/blur and overlays never do. */
 export class DirectChatStore {
@@ -405,7 +412,10 @@ export class DirectChatStore {
     }
   }
   /** Re-run the last submitted turn without borrowing the draft slot. */
-  async retry(settings: DirectAgentSettings) {
+  async retry(settings: DirectAgentSettings, conversationId: string, errorRowId: string) {
+    if (this.snapshot.activeId !== conversationId) return;
+    const current = this.snapshot.conversations.find(c => c.id === conversationId);
+    if (!current || !canRetryTurn(current, errorRowId)) return;
     await this.send(settings, undefined, undefined, true);
   }
   /** H-SAVE1b still uses the same encrypted conversation writer and owner. */

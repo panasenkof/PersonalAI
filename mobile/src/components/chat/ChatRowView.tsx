@@ -50,7 +50,7 @@ export function ChatRowView({
   movingRowId?: string;
   onSaveReply: (rowId: string) => void;
   onOpenNote: (noteId: string, photoAttachmentId?: string) => void;
-  onRetryRequest: () => void;
+  onRetryRequest?: () => void;
   onRetryPhoto: (rowId: string) => void;
   onPhotoAction: (action: NonNullable<PresentedChatRow["photoAction"]>) => void;
   onConfirmProposal: (rowId: string, selectedInboxIds?:readonly string[]) => void;
@@ -98,7 +98,7 @@ export function ChatRowView({
             <Feather name="alert-triangle" size={16} color={t.err} style={{ marginTop: 2 }} />
             <Text selectable accessibilityRole="alert" style={{ flex: 1, color: t.err, lineHeight: 21 }}>{errorHeadline(item.text)}</Text>
           </View>
-          {ready && !busy && settings ? <View style={{ alignSelf: "flex-start" }}>
+          {ready && !busy && settings && onRetryRequest ? <View style={{ alignSelf: "flex-start" }}>
             <NebulaAction icon="refresh-cw" label="Повторить" size="compact" accessibilityLabel="Повторить последний запрос"
               onPress={onRetryRequest} />
           </View> : null}

@@ -122,7 +122,8 @@ test("retry re-runs the same question without duplicating the user bubble", asyn
   const store = new DirectChatStore("guest", repo, runner); await store.initialize();
   store.setQuestion("Вопрос"); await store.send(settings);
   runner.mockImplementationOnce(() => Promise.resolve({ text: "Ответ после повтора", sources: [], requests: 1 }));
-  await store.retry(settings);
+  const failed=store.getSnapshot().conversations[0];
+  await store.retry(settings,failed.id,failed.rows.at(-1)!.id);
   const current = store.getSnapshot().conversations[0];
   expect(current.rows.filter(r => r.role === "user")).toHaveLength(1);
   expect(current.rows.at(-1)).toMatchObject({ role: "assistant", text: "Ответ после повтора" });
@@ -144,7 +145,8 @@ test("X016: retry sends only the uncaptioned turn once and leaves the next draft
   expect(records.get(id)?.rows.at(-1)).toMatchObject({role:"info",error:true});
   store.setQuestion("Другой вопрос");
   store.setAttachments(id,[{...file,id:"next",data:"Другой документ"}]);
-  await Promise.all([store.retry(settings),store.retry(settings)]);
+  const errorId=records.get(id)!.rows.at(-1)!.id;
+  await Promise.all([store.retry(settings,id,errorId),store.retry(settings,id,errorId)]);
   expect(runner).toHaveBeenCalledTimes(3);
   const retry=runner.mock.calls[2][0];
   expect(retry.prompt).toBe("");
@@ -154,6 +156,34 @@ test("X016: retry sends only the uncaptioned turn once and leaves the next draft
   expect(saved.rows.filter(row=>row.role==="user").map(row=>row.text)).toEqual(["Сейчас пришлю чек",""]);
   expect(saved.question).toBe("Другой вопрос");
   expect(saved.attachments).toEqual([expect.objectContaining({id:"next"})]);
+  store.dispose();
+});
+
+test("X016: a stale retry cannot submit a newer file or cross conversations",async()=>{
+  const {repo}=repository();
+  const runner=jest.fn().mockRejectedValue(new Error("Нет связи"));
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const first=store.getSnapshot().activeId!;
+  const fail=async(id:string,name:string)=>{
+    store.setAttachments(id,[{id:name,name,kind:"text",mime:"text/plain",data:name,size:name.length}]);
+    await store.send(settings);
+    return store.getSnapshot().conversations.find(c=>c.id===id)!.rows.at(-1)!.id;
+  };
+  const old=await fail(first,"old.txt");
+  const latest=await fail(first,"current.txt");
+  await store.retry(settings,first,old);
+  expect(runner).toHaveBeenCalledTimes(2);
+  store.create();
+  const second=store.getSnapshot().activeId!;
+  const unrelated=await fail(second,"unrelated.txt");
+  await store.retry(settings,first,latest);
+  await store.retry(settings,first,unrelated);
+  expect(runner).toHaveBeenCalledTimes(3);
+  store.select(first);
+  await store.retry(settings,first,latest);
+  expect(runner).toHaveBeenCalledTimes(4);
+  expect(runner.mock.calls[3][0].attachments[0].name).toBe("current.txt");
   store.dispose();
 });
 

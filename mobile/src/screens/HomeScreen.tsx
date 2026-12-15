@@ -18,6 +18,7 @@ import { ActivityIndicator, Alert, FlatList, Image, Keyboard, KeyboardAvoidingVi
 import { useProfile } from "../profile/ProfileContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDirectChat } from "../direct-agent/ChatContext";
+import { canRetryTurn } from "../direct-agent/chat-store";
 import { anonymousLocalAllowed, loadDirectConnections, searchKeyOf } from "../direct-agent/settings";
 import { searchProviderOf } from "../direct-agent/web-search";
 import type { DirectAgentSettings } from "../direct-agent/settings";
@@ -394,7 +395,8 @@ function NebulaHomeContent() {
         onSaveReply={saveReplyToNotes}
         onOpenNote={(noteId, photoAttachmentId) => navigation.navigate("MemoryNote",
           {entityId:noteId, fromChat:true, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
-        onRetryRequest={() => { if (settings) void store.retry(settings); }}
+        onRetryRequest={active && settings && item.error && canRetryTurn(active, item.id)
+          ? () => { void store.retry(settings, active.id, item.id); } : undefined}
         onRetryPhoto={() => { if (settings && active?.retryPhoto)
           void store.searchPhotosWithAgent(settings, active.retryPhoto.image, active.id); }}
         onPhotoAction={action => action === "import" ? navigation.navigate("MemoryImport", {source:"photo"}) : navigation.navigate("PhotoSearchSettings")}
