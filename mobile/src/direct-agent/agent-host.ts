@@ -217,10 +217,13 @@ export function prepareAgentDraft(input: DraftInputs) {
     if(internetPhotoId && (!selected || !settings.allowWeb))return;
     const prompt = internetPhotoId
       ? "Найди в интернете сведения о том, что изображено на приложенной фотографии. Определи объект по фото, затем воспользуйся разрешённым веб-поиском. Ответь по-русски, приведи проверяемые факты и ссылки на реальные источники. Если изображение или поиск недоступны, сообщи об этом, не выдумывай источники."
-      : intent?.prompt || current.question.trim() || "Посмотри приложенные файлы.";
+      : intent?.prompt ?? current.question.trim();
     const displayPrompt = internetPhotoId ? "Что изображено на фото? Найти информацию в интернете" : prompt;
-    const draftFiles = checkedChatAttachments(internetPhotoId ? [selected!] :
-      intent?.preserveDraft ? [] : current.attachments);
+    let draftFiles: ChatAttachment[];
+    try {
+      draftFiles = checkedChatAttachments(internetPhotoId ? [selected!] :
+        intent?.preserveDraft ? [] : current.attachments);
+    } catch (e) { report({error:(e as Error).message}); return; }
     const localPhotoMatch=!internetPhotoId&&!intent ? localPhotoIntent83(prompt,draftFiles):null;
     const imageQueryFiles=localPhotoMatch?.mode==="image"
       ? draftFiles.filter(f=>f.kind==="image") : [];
@@ -296,16 +299,17 @@ export function pendingTurnPatch(input: {
 }): Partial<LiveConversation> {
   const { current, taskState, displayPrompt, internetPhotoId, intent, rerun, attachments } = input;
     return {
-      taskState, question: (internetPhotoId||intent?.preserveDraft) ? current.question : "",
+      taskState, question: (rerun||internetPhotoId||intent?.preserveDraft) ? current.question : "",
       // Camera/selected-photo and article-more actions preserve unrelated
       // drafts. A local query photo is never persisted as a chat attachment.
       attachments: internetPhotoId
         ? (current.attachments || []).filter(file=>file.id!==internetPhotoId)
         : intent?.privatePhoto
           ? (current.attachments||[]).filter(file=>file.id!==intent.privatePhoto!.id)
-          : intent?.preserveDraft ? current.attachments : [],
+          : rerun || intent?.preserveDraft ? current.attachments : [],
       busy: true, progress: "Сохраняю вопрос…", updatedAt: new Date().toISOString(),
-      title: current.rows.length ? current.title : displayPrompt.slice(0, 60),
+      title: current.rows.length ? current.title : displayPrompt.slice(0, 60) ||
+        (attachments.length > 1 ? "Вложения" : attachments[0]?.kind === "image" ? "Фото" : "Файл"),
       // A retry re-runs the same question: the user bubble already exists.
       rows: rerun ? current.rows : [...current.rows, { id: Crypto.randomUUID(), role: "user", text: displayPrompt, ...(attachments.length ? {attachments} : {}) }],
     };

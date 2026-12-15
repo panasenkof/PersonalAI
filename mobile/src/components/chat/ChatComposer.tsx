@@ -90,6 +90,10 @@ export function ChatComposer({
         <ChatAttachmentList files={attachments} disabled={busy || cameraBusy || pickingAttachment}
           selectedImageId={selectedPhoto?.id} onSelectImage={onSelectImage}
           onRemove={onRemoveAttachment}/>
+        {!busy && canSend && settings && !question.trim() && draftImageSupport !== "unsupported" ?
+          <Text accessibilityLiveRegion="polite" style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
+            Подпись необязательна. По кнопке «Отправить» вложения получит модель «{settings.model}».
+          </Text> : null}
         {selectedPhoto ? <PhotoContextActions disabled={busy || cameraBusy || pickingAttachment}
           onCancel={onCancelSelectedPhoto}
           actions={[

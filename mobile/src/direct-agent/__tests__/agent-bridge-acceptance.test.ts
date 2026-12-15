@@ -5,7 +5,9 @@
 import { DirectChatStore } from "../chat-store";
 import { runDirectAgent } from "../engine";
 import { parseConversation,type ConversationRepository,type SavedConversation } from "../conversations";
-import { searchApprovedNotes,readApprovedNote } from "../memory";
+import {appendDictation} from "../../media/voice";
+import {MAX_USER_PROMPT_CHARS} from "../limits";
+import { searchApprovedNotes,readApprovedNote,saveApprovedNote } from "../memory";
 import { previewMove,confirmMove,undoMove } from "../move-proposal";
 import { localMemorySessionUnlocked,waitForApplicationSession } from "../../local-memory/storage";
 import { searchLocalPhotosFromChat83 } from "../../media/vision-chat-search";
@@ -105,6 +107,112 @@ beforeEach(()=>{
       photo:true,photoAttachmentId:"photo-bike",
     }],
   });
+});
+
+const receiptFile:ChatAttachment={
+  id:"receipt",kind:"text",mime:"text/plain",name:"receipt.txt",data:"Итого 840",size:9,
+};
+
+test.each([
+  ["openai","https://api.openai.com/v1","gpt-4.1-mini"],
+  ["openai-compatible","https://api.deepseek.com","deepseek-flash"],
+  ["anthropic","https://api.anthropic.com/v1","claude-sonnet-4-20250514"],
+])("X016: %s preserves an uncaptioned turn across provider payloads and reopen",async(provider,baseUrl,model)=>{
+  const reply=(text:string)=>provider==="openai" ? answer(text) : {
+    ok:true,status:200,json:async()=>provider==="anthropic"
+      ? {content:[{type:"text",text}],stop_reason:"end_turn"}
+      : {choices:[{message:{role:"assistant",content:text},finish_reason:"stop"}]},
+  };
+  const connection={...settings,provider,baseUrl,model,allowWeb:true};
+  const {store,repo,runner,transport,records}=fixture([reply("Что сравнить?"),reply("Суммы равны.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setAttachments(id,[image,receiptFile]);
+  store.setQuestion("  ");
+  expect(transport).not.toHaveBeenCalled();
+  await store.send(connection);
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(searchApprovedNotes).not.toHaveBeenCalled();
+  expect(runner.mock.calls[0][0].prompt).toBe("");
+  const first=records.get(id)!;
+  expect(first.title).toBe("Вложения");
+  expect(first.rows[0]).toMatchObject({role:"user",text:"",attachments:[{id:image.id},{id:receiptFile.id}]});
+  expect(first.rows.at(-1)?.text).toBe("Что сравнить?");
+  expect(JSON.stringify(first)).not.toContain("Посмотри приложенные файлы");
+  store.dispose();
+  const reopened=new DirectChatStore("guest",repo,runner);
+  await reopened.initialize();
+  reopened.setQuestion(appendDictation("Сравни","суммы",MAX_USER_PROMPT_CHARS)!);
+  await reopened.send(connection);
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(runner.mock.calls[1][0].prompt).toBe("Сравни суммы");
+  for (const [index,[,init]] of transport.mock.calls.entries()) {
+    const body=JSON.parse(init.body);
+    const turn=(body.input||body.messages).find((row:any)=>row.role==="user");
+    expect(init.body).not.toContain("Посмотри приложенные файлы");
+    expect(JSON.stringify(turn.content)).not.toContain("Вопрос пользователя:");
+    const includeImage=index===0 || provider==="openai-compatible";
+    expect(JSON.stringify(turn.content).includes(image.data)).toBe(includeImage);
+    if (!includeImage) expect(JSON.stringify(turn.content)).toContain("не переданы");
+    expect(JSON.stringify(turn.content)).toContain(receiptFile.data);
+    expect(turn.content.filter((block:any)=>block.text?.startsWith("Вложение:")).map((block:any)=>block.text))
+      .toEqual((includeImage?[image,receiptFile]:[receiptFile]).map(f=>"Вложение: "+f.name));
+    expect(turn.content.some((block:any)=>block.text==="")).toBe(false);
+  }
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  reopened.dispose();
+});
+
+test("X016: the task in the preceding user turn reaches the model with the next file",async()=>{
+  const {store,transport,records}=fixture([answer("Пришлите чек."),answer("840")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const task="Пришлю чек, найди итог";
+  store.setQuestion(task);
+  await store.send(settings);
+  store.setAttachments(id,[receiptFile]);
+  await store.send(settings);
+  expect(transport).toHaveBeenCalledTimes(2);
+  const request=JSON.parse(transport.mock.calls[1][1].body);
+  const [system,previous,answerRow,submitted]=request.input;
+  expect(system.content).toContain("Без подписи учитывай уже поставленную задачу");
+  expect(previous).toMatchObject({role:"user",content:expect.stringContaining(task)});
+  expect(answerRow).toMatchObject({role:"assistant",content:"Пришлите чек."});
+  expect(JSON.stringify(submitted)).toContain(receiptFile.data);
+  expect(records.get(id)?.rows.map(row=>row.text)).toEqual([task,"Пришлите чек.","","840"]);
+  expect(searchApprovedNotes).toHaveBeenCalledTimes(1);
+  store.dispose();
+});
+
+test("X016: typed and dictated words plus a document form a single user message",async()=>{
+  const {store,records,transport}=fixture([answer("840")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion(appendDictation("Назови","итог",MAX_USER_PROMPT_CHARS)!);
+  store.setAttachments(id,[receiptFile]);
+  await store.send(settings);
+  const rows=records.get(id)!.rows.filter(row=>row.role==="user");
+  expect(rows).toMatchObject([{text:"Назови итог",attachments:[{id:"receipt"}]}]);
+  expect(transport).toHaveBeenCalledTimes(1);
+  const [{content}]=JSON.parse(transport.mock.calls[0][1].body).input.filter((row:any)=>row.role==="user");
+  expect(content.at(-1).text).toContain("Вопрос пользователя:\nНазови итог");
+  expect(JSON.stringify(content)).toContain(receiptFile.data);
+  store.dispose();
+});
+
+test("X016: the common guard rejects invalid turns before lookup or transport",async()=>{
+  const lookup=jest.fn(),transport=jest.fn();
+  for (const provider of ["openai","openai-compatible","anthropic"]) {
+    const send=(prompt:string,attachments:ChatAttachment[])=>runDirectAgent({
+      settings:{...settings,provider},history:[],prompt,attachments,lookup,transport,propose:jest.fn(),
+    });
+    await expect(send(" ",[])).rejects.toThrow("Введите вопрос");
+    await expect(send("x".repeat(MAX_USER_PROMPT_CHARS+1),[image])).rejects.toThrow("слишком длинное");
+    await expect(send("Чек",[receiptFile,{...image,data:""}])).rejects.toThrow("Изображение");
+    await expect(send("",Array(4).fill(image))).rejects.toThrow("до 3");
+  }
+  expect(lookup).not.toHaveBeenCalled();
+  expect(transport).not.toHaveBeenCalled();
 });
 
 test("9T3-C1: exact search → read → LLM proposal → user confirm → real receipt → user undo survives reopen",async()=>{

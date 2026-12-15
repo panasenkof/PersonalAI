@@ -128,6 +128,55 @@ test("retry re-runs the same question without duplicating the user bubble", asyn
   expect(current.rows.at(-1)).toMatchObject({ role: "assistant", text: "Ответ после повтора" });
   store.dispose();
 });
+test("X016: retry sends only the uncaptioned turn once and leaves the next draft intact", async () => {
+  const {repo,records}=repository();
+  const runner=jest.fn().mockResolvedValue({text:"Пришлите чек",sources:[],requests:1});
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const file={id:"receipt",kind:"text" as const,mime:"text/plain",name:"receipt.txt",data:"Итого 840",size:9};
+  store.setQuestion("Сейчас пришлю чек");
+  await store.send(settings);
+  store.setQuestion("  ");
+  store.setAttachments(id,[file]);
+  runner.mockRejectedValueOnce(new Error("Нет связи"));
+  await store.send(settings);
+  expect(records.get(id)?.rows.at(-1)).toMatchObject({role:"info",error:true});
+  store.setQuestion("Другой вопрос");
+  store.setAttachments(id,[{...file,id:"next",data:"Другой документ"}]);
+  await Promise.all([store.retry(settings),store.retry(settings)]);
+  expect(runner).toHaveBeenCalledTimes(3);
+  const retry=runner.mock.calls[2][0];
+  expect(retry.prompt).toBe("");
+  expect(retry.attachments).toEqual([expect.objectContaining({id:"receipt"})]);
+  expect(retry.history.map((turn:any)=>turn.content)).toEqual(["Сейчас пришлю чек","Пришлите чек"]);
+  const saved=records.get(id)!;
+  expect(saved.rows.filter(row=>row.role==="user").map(row=>row.text)).toEqual(["Сейчас пришлю чек",""]);
+  expect(saved.question).toBe("Другой вопрос");
+  expect(saved.attachments).toEqual([expect.objectContaining({id:"next"})]);
+  store.dispose();
+});
+
+test("X016: an empty send or a rejected file cannot consume the draft",async()=>{
+  const {repo}=repository();
+  const runner=jest.fn();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("   ");
+  await store.send(settings);
+  const file={id:"a",name:"a.txt",kind:"text" as const,mime:"text/plain",data:"Текст",size:5};
+  store.setQuestion("Моя подпись");
+  store.setAttachments(id,[file]);
+  expect(()=>store.setAttachments(id,[file,{...file,id:"bad",data:"\0"}])).toThrow();
+  expect(()=>store.setAttachments(id,[file,file,file,file])).toThrow(/до 3/);
+  expect(store.getSnapshot().conversations[0]).toMatchObject({
+    question:"Моя подпись",attachments:[{id:"a",data:"Текст"}],rows:[],
+  });
+  expect(runner).not.toHaveBeenCalled();
+  store.dispose();
+});
+
 test("a completed answer remains in memory through expired auth and is saved on unlock", async () => {
   const { repo, records } = repository(); const answer = turn(); const unlocked = deferred<void>();
   const runner = jest.fn((_options: any) => answer.promise); const store = new DirectChatStore("guest", repo, runner); await store.initialize();

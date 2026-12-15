@@ -1,5 +1,5 @@
 import { diagnosticToolResultContent } from "./tool-diagnostics";
-import { chatContent, type ChatAttachment } from "./chat-attachments";
+import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentSettings } from "./settings";
 import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./settings";
 import { runCompatibleAgent } from "./compatible";
@@ -191,13 +191,16 @@ function toolArguments(value: unknown): Record<string, unknown> {
 export async function runDirectAgent(options: DirectAgentOptions): Promise<DirectResult> {
   const { settings, signal, status } = options;
   if (!settings.model || (!settings.apiKey && !anonymousLocalAllowed(settings))) throw new Error("Сначала настройте API-ключ и модель");
+  // Validate the same complete turn before any lookup or provider-specific work.
+  const prompt = options.prompt.trim();
+  const attachments = checkedChatAttachments(options.attachments);
+  if (!prompt && !attachments.length) throw new Error("Введите вопрос");
+  if (prompt.length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
+  options = { ...options, prompt, attachments };
   options.diagnostic?.("agent.route", { provider: settings.provider, model: settings.model });
   if (settings.provider !== "openai") return runCompatibleAgent(options);
   const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);
   options.diagnostic?.("agent.call_limit", { maxRequests });
-  const prompt = options.prompt.trim();
-  if (!prompt) throw new Error("Введите вопрос");
-  if (prompt.length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
   const initial = await prepareDirectContext(options);
   options.diagnostic?.("agent.context", { chars: initial.context.length, notes: initial.notes.length,
     used: initial.used.length, builtinWeb: initial.builtinWeb });

@@ -75,6 +75,6 @@ export function chatContent(text: string, attachments: ChatAttachment[] | undefi
     else if (protocol === 'responses') blocks.push({type:'input_image', image_url:`data:${file.mime};base64,${file.data}`, detail:'auto'});
     else blocks.push({type:'image_url', image_url:{url:`data:${file.mime};base64,${file.data}`, detail:'auto'}});
   }
-  blocks.push({type:textType, text});
+  if (text.trim()) blocks.push({type:textType, text});
   return blocks;
 }

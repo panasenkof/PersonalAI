@@ -261,10 +261,19 @@ export class DirectChatStore {
     const id = this.snapshot.activeId;
     const current = this.snapshot.conversations.find(c => c.id === id);
     if (!id || !current || current.busy || current.deleting || this.disposed ||
-      (!internetPhotoId && !intent && !current.question.trim() && !current.attachments?.length) ||
       (intent && intent.conversationId!==id)) return;
+    // On retry the original user row is the input, not part of its own history.
+    // The composer may already contain an unrelated draft.
+    let submitted = current;
+    if (rerun) {
+      const row = [...current.rows].reverse().find(r => r.role === "user");
+      if (!row) return;
+      submitted = { ...current, question: row.text, attachments: row.attachments || [],
+        rows: current.rows.slice(0, current.rows.indexOf(row)) };
+    }
+    if (!internetPhotoId && !intent && !submitted.question.trim() && !submitted.attachments?.length) return;
     const drafted = prepareAgentDraft({
-      current, settings, internetPhotoId, documentApprovalKey, intent,
+      current: submitted, settings, internetPhotoId, documentApprovalKey, intent,
       report: patch => this.publish(patch),
     });
     if (!drafted) return;
@@ -276,7 +285,7 @@ export class DirectChatStore {
     const aborter = new AbortController();
     this.requests.set(id, aborter);
     const { previousSources, history, taskState } = prepareTurnHistory(
-      current, settings, prompt, Boolean(internetPhotoId),
+      submitted, settings, prompt, Boolean(internetPhotoId),
     );
     this.publish({ error: "" });
     const pending = this.update(id, pendingTurnPatch({
@@ -302,7 +311,7 @@ export class DirectChatStore {
       if (this.disposed || aborter.signal.aborted) throw new Error("aborted");
       if(documentPlan && documentPlan.calls>maxRequests)throw new Error("Для полного анализа требуется "+documentPlan.calls+" обращений к модели, но в настройках разрешено "+maxRequests+". Измените лимит перед отправкой.");
       modelStarted = true;
-      const { articleSelection, articleContinuation } = articleTurnContext(current, intent?.articleRowId);
+      const { articleSelection, articleContinuation } = articleTurnContext(submitted, intent?.articleRowId);
       if (intent?.inboxApprovalRowId) {
         if (!this.inboxTriage.beginTurn(id,intent.inboxApprovalRowId,inboxTurnId))
           throw new Error("Разрешение на разбор «Входящих» истекло. Запросите его снова.");
@@ -379,7 +388,7 @@ export class DirectChatStore {
         // The store remains responsible for updating this conversation.
         this.update(id, interruptedAssistantPatch({
           conversation:c,taskState,privatePhoto,internetPhotoId:Boolean(internetPhotoId),
-          intentPreserveDraft:Boolean(intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
+          intentPreserveDraft:Boolean(rerun || intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
           modelStarted,beforeModelError,
           prompt,draftFiles,signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,
           newId:Crypto.randomUUID,
@@ -395,16 +404,8 @@ export class DirectChatStore {
       if (final) await this.persist(final).catch(() => {});
     }
   }
-  /** Re-runs the last submitted question after a failed answer.
-   * The user bubble stays single: the question is put back into the draft slot
-   * and send() runs its normal guarded path with `rerun` set. */
+  /** Re-run the last submitted turn without borrowing the draft slot. */
   async retry(settings: DirectAgentSettings) {
-    const id = this.snapshot.activeId;
-    const current = this.snapshot.conversations.find(c => c.id === id);
-    if (!id || !current || current.busy || current.deleting || this.disposed) return;
-    const lastUser = [...current.rows].reverse().find(r => r.role === "user");
-    if (!lastUser || !lastUser.text.trim()) return;
-    this.update(id, { question: lastUser.text, attachments: lastUser.attachments || [] });
     await this.send(settings, undefined, undefined, true);
   }
   /** H-SAVE1b still uses the same encrypted conversation writer and owner. */

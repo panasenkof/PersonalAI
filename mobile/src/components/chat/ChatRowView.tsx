@@ -103,6 +103,7 @@ export function ChatRowView({
               onPress={onRetryRequest} />
           </View> : null}
         </View> :
+          item.role === "user" && !item.text && item.attachments?.length ? null :
           <Text selectable style={{ color: item.role === "user" ? t.userText : item.role === "info" ? t.muted : t.text, lineHeight: 23 }}>{item.text}</Text>)}
         {item.role === "assistant" && !item.streaming && item.contextChange ? <Text
           testID="chat-context-change" accessibilityRole="text"
