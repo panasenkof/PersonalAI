@@ -21,7 +21,7 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
     normalizationBusy:false,normalizationNormalized:false,normalizationAlternate:false,
     onCancelAttachmentPreparation:noop,onPickAttachment:noop,onDismissFailure:noop,
     onSelectImage:noop,onRemoveAttachment:noop,onCancelSelectedPhoto:noop,
-    onFindSelectedOnline:noop,onSearchSelectedPhoto:noop,onSaveSelectedPhotoNote:noop,
+    onFindSelectedOnline:noop,onSaveSelectedPhotoNote:noop,
     onPreviewSelectedPhoto:noop,onQuestionChange:noop,onClearQuestion:noop,
     onFocusChange:noop,onCaptureCamera:noop,onVoiceChange:noop,onVoiceError:noop,
     onVoiceSetup:noop,onVoiceBegin:noop,onVoicePhaseChange:noop,onToggleNormalization:noop,
@@ -38,7 +38,10 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
     attachments={[{id:"i",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}]}/>);
   expect(ui.getByText(/Фото останутся на телефоне/)).toBeTruthy();
   expect(ui.queryByText(/получит модель/)).toBeNull();
-  ui.rerender(<ChatComposer {...props} attachments={[]}/>);
+  const dismiss=jest.fn();
+  ui.rerender(<ChatComposer {...props} attachments={[]} onDismissPhotoReply={dismiss}/>);
+  fireEvent.press(ui.getByText("Убрать фото из уточнения"));
+  expect(dismiss).toHaveBeenCalledTimes(1);
   expect(ui.getByLabelText("Отправить запрос").props.accessibilityState.disabled).toBe(true);
 });
 

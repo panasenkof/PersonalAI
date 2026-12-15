@@ -379,3 +379,115 @@ test("X016: a retry on another model rechecks consent, preserves new text and ex
   expect(transport).toHaveBeenCalledTimes(4);
   reopened.dispose();
 });
+
+
+function clarification(question:string) {
+  return [tool("update_task_state",{goal:"Уточнить цель",selection:"",openQuestions:[question]},"ask"),
+    answer(question)];
+}
+
+test("X016: a short dictated answer keeps the original photo local until a fresh grant",async()=>{
+  const question="Что проверить в договоре?";
+  const {store,transport,records}=fixture([...clarification(question),
+    tool("request_photo_access",{},"see"),answer("В первом пункте 10 дней, во втором 15."),answer("Готово")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const decisions=jest.fn();
+  store.subscribe(()=>{
+    const a=store.getSnapshot().transferApproval;
+    if(a){decisions(a.kind);a.decide(a.kind==="photos");}
+  });
+  store.setAttachments(id,[image]);
+  await store.send(settings);
+  expect(store.getSnapshot().conversations[0].turnPhotos?.awaitingReply).toBe(true);
+  expect(records.get(id)?.attachments).toEqual([]);
+  expectPrivate(transport.mock.calls,records.get(id));
+  expect(decisions).not.toHaveBeenCalled();
+  store.setQuestion(appendDictation("Сравни","сроки",MAX_USER_PROMPT_CHARS)!);
+  await store.send(settings);
+  expect(decisions.mock.calls).toEqual([["photos"]]);
+  const wire=transport.mock.calls.map(([,init])=>init.body);
+  expect(wire[2]).toContain(question);
+  expect(wire[2]).toContain("Сравни сроки");
+  expect(wire[2]).toContain("request_photo_access");
+  expectPrivate(wire[2],records.get(id));
+  expect(wire[3]).toContain(image.data);
+  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  // An old open question alone cannot retain a newly attached social photo.
+  store.setAttachments(id,[image]);
+  store.setQuestion("Ура, наконец купил!");
+  await store.send(settings);
+  expect(transport.mock.calls[4][1].body).toContain("поддержи разговор без действий");
+  expectPrivate(transport.mock.calls[4],records.get(id));
+  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  expect(searchLocalPhotosFromChat83).not.toHaveBeenCalled();
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test("X016: a partial contract remains in history once, with the missing page and no invented task",async()=>{
+  const question="Что сравнить в договоре?";
+  const {store,transport,records}=fixture([...clarification(question),answer("Страница 2 недоступна.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const data="Текст PDF: 2 из 3 стр. Пропущена страница 2. OCR не проводился. Страница 1: до 15 мая.";
+  store.setAttachments(id,[{...receiptFile,name:"Текст PDF: договор.pdf",data}]);
+  await store.send(settings);
+  store.setQuestion("Сравни сроки");
+  await store.send(settings);
+  const input=JSON.parse(transport.mock.calls[2][1].body).input;
+  expect(input[0].content).toContain("Не выдавай извлечённый текст с пропусками за весь документ");
+  expect(input.at(-1).content).toContain("Сравни сроки");
+  expect(input.at(-2).content).toBe(question);
+  expect(input.filter((row:any)=>JSON.stringify(row).includes("Пропущена страница 2"))).toHaveLength(1);
+  expect(records.get(id)?.rows.flatMap(row=>row.attachments||[])).toHaveLength(1);
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test("X016: declining recognition of an uncaptioned receipt allows an answer without seeing it",async()=>{
+  const {store,transport,records}=fixture([answer("Пришлите чек."),
+    tool("request_photo_access",{},"see"),answer("Без просмотра чека я не могу назвать сумму.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const task="Сейчас пришлю чек. Найди итог";
+  store.setQuestion(task);
+  await store.send(settings);
+  store.setAttachments(id,[image]);
+  store.subscribe(()=>store.getSnapshot().transferApproval?.decide(false));
+  await store.send(settings);
+  expect(transport.mock.calls[1][1].body).toContain(task);
+  const last=JSON.parse(transport.mock.calls[2][1].body).input.at(-1);
+  expect(JSON.parse(last.output)).toMatchObject({approved:false});
+  expectPrivate(records.get(id),transport.mock.calls);
+  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  expect(records.get(id)?.rows.at(-1)?.text).toContain("Без просмотра");
+  store.dispose();
+});
+
+test("X016: clarify then search locally, an empty result never opens the web or recognition",async()=>{
+  const {store,transport,records,diagnostic}=fixture([...clarification("Что сделать со снимком?"),
+    tool("search_local_photos",{mode:"image",description:""},"match"),
+    tool("request_online_access",{},"unexpected"),answer("Среди подготовленных фото совпадений нет.")]);
+  (searchLocalPhotosFromChat83 as jest.Mock).mockResolvedValueOnce({text:"Совпадений нет",memory:[]});
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const decisions=jest.fn();
+  store.subscribe(()=>{const a=store.getSnapshot().transferApproval;if(a){decisions();a.decide(false);}});
+  const web={...settings,allowWeb:true,searchProvider:"builtin"};
+  store.setAttachments(id,[image]);
+  await store.send(web);
+  store.setQuestion("У меня есть что-то похожее?");
+  await store.send(web);
+  expect(searchLocalPhotosFromChat83).toHaveBeenCalledTimes(1);
+  expect(searchLocalPhotosFromChat83).toHaveBeenCalledWith("guest",
+    {mode:"image",description:""},[image],expect.any(Object));
+  expect(transport).toHaveBeenCalledTimes(5);
+  const output=(n:number)=>JSON.parse(JSON.parse(transport.mock.calls[n][1].body).input.at(-1).output);
+  expect(output(3)).toMatchObject({status:"no_matches",count:0});
+  expect(output(4)).toMatchObject({error:"tool_not_allowed"});
+  expect(decisions).not.toHaveBeenCalled();
+  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  expectPrivate(transport.mock.calls,records.get(id),diagnostic.mock.calls);
+  store.dispose();
+});

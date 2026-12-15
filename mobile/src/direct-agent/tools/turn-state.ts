@@ -158,6 +158,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   };
   return {
     web,used,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
+    askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedSelectedArticleRead,
     get duplicateMergePreview(){return duplicateMergePreview;},

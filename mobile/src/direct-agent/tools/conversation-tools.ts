@@ -57,7 +57,10 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
   },verify:r=>r.status==="pending_import_save"&&r.saved===false?"pending_confirmation":"failed"};
   const taskSpecs:ToolSpec[]=[
     { definition: TASK_STATE_TOOL, effect: "conversation", execute: async args => {
-        turn.state = { ...updateTaskInterpretation(turn.state, args), webPreference: turn.state.webPreference }; turn.emit();
+        turn.state = { ...updateTaskInterpretation(turn.state, args), webPreference: turn.state.webPreference };
+        // A question left in an older saved TaskState cannot retain a new file.
+        turn.askedForClarification = turn.state.openQuestions.some(Boolean);
+        turn.emit();
         return { status: "state_updated", personalMemorySaved: false };
       }, verify: r => r.status === "state_updated" ? "state_updated" : "failed" },
     ...(options.saveWorkspace && options.workspaceAvailable && !options.skipLocalMemory ? [

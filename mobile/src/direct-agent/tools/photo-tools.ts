@@ -97,6 +97,8 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
   ];
   return {
     specs,
+    // A grant, a refusal or a local comparison ends the original photo task.
+    canClarify: () => usage === "available",
     available: (tool: {name:string}, hasNext: boolean) =>
       tool.name !== REQUEST_PHOTOS || (hasNext && usage === "available"),
     takePhotos() {

@@ -7,12 +7,11 @@ import { NebulaAction } from "../design/nebula/components";
 
 /** Bound the horizontal rail to its tallest real card, including multiline
  * accessible action labels. This prevents Android from stretching the ScrollView
- * to the viewport while keeping both photo buttons visible at large font sizes.
+ * to the viewport while keeping the remove button visible at large font sizes.
  * No photo-sized empty slot is reserved for a text-only attachment. */
 export function chatAttachmentRailHeight(
   files: readonly ChatAttachment[],
   removable: boolean,
-  searchable: boolean,
   fontScale = 1,
 ): number {
   if (!files.length) return 0;
@@ -28,7 +27,7 @@ export function chatAttachmentRailHeight(
     const image = file.kind === "image";
     const description = file.kind === "text" &&
       (file.name.startsWith("Текст PDF: ") || file.name.startsWith("Транскрипт аудио: "));
-    const actions = Number(removable) + Number(searchable && image);
+    const actions = Number(removable);
     const children = 1 + Number(image) + Number(description) + actions;
     return 2 * nebulaSpacing.xs + (children - 1) * nebulaSpacing.xs
       + titleHeight + (image ? 114 : 0) + (description ? descriptionHeight : 0)
@@ -40,15 +39,15 @@ export function chatAttachmentRailHeight(
  * an explicit height can stretch to the FlatList viewport on Android and leave
  * huge empty coloured rectangles as the user scrolls.
  */
-export function ChatAttachmentList({files, onRemove, onSearch, onSelectImage, selectedImageId, disabled=false}: {
-  files: ChatAttachment[]; onRemove?: (id:string)=>void; onSearch?: (file:ChatAttachment)=>void;
+export function ChatAttachmentList({files, onRemove, onSelectImage, selectedImageId, disabled=false}: {
+  files: ChatAttachment[]; onRemove?: (id:string)=>void;
   onSelectImage?: (id:string)=>void; selectedImageId?:string; disabled?:boolean;
 }) {
   const t=useTheme();
   const { fontScale } = useWindowDimensions();
   if (!files.length) return null;
-  const interactive=Boolean(onRemove || onSearch || onSelectImage);
-  const height=chatAttachmentRailHeight(files,Boolean(onRemove),Boolean(onSearch),fontScale);
+  const interactive=Boolean(onRemove || onSelectImage);
+  const height=chatAttachmentRailHeight(files,Boolean(onRemove),fontScale);
   return <ScrollView horizontal
     style={{height,flexGrow:0,flexShrink:0,alignSelf:"flex-start",maxWidth:"100%"}}
     contentContainerStyle={{gap:nebulaSpacing.sm,alignItems:"flex-start"}}
@@ -76,9 +75,6 @@ export function ChatAttachmentList({files, onRemove, onSearch, onSelectImage, se
       {file.kind === "text" && file.name.startsWith("Транскрипт аудио: ") ? <Text style={{color:t.muted,fontSize:12,lineHeight:17}}>
         Текст Whisper · аудио не отправится
       </Text> : null}
-      {onSearch && file.kind==="image" ? <NebulaAction label="Найти похожие" size="compact"
-        accessibilityLabel={"Найти похожие в памяти по фото "+file.name} disabled={disabled}
-        onPress={()=>onSearch(file)} /> : null}
       {onRemove ? <NebulaAction icon="x" label="Убрать" size="compact"
         accessibilityLabel={"Убрать вложение "+file.name} disabled={disabled}
         onPress={()=>onRemove(file.id)} /> : null}

@@ -159,6 +159,7 @@ function NebulaHomeContent() {
   const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && !needsSetup);
   const draftImageSupport = settings ? imageCapability(settings,active?.attachments || []) : "no-images";
   const question = active?.question || "";
+  const photoReply = active?.turnPhotos?.awaitingReply ? active.turnPhotos : undefined;
   const busy = active?.busy || false;
   const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
@@ -217,13 +218,6 @@ function NebulaHomeContent() {
     releaseCameraOriginal(photoId);
     setPreviewPhotoId(value=>value===photoId?null:value);
     setSelectedPhotoId(null);
-  }
-  function searchSelectedPhoto() {
-    if(!selectedPhoto || busy || cameraBusy || !active?.id)return;
-    Keyboard.dismiss();setComposerFocused(false);
-    // One assistant turn; raw photo is passed only to the canonical local tool.
-    if(!settings || !canSend){setNotice("Подключите модель для поиска фотографий через помощника.");return;}
-    void store.searchPhotosWithAgent(settings,selectedPhoto,active.id);
   }
   function findSelectedOnline() {
     if(!selectedPhoto || !active?.id || busy || cameraBusy)return;
@@ -468,6 +462,8 @@ function NebulaHomeContent() {
       normalizationNormalized={Boolean(normalization.normalized)}
       normalizationAlternate={Boolean(normalization.alternate)}
       canSend={canSend} settings={settings}
+      onDismissPhotoReply={active && photoReply
+        ? () => store.dismissPhotoReply(active.id,photoReply.rowId) : undefined}
       onCancelAttachmentPreparation={cancelAttachmentPreparation}
       onPickAttachment={() => { void pickAttachment(); }}
       onDismissFailure={dismissFailure}
@@ -481,7 +477,6 @@ function NebulaHomeContent() {
       } catch (e) { setNotice((e as Error).message); } }}
       onCancelSelectedPhoto={discardSelectedPhoto}
       onFindSelectedOnline={findSelectedOnline}
-      onSearchSelectedPhoto={searchSelectedPhoto}
       onSaveSelectedPhotoNote={() => { void saveSelectedPhotoNote(); }}
       onPreviewSelectedPhoto={() => { if (selectedPhoto) setPreviewPhotoId(selectedPhoto.id); }}
       onQuestionChange={value => store.setQuestion(value)}

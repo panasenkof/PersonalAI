@@ -194,7 +194,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
 
 export type AgentSendIntent = {
   prompt: string;
-  privatePhoto?: ChatAttachment;
+  inboxApprovalRowId?: string;
   articleRowId?: string;
   conversationId: string;
   preserveDraft: true;
@@ -222,7 +222,7 @@ export function prepareAgentDraft(input: DraftInputs) {
     let draftFiles: ChatAttachment[];
     try {
       draftFiles = checkedChatAttachments(internetPhotoId ? [selected!] :
-        intent?.privatePhoto ? [intent.privatePhoto] : intent?.preserveDraft ? [] : current.attachments);
+        intent?.preserveDraft ? [] : current.attachments);
     } catch (e) { report({error:(e as Error).message}); return; }
     // A caption, the model's capabilities and previous grants never authorize pixels.
     // The existing, separately confirmed single-photo web action has its own scope.
@@ -302,9 +302,7 @@ export function pendingTurnPatch(input: {
       // drafts. A local query photo is never persisted as a chat attachment.
       attachments: internetPhotoId
         ? (current.attachments || []).filter(file=>file.id!==internetPhotoId)
-        : intent?.privatePhoto
-          ? (current.attachments||[]).filter(file=>file.id!==intent.privatePhoto!.id)
-          : rerun || intent?.preserveDraft ? current.attachments : [],
+        : rerun || intent?.preserveDraft ? current.attachments : [],
       busy: true, progress: "Сохраняю вопрос…", updatedAt: new Date().toISOString(),
       title: current.rows.length ? current.title : displayPrompt.slice(0, 60) ||
         (fileCount > 1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
