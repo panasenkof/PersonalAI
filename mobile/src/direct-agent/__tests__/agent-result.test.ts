@@ -54,9 +54,7 @@ test("ARCH-6a: Stop retains the streamed fragment and does not restore submitted
   const patch = interruptedAssistantPatch({
     conversation: { ...c, busy: true, progress: "" },
     taskState: { turnStatus: "running" } as any,
-    intentPreserveDraft: false, modelStarted: true,
-    beforeModelError: "Не удалось сохранить историю",
-    prompt: "Запрос", draftFiles: [], signalAborted: true,
+    signalAborted: true,
     latest: "Частичный ответ    ", error: new Error("aborted"),
     newId: () => { const id = "row-" + (calls.length + 1); calls.push(id); return id; },
   });
@@ -67,19 +65,4 @@ test("ARCH-6a: Stop retains the streamed fragment and does not restore submitted
   ]);
   expect(patch.question).toBeUndefined();
   expect(patch.taskState?.turnStatus).toBe("interrupted");
-});
-
-test("ARCH-6a: pre-model failure preserves the draft without claiming an answer", () => {
-  const c = conversation();
-  const patch = interruptedAssistantPatch({
-    conversation: { ...c, busy: true, progress: "" },
-    taskState: { turnStatus: "running" } as any,
-    intentPreserveDraft: false, modelStarted: false,
-    beforeModelError: "Не удалось сохранить историю",
-    prompt: "Запрос", draftFiles: [], signalAborted: false,
-    latest: "", error: new Error("disk error"), newId: () => "failure-row",
-  });
-  expect(patch.question).toBe("Запрос");
-  expect(patch.attachments).toEqual([]);
-  expect(patch.rows?.at(-1)).toMatchObject({ id: "failure-row", role: "info", error: true, text: "Не удалось сохранить историю" });
 });

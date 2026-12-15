@@ -31,8 +31,7 @@ test("S9-1b: previous private reply stays visible locally but is redacted from n
 test("S9-1b: cancelled partial Inbox answer is marked private too",()=>{
   const patch=interruptedAssistantPatch({
     conversation:base(),taskState:{} as any,
-    intentPreserveDraft:true,inboxTriageResult:true,
-    modelStarted:true,beforeModelError:"Ошибка",prompt:"Разбери",draftFiles:[],
+    inboxTriageResult:true,
     signalAborted:true,latest:secret,error:new Error("aborted"),
     newId:(()=>{let i=0;return ()=>"row-"+(++i);})(),
   });

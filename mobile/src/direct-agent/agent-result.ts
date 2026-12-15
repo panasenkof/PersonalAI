@@ -50,35 +50,22 @@ export function interruptedAssistantPatch(input: {
   conversation: import("./chat-store").LiveConversation;
   taskState: NonNullable<import("./engine").DirectAgentOptions["taskState"]>;
   photos?: Omit<NonNullable<import("./chat-store").LiveConversation["turnPhotos"]>, "rowId">;
-  intentPreserveDraft: boolean;
   inboxTriageResult?: boolean;
-  modelStarted: boolean;
-  beforeModelError: string;
-  prompt: string;
-  draftFiles: import("./chat-attachments").ChatAttachment[];
   signalAborted: boolean;
   latest: string;
   error: unknown;
   newId: () => string;
 }): Partial<import("./chat-store").LiveConversation> {
-  const {
-    conversation: c, taskState, photos, intentPreserveDraft,
-    modelStarted, beforeModelError, prompt, draftFiles, signalAborted, inboxTriageResult,
-    latest, error: e, newId,
-  } = input;
-        const aborted = signalAborted;
-        const partial = aborted ? latest.trim() : "";
-        const errorRowId=newId();
-        return {
-          turnPhotos:photos && !aborted ? {rowId:errorRowId,...photos} : undefined,
-          taskState: { ...(c.taskState || taskState), turnStatus: "interrupted" },
-          ...(!intentPreserveDraft && !modelStarted && !aborted
-            ? { question: c.question || prompt, attachments:draftFiles } : {}),
-          rows: [...c.rows,
-            ...(partial ? [{ id: newId(), role: "assistant" as const, text: partial,
-              ...(inboxTriageResult ? { inboxTriageResult:true } : {}) }] : []),
-            { id: errorRowId, role: "info", ...(aborted ? {} : { error: true as const }),
-              text: aborted ? (partial ? "Ответ остановлен" : "Запрос остановлен") : !modelStarted ? beforeModelError : String((e as Error).message) }],
-        };
-
+  const {conversation,taskState,photos,inboxTriageResult,signalAborted,latest,error,newId} = input;
+  const partial = signalAborted ? latest.trim() : "";
+  const errorRowId = newId();
+  return {
+    turnPhotos: photos && !signalAborted ? {rowId:errorRowId,...photos} : undefined,
+    taskState: {...(conversation.taskState || taskState),turnStatus:"interrupted"},
+    rows: [...conversation.rows,
+      ...(partial ? [{id:newId(),role:"assistant" as const,text:partial,
+        ...(inboxTriageResult ? {inboxTriageResult:true} : {})}] : []),
+      {id:errorRowId,role:"info",...(signalAborted ? {} : {error:true}),
+        text:signalAborted ? (partial ? "Ответ остановлен" : "Запрос остановлен") : String((error as Error).message)}],
+  };
 }

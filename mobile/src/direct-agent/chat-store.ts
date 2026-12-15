@@ -31,6 +31,8 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 /** `progressSince` is when the current stage began, for the elapsed timer. */
 export type LiveConversation = SavedConversation & {
   turnPhotos?: {rowId:string; files:ChatAttachment[]; awaitingReply?:boolean};
+  /** Composer ownership ends only after the user row is durably saved. */
+  accepting?: "original" | "edited";
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
@@ -121,16 +123,18 @@ export class DirectChatStore {
     if (persist) void this.persist(next).catch(() => {});
     return next;
   }
-  private persist(conversation: LiveConversation): Promise<void> {
+  private persist(conversation: LiveConversation, committed?:()=>void): Promise<void> {
     if (conversation.id === this.dirtyChat) this.clearDraftTimer();
     if (conversation.deleting) return Promise.resolve();
-    // Capture immutable state NOW, serialize all writes, and wait through app
-    // locking. A late save can never overwrite a newer message or resurrect a deleted chat.
+    // A checkpoint requested during acceptance runs in this same queue. If
+    // the row has committed by then, a pre-commit draft must not overwrite it.
     const value = saved(conversation);
     const work = this.writes.catch(() => {}).then(async () => {
       await waitForApplicationSession(this.lifetime.signal);
-      if (this.disposed || !this.snapshot.conversations.some(c => c.id === value.id)) return;
-      await this.repository.save(value);
+      const live = this.snapshot.conversations.find(c=>c.id===value.id);
+      if (this.disposed || !live) return;
+      await this.repository.save(conversation.accepting && !live.accepting ? saved(live) : value);
+      committed?.();
     });
     this.writes = work;
     void work.catch(() => {
@@ -148,6 +152,7 @@ export class DirectChatStore {
       const conversations: LiveConversation[] = records.map(c => ({
         ...c, ...(c.taskState?.turnStatus === "running" ? { taskState: { ...c.taskState, turnStatus: "interrupted" as const } } : {}), question: c.question || "", busy: false, progress: "", interrupted: false,
         rows: c.interrupted ? [...c.rows, { id: Crypto.randomUUID(), role: "info" as const,
+          ...(c.rows.at(-1)?.role==="user" ? {error:true as const} : {}),
           text: "Приложение закрылось до завершения ответа. Можно отправить вопрос повторно." }] : c.rows,
       }));
       this.publish({ ready: true, error: "", conversations, activeId: conversations[0]?.id || null,
@@ -197,7 +202,8 @@ export class DirectChatStore {
     if (chat && !this.disposed) void this.persist(chat).catch(() => {});
   }
   setQuestion(question: string) {
-    if (this.snapshot.activeId) this.updateDraft(this.snapshot.activeId, { question });
+    const chat = this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
+    if (chat) this.updateDraft(chat.id, {question,...(chat.accepting ? {accepting:"edited" as const} : {})});
   }
   dismissPhotoReply(id:string, rowId:string) {
     const chat = this.snapshot.conversations.find(c => c.id === id);
@@ -317,11 +323,9 @@ export class DirectChatStore {
       submitted, prompt,
     );
     this.publish({ error: "" });
-    const pending = this.update(id, pendingTurnPatch({
-      current, taskState, prompt, intent, rerun, textFiles, fileCount:draftFiles.length,
-    }))!;
-    let modelStarted = false;
-    let beforeModelError = "Запрос не отправлен: не удалось сохранить историю.";
+    this.update(id,{busy:true,accepting:"original",progress:"Проверяю лимит обращений…"});
+    let accepted = false;
+    let admissionError = "Не удалось прочитать лимит обращений к LLM. Откройте Настройки → Работа ИИ и сохраните лимит.";
     const host = hostOf(settings.baseUrl || "https://api.openai.com/v1");
     trace("turn.start", { provider: settings.provider, model: settings.model, host, promptChars: prompt.length,
       historyTurns: history.length, previousSources: previousSources.length, webEnabled: settings.allowWeb }, { prompt });
@@ -330,16 +334,29 @@ export class DirectChatStore {
       aborter.signal, text => this.update(id, { streamText: text }),
     );
     try {
-      // Persist the submitted question before spending a model request.
-      await this.persist(pending);
-      trace("turn.question_persisted");
-      if (this.disposed) return;
-      if (aborter.signal.aborted) throw new Error("aborted");
-      beforeModelError = "Запрос не отправлен: не удалось прочитать лимит обращений к LLM. Откройте Настройки → Работа ИИ и сохраните лимит.";
       const maxRequests = await loadModelCallLimit(this.profile);
-      if (this.disposed || aborter.signal.aborted) throw new Error("aborted");
-      if(documentPlan && documentPlan.calls>maxRequests)throw new Error("Для полного анализа требуется "+documentPlan.calls+" обращений к модели, но в настройках разрешено "+maxRequests+". Измените лимит перед отправкой.");
-      modelStarted = true;
+      if (this.disposed || aborter.signal.aborted) return;
+      if (documentPlan && documentPlan.calls>maxRequests) {
+        this.publish({error:"Для полного анализа требуется "+documentPlan.calls+" обращений к модели, но в настройках разрешено "+maxRequests+". Измените лимит перед отправкой."});
+        return;
+      }
+      admissionError = "Не удалось сохранить историю. Сообщение не отправлено.";
+      const before = this.update(id,{progress:"Сохраняю вопрос…"});
+      if (!before) return;
+      const pending = pendingTurnPatch({
+        taskState, prompt, intent, rerun, textFiles, fileCount:draftFiles.length,
+      });
+      // Keep the live composer intact if this write fails. The original row ID
+      // is allocated once and is also used on subsequent explicit retries.
+      await this.persist({...before,...pending(before)},()=>{
+        const live = this.snapshot.conversations.find(c=>c.id===id);
+        if (!live || this.disposed) return;
+        accepted = true;
+        this.update(id,pending(live));
+      });
+      if (!accepted || this.disposed) return;
+      trace("turn.question_persisted");
+      if (aborter.signal.aborted) throw new Error("aborted");
       const { articleSelection, articleContinuation } = articleTurnContext(submitted, intent?.articleRowId);
       if (intent?.inboxApprovalRowId) {
         if (!this.inboxTriage.beginTurn(id,intent.inboxApprovalRowId,inboxTurnId))
@@ -418,18 +435,20 @@ export class DirectChatStore {
       this.update(id,patch);
     } catch (e) {
       trace("turn.failed", { elapsedMs: Date.now() - startedAt, aborted: aborter.signal.aborted,
-        modelStarted, errorType: (e as Error)?.name || "Error" },
+        accepted, errorType: (e as Error)?.name || "Error" },
         { error: redactDiagnostic(String((e as Error)?.message || e)).slice(0, 500) });
       const c = this.snapshot.conversations.find(c => c.id === id);
       this.inboxTriage.revoke(id);
       if (c && !this.disposed) {
-        // The store remains responsible for updating this conversation.
+        if (!accepted) {
+          if (!aborter.signal.aborted) this.publish({error:admissionError});
+          return;
+        }
         this.update(id, interruptedAssistantPatch({
           conversation:c,taskState,
           photos:localPhotos.length && currentTransfer() ? {files:localPhotos} : undefined,
-          intentPreserveDraft:Boolean(rerun || reply || intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
-          modelStarted,beforeModelError,
-          prompt,draftFiles,signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,
+          inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
+          signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,
           newId:Crypto.randomUUID,
         }));
       }
@@ -439,7 +458,7 @@ export class DirectChatStore {
       trace("turn.finished", { elapsedMs: Date.now() - startedAt });
       this.requests.delete(id);
       cancel();
-      const final = this.update(id, { busy: false, progress: "", progressSince: undefined, streamText: undefined });
+      const final = this.update(id, { accepting:undefined, busy: false, progress: "", progressSince: undefined, streamText: undefined });
       if (final) await this.persist(final).catch(() => {});
     }
   }
