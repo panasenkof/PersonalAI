@@ -76,7 +76,7 @@ const archive = read("Plans/history/PLAN_FULL_2026-11-11.md");
 assert.ok(archive.includes("### Постоянные номера новых задач (54–91)"),
   "Archived PLAN.md snapshot with the former 54–91 registry must be preserved");
 
-for (const file of ["Plans/UNIVERSAL_MEMORY.md", "openspec/changes/knowledge-export/proposal.md"]) {
+for (const file of ["ARCHITECTURE.md", "Plans/UNIVERSAL_MEMORY.md", "openspec/changes/knowledge-export/proposal.md"]) {
   assert.ok(plan.includes("](" + file + ")") && read(file).trim(), "Missing plan contract or link: " + file);
 }
 
