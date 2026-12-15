@@ -1,6 +1,7 @@
 import type { DirectAgentOptions } from "./engine";
 import type { MemorySnippet } from "./memory";
 import { searchProviderOf } from "./web-search";
+import { builtinWebRequest } from "./web-tools";
 import { rewriteQuestion, searchRewritten } from "./rewrite";
 import { taskContext } from "./task-state";
 import { asksForWeb, webAllowed } from "./dialogue";
@@ -85,7 +86,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // A direct request can be confirmed before the first call, including with a
   // one-call limit. Otherwise let the model propose a search in the tool loop.
   const explicit = native && asksForWeb(options.prompt);
-  const builtinWeb = explicit && await options.confirmWeb!({provider:"builtin", kind:"builtin", value:options.prompt}) === true;
+  const builtinWeb = explicit && await options.confirmWeb!(builtinWebRequest(options)) === true;
   const offerBuiltin = native && !explicit && options.maxRequests !== 1;
   check();
   const allowed = eligible && (!builtin || builtinWeb || offerBuiltin);
