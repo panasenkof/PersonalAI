@@ -1018,6 +1018,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         }
         if (item.native !== undefined)
           assert.equal(request.tools.some(t => t.type === "web_search"), item.native);
+        if (item.publicQuery) {
+          assert.deepEqual(request.input.slice(1), [{role:'user',content:item.publicQuery}]);
+          assert.deepEqual(request.tools.map(tool=>tool.type),['web_search']);
+        }
         const output = item.tool
           ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
           : {type:'message',content:[{type:'output_text',text:item.answer}]};
@@ -1288,9 +1292,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         await action('Поиск Встроенный OpenAI').click();
         await entry.getByText('Сохранить настройки',{exact:true}).click();
         await entry.getByLabel(/Чат, back/i).click();
+        await action('Новый диалог').click();
         for (const native of [true,false]) {
           const answer = native ? "Поиск разрешён" : "Ответ без поиска";
-          replies.push({native, answer});
+          replies.push({native, answer, publicQuery:native ? "Найди в интернете время заката" : undefined});
           await composer.fill(native ? "Найди в интернете время заката" : "Что мы обсуждали?");
           await action('Отправить запрос').click();
           if (native) {
@@ -1303,11 +1308,15 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         for (const allow of [false, true]) {
           const question = allow ? "Во сколько сегодня закат?" : "Когда откроется выставка?";
           const answer = allow ? "Закат проверен" : "Расписание не проверено";
-          replies.push({native:false,tool:'request_online_access',args:{}}, {native:allow,answer});
+          const query=allow ? 'Время заката в Казани' : 'Часы работы выставки';
+          replies.push({native:false,tool:'request_online_access',args:{query}});
+          if (allow) replies.push({native:true,publicQuery:query,answer:'Результат поиска'});
+          replies.push({native:false,answer});
           await composer.fill(question);
           await action('Отправить запрос').click();
           await action('Статус помощника: Жду подтверждения').waitFor();
           await entry.getByText(/Разрешить OpenAI поиск для этого ответа/).waitFor();
+          await entry.getByText(query,{exact:true}).waitFor();
           await action(allow ? 'Разрешить для этого ответа' : 'Продолжить без интернета').click();
           await entry.getByText(answer,{exact:true}).waitFor();
         }

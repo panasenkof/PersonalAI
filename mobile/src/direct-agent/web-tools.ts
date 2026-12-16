@@ -7,40 +7,33 @@ import { fetchWebContext, fetchWebPage, searchProviderOf } from "./web-search";
 
 export const REQUEST_BUILTIN = "request_online_access";
 
-/** Display only. Neither provider output nor file contents supply consent text. */
-export function builtinWebRequest({prompt, attachments}: Pick<DirectAgentOptions, "prompt" | "attachments">): WebRequest {
-  const notice = attachments?.length ? "При поиске OpenAI может использовать содержимое вложений этого сообщения." : "";
-  return { provider:"builtin", kind:"builtin", value:[prompt, notice].filter(Boolean).join("\n\n") };
+/** Both direct and proposed native searches use only the displayed text. */
+export function builtinWebRequest(value:string): WebRequest {
+  return {provider:"builtin",kind:"builtin",value,publicOnly:true};
 }
 
-/** A model can propose a search, never authorize one or provide the text of
- * the consent panel. This decision exists only for this Responses loop. */
-export function builtinConsentTool(options: DirectAgentOptions, isolated=false): ToolSpec {
-  let asked = false;
-  const needsQuery = isolated || Boolean(options.localPhotoCount);
+export function builtinConsentTool(options:DirectAgentOptions):ToolSpec {
+  let decision:"consent"|"exhausted"|"declined"="consent";
+  const allowed=()=>webAllowed(options) && options.settings.provider==="openai" &&
+    searchProviderOf(options.settings)==="builtin" && !options.signal?.aborted;
   return {
-    definition: {
-      name: REQUEST_BUILTIN,
-      description: "Если для ответа нужны актуальные публичные данные, запроси у человека разрешение на встроенный поиск. Сам вызов ничего не ищет. При отказе продолжи без интернета." +
-        (needsQuery ? " Предложи самостоятельный публичный запрос без личных данных. Будет передан только этот текст." : ""),
-      parameters: needsQuery ? SEARCH_WEB_TOOL.parameters :
-        { type:"object", properties:{}, required:[], additionalProperties:false },
+    definition:{
+      name:REQUEST_BUILTIN,
+      description:"Предложи самостоятельный публичный запрос без личных данных. Пользователь решает, разрешить ли встроенный поиск. Передаётся только показанный текст. При отказе продолжи без интернета.",
+      parameters:SEARCH_WEB_TOOL.parameters,
     },
-    effect: "conversation",
+    effect:"conversation",
+    availability:remaining=>!allowed()?"forbidden":remaining<2?"exhausted":decision,
     async execute(args) {
-      const publicQuery = needsQuery ? checkedQuery(args) : undefined;
-      if (asked || (needsQuery ? !publicQuery : Object.keys(args).length) || options.signal?.aborted || !webAllowed(options) ||
-          options.settings.provider !== "openai" || searchProviderOf(options.settings) !== "builtin")
-        return { error:"tool_not_allowed" };
-      asked = true;
-      const request: WebRequest = publicQuery
-        ? {provider:"builtin",kind:"builtin",value:publicQuery,publicOnly:true}
-        : builtinWebRequest(options);
-      const granted = await options.confirmWeb?.(request);
-      const approved = granted === true && !options.signal?.aborted && webAllowed(options);
-      return {approved, ...(approved && publicQuery ? {publicQuery} : {})};
+      const publicQuery=checkedQuery(args);
+      if (!publicQuery || decision!=="consent" || !allowed()) return {error:"tool_not_allowed"};
+      decision="declined";
+      const granted=await options.confirmWeb?.(builtinWebRequest(publicQuery));
+      const approved=granted===true && allowed();
+      if(approved)decision="exhausted";
+      return {approved,...(approved?{publicQuery}:{})};
     },
-    verify: result => typeof result.approved === "boolean" ? "state_updated" : "failed",
+    verify: result => typeof result.approved==="boolean" ? "state_updated" : "failed",
   };
 }
 
@@ -71,13 +64,21 @@ function normalizedUrl(raw: string): string | null {
   } catch { return null; }
 }
 
+export function missingSearchKey({settings}:DirectAgentOptions) {
+  const provider=searchProviderOf(settings);
+  if (provider==="builtin" || searchKeyOf(settings,provider).trim()) return;
+  const name={deepseek:"DeepSeek",yandex:"Yandex Cloud",tavily:"Tavily"}[provider];
+  return "Введите ключ "+name+" в настройках поиска.";
+}
+
 /** One turn's tools, budgets, URL provenance and successfully obtained sources. */
 export function createWebTools(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[]) {
   const enabled = webAllowed(options);
   const provider = searchProviderOf(options.settings);
-  const key = enabled && provider === "deepseek" ? searchKeyOf(options.settings, "deepseek") : "";
-  const canSearch = enabled && provider !== "builtin" &&
-    (!options.verifyHistory || Boolean(searchKeyOf(options.settings,provider)));
+  const searchKey=enabled ? searchKeyOf(options.settings,provider) : "";
+  const key=provider==="deepseek" ? searchKey : "";
+  const canSearch=enabled && provider!=="builtin";
+  const missingKey=enabled ? missingSearchKey(options) : undefined;
   const allowed = new Set<string>();
   const add = (raw: string) => { const url = normalizedUrl(raw); if (url) allowed.add(url); };
   const addText = (text: string) => {
@@ -90,11 +91,20 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
   addText(options.prompt);
   addNotes(notes);
   let declined = false;
+  const current=()=>webAllowed(options) && !options.signal?.aborted &&
+    provider===searchProviderOf(options.settings) && searchKey===searchKeyOf(options.settings,provider);
+  function availability(name:string) {
+    if (declined) return "declined";
+    if (!current()) return "forbidden";
+    if (missingKey) return "unavailable";
+    if ((name===SEARCH_WEB_TOOL.name ? searches : pages)>=3) return "exhausted";
+    return "consent";
+  }
   async function approved(kind: "search" | "read", value: string) {
-    if (declined || !webAllowed(options) || options.signal?.aborted) return false;
+    if (declined || !current()) return false;
     const granted = await options.confirmWeb?.({provider, kind, value});
     if (granted !== true) declined = true;
-    return !declined && !options.signal?.aborted && webAllowed(options);
+    return !declined && current();
   }
   const denied = {error:"web_not_approved", hint:"Продолжи без интернета. Не повторяй запрос."};
   const queries = new Set<string>();
@@ -105,6 +115,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
   const definitions = [...(canSearch ? [SEARCH_WEB_TOOL] : []), ...(key ? [READ_PAGE_TOOL] : [])];
   async function run(name: string, args: Record<string, unknown>): Promise<object> {
     if (!enabled) return { error: "web_disabled" };
+    if (missingKey) return unavailable(name);
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
     if (name === SEARCH_WEB_TOOL.name && canSearch) {
       const query = checkedQuery(args);
@@ -153,5 +164,13 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
     }
     return { error: "tool_not_allowed" };
   }
-  return { definitions, addNotes, run, get searchError() { return searchError; } };
+  function unavailable(name:string) {
+    if (missingKey) {
+      searchError=missingKey;
+      return {error:"tool_not_allowed",message:missingKey};
+    }
+    if(availability(name)==="exhausted")return {error:name===SEARCH_WEB_TOOL.name?"search_budget_exhausted":"too_many_pages"};
+    return declined ? denied : {error:"tool_not_allowed"};
+  }
+  return { definitions, addNotes, run, availability, unavailable, get searchError() { return searchError; } };
 }

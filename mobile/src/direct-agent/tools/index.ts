@@ -7,7 +7,7 @@ import type { MemorySnippet } from "../memory";
 import { FACT_TOOL_NAME } from "../fact-tool";
 import { TOOL_GUIDANCE } from "../prompt";
 import type { ToolOutcome } from "../task-state";
-import type { ToolSpec, TurnState } from "./types";
+import type { ToolSpec, TurnState, ToolAvailability } from "./types";
 import { sourceTools } from "./source-tools";
 import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
@@ -36,7 +36,7 @@ export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
 }
 
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
-export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false, isolateBuiltin = false) {
+export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false) {
   const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
   const {web,used,articleCoverage,readNotes,photoMatches,emit,observe,proposalIds,
     selectedArticleHandles} = turn;
@@ -74,8 +74,10 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     proposals.draft,
     conversations.taskTool,
     ...conversations.workspace,
-    ...(offerBuiltin ? [builtinConsentTool(options,isolateBuiltin)] : []),
-    ...web.definitions.map((definition): ToolSpec => ({ definition, effect: "read", execute: args => web.run(definition.name, args) as Promise<Record<string, unknown>>,
+    ...(offerBuiltin ? [builtinConsentTool(options)] : []),
+    ...web.definitions.map((definition): ToolSpec => ({ definition, effect: "read", availability:()=>web.availability(definition.name),
+      unavailable:()=>web.unavailable(definition.name),
+      execute: args => web.run(definition.name, args) as Promise<Record<string, unknown>>,
       verify: r => definition.name === "search_web"
         ? Array.isArray(r.sources) && typeof r.context === "string" ? r.sources.length ? "found" : "empty" : "failed"
         : typeof r.content === "string" && r.content.trim() && typeof r.url === "string" ? "read" : "failed" })),
@@ -97,25 +99,29 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const onlineTools = new Set([REQUEST_BUILTIN, ...web.definitions.map(tool=>tool.name)]);
   // A refinement can add private evidence after the catalog was built.
   // The same live policy gates both advertisement and execution.
-  const permitted = (name:string) => {
-    if (name==="search_conversation_history" && !options.refineHistory) return false;
-    if (onlineTools.has(name)) return photos.canProposeWeb() && options.transferAvailable?.()!==false;
-    const spec=registry.get(name);
-    if (!spec) return false;
-    if (!options.verifyHistory) return true;
-    // A title outlives the turn and has no provenance. All other conversation
-    // writes below are ephemeral, proposals are tied to the verified row.
-    if (spec===proposals.draft) return !!options.stageHistoryDraft;
-    return spec.effect==="read" || spec.effect==="proposal" ||
-      spec===conversations.taskTool || conversations.workspace.includes(spec) ||
-      name==="request_photo_access";
-  };
-  // A later tool in the same response may lose access, never gain it.
+  let remaining=(options.maxRequests??DEFAULT_MODEL_CALL_LIMIT)-1;
   let offered:Set<string>|undefined;
-  function forRequest(remaining:number, publicOnly=false, mayAskOnline=true) {
-    const active = remaining>0 && !publicOnly ? activeSpecs.filter(({definition:{name}})=>
-      permitted(name) && photos.available(name) &&
-      (name!==REQUEST_BUILTIN || (mayAskOnline && remaining>=(isolateBuiltin ? 2 : 1)))) : [];
+  function availability(spec:ToolSpec):ToolAvailability {
+    const name=spec.definition.name;
+    if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
+    if (onlineTools.has(name) && !photos.canProposeWeb()) return "unavailable";
+    if (options.verifyHistory && !onlineTools.has(name)) {
+      // A title outlives the turn and has no provenance. Conversation writes
+      // below are ephemeral and proposals belong to the verified row.
+      if (spec===proposals.draft && !options.stageHistoryDraft) return "unavailable";
+      if (spec.effect==="conversation" && spec!==conversations.taskTool &&
+          !conversations.workspace.includes(spec) && name!=="request_photo_access") return "forbidden";
+    }
+    return spec.availability?.(remaining) ?? "available";
+  }
+  function permitted(spec:ToolSpec) {
+    const state=availability(spec);
+    return state==="available" || state==="consent";
+  }
+  function forRequest(budget:number,publicOnly=false) {
+    remaining=budget;
+    const active=publicOnly ? [] : activeSpecs.filter(permitted);
+    // A later tool in the same response may lose access, never gain it.
     offered=new Set(active.map(s=>s.definition.name));
     return {
       definitions:active.map(s=>s.definition),
@@ -134,7 +140,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     let result: Record<string, unknown>, outcome: ToolOutcome | "state_updated" = "failed";
     const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
     try {
-      if (!spec || (offered && !offered.has(canonical)) || !permitted(canonical)) result = { error: "tool_not_allowed" };
+      if (!spec || (offered && !offered.has(canonical)) || !permitted(spec))
+        result = spec?.unavailable?.() ?? {error:"tool_not_allowed"};
       else if (!args) result = { error: "invalid_tool_args" };
       else {
         result = await spec.execute(args);
@@ -211,7 +218,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!options.verifyHistory && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
-  return { ...forRequest((options.maxRequests??DEFAULT_MODEL_CALL_LIMIT)-1), forRequest,
+  return { ...forRequest(remaining), forRequest,
     run, finish, observeSources, takePhotos: photos.takePhotos,
     memory: () => {
       const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);

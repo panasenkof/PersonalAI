@@ -188,13 +188,14 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       const c = getConversation();
       if (c && !signal.aborted) {
         const draftId = Crypto.randomUUID();
-        if (localPhotos.length && !transferAvailable()) return;
+        if (localPhotos.length && !transferAvailable()) throw new Error("photo_grant_expired");
         const photos = !photoDraftId && localPhotos.length ? input.bindPhotos(draftId) : undefined;
         if (photos) photoDraftId = draftId;
         update({drafts:[...c.drafts, { ...note, id:draftId, ...(photos ? {photos} : {}),
           ...(attachments.length ? {textSource:true as const} : {}) }]}, true);
         return draftId;
       }
+      throw new Error("conversation_unavailable");
     },
   };
 

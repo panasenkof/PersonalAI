@@ -278,7 +278,7 @@ export function DirectAgentSettingsScreen() {
               </Pressable>)}
             </View>
             <Text style={small}>{search === "builtin"
-              ? "Если для ответа нужен интернет, вы сможете разрешить поиск один раз или отказаться. OpenAI сам формирует запросы с учётом контекста."
+              ? "Перед поиском вы увидите текст для OpenAI и сможете разрешить поиск один раз или отказаться. OpenAI сам составит поисковые запросы по этому тексту."
               : "Перед каждой отправкой вы увидите поисковый запрос или ссылку и сможете отказаться."}</Text>
             <Text style={small}>{SEARCH_OPTIONS.find(o => o.id === search)!.hint} Ключи сервисов сохраняются раздельно.</Text>
             {search === "tavily" ? <TextInput editable={!busy} accessibilityLabel="Ключ Tavily" secureTextEntry autoCapitalize="none" autoCorrect={false}

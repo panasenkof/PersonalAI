@@ -149,6 +149,7 @@ test("9T1-R2: at most two searches per turn, distinct photos of same note retain
   expect(await catalog.run("search_local_photos",query("дерево во дворе")))
     .toMatchObject({count:2,outcome:"found"});
   expect(catalog.memory().filter(m=>"photo" in m && m.photo)).toEqual(found);
+  expect(catalog.forRequest(2).definitions.map(t=>t.name)).not.toContain("search_local_photos");
   expect(await catalog.run("search_local_photos",query("велосипед рядом")))
     .toEqual({error:"local_photo_turn_budget_exhausted"});
   expect(search).toHaveBeenCalledTimes(2);

@@ -39,12 +39,9 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate; importTags?: string[] };
 
-export type WebRequest = {
-  provider: import("./settings").SearchProvider;
-  kind: "search" | "read" | "builtin";
-  publicOnly?: boolean;
-  value: string;
-};
+export type WebRequest =
+  | { provider:"builtin"; kind:"builtin"; publicOnly:true; value:string }
+  | { provider:import("./settings").SearchProvider; kind:"search"|"read"; value:string };
 export type DirectAgentOptions = {
   /** Recheck a pending transfer against the same active, unlocked turn. */
   transferAvailable?: () => boolean;
@@ -226,10 +223,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   // The same authoritative registry both advertises and executes tools.
   // Build the model's instructions only AFTER its allowed tools are known.
   const toolSources: string[] = [];
-  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin, initial.combinePublic);
-  let nativeWeb = initial.builtinWeb;
-  let publicQuery: string | undefined;
-  let offerBuiltin = initial.offerBuiltin;
+  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin);
+  let publicQuery=initial.builtinWeb ? prompt : undefined;
   const input: unknown[] = [
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, "responses")})),
     { role: "user", content: chatContent(withData(initial.context, prompt), options.attachments, "responses") },
@@ -240,16 +235,11 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
-    // After a decision, remove the invitation from both the schema and the
-    // prompt. Do not offer a permission when no follow-up call remains.
-    if (options.transferAvailable?.() === false) {
-      nativeWeb = false;
-      publicQuery = undefined;
-    }
+    if (options.transferAvailable?.() === false) publicQuery=undefined;
     const photos = catalog.takePhotos();
-    const {guidance,definitions}=catalog.forRequest(maxRequests-attempt,!!publicQuery,offerBuiltin);
+    const {guidance,definitions}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
     const tools: object[] = definitions.map(t => ({ type:"function", ...t, strict:true }));
-    if (nativeWeb) {
+    if (publicQuery) {
       guidance.push({ name:"web_search" });
       tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
     }
@@ -265,7 +255,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     // A public query is the complete, displayed scope of this one web call.
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
     const scope = publicQuery ? [{role:"user", content:publicQuery}] : input;
-    const data = await requestModel(publicQuery && initial.combinePublic ? {...options,onText:undefined} : options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
+    const data = await requestModel(publicQuery && !initial.builtinWeb ? {...options,onText:undefined} : options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
         model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...scope], tools, store: false,
@@ -275,7 +265,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
-    if (publicQuery && initial.combinePublic) {
+    if (publicQuery && !initial.builtinWeb) {
       // Only public results return to the private turn. Native web, tool state
       // and provider reasoning cannot follow them into the final request.
       if (data.output.some(item=>item.type==="function_call"))
@@ -285,7 +275,6 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       const text=extractText(data);
       const result={text:text.slice(0,6000),urls,incomplete:data.status==="incomplete" || text.length>6000};
       input.push({role:"user",content:withData("Результат разрешённого поиска в интернете.\n"+JSON.stringify(result),prompt)});
-      nativeWeb=false;
       publicQuery=undefined;
       continue;
     }
@@ -321,11 +310,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       try {
         const args = toolArguments(call.arguments);
         result = await catalog.run(call.name || "", args);
-        if (call.name === REQUEST_BUILTIN && offerBuiltin && result.outcome === "state_updated") {
-          offerBuiltin = false;
-          nativeWeb = result.approved === true;
-          if (nativeWeb && typeof result.publicQuery === "string") publicQuery = result.publicQuery;
-        }
+        if (call.name===REQUEST_BUILTIN && result.outcome==="state_updated" &&
+            result.approved===true && typeof result.publicQuery==="string") publicQuery=result.publicQuery;
         toolSources.forEach(url => collected.add(url));
       } catch {
         if (signal?.aborted) throw new Error("Запрос остановлен");
