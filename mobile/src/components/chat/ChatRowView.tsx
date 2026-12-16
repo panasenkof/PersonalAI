@@ -51,9 +51,9 @@ export function ChatRowView({
   onOpenNote: (noteId: string, photoAttachmentId?: string) => void;
   onRetryRequest?: () => void;
   onPhotoAction: (action: NonNullable<PresentedChatRow["photoAction"]>) => void;
-  onConfirmProposal: (rowId: string, selectedInboxIds?:readonly string[]) => void;
-  onDismissProposal: (rowId: string) => void;
-  onUndoProposal: (rowId: string) => void;
+  onConfirmProposal: (rowId: string, target:object, selectedInboxIds?:readonly string[]) => void;
+  onDismissProposal: (rowId: string, target:object) => void;
+  onUndoProposal: (rowId: string, target:object) => void;
   onContinueArticles: (rowId: string) => void;
   onOpenSource: (url: string) => void;
   onOpenHistory: (source:HistorySource) => void;
@@ -125,9 +125,9 @@ export function ChatRowView({
           <ChatProposalCards row={item}
             busy={busy || Boolean(movingRowId)}
             working={movingRowId === item.id}
-            onConfirm={ids => onConfirmProposal(item.id, ids)}
-            onDismiss={() => onDismissProposal(item.id)}
-            onUndo={() => onUndoProposal(item.id)}
+            onConfirm={(target,ids) => onConfirmProposal(item.id,target,ids)}
+            onDismiss={target => onDismissProposal(item.id,target)}
+            onUndo={target => onUndoProposal(item.id,target)}
             onOpenNote={id => onOpenNote(id)} /> : null}
         {item.attachments?.length ? <ChatAttachmentList files={item.attachments}/> : null}
         {item.memory?.filter(m=>m.photo || !item.articleReadReport?.entries.some(e=>e.id===m.id)).length ?

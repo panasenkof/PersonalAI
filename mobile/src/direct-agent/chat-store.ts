@@ -28,7 +28,7 @@ import type { DirectAgentSettings } from "./settings";
 import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
-import { rowProposal, rowReceipt } from "./proposals";
+import { rowProposal, rowReceipt, targetsInbox } from "./proposals";
 import { type AgentSendIntent, buildAgentOptions, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
@@ -636,11 +636,11 @@ export class DirectChatStore {
    * The handler calls the EXISTING SQLCipher writer. No model-side mutation.
    * A stale version or an ACL change still fails inside the canonical writer. */
   async confirmProposal(rowId: string, settings?:DirectAgentSettings,
-    selectedInboxIds?:readonly string[]): Promise<void> {
+    selectedInboxIds?:readonly string[], target?:object): Promise<void> {
     const c = this.snapshot.conversations.find(x => x.id === this.snapshot.activeId);
     const row = c?.rows.find(x => x.id === rowId && x.role === "assistant");
-    if(row?.inboxApproval){
-      if(!c || c.busy || c.deleting || this.disposed) return;
+    if(row?.inboxApproval && targetsInbox(row,target)){
+      if(!c || c.busy || c.movingRowId || c.deleting || this.disposed) return;
       if(!settings){this.publish({error:"Сначала подключите модель для разбора «Входящих»."});return;}
       try{
         if (row.historySources) {
@@ -665,7 +665,7 @@ export class DirectChatStore {
       }
       return;
     }
-    const selected = row ? rowProposal(row) : undefined;
+    const selected = row ? rowProposal(row,target) : undefined;
     if (!c || !selected || c.busy || c.movingRowId || c.deleting || this.disposed) return;
     const { handler, proposal } = selected;
     this.update(c.id, { movingRowId: rowId });
@@ -706,18 +706,18 @@ export class DirectChatStore {
   }
 
   /** Cancel changes only the existing SQLCipher conversation snapshot. */
-  dismissProposal(rowId: string): void {
+  dismissProposal(rowId: string, target?:object): void {
     const c = this.snapshot.conversations.find(x => x.id === this.snapshot.activeId);
     if (!c || c.busy || c.movingRowId || c.deleting || this.disposed) return;
     const row = c.rows.find(r => r.id === rowId && r.role === "assistant");
-    if(row?.inboxApproval){
+    if(row?.inboxApproval && targetsInbox(row,target)){
       this.inboxTriage.dismiss(c.id,rowId);
       this.update(c.id,{rows:[...c.rows.map(r=>r.id===rowId
         ? (({inboxApproval:_discard,...rest})=>rest)(r) : r),
         {id:Crypto.randomUUID(),role:"info",text:"Разбор «Входящих» отменён. Ничего не прочитано и не отправлено."}]},true);
       return;
     }
-    const selected = row ? rowProposal(row) : undefined;
+    const selected = row ? rowProposal(row,target) : undefined;
     if (!selected) return;
     const rows = c.rows.map(r => r.id === rowId ? selected.handler.withoutProposal(r) : r);
     this.update(c.id, { rows: [...rows, {
@@ -727,10 +727,10 @@ export class DirectChatStore {
   }
 
   /** Only handlers with a canonical undo operation can undo a stored receipt. */
-  async undoProposal(rowId: string): Promise<void> {
+  async undoProposal(rowId: string, target?:object): Promise<void> {
     const c = this.snapshot.conversations.find(x => x.id === this.snapshot.activeId);
     const row = c?.rows.find(r => r.id === rowId && r.role === "assistant");
-    const selected = row ? rowReceipt(row) : undefined;
+    const selected = row ? rowReceipt(row,target) : undefined;
     if (!c || !selected || !selected.handler.undo ||
         !selected.handler.presentReceipt(selected.receipt).undoable ||
         c.busy || c.movingRowId || c.deleting || this.disposed) return;

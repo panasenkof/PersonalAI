@@ -1033,3 +1033,31 @@ test("X017: a direct web request cannot bypass private scope when only two model
     expect(body.tools.some((t:any)=>t.type==="web_search"||t.name==="request_online_access")).toBe(false);
   }
 });
+
+test.each([true,false])("mixed cards: only the chosen action runs (Inbox first %s)",async inboxFirst=>{
+  const steps=[tool("request_inbox_triage_access",{limit:2},"grant"),
+    tool("propose_move_local_note",moveArgs,"move")];
+  const {store,transport}=fixture([...(inboxFirst?steps:steps.reverse()),answer("Две карточки")]);
+  await store.initialize();
+  store.setQuestion("Перенеси лазанью и разбери входящие");
+  await store.send(settings);
+  const row=()=>store.getSnapshot().conversations[0].rows.find(r=>r.role==="assistant")!;
+  const {id,inboxApproval,moveProposal}=row();
+  expect(inboxApproval).toBeDefined();
+  expect(moveProposal).toBeDefined();
+  await store.confirmProposal(id,settings); // ambiguous
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(confirmMove).not.toHaveBeenCalled();
+  store.dismissProposal(id,{...moveProposal!}); // stale
+  expect(row().moveProposal).toBe(moveProposal);
+  await store.confirmProposal(id,settings,undefined,moveProposal);
+  expect(confirmMove).toHaveBeenCalledTimes(1);
+  expect(row().moveReceipt).toEqual(receipt);
+  await store.confirmProposal(id,settings,undefined,moveProposal);
+  expect(row().inboxApproval).toBe(inboxApproval);
+  expect(transport).toHaveBeenCalledTimes(3);
+  store.dismissProposal(id,inboxApproval);
+  expect(row().inboxApproval).toBeUndefined();
+  expect(row().moveReceipt).toEqual(receipt);
+  store.dispose();
+});

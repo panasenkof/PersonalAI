@@ -2,7 +2,7 @@ import type { ChatMoveProposal, ChatMoveReceipt } from "../move-proposal";
 import type { ChatSectionProposal, ChatSectionReceipt } from "../section-actions";
 import type { ChatRow } from "../conversations";
 import {
-  moveNoteHandler, sectionHandler, proposalHandlers, rowProposal, rowReceipt,
+  moveNoteHandler, sectionHandler, proposalHandlers, rowProposal, rowReceipt, rowProposals, rowReceipts,
 } from "../proposals";
 import { confirmMove, undoMove } from "../move-proposal";
 import { confirmSectionAction } from "../section-actions";
@@ -45,10 +45,12 @@ const assistant = (part: Partial<ChatRow> = {}): ChatRow =>
 
 beforeEach(() => jest.clearAllMocks());
 
-test("ARCH-4a: one registry and section-first proposal detection; no authorization for user rows", () => {
+test("ARCH-4a: one registry and presentation order never authorizes an ambiguous click; no authorization for user rows", () => {
   expect(proposalHandlers.map(x => x.kind)).toEqual(["section", "inbox_triage", "merge_notes", "move_note"]);
   const row = assistant({ moveProposal: move, sectionProposal: sectionCreate });
-  const selected = rowProposal(row);
+  expect(rowProposal(row)).toBeUndefined();
+  expect(rowProposals(row).map(a=>a.proposal)).toEqual([sectionCreate,move]);
+  const selected = rowProposal(row,sectionCreate);
   expect(selected).toEqual({ handler: sectionHandler, proposal: sectionCreate });
   expect(rowProposal(assistant({ moveProposal: move }))).toEqual({
     handler: moveNoteHandler, proposal: move,
@@ -56,7 +58,11 @@ test("ARCH-4a: one registry and section-first proposal detection; no authorizati
   expect(rowProposal({ ...row, role: "user" })).toBeUndefined();
   expect(rowProposal({ ...row, role: "info" })).toBeUndefined();
   expect(rowProposal(assistant())).toBeUndefined();
-  expect(rowReceipt(assistant({ moveReceipt, sectionReceipt }))).toEqual({
+  const both=assistant({moveReceipt,sectionReceipt});
+  expect(rowReceipt(both)).toBeUndefined();
+  expect(rowReceipts(both).map(a=>a.receipt)).toEqual([sectionReceipt,moveReceipt]);
+  expect(rowReceipt(both,moveReceipt)?.handler).toBe(moveNoteHandler);
+  expect(rowReceipt(both,sectionReceipt)).toEqual({
     handler: sectionHandler, receipt: sectionReceipt,
   });
   expect(rowReceipt({ ...assistant({ moveReceipt }), role: "user" })).toBeUndefined();
