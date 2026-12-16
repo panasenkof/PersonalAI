@@ -18,8 +18,9 @@ export function memoryTools(
         if (searched.has(key)) return {error:"search_already_checked",hint:"Новых сведений нет. Заверши поиск и укажи его границы."};
         searched.add(key);
         options.status?.("Поиск в памяти телефона");
-        const found = (await options.lookup(query)).slice(0,5);
-        if (!Array.isArray(found) || found.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
+        const matches = await options.lookup(query);
+        if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
+        const found=matches.slice(0,5);
         for (const n of usedNotes(found, "assistant")) used.set(n.id, n);
         found.forEach(admitMoveHandle);
         web.addNotes(found);
