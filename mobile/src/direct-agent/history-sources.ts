@@ -23,14 +23,23 @@ export function historyLinks(rows:readonly HistorySource[]):HistorySource[] {
 
 /** Input is bounded, authorized and in repository order (latest first per
  * conversation). Never imply chronological order across different chats. */
-function historyEvidence(rows:readonly HistoryExcerpt[]) {
+function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly HistorySource[]) {
   const excerpts=rows.filter(row=>row && typeof row.text==="string" &&
     row.text.trim() && row.text.length<=HISTORY_CHARS);
-  const links=historyLinks(excerpts);
-  if (!links.length) return;
+  const ordered=historyLinks(excerpts);
+  // A refinement can find a newer message. Its position changes, but a
+  // citation already sent to the model must still open the same original.
+  for (const prior of assigned) {
+    if (!ordered.some(r=>r.conversationId===prior.conversationId && r.rowId===prior.rowId &&
+        r.version===prior.version && r.role===prior.role)) throw new HistoryAccessError();
+  }
+  if (!ordered.length) return;
+  const links=historyLinks([...assigned,...ordered]);
   const groups=new Map<string,number>();
-  const entries=links.map(({conversationId,rowId,version,role},index)=>{
+  for (const {conversationId} of links)
     if (!groups.has(conversationId)) groups.set(conversationId,groups.size+1);
+  const entries=ordered.map(({conversationId,rowId,version,role})=>{
+    const index=links.findIndex(r=>r.conversationId===conversationId && r.rowId===rowId);
     const excerpt=excerpts.find(row=>row.conversationId===conversationId && row.rowId===rowId && row.version===version)!;
     return {источник:index+1,беседа:groups.get(conversationId),
       автор:role==="user" ? "пользователь" : "помощник",
@@ -60,18 +69,18 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     incomplete=true;
   };
   if (room<1) {warn();return {text:HISTORY_PARTIAL};}
+  const links:HistorySource[]=[];
   const resolve=async(query?:string)=>{
     if (!current()) throw new HistoryAccessError();
     const result=await read(query,room).catch(()=>{throw new HistoryAccessError();});
     if (!current()) throw new HistoryAccessError();
     if (result.incomplete) warn();
-    return historyEvidence(result.rows);
+    return historyEvidence(result.rows,links);
   };
   const lastUser=options.history.filter(t=>t.role==="user").at(-1)?.content;
   const query=[options.prompt,options.taskState?.selection,options.taskState?.goal,lastUser?.slice(-500),
     ...options.attachments?.filter(a=>a.kind==="text").map(a=>a.data.slice(0,512))||[]].filter(Boolean).join(" ");
   let evidence=await resolve(query);
-  const links:HistorySource[]=[];
   const guarded:DirectAgentOptions={...options};
   const protect=()=>{
     if (!evidence) return;

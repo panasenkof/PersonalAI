@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { MemoryTagFacet } from "../MemoryTagFacet";
 import type { SqliteMemoryRepository } from "../../../local-memory/repository";
 
@@ -58,7 +58,7 @@ test("MSG-6C7: AppLock closes catalog without persisting tag or rendering saved 
     disabled={false} onTagChange={onTagChange} onError={onError} />);
   fireEvent.press(ui.getByLabelText("Фильтр по тегу"));
   await waitFor(()=>expect(ui.getByLabelText("Выбрать тег дом")).toBeTruthy());
-  mockUnlocked=false; mockSessionListener?.(false);
-  await waitFor(()=>expect(ui.queryByLabelText("Выбрать тег дом")).toBeNull());
+  act(()=>{mockUnlocked=false; mockSessionListener?.(false);});
+  expect(ui.queryByLabelText("Выбрать тег дом")).toBeNull();
   expect(onTagChange).not.toHaveBeenCalled();
 });
