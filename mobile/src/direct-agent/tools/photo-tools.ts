@@ -16,6 +16,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
       parameters: {type:"object",properties:{},required:[],additionalProperties:false},
     },
     effect: "conversation",
+    availability:()=>usage==="available"?"consent":usage==="declined"?"declined":"exhausted",
     async execute(args) {
       if (usage !== "available" || Object.keys(args).length) return {error:"tool_not_allowed"};
       usage = "declined";
@@ -28,13 +29,15 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
   const specs: ToolSpec[] = [
     ...(options.requestPhotoAccess && options.localPhotoCount && !options.skipLocalMemory ? [readPhotos] : []),
     ...(options.searchPhotos && !options.skipLocalMemory ? [{
-      definition: {name: "search_local_photos",
+      get definition() { return {name: "search_local_photos",
         description: "Единый локальный поиск фотографий в памяти телефона. mode=text: description — описание из 3–160 символов. mode=image: используй выбранное в интерфейсе фото (только когда mode=image доступен в schema), description — пустая строка. LLM не получает пиксели или эмбеддинги. Результат — реальные фото-вложения и состояние модели/индекса; максимум 2 поиска за ход.",
-        parameters: {type: "object", properties: {
-          mode: {type: "string",enum:options.localPhotoCount === 1 ?["text","image"]:["text"]},
-          description: {type: "string", maxLength: 160},
-        }, required: ["mode","description"], additionalProperties: false},
-      }, effect: "read" as const,
+        parameters:{type:"object",properties:{
+          mode:{type:"string",enum:options.localPhotoCount===1 && usage!=="reading"?["text","image"]:["text"]},
+          description:{type:"string",maxLength:160},
+        },required:["mode","description"],additionalProperties:false},
+      }; }, effect: "read" as const,
+      availability:()=>turn.photoLookups>=2?"exhausted" as const:"available" as const,
+      unavailable:()=>({error:"local_photo_turn_budget_exhausted"}),
       execute: async (args: Record<string, unknown>) => {
         if(Object.keys(args).length!==2 || typeof args.description!=="string" ||
           (args.mode!=="text" && args.mode!=="image") ||
@@ -44,7 +47,6 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
             args.description.includes("://") ||
             /(?:в интернете|из интернета|в сети|online|по ссылке)/iu.test(args.description))))
           return {error: "invalid_local_photo_search_args"};
-        if(turn.photoLookups>=2)return {error:"local_photo_turn_budget_exhausted"};
         if (args.mode === "image") {
           if (usage === "reading") return {error:"tool_not_allowed"};
           usage = "local";
@@ -101,7 +103,6 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
     // The model must receive the approved material before it can propose
     // a separate public query. A simultaneous tool call cannot skip this step.
     canProposeWeb: () => !options.localPhotoCount || (usage === "reading" && !approved),
-    available: (name:string) => name !== REQUEST_PHOTOS || usage === "available",
     takePhotos() {
       const read = approved;
       approved = undefined;

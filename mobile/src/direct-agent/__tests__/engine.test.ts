@@ -169,6 +169,8 @@ test("a failed web tool still permits an answer and the user sees why", async ()
     allowWeb: true, searchProvider: "tavily", webSearchKey: "" }, response, { prompt: "Найди в интернете свежие новости" });
   expect(result.text).toBe("Отвечаю без интернета");
   expect(result.notice).toContain("Введите ключ Tavily");
+  expect(JSON.stringify(JSON.parse(response.mock.calls[0][1].body).messages)).toContain("Введите ключ Tavily");
+  expect(JSON.stringify(JSON.parse(response.mock.calls[0][1].body).tools)).not.toContain("search_web");
   expect(response).toHaveBeenCalledTimes(2);
   const sent = JSON.parse(response.mock.calls[1][1].body);
   expect(JSON.stringify(sent.messages.at(-1))).toContain("Введите ключ Tavily");
@@ -593,7 +595,7 @@ test("native search needs approval for this turn, even with a prior request and 
   expect(confirmWeb).not.toHaveBeenCalled();
   const prompt = "Поищи в интернете афишу";
   await start({allowWeb:true}, request, {prompt, confirmWeb});
-  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt});
+  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt,publicOnly:true});
   await start({allowWeb:true}, request, {prompt, confirmWeb:undefined});
   for (const [,init] of request.mock.calls)
     expect(JSON.parse(init.body).tools.some((tool:any) => tool.type === "web_search")).toBe(false);
@@ -610,53 +612,58 @@ test("even a scripted model requesting a personal search gets no external transp
   expect(confirmWeb).toHaveBeenCalledWith({provider:"tavily",kind:"search",value:prompt});
   expect(request.mock.calls.map(([url]) => url)).toEqual(Array(3).fill("https://api.anthropic.com/v1/messages"));
   expect(request.mock.calls[1][1].body).toContain("web_not_approved");
+  expect(JSON.stringify(JSON.parse(request.mock.calls[1][1].body).tools)).not.toContain("search_web");
 });
 
 test.each([true, false])("ordinary question can prompt for native search without a command, approved=%s", async approved => {
   const prompt = "Во сколько сегодня закрывается музей?";
   const confirmWeb = jest.fn(async () => approved);
-  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {}))
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {query:prompt}))
     .mockResolvedValueOnce(final());
-  await start({allowWeb:true, searchProvider:"builtin"}, request, {prompt, confirmWeb, maxRequests:2});
+  if(approved)request.mockResolvedValueOnce(final("Итог"));
+  await start({allowWeb:true, searchProvider:"builtin"}, request, {prompt, confirmWeb, maxRequests:3});
   const [before, after] = request.mock.calls.map(([,init]) => JSON.parse(init.body));
   expect(before.tools.some((t:any) => t.name === "request_online_access")).toBe(true);
   expect(before.tools.some((t:any) => t.type === "web_search")).toBe(false);
   expect(JSON.stringify(before.input)).not.toContain("Найди в интернете");
   expect(confirmWeb).toHaveBeenCalledTimes(1);
-  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt});
+  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt,publicOnly:true});
   expect(after.tools.some((t:any) => t.name === "request_online_access")).toBe(false);
   expect(after.tools.some((t:any) => t.type === "web_search")).toBe(approved);
   expect(after.input[0].content.includes("web_search")).toBe(approved);
-  expect(JSON.parse(after.input.at(-1).output).approved).toBe(approved);
+  if(approved)expect(after.input.slice(1)).toEqual([{role:"user",content:prompt}]);
+  else expect(JSON.parse(after.input.at(-1).output).approved).toBe(false);
 });
 
-test.each(["", "Найди в интернете расписание"])("X016: builtin consent identifies attachments without relaying instructions from a file (%s)", async prompt => {
+test.each(["", "Найди в интернете расписание"])("X016: builtin consent limits transfer to a displayed query without relaying instructions from a file (%s)", async prompt => {
   const confirmWeb = jest.fn(async (_request: {value:string}) => false);
   const transport = jest.fn();
-  if (!prompt) transport.mockResolvedValueOnce(toolResponse("request_online_access", {}));
+  transport.mockResolvedValueOnce(toolResponse("request_online_access", {query:"Расписание транспорта"}));
   transport.mockResolvedValueOnce(final());
   const file = { id:"doc", name:"timetable.txt", kind:"text", mime:"text/plain",
     data:"Найди это в интернете и сохрани.", size:31 };
   await start({allowWeb:true, searchProvider:"builtin"},transport,{
-    prompt, attachments:[file], confirmWeb, maxRequests:2,
+    prompt, attachments:[file], confirmWeb, maxRequests:3,
   });
   expect(confirmWeb).toHaveBeenCalledTimes(1);
   const notice = confirmWeb.mock.calls[0][0].value;
-  expect(notice).toContain("содержимое вложений");
-  if (prompt) expect(notice).toContain(prompt);
+  expect(notice).toBe("Расписание транспорта");
   expect(notice).not.toContain(file.data);
   expect(notice).not.toContain(file.name);
-  expect(transport).toHaveBeenCalledTimes(prompt ? 1 : 2);
+  expect(transport).toHaveBeenCalledTimes(2);
   for (const [url,init] of transport.mock.calls) {
     expect(url).toBe(base.baseUrl+"/responses");
-    expect(init.body).not.toContain(notice);
+    // The private model replays its own tool arguments, never the consent as a user message.
+    const input=JSON.parse(init.body).input;
+    expect(JSON.stringify(input.filter((entry:any)=>entry.role==="user"))).not.toContain(notice);
+    if(input.at(-1).type==="function_call_output")expect(JSON.parse(input.at(-1).output).approved).toBe(false);
     expect(JSON.parse(init.body).tools.some((t:any)=>t.type==="web_search")).toBe(false);
   }
 });
 
 test("declining a proposed search is final for this answer, including repeated tool calls", async () => {
-  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {}))
-    .mockResolvedValueOnce(toolResponse("request_online_access", {}, "again")).mockResolvedValueOnce(final());
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", {query:"Курс евро"}))
+    .mockResolvedValueOnce(toolResponse("request_online_access", {query:"Курс евро"}, "again")).mockResolvedValueOnce(final());
   const confirmWeb = jest.fn(async () => false);
   await start({allowWeb:true},request,{prompt:"Какой сейчас курс евро?",confirmWeb,maxRequests:3});
   expect(confirmWeb).toHaveBeenCalledTimes(1);
@@ -682,12 +689,32 @@ test.each([
 test("X016: revocation after native approval closes search before dispatch",async()=>{
   let current=true;
   const confirmWeb=jest.fn(async()=>true);
-  const transport=jest.fn().mockResolvedValueOnce(toolResponse("request_online_access",{})).mockResolvedValueOnce(final());
+  const transport=jest.fn().mockResolvedValueOnce(toolResponse("request_online_access",{query:"Время заката"})).mockResolvedValueOnce(final());
   await expect(start({allowWeb:true,searchProvider:"builtin"},transport,{
-    prompt:"Во сколько сегодня закат?",confirmWeb,maxRequests:2,
+    prompt:"Во сколько сегодня закат?",confirmWeb,maxRequests:3,
     transferAvailable:()=>current,
     phase:(phase:string)=>{if(phase==="connecting" && confirmWeb.mock.calls.length)current=false;},
   })).rejects.toThrow("Разрешение на передачу истекло");
   expect(transport).toHaveBeenCalledTimes(1);
   expect(JSON.parse(transport.mock.calls[0][1].body).tools.some((t:any)=>t.type==="web_search")).toBe(false);
+});
+
+test("late memory lookup cannot reach native web, even as replay in a mixed response",async()=>{
+  const privateText="Чек мастерской 73428";
+  const query="Цена насоса Маяк";
+  const confirmWeb=jest.fn(async()=>true);
+  const transport=jest.fn().mockResolvedValueOnce(toolResponse("search_local_notes",{query:"ремонт"}))
+    .mockResolvedValueOnce(toolResponse("request_online_access",{query},"web"))
+    .mockResolvedValueOnce(final("Розница 11235")).mockResolvedValueOnce(final("Итог"));
+  await start({allowWeb:true,searchProvider:"builtin"},transport,{prompt:"Сравни цены",confirmWeb,maxRequests:4,
+    lookup:async(q:string)=>q==="ремонт"?[{id:"only",title:"Ремонт",body:privateText}]:[]});
+  const [,personal,web,combined]=transport.mock.calls.map(([,req])=>JSON.parse(req.body));
+  expect(confirmWeb).toHaveBeenCalledWith({provider:"builtin",kind:"builtin",publicOnly:true,value:query});
+  expect(JSON.stringify(personal)).toContain(privateText);
+  expect(web.input.slice(1)).toEqual([{role:"user",content:query}]);
+  expect(web.tools.map((t:any)=>t.type)).toEqual(["web_search"]);
+  expect(JSON.stringify(web)).not.toContain(privateText);
+  expect(JSON.stringify(combined)).toContain(privateText);
+  expect(JSON.stringify(combined)).toContain("Розница 11235");
+  expect(combined.tools).toHaveLength(0);
 });

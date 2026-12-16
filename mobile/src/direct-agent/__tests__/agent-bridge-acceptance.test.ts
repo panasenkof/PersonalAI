@@ -519,7 +519,7 @@ const offerUrl="https://example.org/bike";
 test.each(["allow","decline","revoke"])("X016: native search is scoped to the approved public description (%s)",async decision=>{
   const {store,transport,records}=fixture([answer("Хорошо"),
     tool("request_photo_access",{},"view"), tool("request_online_access",{query:publicQuery},"web"),
-    answer("Ответ")]);
+    answer("Ответ"),answer("Итог по фото")]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
   const prior="Мой закрытый адрес 5582";
@@ -537,10 +537,11 @@ test.each(["allow","decline","revoke"])("X016: native search is scoped to the ap
   store.setAttachments(id,[image,receiptFile]);
   await store.send({...settings,allowWeb:true,searchProvider:"builtin"});
   expect(approvals).toEqual([["photos",expect.stringContaining(settings.model)],["builtin",publicQuery]]);
-  expect(transport).toHaveBeenCalledTimes(4);
+  expect(transport).toHaveBeenCalledTimes(decision==="allow"?5:4);
   const [,first,seen,last]=transport.mock.calls.map(([,init])=>JSON.parse(init.body));
   expect(first.tools.some((t:any)=>t.name==="request_online_access")).toBe(false);
   expect(JSON.stringify(seen)).toContain(image.data);
+  expect(seen.tools.find((t:any)=>t.name==="search_local_photos").parameters.properties.mode.enum).toEqual(["text"]);
   expect(seen.tools.some((t:any)=>t.name==="request_online_access")).toBe(true);
   expectPrivate(first,last,records.get(id));
   expect([first,seen].every(req=>req.tools.every((t:any)=>t.type!=="web_search"))).toBe(true);
@@ -553,7 +554,12 @@ test.each(["allow","decline","revoke"])("X016: native search is scoped to the ap
     expect(last.tools.some((t:any)=>t.type==="web_search")).toBe(false);
     expect(JSON.parse(last.input.at(-1).output).approved).toBe(false);
   }
-  expect(records.get(id)?.rows.at(-1)?.text).toBe("Ответ");
+  if(decision==="allow"){
+    const synthesis=JSON.parse(transport.mock.calls[4][1].body);
+    expectPrivate(synthesis);
+    expect(synthesis.tools.some((t:any)=>t.type==="web_search")).toBe(false);
+  }
+  expect(records.get(id)?.rows.at(-1)?.text).toBe(decision==="allow"?"Итог по фото":"Ответ");
   store.dispose();
 });
 

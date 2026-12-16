@@ -358,10 +358,8 @@ function NebulaHomeContent() {
       <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
         {transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
-          : transferApproval.kind === "builtin" && transferApproval.publicOnly
-          ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы. Для поиска передадим только текст ниже, без переписки и вложений."
           : transferApproval.kind === "builtin"
-          ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы и может использовать сведения из диалога и памяти. Проверить запросы заранее нельзя."
+          ? "Разрешить OpenAI поиск для этого ответа? Передадим только текст ниже. Сервис сам составит поисковые запросы. Проверьте, нет ли в тексте личных данных."
           : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
             " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[transferApproval.provider] + "?"}
       </Text>
