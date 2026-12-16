@@ -50,7 +50,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   const proposalIds = new Set<string>();
   // 9T1: one request/turn uses a fixed local calendar anchor; never an extra agent runtime.
   const articleClock = new Date();
-  let articlePages = 0;
   const articleRequests = new Set<string>();
   // Persist the same authorized filter+calendar window+cursor already used by
   // the no-LLM chat picker. The LLM cannot invent the next-page state.
@@ -64,9 +63,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     const key = JSON.stringify([intent.topic,intent.dateMode,intent.savedFrom,intent.savedBefore,
       cursor?.beforeCreatedAt??null,cursor?.beforeId??null]);
     if (articleRequests.has(key)) return { error:"article_page_already_requested" };
-    if (articlePages >= 3) return { error:"article_page_budget_exhausted",
-      hint:"Попроси пользователя «Показать ещё»: исходные тема, даты и курсор сохранятся в диалоге." };
-    articlePages++; articleRequests.add(key);
+    articleRequests.add(key);
     options.status?.("Выбираю сохранённые статьи");
     const page = await options.selectArticles!(intent,cursor);
     if (page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
@@ -177,8 +174,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     set photoLookups(v:number){photoLookups=v;},
     get state(){return state;},
     set state(v:TaskState){state=v;},
-    get articlePages(){return articlePages;},
-    set articlePages(v:number){articlePages=v;},
     get persistedArticle(){return persistedArticle;},
     set persistedArticle(v:ChatArticlePage|undefined){persistedArticle=v;},
     get articleFilterKey(){return articleFilterKey;},

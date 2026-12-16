@@ -92,6 +92,7 @@ test("9B: model cannot read/write scratchpad if AppLock revoked or host did not 
     status:"workspace_written",
   });
   unlocked=false;
+  expect(catalog.forRequest(2).definitions.some(t=>t.name.startsWith("workspace_"))).toBe(false);
   expect(await catalog.run("workspace_get",{key:"one"}))
     .toEqual({error:"workspace_locked"});
   expect(await catalog.run("workspace_clear",{}))

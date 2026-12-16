@@ -1,3 +1,4 @@
+import { limited } from "./helpers";
 /** S9-1b: the existing provider-independent catalog owns Inbox consent/read.
  * The host supplies one-turn access; tools cannot grant access or write notes.
  */
@@ -24,8 +25,8 @@ export function inboxTriageTools(options: DirectAgentOptions): {
       }, required: ["limit"], additionalProperties: false },
     },
     effect: "proposal",
+    ...limited(()=>Boolean(pending),"inbox_approval_already_requested_this_turn"),
     execute: async args => {
-      if (pending) return {error:"inbox_approval_already_requested_this_turn"};
       if (Object.keys(args).join(",") !== "limit" ||
           !Number.isSafeInteger(args.limit) || (args.limit as number) < 1 ||
           (args.limit as number) > 10) return {error:"invalid_inbox_triage_limit"};
@@ -84,8 +85,8 @@ export function inboxTriageTools(options: DirectAgentOptions): {
     },
     guidance:"Пользователь разрешил чтение только этой пачки. Сначала вызови list_inbox_for_triage, затем propose_inbox_triage с точными ID и версиями из результата. Новые разделы не создавай. Не заявляй, что записи уже перенесены.",
     effect:"proposal",
+    ...limited(()=>Boolean(suggestion),"inbox_triage_proposal_already_created"),
     execute: async args => {
-      if (suggestion) return {error:"inbox_triage_proposal_already_created"};
       if (Object.keys(args).join(",")!=="items" || !Array.isArray(args.items))
         return {error:"invalid_inbox_triage_proposal"};
       const proposed = await options.proposeInboxTriage!(args);

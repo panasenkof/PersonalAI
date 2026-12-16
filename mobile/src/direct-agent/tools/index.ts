@@ -100,7 +100,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   // A refinement can add private evidence after the catalog was built.
   // The same live policy gates both advertisement and execution.
   let remaining=(options.maxRequests??DEFAULT_MODEL_CALL_LIMIT)-1;
-  let offered:Set<string>|undefined;
+  let offered=activeSpecs;
   function availability(spec:ToolSpec):ToolAvailability {
     const name=spec.definition.name;
     if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
@@ -118,15 +118,17 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const state=availability(spec);
     return state==="available" || state==="consent";
   }
-  function forRequest(budget:number,publicOnly=false) {
-    remaining=budget;
-    const active=publicOnly ? [] : activeSpecs.filter(permitted);
-    // A later tool in the same response may lose access, never gain it.
-    offered=new Set(active.map(s=>s.definition.name));
+  function describe(active:ToolSpec[]) {
     return {
       definitions:active.map(s=>s.definition),
       guidance:active.map(s=>({name:s.definition.name,...(s.guidance?{guidance:s.guidance}:{})})),
     };
+  }
+  function forRequest(budget:number,publicOnly=false) {
+    remaining=budget;
+    // A later tool in the same response may lose access, never gain it.
+    offered=publicOnly ? [] : activeSpecs.filter(permitted);
+    return describe(offered);
   }
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: JSON.stringify(notes.map(n => ({ id: n.id, title: n.title }))).slice(0, 600) });
@@ -140,7 +142,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     let result: Record<string, unknown>, outcome: ToolOutcome | "state_updated" = "failed";
     const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
     try {
-      if (!spec || (offered && !offered.has(canonical)) || !permitted(spec))
+      if (!spec || !offered.includes(spec) || !permitted(spec))
         result = spec?.unavailable?.() ?? {error:"tool_not_allowed"};
       else if (!args) result = { error: "invalid_tool_args" };
       else {
@@ -218,7 +220,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!options.verifyHistory && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
-  return { ...forRequest(remaining), forRequest,
+  return { forRequest,
+    get definitions(){return describe(offered.filter(permitted)).definitions;},
+    get guidance(){return describe(offered.filter(permitted)).guidance;},
     run, finish, observeSources, takePhotos: photos.takePhotos,
     memory: () => {
       const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);

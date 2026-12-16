@@ -40,6 +40,7 @@ test("S9-1b: LLM can only request consent, not read Inbox before a user tap", as
     contentRead:false,saved:false,requiresUserTap:true,limit:2});
   expect(request).toHaveBeenCalledTimes(1);
   expect(catalog.finish().inboxApproval).toBe(approval);
+  expect(catalog.forRequest(2).definitions.map(t=>t.name)).not.toContain("request_inbox_triage_access");
   expect(await catalog.run("request_inbox_triage_access",{limit:2}))
     .toHaveProperty("error","inbox_approval_already_requested_this_turn");
   expect(request).toHaveBeenCalledTimes(1);
