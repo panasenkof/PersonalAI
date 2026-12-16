@@ -250,9 +250,9 @@ export function prepareTurnHistory(
   prompt: string,
 ) {
     const restricted = currentChatOnly(prompt);
-    const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
+    const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
     const previousHistory = current.rows.filter(r =>
-      r.role !== "info" && (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8)
+      r.role !== "info" && !r.historySources && (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8)
       .map(r => {
         const role = r.role as "user" | "assistant";
         if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};

@@ -1,7 +1,13 @@
 import { beginTask } from "../task-state";
+import { historyLinks } from "../history-sources";
 import { conversationRepository, parseConversation } from "../conversations";
 import { SCHEMA_SQL, localMemorySessionUnlocked, withLocalMemoryDatabase } from "../../local-memory/storage";
 jest.mock("../../local-memory/storage", () => ({ ...jest.requireActual("../../local-memory/storage"), withLocalMemoryDatabase: jest.fn(), localMemorySessionUnlocked:jest.fn(()=>true) }));
+jest.mock("expo-crypto",()=>({
+  CryptoDigestAlgorithm:{SHA256:"SHA-256"},
+  digestStringAsync:async(_algorithm:string,value:string)=>
+    require("node:crypto").createHash("sha256").update(value).digest("hex"),
+}));
 const { DatabaseSync } = require("node:sqlite");
 
 test("actual SQL preserves attachments, sources and proposals across reopen, keeps profiles separate, and deletes only the chosen chat", async () => {
@@ -232,7 +238,9 @@ test("X017: bounded read skips unapproved material, keeps an equal-date cursor t
     canRead:(profile:string,id:string,row?:string)=>profile==="guest" && id!=="private" && row!=="blocked"};
   const pages=reader.readHistory(scope);
   const first=(await pages.next()).value;
-  expect(first).toEqual({incomplete:true,excerpts:[
+  expect(first.excerpts).toHaveLength(4);
+  expect(first.excerpts.every((x:any)=>/^[a-f0-9]{64}$/.test(x.version))).toBe(true);
+  expect({...first,excerpts:first.excerpts.map(({version,...row}:any)=>row)}).toEqual({incomplete:true,excerpts:[
     {conversationId:"a",rowId:"a1",role:"assistant",text:"Предлагаю 3 × 6"},
     ...["a","c","d"].map(id=>({conversationId:id,rowId:"u",role:"user",text:"Теплица "+id})),
   ]});
@@ -285,5 +293,45 @@ test("X017: historical excerpts are bounded and access is rechecked after SQLite
   controller.abort();
   expect((await read()).done).toBe(true);
   expect(select).toHaveBeenCalledTimes(2);
+  db.close();
+});
+
+test("X017: a link is local to the profile, author and complete original, including text after the excerpt",async()=>{
+  const db=new DatabaseSync(":memory:"); db.exec(SCHEMA_SQL);
+  (withLocalMemoryDatabase as jest.Mock).mockImplementation(async(_,work)=>work({
+    getAllAsync:async(sql:string,args:any[])=>db.prepare(sql).all(...args),
+    runAsync:async(sql:string,args:any[])=>db.prepare(sql).run(...args),
+  }));
+  const repo=conversationRepository("guest");
+  const scope={currentId:"current",conversationIds:["origin"],signal:new AbortController().signal,canRead:()=>true};
+  const text="я".repeat(479)+"💬 Купил теплицу 3 × 6";
+  const old={id:"origin",title:"Сад",createdAt:"old",updatedAt:"today",question:"",drafts:[],
+    rows:[{id:"fact",role:"user" as const,text}]};
+  await repo.save(old);
+  const excerpt=(await repo.readHistory(scope).next()).value.excerpts[0];
+  expect(excerpt.text).toBe("я".repeat(479));
+  expect(excerpt.truncated).toBe(true);
+  const [ref]=historyLinks([excerpt,excerpt]);
+  const answer=JSON.stringify({...old,id:"current",rows:[{id:"answer",role:"assistant",
+    text:"Размер",historySources:[{...ref,text:"Запасная копия"},ref,{...ref,version:"bad"}]}]});
+  const restored=parseConversation(answer)!.rows[0];
+  expect(restored.historySources).toEqual([ref]);
+  expect(JSON.stringify(restored)).not.toMatch(/Купил|Запасная копия|today/);
+  const open=()=>repo.readHistorySource(scope,restored.historySources![0]);
+  expect((await open())?.text).toBe(text);
+  expect(await conversationRepository("other").readHistorySource(scope,ref)).toBeUndefined();
+  expect(await repo.readHistorySource({...scope,conversationIds:[]},ref)).toBeUndefined();
+  expect(await repo.readHistorySource({...scope,canRead:()=>false},ref)).toBeUndefined();
+  expect(await repo.readHistorySource(scope,{...ref,role:"assistant"})).toBeUndefined();
+  // Local navigation must still work when the source has left the search window.
+  await repo.save({...old,updatedAt:"later",rows:[...old.rows,
+    ...Array.from({length:25},(_,i)=>({id:String(i),role:"user" as const,text:"Другая тема"}))]});
+  expect((await open())?.text).toBe(text);
+  await repo.save({...old,rows:[{...old.rows[0],text:text.replace("6","4")}]});
+  expect(await open()).toBeUndefined();
+  await repo.save({...old,rows:[old.rows[0],old.rows[0]]});
+  expect(await open()).toBeUndefined();
+  await repo.remove(old.id);
+  expect(await open()).toBeUndefined();
   db.close();
 });

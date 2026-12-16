@@ -1286,6 +1286,35 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         console.log("PASS 390px: native search for explicit and ordinary questions, scoped approval and refusal");
 
       }
+      // A separate restored fixture exercises navigation, not model selection.
+      if ([320,390,430].includes(width)) {
+        const beforeSource=requests.length;
+        await entry.evaluate(() => {
+          const key=Object.keys(localStorage).find(k=>k.startsWith("qa.chats."));
+          const source={conversationId:"garden",rowId:"fact",role:"user",version:"a".repeat(64)};
+          const base={title:"Сад",createdAt:"2026-01-01",updatedAt:"2026-01-01",drafts:[],question:""};
+          localStorage.setItem(key,JSON.stringify([
+            {...base,id:"active",question:"Я ещё пишу…",updatedAt:"2026-01-02",rows:[
+              {role:"user",id:"ask",text:"Какой размер?"},
+              {role:"assistant",id:"a",text:"Вы уточнили размер.",historySources:[source]}]},
+            {...base,id:"garden",rows:[{role:"user",id:"fact",text:"Исправляю размер теплицы на 3 × 4."}]},
+          ]));
+        });
+        await entry.reload();
+        const label="Открыть источник. Ваше сообщение · 1";
+        const link=action(label);
+        await link.waitFor();
+        const bounds=await link.boundingBox();
+        assert(bounds && bounds.height>=48 && bounds.width>=48 && bounds.x>=0 && bounds.x+bounds.width<=width);
+        await captureAction("history-source",label,entry);
+        await link.click();
+        await entry.getByText("Исправляю размер теплицы на 3 × 4.",{exact:true}).waitFor();
+        await action("Закрыть панель Исходное сообщение").click();
+        await action("Закрыть панель Исходное сообщение").waitFor({state:"hidden"});
+        assert.equal(await composer.inputValue(),"Я ещё пишу…");
+        assert.equal(requests.length,beforeSource);
+        console.log("PASS "+width+"px: local conversation source, return and unsent draft");
+      }
       assert.deepEqual(errors,[]);
       console.log(`PASS ${width}px: scripted portions of X002/X011/X014 voice setup, dictated draft, manual correction, dismissal, one approval, source + Back, offline manual note and correction`);
       await entry.close();

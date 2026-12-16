@@ -19,7 +19,7 @@ import type { MemorySnippet, NoteProposal } from "./memory";
 
 import type { SavedArticleIntent, SavedArticleShortlist } from "./article-selection";
 import type { MemorySection } from "./fact-tool";
-import type { ChatArticlePage, ChatArticleReadReport, ChatMemoryRef } from "./conversations";
+import type { ChatArticlePage, ChatArticleReadReport, ChatMemoryRef, HistoryExcerpt, HistorySource } from "./conversations";
 import type { ChatMoveProposal, MoveRequest } from "./move-proposal";
 import type { InboxTriageApproval, InboxTriagePage } from "./inbox-triage";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
@@ -33,6 +33,7 @@ export type AgentTurn = { role: "user" | "assistant"; content: string; attachmen
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
+  historySources?: HistorySource[];
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
@@ -52,6 +53,8 @@ export type DirectAgentOptions = {
   settings: DirectAgentSettings;
   prompt: string;
   history: AgentTurn[];
+  /** Host-only, already approved for this recipient and turn. Absent by default. */
+  approvedHistory?: () => Promise<readonly HistoryExcerpt[]>;
   attachments?: ChatAttachment[];
   /** Restricted imports and document synthesis skip personal-memory prefetch. */
   skipLocalMemory?: boolean;
@@ -245,6 +248,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
     }
     const systemText = buildAgentSystemPrompt({
+      hasHistoryEvidence:!publicQuery && Boolean(initial.historySources?.length),
       protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
       context:publicQuery ? undefined : options.context,
       contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
@@ -269,7 +273,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
       const partial = extractText(data);
-      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish() };
+      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), historySources: initial.historySources, ...catalog.finish() };
       throw new Error(data.incomplete_details?.reason === "max_output_tokens"
         ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
         : "Модель не закончила ответ. Повторите запрос.");
@@ -286,7 +290,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!calls.length) {
       const text = extractText(data);
       if (!text) throw new Error("Модель не вернула текст ответа");
-      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), ...catalog.finish() };
+      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), historySources: initial.historySources, ...catalog.finish() };
     }
     if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
     if (attempt === maxRequests) {

@@ -18,7 +18,7 @@ import { saveApprovedNote } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
 import { conversationRepository } from "./conversations";
-import type { ChatDraft, DraftField, ConversationRepository, SavedConversation } from "./conversations";
+import type { ChatDraft, DraftField, ConversationRepository, SavedConversation, HistorySource } from "./conversations";
 import type { DirectAgentSettings } from "./settings";
 import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
@@ -38,7 +38,9 @@ export type LiveConversation = SavedConversation & {
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
 type TransferRequest = WebRequest | {kind:"photos"; value:string};
 type TransferApproval = TransferRequest & { decide: (allow: boolean) => void };
-export type ChatSnapshot = { transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+export type ChatSnapshot = {
+  sourcePreview?: {source:HistorySource; text?:string};
+  transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
 /** Only the last failed request or recoverable photo search owns a retry. */
 export function canRetryTurn(conversation: LiveConversation, rowId: string): boolean {
   const last = conversation.rows.at(-1);
@@ -55,12 +57,39 @@ export class DirectChatStore {
   private listeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
   private transferEpoch = 0;
-  cancelTransferApproval() {
+  closeSource() {
+    if (this.snapshot.sourcePreview) this.publish({sourcePreview:undefined});
+  }
+  /** Owner-initiated local view only. Never change chats or reuse cached text. */
+  async openSource(source:HistorySource) {
+    const currentId=this.snapshot.activeId;
+    if (!currentId || this.disposed || !localMemorySessionUnlocked() || this.snapshot.transferApproval) return;
+    const preview={source};
+    const canRead=(profile:string,id:string,rowId?:string)=>{
+      const {activeId,conversations,sourcePreview}=this.snapshot;
+      return !this.disposed && sourcePreview===preview && activeId===currentId && localMemorySessionUnlocked() &&
+        profile===this.profile && id===source.conversationId && id!==currentId &&
+        (!rowId || rowId===source.rowId) &&
+        conversations.some(c=>c.id===currentId && !c.deleting && c.rows.some(r=>r.historySources?.includes(source))) &&
+        conversations.some(c=>c.id===id && !c.deleting && c.rows.some(r=>r.id===source.rowId));
+    };
+    this.publish({sourcePreview:preview});
+    const origin=canRead(this.profile,source.conversationId) && await this.repository.readHistorySource?.({
+      currentId,conversationIds:[source.conversationId],signal:this.lifetime.signal,canRead,
+    },source).catch(()=>undefined);
+    if (this.snapshot.sourcePreview!==preview) return;
+    if (origin && canRead(this.profile,origin.conversationId,origin.rowId)) {
+      this.publish({sourcePreview:{source,text:origin.text}});
+    } else this.publish({sourcePreview:undefined,notice:"Исходное сообщение недоступно или изменилось."});
+  }
+  dismissPrivateOverlays() {
+    this.closeSource();
     this.transferEpoch++;
     this.snapshot.transferApproval?.decide(false);
   }
   private async requestTransferApproval(current: () => boolean, signal: AbortSignal, request: TransferRequest) {
     if (!current() || this.snapshot.transferApproval) return false;
+    this.closeSource();
     const granted = await new Promise<boolean>(resolve => {
       const cancel = () => decide(false);
       const decide = (allow: boolean) => {
@@ -91,7 +120,7 @@ export class DirectChatStore {
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
-          this.cancelTransferApproval();
+          this.dismissPrivateOverlays();
           this.notePhotos.release();
           for (const chat of this.snapshot.conversations) {
             if (chat.turnPhotos || chat.drafts.some(d=>d.photos)) this.update(chat.id, {turnPhotos:undefined});
@@ -166,7 +195,7 @@ export class DirectChatStore {
   create() {
     if (!this.snapshot.ready || this.disposed) return;
     this.flushDraft();
-    this.cancelTransferApproval();
+    this.dismissPrivateOverlays();
     const conversation = newConversation();
     this.inboxTriage.revokeAll();
     for(const id of this.activeInboxTurns)this.requests.get(id)?.abort();
@@ -177,7 +206,7 @@ export class DirectChatStore {
     if (this.snapshot.conversations.some(c => c.id === id)) {
       if (id !== this.snapshot.activeId) {
         this.flushDraft();
-        this.cancelTransferApproval();
+        this.dismissPrivateOverlays();
         this.inboxTriage.revokeAll();
         for(const active of this.activeInboxTurns)this.requests.get(active)?.abort();
       }
@@ -251,6 +280,7 @@ export class DirectChatStore {
     if (!conversation || conversation.busy || conversation.savingDraft || conversation.deleting) return;
     if (this.dirtyChat === id) this.flushDraft();
     this.inboxTriage.revoke(id);
+    if (id===this.snapshot.activeId || id===this.snapshot.sourcePreview?.source.conversationId) this.closeSource();
     this.update(id, { deleting: true });
     const work = this.writes.catch(() => {}).then(async () => {
       await waitForApplicationSession(this.lifetime.signal);
@@ -672,7 +702,7 @@ export class DirectChatStore {
   }
   dispose() {
     this.clearDraftTimer();
-    this.cancelTransferApproval();
+    this.dismissPrivateOverlays();
     this.disposed = true;
     this.lifetime.abort();
     this.notePhotos.release();

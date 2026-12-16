@@ -1,3 +1,5 @@
+import { HISTORY_CHARS, historyLinks } from "./history-sources";
+import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
@@ -52,7 +54,9 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   /** Merge candidate authority is never restored; a receipt is only an undo token. */
   duplicateMergeProposal?: VerifiedDuplicateMergeRequest; duplicateMergeReceipt?: DuplicateMergeReceipt;
   /** A private Inbox result is displayed locally but never replayed to a future model. */
-  inboxTriageResult?: boolean; contextChange?: ContextChange };
+  inboxTriageResult?: boolean; contextChange?: ContextChange;
+  /** A derived answer remains local even if no valid source links survive. */
+  historySources?: HistorySource[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
 export type ChatDraft = NoteProposal & { id: string; reviewDate?: boolean; reviewPerson?: boolean;
@@ -70,13 +74,16 @@ export type HistoryReadScope = {
   signal:AbortSignal;
   canRead:(profile:string,conversationId:string,rowId?:string)=>boolean;
 };
-export type HistoryExcerpt = {
-  conversationId:string; rowId:string; role:"user"|"assistant"; text:string;
+/** A local reference contains no quote, permission, title or inferred date. */
+export type HistorySource = {
+  conversationId:string; rowId:string; role:"user"|"assistant"; version:string;
 };
+export type HistoryExcerpt = HistorySource & {text:string; truncated?:true};
 export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean};
 
 export interface ConversationRepository {
   readHistory?(scope:HistoryReadScope):AsyncGenerator<HistoryPage>;
+  readHistorySource?(scope:HistoryReadScope,source:HistorySource):Promise<HistoryExcerpt|undefined>;
   load(): Promise<SavedConversation[]>;
   save(conversation: SavedConversation): Promise<void>;
   remove(id: string): Promise<void>;
@@ -208,6 +215,9 @@ export function parseConversation(json: string): SavedConversation | null {
     const inboxTriageReceipt=r.role==="assistant"&&validInboxTriageReceipt(r.inboxTriageReceipt)
       ? {...r.inboxTriageReceipt} as InboxTriageReceipt : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
+      // Preserve the restriction even if every link is obsolete or malformed.
+      ...(r.role==="assistant" && "historySources" in r ?
+        {historySources:Array.isArray(r.historySources) ? historyLinks(r.historySources) : []} : {}),
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
       ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
@@ -252,12 +262,12 @@ const HISTORY_CONVERSATIONS = 32;
 const HISTORY_PAGE_SIZE = 4;
 const HISTORY_SNAPSHOT_BYTES = 512 * 1024;
 const HISTORY_ROWS = 24;
-const HISTORY_CHARS = 480;
 type HistorySnapshot = {id:string; updated_at:string; snapshot:string|null};
 
 /** Old records did not have per-message timestamps. A conversation timestamp
  * is only a seek key. Unsupported/derived provenance is deliberately excluded. */
-function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope,profile:string,page:HistoryPage) {
+async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope,profile:string,
+  page:HistoryPage,opening?:HistorySource) {
   let snapshot;
   try { snapshot = source.snapshot && JSON.parse(source.snapshot); }
   catch { page.incomplete=true; return; }
@@ -273,21 +283,34 @@ function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope,profi
     if (seen.has(row.id)) repeated.add(row.id);
     seen.add(row.id);
   }
+  const pending:Promise<HistoryExcerpt>[]=[];
   let remaining = HISTORY_ROWS;
   for (let i=snapshot.rows.length-1; i>=0; i--) {
     const row = snapshot.rows[i];
+    if (opening && row?.id!==opening.rowId) continue;
     if (!row || typeof row.id!=="string" || !row.id || row.id.length>128 || repeated.has(row.id) ||
         typeof row.text!=="string" || !row.text.trim() ||
         !plainHistoryMessage(row) || !scope.canRead(profile,source.id,row.id)) continue;
     if (!remaining) { page.incomplete=true; break; }
     remaining--;
-    if (row.text.length>HISTORY_CHARS) page.incomplete=true;
-    page.excerpts.push({conversationId:source.id,rowId:row.id,role:row.role,
-      text:row.text.slice(0,HISTORY_CHARS).replace(/[\uD800-\uDBFF]$/,"")});
+    const truncated = !opening && row.text.length>HISTORY_CHARS;
+    if (truncated) page.incomplete=true;
+    // Hash the entire original, including any text beyond the excerpt. A
+    // change to unrelated drafts or the chat's sort timestamp does not matter.
+    pending.push(digestStringAsync(CryptoDigestAlgorithm.SHA256,
+      JSON.stringify([profile,source.id,row.id,row.role,row.text])).then(version=>({
+        conversationId:source.id,rowId:row.id,role:row.role,version,
+        text:truncated ? row.text.slice(0,HISTORY_CHARS).replace(/[\uD800-\uDBFF]$/,"") : row.text,
+        ...(truncated ? {truncated:true as const} : {}),
+      })));
+  }
+  for (const item of await Promise.all(pending)) {
+    if (opening && (opening.version!==item.version || opening.role!==item.role)) continue;
+    page.excerpts.push(item);
   }
 }
 
-async function* readHistory(profile:string,scope:HistoryReadScope):AsyncGenerator<HistoryPage> {
+async function* readHistory(profile:string,scope:HistoryReadScope,opening?:HistorySource):AsyncGenerator<HistoryPage> {
   const {currentId,signal,canRead} = scope;
   const active = ()=>!signal.aborted && localMemorySessionUnlocked();
   if (!active() || !currentId) return;
@@ -297,6 +320,7 @@ async function* readHistory(profile:string,scope:HistoryReadScope):AsyncGenerato
   let clipped = false;
   for (const id of scope.conversationIds) {
     if (!active()) return;
+    if (opening && id!==opening.conversationId) continue;
     if (!id || id.length>128 || id===currentId || allowed.has(id) || !canRead(profile,id)) continue;
     if (allowed.size===HISTORY_CONVERSATIONS) {clipped=true; break;}
     allowed.add(id);
@@ -317,10 +341,14 @@ async function* readHistory(profile:string,scope:HistoryReadScope):AsyncGenerato
     if (!active() || !batch.length) return;
     for (const item of batch) {
       allowed.delete(item.id);
-      if (canRead(profile,item.id)) readHistorySnapshot(item,scope,profile,page);
+      if (!active()) return;
+      if (canRead(profile,item.id)) await readHistorySnapshot(item,scope,profile,page,opening);
     }
     const last = batch[batch.length-1];
     cursor = {id:last.id,updated_at:last.updated_at};
+    if (!active()) return;
+    page.excerpts=page.excerpts.filter(item=>canRead(profile,item.conversationId) &&
+      canRead(profile,item.conversationId,item.rowId));
     if (active() && (page.excerpts.length || page.incomplete)) yield page;
     if (batch.length<HISTORY_PAGE_SIZE) return;
   }
@@ -332,6 +360,9 @@ async function* readHistory(profile:string,scope:HistoryReadScope):AsyncGenerato
 export function conversationRepository(profile: string, onSkipped?: (count: number) => void) {
   return {
     readHistory:(scope:HistoryReadScope)=>readHistory(profile,scope),
+    async readHistorySource(scope:HistoryReadScope,source:HistorySource) {
+      for await (const page of readHistory(profile,scope,source)) return page.excerpts[0];
+    },
     load: () => withLocalMemoryDatabase(profile, async db => {
       const rows = await db.getAllAsync<{ snapshot_json: string }>(
         "SELECT snapshot_json FROM direct_conversations ORDER BY updated_at DESC, id",

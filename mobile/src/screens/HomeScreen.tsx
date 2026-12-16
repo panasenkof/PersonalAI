@@ -52,7 +52,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active, transferApproval } = useDirectChat();
+  const { store, ready, error, notice: historyNotice, conversations, active, transferApproval, sourcePreview } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -112,7 +112,7 @@ function NebulaHomeContent() {
     // Native Android still reports keyboardDidShow/Hide; focus is the fallback.
     if (!isFocused) {
       store.flushDraft();
-      store.cancelTransferApproval();
+      store.dismissPrivateOverlays();
       setKeyboardOpen(false);
       setComposerFocused(false);
       return;
@@ -328,6 +328,7 @@ function NebulaHomeContent() {
         onDismissProposal={rowId => store.dismissProposal(rowId)}
         onUndoProposal={rowId => { void store.undoProposal(rowId); }}
         onContinueArticles={rowId => { if (settings) void store.continueArticlesWithAgent(settings,rowId); }}
+        onOpenHistory={source=>{void store.openSource(source);}}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}
       />}
       ListFooterComponent={compactDraft || editing.length ? null :
@@ -345,6 +346,12 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
+    {sourcePreview ? <BottomSheet visible={isFocused} title="Исходное сообщение" onClose={()=>store.closeSource()}>
+      <Text style={{color:t.muted,fontSize:14}}>
+        {sourcePreview.source.role==="user" ? "Вы" : "Помощник"} · Дата сообщения неизвестна
+      </Text>
+      <Text selectable style={{color:t.text,fontSize:16,lineHeight:23}}>{sourcePreview.text ?? "Проверяю источник…"}</Text>
+    </BottomSheet> : null}
     {transferApproval ? <BottomSheet visible={isFocused} title={transferApproval.kind === "photos" ? "Показать фото модели?" : "Поиск в интернете"} onClose={() => transferApproval.decide(false)}>
       <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
         {transferApproval.kind === "photos"

@@ -15,7 +15,7 @@ export function DirectChatProvider({ children }: { children: React.ReactNode }) 
     scheduleIndexTerms(profile, 8000);
     scheduleVectors(profile, 10000);
     const subscription = AppState.addEventListener("change", state => {
-      if (state !== "active") { store.flushDraft(); store.cancelTransferApproval(); }
+      if (state !== "active") { store.flushDraft(); store.dismissPrivateOverlays(); }
     });
     return () => { subscription.remove(); store.dispose(); };
   }, [store]);

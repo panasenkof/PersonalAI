@@ -23,8 +23,11 @@ function options(maxRequests=5,signal?:AbortSignal):DirectAgentOptions{
     propose:()=>undefined};
 }
 test("H-SAVE1b: planning selects an exact range and never copies attachment bytes",()=>{
-  const c=conversation(rows());
+  const c=conversation([...rows(),
+    {id:"private",role:"assistant",text:"PRIVATE_INBOX",inboxTriageResult:true},
+    {id:"derived",role:"assistant",text:"DERIVED_HISTORY",historySources:[]}]);
   const p=planDialogueSummary(c,"all",settings.model,settings.provider);
+  expect(p.source).not.toMatch(/PRIVATE_INBOX|DERIVED_HISTORY/);
   expect(p).toMatchObject({includedRows:4,totalRows:4,omittedAttachments:1,calls:1,
     firstRowId:"u1",lastRowId:"a2"});
   expect(p.source).toContain("Сравни PDF и TXT");
