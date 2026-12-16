@@ -3,7 +3,7 @@ import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, factPropos
 import { validMoveProposal } from "../move-proposal";
 import { verifyDuplicateMergeRequest } from "../duplicate-merge-gate";
 import { validSectionProposal, type ChatSectionProposal } from "../section-actions";
-import { sectionToolError } from "./helpers";
+import { limited, sectionToolError } from "./helpers";
 import type { ToolSpec, TurnState } from "./types";
 
 /** ARCH-2: all memory mutations remain proposals, never direct device writes. */
@@ -20,8 +20,8 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
         },required:["noteId","expectedVersion","targetSectionSlug","reason"],
           additionalProperties:false},
       },effect:"proposal" as const,
+      ...limited(()=>Boolean(turn.movePreview),"move_preview_already_proposed_this_turn"),
       execute:async(args:Record<string,unknown>)=>{
-        if(turn.movePreview)return {error:"move_preview_already_proposed_this_turn"};
         const id=args.noteId, version=args.expectedVersion, to=args.targetSectionSlug, reason=args.reason;
         if(Object.keys(args).length!==4 ||
            typeof id!=="string"||!/^[A-Za-z0-9:_-]{1,128}$/.test(id) ||
@@ -61,8 +61,8 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
           reason:{type:"string",minLength:5,maxLength:240},
         },required:["name","parentSlug","reason"],additionalProperties:false}},
       effect:"proposal" as const,
+      ...limited(()=>Boolean(turn.sectionPreview),"section_action_already_proposed_this_turn"),
       execute:async(args:Record<string,unknown>)=>{
-        if(turn.sectionPreview)return {error:"section_action_already_proposed_this_turn"};
         const request={kind:"create",...args};
         if(Object.keys(args).sort().join(",")!=="name,parentSlug,reason" ||
            typeof args.name!=="string"||!args.name.trim()||args.name.length>80 ||
@@ -91,8 +91,8 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
           reason:{type:"string",minLength:5,maxLength:240},
         },required:["sectionSlug","reason"],additionalProperties:false}},
       effect:"proposal" as const,
+      ...limited(()=>Boolean(turn.sectionPreview),"section_action_already_proposed_this_turn"),
       execute:async(args:Record<string,unknown>)=>{
-        if(turn.sectionPreview)return {error:"section_action_already_proposed_this_turn"};
         if(Object.keys(args).sort().join(",")!=="reason,sectionSlug" ||
            typeof args.sectionSlug!=="string"||!/^[a-z][a-z0-9_-]{0,63}$/.test(args.sectionSlug) ||
            typeof args.reason!=="string"||args.reason.trim().length<5||args.reason.length>240)
@@ -127,8 +127,8 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       },required:["noteIds","expectedVersions","keepNoteId","reason"],additionalProperties:false},
     },
     effect:"proposal" as const,
+    ...limited(()=>Boolean(turn.duplicateMergePreview),"merge_preview_already_proposed_this_turn"),
     execute:async args=>{
-      if(turn.duplicateMergePreview)return {error:"merge_preview_already_proposed_this_turn"};
       if(options.signal?.aborted)throw new Error("aborted");
       let preview;
       try {preview=verifyDuplicateMergeRequest(args,turn.duplicateGroups);}

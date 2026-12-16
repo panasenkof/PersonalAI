@@ -71,6 +71,7 @@ test("9T1: bounded pages, repeated cursor and failed ACL reader are fail-closed"
   const cursor=(id:string)=>({...request,beforeCreatedAt:"2026-09-01T12:00:00.000Z",beforeId:id});
   expect(await catalog.run("select_local_articles",cursor("note-1"))).toMatchObject({outcome:"found"});
   expect(await catalog.run("select_local_articles",cursor("note-2"))).toMatchObject({outcome:"found"});
+  expect(catalog.forRequest(1).definitions.map(t=>t.name)).not.toContain("select_local_articles");
   expect(await catalog.run("select_local_articles",cursor("note-3")))
     .toMatchObject({error:"article_page_budget_exhausted"});
   expect(selectArticles).toHaveBeenCalledTimes(3);

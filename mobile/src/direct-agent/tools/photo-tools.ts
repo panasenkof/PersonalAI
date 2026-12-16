@@ -1,3 +1,4 @@
+import { limited } from "./helpers";
 import type { ChatAttachment } from "../chat-attachments";
 import type { DirectAgentOptions } from "../engine";
 import type { ToolSpec, TurnState } from "./types";
@@ -36,8 +37,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
           description:{type:"string",maxLength:160},
         },required:["mode","description"],additionalProperties:false},
       }; }, effect: "read" as const,
-      availability:()=>turn.photoLookups>=2?"exhausted" as const:"available" as const,
-      unavailable:()=>({error:"local_photo_turn_budget_exhausted"}),
+      ...limited(()=>turn.photoLookups>=2,"local_photo_turn_budget_exhausted"),
       execute: async (args: Record<string, unknown>) => {
         if(Object.keys(args).length!==2 || typeof args.description!=="string" ||
           (args.mode!=="text" && args.mode!=="image") ||
