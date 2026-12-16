@@ -18,7 +18,7 @@ import { ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Lin
 import { useProfile } from "../profile/ProfileContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDirectChat } from "../direct-agent/ChatContext";
-import { canRetryTurn } from "../direct-agent/chat-store";
+import { canRetryTurn, hasConversationContent } from "../direct-agent/chat-store";
 import { anonymousLocalAllowed, loadDirectConnections } from "../direct-agent/settings";
 import type { DirectAgentSettings } from "../direct-agent/settings";
 import type { RootStackParams } from "../navigation";
@@ -83,6 +83,8 @@ function NebulaHomeContent() {
   }, [profile]);
   const [editingIds, setEditingIds] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const historyChats=useMemo(()=>historyOpen ? conversations.filter(hasConversationContent) : [],[conversations,historyOpen]);
+  const newChatEnabled=ready && !!active && !active.deleting && hasConversationContent(active);
   const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; rowId: string } | null>(null);
   const voicePreference = useVoiceEngine();
   const showWhisperImprove = showDraftImprove(voicePreference.pending ?? voicePreference.preference);
@@ -281,7 +283,7 @@ function NebulaHomeContent() {
       onSettings={() => navigation.navigate("Settings")}
       onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
       showOrb={ready} orbPhase={orbPhase}
-      newChatEnabled={ready} onNewChat={() => store.create()} />
+      newChatEnabled={newChatEnabled} onNewChat={() => store.create()} />
     {active?.context ? <View testID="chat-current-context" style={{paddingHorizontal:14,paddingVertical:5,
       borderBottomWidth:1,borderColor:t.line,flexDirection:"row",alignItems:"center",gap:8}}>
       <Text numberOfLines={2} style={{flex:1,color:t.secondary,fontSize:12}}>
@@ -445,7 +447,7 @@ function NebulaHomeContent() {
       <NebulaAction icon="x" label="Отмена" size="compact" onPress={() => setSummaryId(null)} />
     </BottomSheet>
     <ConversationHistorySheet onToggleHistory={c=>void store.toggleHistoryExclusion(c.id)}
-      visible={historyOpen} conversations={conversations} activeId={active?.id}
+      visible={historyOpen} conversations={historyChats} newChatEnabled={newChatEnabled} activeId={active?.id}
       onClose={() => setHistoryOpen(false)}
       onSelect={(c, rowId) => {
          setHistoryTarget(rowId ? { conversationId: c.id, rowId } : null);

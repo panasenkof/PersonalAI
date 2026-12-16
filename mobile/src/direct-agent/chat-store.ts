@@ -44,6 +44,11 @@ type TransferApproval = TransferRequest & { decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
   transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+/** A blank composer is not a conversation. Unsent work is user content. */
+export function hasConversationContent(chat: SavedConversation): boolean {
+  return Boolean(chat.rows.length || chat.drafts.length || chat.attachments?.length || chat.question.trim() || chat.context?.pinned);
+}
+
 /** Only the last failed request or recoverable photo search owns a retry. */
 export function canRetryTurn(conversation: LiveConversation, rowId: string): boolean {
   const last = conversation.rows.at(-1);
@@ -188,7 +193,10 @@ export class DirectChatStore {
       await waitForApplicationSession(this.lifetime.signal);
       const live = this.snapshot.conversations.find(c=>c.id===value.id);
       if (this.disposed || !live) return;
-      await this.repository.save(conversation.accepting && !live.accepting ? saved(live) : value);
+      const snapshot=conversation.accepting && !live.accepting ? saved(live) : value;
+      // Clearing the last draft must also clear a previously saved snapshot.
+      if (hasConversationContent(snapshot)) await this.repository.save(snapshot);
+      else await this.repository.remove(snapshot.id);
       committed?.();
     });
     this.writes = work;
@@ -216,7 +224,7 @@ export class DirectChatStore {
       await this.writes.catch(() => {});
       await waitForApplicationSession(this.lifetime.signal);
       const records = await this.repository.load();
-      const conversations: LiveConversation[] = records.map(c => ({
+      const conversations: LiveConversation[] = records.filter(hasConversationContent).map(c => ({
         ...c, ...(c.taskState?.turnStatus === "running" ? { taskState: { ...c.taskState, turnStatus: "interrupted" as const } } : {}), question: c.question || "", busy: false, progress: "", interrupted: false,
         rows: c.interrupted ? [...c.rows, { id: Crypto.randomUUID(), role: "info" as const,
           ...(c.rows.at(-1)?.role==="user" ? {error:true as const} : {}),
@@ -232,13 +240,17 @@ export class DirectChatStore {
   }
   create() {
     if (!this.snapshot.ready || this.disposed) return;
+    const {conversations,activeId}=this.snapshot;
+    const active=conversations.find(c=>c.id===activeId);
+    if (active && (active.deleting || !hasConversationContent(active))) return;
+    const blank=conversations.find(c=>!c.deleting && !c.busy && !hasConversationContent(c));
+    if (blank) return this.select(blank.id);
     this.flushDraft();
     this.dismissPrivateOverlays();
     const conversation = newConversation();
     this.inboxTriage.revokeAll();
     for(const id of this.activeInboxTurns)this.requests.get(id)?.abort();
     this.publish({ conversations: [conversation, ...this.snapshot.conversations], activeId: conversation.id, error: "" });
-    void this.persist(conversation).catch(() => {});
   }
   select(id: string) {
     if (this.snapshot.conversations.some(c => c.id === id)) {
@@ -309,7 +321,7 @@ export class DirectChatStore {
     const ids = this.snapshot.conversations.filter(c => scope === "all" || c.id === this.snapshot.activeId).map(c => c.id);
     for (const id of ids) {
       const current = this.snapshot.conversations.find(c => c.id === id);
-      if (current) await this.persist(current);
+      if (current && (this.dirtyChat===id || hasConversationContent(current))) await this.persist(current);
     }
     if (scope === "all") this.publish({ error: "" });
   }

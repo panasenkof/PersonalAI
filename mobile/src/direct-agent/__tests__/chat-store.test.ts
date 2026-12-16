@@ -55,6 +55,27 @@ test("an unreadable limit preserves the draft and spends no model call", async (
   store.dispose();
 });
 
+test("a blank composer is transient across clearing, checkpoints and restored empty chats", async () => {
+  const {repo,records}=repository();
+  const store=new DirectChatStore("guest",repo,jest.fn());
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Текст");
+  await store.checkpoint();
+  expect(records.get(id)?.question).toBe("Текст");
+  const saved=records.get(id)!;
+  store.setQuestion("  ");
+  await store.checkpoint();
+  expect(records.size).toBe(0);
+  store.dispose();
+  records.set(id,{...saved,question:""});
+  records.set("draft",{...saved,id:"draft"});
+  const reopened=new DirectChatStore("guest",repo,jest.fn());
+  await reopened.initialize();
+  expect(reopened.getSnapshot().conversations.map(c=>c.id)).toEqual(["draft"]);
+  reopened.dispose();
+});
+
 test("retrying a failed history load clears its error and enables a new conversation and message input", async () => {
   const { repo } = repository();
   (repo.load as jest.Mock).mockRejectedValueOnce(new Error("temporary_storage_failure"));
@@ -62,10 +83,22 @@ test("retrying a failed history load clears its error and enables a new conversa
   await store.initialize(); expect(store.getSnapshot().ready).toBe(false);
   expect(store.getSnapshot().error).toContain("открыть историю");
   await store.initialize(); expect(store.getSnapshot()).toMatchObject({ ready: true, error: "" });
-  store.create(); store.setQuestion("Рабочий ввод");
+  const first=store.getSnapshot().activeId!;
+  store.create(); store.create();
+  await store.checkpoint();
+  expect(store.getSnapshot().activeId).toBe(first);
+  expect(repo.save).not.toHaveBeenCalled();
+  expect(repo.remove).not.toHaveBeenCalled();
+  store.setQuestion("Рабочий ввод");
+  store.create();
+  const next=store.getSnapshot().activeId!;
+  expect(next).not.toBe(first);
+  store.select(first);
+  store.create();
   expect(store.getSnapshot().conversations).toHaveLength(2);
-  expect(store.getSnapshot().conversations[0].question).toBe("Рабочий ввод");
-  await store.checkpoint(); store.dispose();
+  await store.checkpoint();
+  expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({id:first,question:"Рабочий ввод"}));
+  store.dispose();
 });
 
 test("a detached screen and another conversation never abort work; full history survives a fresh store", async () => {
