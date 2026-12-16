@@ -96,12 +96,13 @@ export class DirectChatStore {
       this.publish({sourcePreview:{source,text:origin.text}});
     } else this.publish({sourcePreview:undefined,notice:"Исходное сообщение недоступно или изменилось."});
   }
-  /** Revalidate at both entry to the editor and final confirmation. */
-  async prepareReplyNote(locator:ChatReplyLocator) {
+  /** Revalidate the same source links for the reply editor and note cards. */
+  private async checkReplySources(locator:ChatReplyLocator, required=false) {
     const {conversationId,rowId}=locator;
     const find=()=>this.snapshot.conversations.find(c=>c.id===conversationId && !c.deleting)
       ?.rows.find(row=>row.id===rowId && row.role==="assistant");
     const answer=find();
+    if (required && !answer?.historySources?.length) throw new Error("Исходное сообщение недоступно.");
     if (answer?.historySources) {
       const epoch=this.transferEpoch;
       const sources=answer.historySources;
@@ -111,6 +112,9 @@ export class DirectChatStore {
       if (!active() || !originals.length || originals.some(row=>!row))
         throw new Error("Исходные сообщения изменились или недоступны. Заново запросите ответ перед сохранением.");
     }
+  }
+  async prepareReplyNote(locator:ChatReplyLocator) {
+    await this.checkReplySources(locator);
     return prepareAssistantReplyNote(this.snapshot.conversations,locator);
   }
   dismissPrivateOverlays() {
@@ -478,8 +482,15 @@ export class DirectChatStore {
       if (!documentPlan && !intent?.inboxApprovalRowId && !intent?.articleRowId)
         agentOptions.approvedHistory=historyForTurn({
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
+          attachmentCaption:localPhotos.length || textFiles.length ? prompt : undefined,
           active:currentTransfer,conversations:()=>this.snapshot.conversations,
         });
+      const staged:ChatDraft[]=[];
+      agentOptions.stageHistoryDraft=note=>{
+        const draft={...note,id:Crypto.randomUUID()};
+        staged.push(draft);
+        return draft.id;
+      };
       const result = documentPlan ? await runDocumentSynthesis(agentOptions,documentPlan,this.runner) : await this.runner(agentOptions);
       if (result.historySources?.length && !currentTransfer()) throw new Error("Доступ к беседе изменился.");
       const c = this.snapshot.conversations.find(c => c.id === id);
@@ -492,6 +503,18 @@ export class DirectChatStore {
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");
       const updatedAt=new Date().toISOString();
+      // Protected proposals live only in this turn until the verified answer.
+      // Publish together so a cancellation cannot leave an orphaned draft.
+      if (staged.length) {
+        if (!result.historySources?.length || !currentTransfer()) throw new Error("Доступ к беседе изменился.");
+        for (const draft of staged) {
+          draft.historyAnswerId=answerRowId;
+          if (textFiles.length) draft.textSource=true;
+        }
+        const photos=this.notePhotos.bind(id,staged[0].id,localPhotos);
+        if (photos) staged[0].photos=photos;
+        result.proposalIds=staged.map(d=>d.id);
+      }
       // Preserve a legacy pin locally, without reading or disclosing the folder tree.
       const view = assistantRowFromResult(
         result,
@@ -500,6 +523,7 @@ export class DirectChatStore {
       const awaitingReply = Boolean(result.awaitingClarification && !result.photoAction &&
         !reply && !c.question.trim() && !c.attachments?.length);
       const patch: Partial<LiveConversation> = {
+        ...(staged.length ? {drafts:[...c.drafts,...staged]} : {}),
         turnPhotos: localPhotos.length && (result.photoAction || awaitingReply) && currentTransfer()
           ? {rowId:answerRowId,files:localPhotos,awaitingReply} : undefined,
         taskState: mergeTaskReceipts({ ...(result.taskState || c.taskState || taskState), turnStatus: "answered" }, c.taskState),
@@ -739,6 +763,12 @@ export class DirectChatStore {
     }
     this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
+      if (draft.historyAnswerId!==undefined) {
+        await this.checkReplySources({conversationId:c.id,rowId:draft.historyAnswerId},true);
+        if (!this.snapshot.conversations.find(chat=>chat.id===c.id)?.drafts.includes(draft) ||
+            this.snapshot.activeId!==c.id || !localMemorySessionUnlocked() || this.disposed)
+          throw new Error("Черновик изменился или недоступен.");
+      }
       const withPhotos = draft.photos?.include;
       if (withPhotos && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
           draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))

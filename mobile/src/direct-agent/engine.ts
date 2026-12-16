@@ -114,6 +114,8 @@ export type DirectAgentOptions = {
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
   selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string }) => Promise<SavedArticleShortlist>;
   propose: (note: NoteProposal) => string | void;
+  /** Stage locally until a source-checked reply, without publishing or writing. */
+  stageHistoryDraft?: (note:NoteProposal)=>string;
   /** Permitted destinations for the separately authorized import only. */
   sections?: MemorySection[];
   /** One encrypted dialogue label; never a memory-record ACL or an instruction to move notes. */

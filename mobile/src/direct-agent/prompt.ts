@@ -9,7 +9,7 @@ const PHOTO_GUIDANCE_TAIL = "Он ищет только на телефоне ч
 const PROVENANCE_LOCATION = "locationConfidence=producer_reported значит место указал обработчик; это не независимое подтверждение страницы или таймкода из оригинала. unknown означает, что координаты нет. ";
 const PROVENANCE_CITATIONS = "Ссылайся на факты из памяти только по проверяемым evidence.recordId/recordVersion/startChar/endChar; нельзя придумывать страницу PDF или таймкод. coverage=excerpt значит источник прочитан частично. ";
 export const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
-  draft_memory_fact: "Если нужно что-либо запомнить, вызови " + FACT_TOOL_NAME + " — один факт на вызов; запись будет сохранена только после подтверждения пользователя. ",
+  draft_memory_fact: "Для создания или сохранения заметки, записи, факта или результата распознавания вызови " + FACT_TOOL_NAME + ". Приложение покажет редактируемый черновик. До подтверждения пользователем запись не сохранена. ",
   search_local_notes: "Когда нужны личные сведения, сам найди их через search_local_notes. Не проси человека выбирать способ поиска или открывать настройки для этого. ",
   propose_create_memory_section: "Для СОЗДАНИЯ пользовательского раздела или подраздела вызови propose_create_memory_section (name — имя нового уровня, parentSlug — точный slug родителя или null для корня), если инструмент доступен. Для УДАЛЕНИЯ пустого пользовательского раздела вызови propose_delete_memory_section с существующим sectionSlug. Сначала уточни неоднозначный путь; нельзя удалять раздел с записями, архивом, корзиной или подразделами. При отказе инструмента НЕ выдумывай количество записей или подразделов: если точные счётчики не возвращены инструментом, сообщи только причину отказа. Счётчик заметок для конкретного раздела не означает рекурсивный подсчёт его потомков. Оба инструмента предлагают действие, но НЕ выполняют его. Пользователь отдельно подтверждает карточку, не заявляй об успешном изменении заранее. ",
   propose_move_local_note: "Если пользователь просит ПЕРЕНЕСТИ уже существующую заметку между разделами, сначала найди точную запись и версию через search_local_notes/list_local_notes, а затем вызови propose_move_local_note с noteId, expectedVersion, targetSectionSlug и объяснением. Инструмент ТОЛЬКО создаёт карточку для подтверждения; не заявляй, что перенос уже сделан. Не вызывай draft_memory_fact вместо перемещения существующей записи. Пользователь отдельно подтверждает или отменяет карточку; сам ты никогда не выполняешь запись или удаление. ",
@@ -116,7 +116,7 @@ export function buildSystemPrompt(input: {
   // The historical dialogue guide lists BOTH web tool spellings. Never drop
   // the entire next-step policy just because one provider does not offer one.
   // Format the choice sentence from the advertised tools.
-  const choiceNames = ["search_local_notes", "search_conversation_history", "search_web", "web_search", "request_online_access", "read_web_page"]
+  const choiceNames = [FACT_TOOL_NAME, "search_local_notes", "search_conversation_history", "search_web", "web_search", "request_online_access", "read_web_page"]
     .filter(name => active.has(name));
   const dialogue = DIALOGUE_GUIDE.replace(
     "Сам выбирай следующий шаг: ответить, search_local_notes, search_web/web_search или read_web_page из доступных инструментов. ",

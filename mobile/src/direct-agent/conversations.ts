@@ -1,4 +1,4 @@
-import { HISTORY_CHARS, historyLinks } from "./history-sources";
+import { HISTORY_CHARS, HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
@@ -59,7 +59,7 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   historySources?: HistorySource[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
-export type ChatDraft = NoteProposal & { id: string; reviewDate?: boolean; reviewPerson?: boolean;
+export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string; reviewDate?: boolean; reviewPerson?: boolean;
   textSource?:true; photos?:{count:number; originals:number; include?:true} };
 export type SavedConversation = {
   excludeFromHistory?: true;
@@ -107,6 +107,8 @@ export function parseConversation(json: string): SavedConversation | null {
   } catch { return null; } // Keep the unreadable snapshot in SQLCipher for recovery.
   const rows: ChatRow[] = (Array.isArray(value.rows) ? value.rows : []).flatMap((r: any): ChatRow[] => {
     if (!r || typeof r.id !== "string" || typeof r.text !== "string" || !ROLES.has(r.role)) return [];
+    // Build 833 stored a technical coverage notification as a chat row.
+    if (r.role==="info" && !r.error && r.text===HISTORY_PARTIAL) return [];
     const sources = Array.isArray(r.sources) ? r.sources.filter((url: unknown) => typeof url === "string" && url.startsWith("https://")) : undefined;
     const memory = Array.isArray(r.memory) ? r.memory.filter((m: any) => m && typeof m.id === "string" && typeof m.title === "string" && VIA.has(m.via))
       .slice(0, r.memory.some((m: any) => m?.photo === true) ? 40 : 8).map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via, ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
@@ -240,6 +242,7 @@ export function parseConversation(json: string): SavedConversation | null {
       // An unfinished manual date must stay visible and block approval after restart.
       const photos = d.photos;
       return { id: d.id, title: d.title, body: d.body, ...proposal,
+        ...("historyAnswerId" in d ? {historyAnswerId:typeof d.historyAnswerId==="string" ? d.historyAnswerId : ""} : {}),
         ...(d.textSource===true ? {textSource:true as const} : {}),
         ...(Number.isInteger(photos?.count) && photos.count>0 && photos.count<=MAX_CHAT_FILES &&
           Number.isInteger(photos.originals) && photos.originals>=0 && photos.originals<=photos.count
