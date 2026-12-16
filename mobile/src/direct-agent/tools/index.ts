@@ -19,7 +19,7 @@ import { text, queryParameters } from "./helpers";
 import { builtinConsentTool, REQUEST_BUILTIN } from "../web-tools";
 export type { ToolDefinition, ToolSpec } from "./types";
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
-export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false) {
+export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false, isolateBuiltin = false) {
   const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
   const {web,used,articleCoverage,readNotes,photoMatches,emit,observe,proposalIds,
     selectedArticleHandles} = turn;
@@ -57,7 +57,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     proposals.draft,
     conversations.taskTool,
     ...conversations.workspace,
-    ...(offerBuiltin ? [builtinConsentTool(options)] : []),
+    ...(offerBuiltin ? [builtinConsentTool(options,isolateBuiltin)] : []),
     ...web.definitions.map((definition): ToolSpec => ({ definition, effect: "read", execute: args => web.run(definition.name, args) as Promise<Record<string, unknown>>,
       verify: r => definition.name === "search_web"
         ? Array.isArray(r.sources) && typeof r.context === "string" ? r.sources.length ? "found" : "empty" : "failed"
@@ -85,7 +85,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   // The same live policy gates both advertisement and execution.
   const permitted = (name:string) => {
     if (name==="search_conversation_history" && !options.refineHistory) return false;
-    if (onlineTools.has(name)) return !options.verifyHistory && photos.canProposeWeb() && options.transferAvailable?.()!==false;
+    if (onlineTools.has(name)) return photos.canProposeWeb() && options.transferAvailable?.()!==false;
     return !options.verifyHistory || registry.get(name)?.effect==="read" || name==="request_photo_access";
   };
   emit();

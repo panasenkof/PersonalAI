@@ -116,7 +116,7 @@ export function buildSystemPrompt(input: {
   // The historical dialogue guide lists BOTH web tool spellings. Never drop
   // the entire next-step policy just because one provider does not offer one.
   // Format the choice sentence from the advertised tools.
-  const choiceNames = ["search_local_notes", "search_web", "web_search", "request_online_access", "read_web_page"]
+  const choiceNames = ["search_local_notes", "search_conversation_history", "search_web", "web_search", "request_online_access", "read_web_page"]
     .filter(name => active.has(name));
   const dialogue = DIALOGUE_GUIDE.replace(
     "Сам выбирай следующий шаг: ответить, search_local_notes, search_web/web_search или read_web_page из доступных инструментов. ",

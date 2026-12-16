@@ -221,7 +221,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   // The same authoritative registry both advertises and executes tools.
   // Build the model's instructions only AFTER its allowed tools are known.
   const toolSources: string[] = [];
-  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin);
+  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin, initial.combinePublic);
   let nativeWeb = initial.builtinWeb;
   let publicQuery: string | undefined;
   let offerBuiltin = initial.offerBuiltin;
@@ -244,7 +244,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     const photos = catalog.takePhotos();
     const advertise = (tool: {name:string}) =>
       !publicQuery && catalog.available(tool, attempt < maxRequests) &&
-      (tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt < maxRequests));
+      (tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt + (initial.combinePublic ? 1 : 0) < maxRequests));
     const guidance = catalog.guidance.filter(advertise);
     const tools: object[] = catalog.definitions.filter(advertise).map(t => ({ type:"function", ...t, strict:true }));
     if (nativeWeb) {
@@ -263,16 +263,30 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     // A public query is the complete, displayed scope of this one web call.
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
     const scope = publicQuery ? [{role:"user", content:publicQuery}] : input;
-    const data = await requestModel(options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
+    const data = await requestModel(publicQuery && initial.combinePublic ? {...options,onText:undefined} : options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
         model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...scope], tools, store: false,
         include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
         max_output_tokens: reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
-      }, "responses", reasoning, photos) as Response;
+      }, "responses", reasoning, publicQuery ? [] : photos) as Response;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
+    if (publicQuery && initial.combinePublic) {
+      // Only public results return to the private turn. Native web, tool state
+      // and provider reasoning cannot follow them into the final request.
+      if (data.output.some(item=>item.type==="function_call"))
+        throw new Error("Поиск не вернул публичные сведения.");
+      const urls=collectSources(data.output);
+      urls.forEach(url=>collected.add(url));
+      const text=extractText(data);
+      const result={text:text.slice(0,6000),urls,incomplete:data.status==="incomplete" || text.length>6000};
+      input.push({role:"user",content:withData("Результат разрешённого поиска в интернете.\n"+JSON.stringify(result),prompt)});
+      nativeWeb=false;
+      publicQuery=undefined;
+      continue;
+    }
     catalog.observeSources(collectSources(data.output.filter(item => item.type === "web_search_call")));
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
@@ -306,7 +320,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       let result: Record<string, unknown>;
       try {
         const args = toolArguments(call.arguments);
-        result = await catalog.run(call.name || "", args);
+        result = call.name===REQUEST_BUILTIN && initial.combinePublic && attempt+1>=maxRequests
+          ? {error:"insufficient_budget"} : await catalog.run(call.name || "", args);
         if (call.name === REQUEST_BUILTIN && offerBuiltin && result.outcome === "state_updated") {
           offerBuiltin = false;
           nativeWeb = result.approved === true;

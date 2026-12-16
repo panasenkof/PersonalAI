@@ -83,7 +83,12 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     // A revoked answer must not leave partial text, tool arguments or a durable scratchpad.
     guarded.onText=undefined;
     guarded.onTaskState=undefined;
-    guarded.confirmWeb=undefined;
+    guarded.confirmWeb=options.confirmWeb && (async request=>{
+      if (request.kind==="builtin" && !request.publicOnly) return false;
+      const approved=await options.confirmWeb!(request);
+      if (approved) await guarded.verifyHistory!();
+      return approved;
+    });
     guarded.diagnostic=(event,fields)=>options.diagnostic?.(event,fields);
   };
   const attempted=new Set<string>();
