@@ -1,6 +1,7 @@
 import React from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { Pressable, Text, View } from "react-native";
+import type { HistorySource } from "../../direct-agent/conversations";
 import type { PresentedChatRow } from "../../design/nebula/chatPresentation";
 import type { DirectAgentSettings } from "../../direct-agent/settings";
 import type { useTheme } from "../../theme";
@@ -34,7 +35,7 @@ function sourceParts(url: string) {
 export function ChatRowView({
   translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, movingRowId,
   onSaveReply, onOpenNote, onRetryRequest, onPhotoAction,
-  onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource,
+  onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource, onOpenHistory,
 }: {
   translucent?: boolean;
   item: PresentedChatRow;
@@ -55,6 +56,7 @@ export function ChatRowView({
   onUndoProposal: (rowId: string) => void;
   onContinueArticles: (rowId: string) => void;
   onOpenSource: (url: string) => void;
+  onOpenHistory: (source:HistorySource) => void;
 }) {
   const saved = item.role === "info" && !item.error && item.memory?.length === 1 ? item.memory[0] : undefined;
   if (saved) return <Pressable accessibilityRole="link" accessibilityLabel={"Открыть запись " + saved.title}
@@ -147,6 +149,19 @@ export function ChatRowView({
             <NebulaAction icon="chevron-down" label="Показать ещё" size="compact"
               accessibilityLabel="Показать следующую страницу сохранённых материалов"
               disabled={busy || !canSend} onPress={() => onContinueArticles(item.id)} />
+          </View> : null}
+        {item.role==="assistant" && item.historySources?.length ?
+          <View style={{gap:2}}>
+            <Text style={{color:t.muted,fontSize:12}}>Из прошлых бесед</Text>
+            {item.historySources.map((source,i)=>{
+              const label=(source.role==="user" ? "Ваше сообщение" : "Ответ помощника") + " · " + (i+1);
+              return <Pressable key={source.version} accessibilityRole="link" accessibilityLabel={"Открыть источник. "+label}
+                accessibilityHint="Прочитать исходную реплику, оставаясь в текущем чате"
+                onPress={()=>onOpenHistory(source)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
+                <Text style={{color:t.accent,flex:1}}>{label}</Text>
+                <Feather name="chevron-right" size={18} color={t.secondary} />
+              </Pressable>;
+            })}
           </View> : null}
         {item.sources?.length ? <View style={{ gap: 2 }}><Text style={{ color: t.muted, fontSize: 12 }}>Источники</Text>{item.sources.map(url => {
           const part = sourceParts(url);

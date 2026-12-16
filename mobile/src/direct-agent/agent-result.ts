@@ -26,6 +26,7 @@ export function assistantRowFromResult(
       // The card owns the decision, even if it was resolved before the reply.
       ...(result.proposalIds?.length ? { memoryProposal: true } : {}),
       role: "assistant", text: result.text, sources: result.sources,
+      ...(result.historySources?.length ? { historySources:result.historySources } : {}),
       ...(result.memory?.length ? { memory: result.memory } : {}),
       ...(result.photoAction ? { photoAction: result.photoAction } : {}),
       ...(result.moveProposal ? { moveProposal: result.moveProposal } : {}),

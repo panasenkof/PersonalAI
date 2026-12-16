@@ -65,7 +65,7 @@ test("X016: the user bubble shows the attachment without an empty line or a subs
     t,item:{id:"row",viewKey:"row",role:"user",text:"",attachments},
     profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
     onSaveReply:noop,onOpenNote:noop,onRetryRequest:noop,onPhotoAction:noop,
-    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:noop,
   };
   const ui=render(<ChatRowView {...props}/>);
   expect(ui.getByLabelText("Вложения сообщения")).toBeTruthy();

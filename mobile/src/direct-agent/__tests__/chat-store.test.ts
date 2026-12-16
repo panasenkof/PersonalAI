@@ -764,3 +764,36 @@ test("X016: AppLock revokes a photo grant between approval and serialization",as
   expect(JSON.stringify(records.get(id))).not.toContain(tinyImage.data);
   store.dispose();
 });
+
+test("X017: owner opens the original locally, returns to the same draft and ignores late or missing text",async()=>{
+  const {records,repo}=repository();
+  const link={conversationId:"other",rowId:"u",role:"user" as const,version:"a".repeat(64)};
+  const chat={id:"current",title:"Размер",createdAt:"old",updatedAt:"now",question:"Новый черновик",drafts:[],
+    rows:[{id:"a",role:"assistant" as const,text:"Из беседы",historySources:[link]}]};
+  records.set(chat.id,chat);
+  records.set("other",{...chat,id:"other",rows:[{id:"u",role:"user",text:"Старая копия"}]});
+  const request=deferred<any>();
+  repo.readHistorySource=jest.fn().mockResolvedValueOnce({...link,text:"Оригинал"})
+    .mockReturnValueOnce(request.promise).mockResolvedValue(undefined);
+  const runner=jest.fn();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const source=store.getSnapshot().conversations[0].rows[0].historySources![0];
+  await store.openSource(source);
+  expect(store.getSnapshot().sourcePreview?.text).toBe("Оригинал");
+  store.closeSource();
+  expect(store.getSnapshot().sourcePreview).toBeUndefined();
+  const pending=store.openSource(source);
+  store.dismissPrivateOverlays();
+  request.resolve({...link,text:"Старый ответ"});
+  await pending;
+  expect(store.getSnapshot().sourcePreview).toBeUndefined();
+  await store.openSource(source);
+  expect(store.getSnapshot().sourcePreview).toBeUndefined();
+  expect(store.getSnapshot().notice).toContain("недоступно");
+  expect(store.getSnapshot().activeId).toBe("current");
+  expect(store.getSnapshot().conversations[0].question).toBe(chat.question);
+  expect(repo.save).not.toHaveBeenCalled();
+  expect(runner).not.toHaveBeenCalled();
+  store.dispose();
+});

@@ -44,10 +44,12 @@ test("S9-1b: cancelled partial Inbox answer is marked private too",()=>{
 test("X017: this chat only keeps plain messages, never carries derived notes, private summaries or previous files",()=>{
   const convo=base();
   convo.rows.push(
+    {id:"h",role:"assistant",text:"Сведения прошлой беседы",sources:["https://derived.example"],historySources:[]},
     {id:"m",role:"assistant",text:"Закрытая сумма",memory:[{id:"private",title:"Частная запись",via:"search"}]},
     {id:"s",role:"assistant",text:"Пересказ",sources:["https://private.example"]},
     {id:"f",role:"user",text:"Моя подпись",attachments:[{id:"p",kind:"text",mime:"text/plain",name:"old",data:"Старый файл",size:30}]},
   );
+  expect(JSON.stringify(prepareTurnHistory(convo,"Продолжай"))).not.toMatch(/Сведения прошлой беседы|derived.example/);
   const {history,previousSources}=prepareTurnHistory(convo,"Ответь только по этому чату");
   expect(previousSources).toEqual([]);
   expect(history.map(r=>r.content)).toEqual(["Разбери входящие","Следующий вопрос","Обычный публичный ответ","Моя подпись"]);
