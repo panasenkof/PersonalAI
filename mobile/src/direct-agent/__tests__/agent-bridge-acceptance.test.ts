@@ -1129,3 +1129,16 @@ test("SEC-07: restored replies and staged drafts require their original note",as
     expect(records.get(id)?.rows.some(r=>r.text===marker)).toBe(true);
   } finally {verify.mockResolvedValue(undefined);reopened.dispose();}
 });
+
+test("a fresh read renews an inherited source without exposing the local row ID",async()=>{
+  const inherited={id:"n",version:2,originRowId:"private-origin-379"};
+  for(const refresh of [false,true]) {
+    const transport=jest.fn().mockResolvedValue(answer("Готово"));
+    const result=await runDirectAgent({settings,prompt:"Теперь подробнее о событии",propose:jest.fn(),
+      history:[{role:"assistant",content:"Событие",noteSources:[inherited]}],
+      lookup:async()=>refresh?[{id:"n",version:2,body:"Событие",title:"Дата"}]:[],
+      verifyNotes:jest.fn(),transport});
+    expect(result.noteSources).toEqual([refresh?{id:"n",version:2}:inherited]);
+    expect(JSON.stringify(transport.mock.calls)).not.toContain("private-origin-379");
+  }
+});

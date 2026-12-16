@@ -25,17 +25,23 @@ function eventLink(v:any):import("../local-memory/types").EventSource|undefined 
   return {id:v.id,version:v.version,field:v.field,startChar:v.startChar,endChar:v.endChar};
 }
 
+// originRowId is local to automatic history selection. It never grants
+// access or changes the validity check for a user-confirmed action.
+export type ChatNoteSource = NoteSource & {originRowId?:string};
+
 // An empty list means the row has lost its source proof. Never downgrade it
 // into an unrestricted reply by ignoring malformed/missing records.
-function parseNoteSources(raw:unknown):NoteSource[] {
+function parseNoteSources(raw:unknown):ChatNoteSource[] {
   if(!Array.isArray(raw)) return [];
-  const result:NoteSource[]=[];
+  const result:ChatNoteSource[]=[];
   for(const item of raw) {
     if(!item || typeof item.id!=="string" || !item.id || item.id.length>128 ||
       !Number.isSafeInteger(item.version) || item.version<1) return [];
     const event=eventLink(item.event);
     if("event" in item && !event) return [];
-    result.push({id:item.id,version:item.version,...(event?{event}:{})});
+    const origin=item.originRowId;
+    if(origin!==undefined && (typeof origin!=="string" || !origin || origin.length>128)) return [];
+    result.push({id:item.id,version:item.version,...(event?{event}:{}),...(origin?{originRowId:origin}:{})});
   }
   return result;
 }
@@ -78,7 +84,7 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   /** A private Inbox result is displayed locally but never replayed to a future model. */
   inboxTriageResult?: boolean; contextChange?: ContextChange;
   /** A derived answer remains local even if no valid source links survive. */
-  historySources?: HistorySource[]; noteSources?: NoteSource[] };
+  historySources?: HistorySource[]; noteSources?: ChatNoteSource[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
 export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string; reviewDate?: boolean; reviewPerson?: boolean;

@@ -263,10 +263,12 @@ export function prepareTurnHistory(
 ) {
     const restricted = currentChatOnly(prompt);
     const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && !r.noteSources && !r.memory?.length && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
-    const previousHistory = current.rows.filter(r =>
+    const recent = current.rows.filter(r =>
       r.role !== "info" && !r.historySources &&
       !(r.role==="assistant" && r.memory?.some(m=>!m.photo) && !r.noteSources) &&
-      (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8)
+      (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8);
+    const previousHistory = recent
+      .filter(r=>!r.noteSources || r.noteSources.every(n=>!n.originRowId || recent.some(o=>o.id===n.originRowId)))
       .map(r => {
         const role = r.role as "user" | "assistant";
         if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
@@ -275,7 +277,8 @@ export function prepareTurnHistory(
         const attachments = restricted ? undefined : r.attachments?.filter(f => f.kind === "text");
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
         const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
-        return { role, content, ...(r.noteSources ? {noteSources:r.noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
+        const noteSources=r.noteSources?.map(n=>({...n,originRowId:n.originRowId ?? r.id}));
+        return { role, content, ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;

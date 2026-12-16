@@ -55,3 +55,21 @@ test("X017: this chat only keeps plain messages, never carries derived notes, pr
   expect(history.map(r=>r.content)).toEqual(["Разбери входящие","Следующий вопрос","Обычный публичный ответ","Моя подпись"]);
   expect(JSON.stringify(history)).not.toMatch(/Закрытая сумма|Частная запись|Пересказ|private|Старый файл/);
 });
+
+test("a single lookup must not keep unrelated answers protected forever",()=>{
+  const convo=base();
+  convo.rows=[{id:"original",role:"assistant",text:"Дата из памяти",noteSources:[{id:"n",version:2}]}];
+  for(let i=0;i<6;i++) {
+    convo.rows.push({id:"u"+i,role:"user",text:"Вопрос "+i});
+    const {history}=prepareTurnHistory(convo,"Продолжим");
+    const inherited=history.flatMap(r=>r.noteSources || []);
+    if(i===0) expect(inherited).toHaveLength(1);
+    convo.rows.push({id:"a"+i,role:"assistant",text:"Ответ "+i,
+      ...(inherited.length?{noteSources:[inherited[0]]}:{})});
+    convo.rows=parseConversation(JSON.stringify(convo))!.rows;
+  }
+  const {history}=prepareTurnHistory(convo,"Новая задача");
+  expect(history.flatMap(r=>r.noteSources || [])).toEqual([]);
+  expect(history.at(-1)?.content).toBe("Ответ 5");
+  expect(convo.rows[0].text).toBe("Дата из памяти");
+});

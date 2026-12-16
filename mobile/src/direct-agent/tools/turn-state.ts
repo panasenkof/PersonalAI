@@ -1,8 +1,7 @@
-import type { NoteSource } from "../../local-memory/types";
 import type { DirectAgentOptions } from "../engine";
 import type { UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
-import type { ChatArticlePage, ChatMemoryRef } from "../conversations";
+import type { ChatNoteSource, ChatArticlePage, ChatMemoryRef } from "../conversations";
 import type { ChatMoveProposal } from "../move-proposal";
 import type { ChatSectionProposal } from "../section-actions";
 import type { DuplicateCandidateGroup } from "../../local-memory/agent-catalog";
@@ -20,7 +19,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   notes:MemorySnippet[],initialUsed:UsedNote[]){
   // Keep the dependencies of every payload, including earlier results for
   // the same note. A later lookup must not silently replace an older version.
-  function trackNote(n:Omit<NoteSource,"version"> & {version?:number}) {
+  function trackNote(n:Omit<ChatNoteSource,"version"> & {version?:number}) {
     if(!options.verifyNotes) return;
     if(!n.id || typeof n.version!=="number" || !Number.isSafeInteger(n.version) || n.version<1)
       throw new Error("missing_memory_source");
@@ -29,9 +28,16 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
       options.diagnostic=(event,fields)=>diagnostic?.(event,fields);
     }
     const refs=options.noteSources ??= [];
-    if(!refs.some(r=>r.id===n.id && r.version===n.version &&
-      r.event?.id===n.event?.id && r.event?.version===n.event?.version))
-      refs.push({id:n.id,version:n.version,...(n.event?{event:n.event}:{})});
+    const prior=refs.find(r=>r.id===n.id && r.version===n.version &&
+      r.event?.id===n.event?.id && r.event?.version===n.event?.version);
+    if(prior) {
+      // A fresh read in this turn renews the reference. Repeating an
+      // earlier answer alone must not extend the history window.
+      if(!n.originRowId) delete prior.originRowId;
+      return;
+    }
+    refs.push({id:n.id,version:n.version,...(n.event?{event:n.event}:{}),
+      ...(n.originRowId?{originRowId:n.originRowId}:{})});
   }
   for(const row of options.history) row.noteSources?.forEach(trackNote);
   notes.forEach(trackNote);
