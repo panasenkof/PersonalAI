@@ -743,7 +743,8 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const recipient={...settings,provider,baseUrl,model,allowHistory:true,id:"chosen"};
   const {store,repo,records,transport,diagnostic}=fixture([
-    step(provider),step(provider),step(provider,"search_conversation_history",{query:"Север велосипед"}),step(provider),
+    step(provider),step(provider,"update_task_state",{goal:"Скрытая поправка",selection:"",openQuestions:["Что проверить?"]}),
+    step(provider),step(provider,"search_conversation_history",{query:"Север велосипед"}),step(provider),
     step(provider),step(provider),
   ]);
   const quotes=["Ошибся, белые пятна появились в мае","На листьях базилика пятна с июня",
@@ -767,7 +768,9 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
     store.setQuestion("Почему на листьях базилика опять так?");
     store.setAttachments(id,[image]);
     await store.send(recipient);
-    expect(transport).toHaveBeenCalledTimes(2);
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(store.getSnapshot().conversations.find(c=>c.id===id)?.turnPhotos?.awaitingReply).toBe(true);
+    expect(JSON.stringify(records.get(id)?.taskState)).not.toMatch(/Скрытая поправка|белые пятна/);
     const plant=transport.mock.calls[1][1].body;
     expect(plant).toContain("белые пятна");
     expect(plant).toContain("пятна с июня");
@@ -777,23 +780,23 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
     const second=store.getSnapshot().activeId!;
     store.setQuestion("Сколько стоил тот ремонт?");
     await store.send(recipient);
-    expect(transport).toHaveBeenCalledTimes(4);
-    expect(transport.mock.calls[2][1].body).toContain("делали в мастерской");
-    expect(transport.mock.calls[2][1].body).not.toContain("1870");
-    expect(transport.mock.calls[3][1].body).toContain("1870 рублей");
-    expect(transport.mock.calls[3][1].body).not.toMatch(/базилика|Личное о|draft_memory_fact/);
-    expect(records.get(second)?.rows.at(-1)?.historySources).toHaveLength(2);
+    expect(transport).toHaveBeenCalledTimes(5);
+    expect(transport.mock.calls[3][1].body).toContain("делали в мастерской");
+    expect(transport.mock.calls[3][1].body).not.toContain("1870");
+    expect(transport.mock.calls[4][1].body).toContain("1870 рублей");
+    expect(transport.mock.calls[4][1].body).not.toMatch(/базилика|Личное о|draft_memory_fact/);
+    expect(records.get(second)?.rows.at(-1)?.historySources?.map(link=>link.rowId)).toEqual(["r3","r2"]);
     expect(JSON.stringify([records.get(second)?.taskState,diagnostic.mock.calls])).not.toMatch(/1870|белые пятна/);
     expect(repo.readHistory).toHaveBeenCalledTimes(2);
     await store.toggleHistoryExclusion("old");
     expect(records.get("old")?.excludeFromHistory).toBe(true);
     store.setQuestion("А ремонт?");
     await store.send(recipient);
-    expect(transport.mock.calls[4][1].body).not.toMatch(/1870|делали в мастерской/);
+    expect(transport.mock.calls[5][1].body).not.toMatch(/1870|делали в мастерской/);
     await store.toggleHistoryExclusion("old");
     store.setQuestion("Повтори цену ремонта");
     await store.send(settings);
-    expect(transport.mock.calls[5][1].body).not.toMatch(/1870|делали в мастерской|search_conversation_history/);
+    expect(transport.mock.calls[6][1].body).not.toMatch(/1870|делали в мастерской|search_conversation_history/);
   } finally {store.dispose();grant.mockRestore();}
 });
 

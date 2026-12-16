@@ -86,7 +86,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const permitted = (name:string) => {
     if (name==="search_conversation_history" && !options.refineHistory) return false;
     if (onlineTools.has(name)) return photos.canProposeWeb() && options.transferAvailable?.()!==false;
-    return !options.verifyHistory || registry.get(name)?.effect==="read" || name==="request_photo_access";
+    const spec=registry.get(name);
+    return !options.verifyHistory || spec?.effect==="read" || name==="request_photo_access" ||
+      (Boolean(options.localPhotoCount) && spec===conversations.taskTool);
   };
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: JSON.stringify(notes.map(n => ({ id: n.id, title: n.title }))).slice(0, 600) });
@@ -129,8 +131,14 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
   function finish(): Pick<DirectResult, "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
-    // No continuation, pending action or workspace survives a scoped read.
-    if (options.verifyHistory) return {};
+    const attachmentState={
+      ...(turn.askedForClarification && photos.canClarify() && !proposalIds.size
+        ? {awaitingClarification:true} : {}),
+      ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
+    };
+    // Only the current attachment can survive a scoped clarification. Never
+    // persist the interpretation, citations in scratch state or an action.
+    if (options.verifyHistory) return attachmentState;
     turn.state = { ...turn.state, turnStatus: "answered" }; emit();
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const checked = selected && articleCoverage.summary(selected);
@@ -158,9 +166,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
         turn.usedSelectedArticleTool && options.articleSelection ? {articlePage:options.articleSelection} : {}),
       ...(articleReadReport ? {articleReadReport} : {}),
-      ...(turn.askedForClarification && photos.canClarify() && !proposalIds.size
-        ? {awaitingClarification:true} : {}),
-      ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
+      ...attachmentState,
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),

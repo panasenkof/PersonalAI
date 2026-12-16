@@ -212,7 +212,7 @@ export function newDirectConnection(provider: DirectProvider, id = Crypto.random
   };
 }
 
-export async function loadDirectConnections(profile: string): Promise<DirectConnections> {
+export async function loadDirectConnections(profile: string, activeOnly=false): Promise<DirectConnections> {
   const raw = await SecureStore.getItemAsync(manifestKey(profile));
   if (!raw) {
     const legacy = await loadLegacySettings(profile);
@@ -229,7 +229,7 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
         index.ids.some(id => !validId(id)) || new Set(index.ids).size !== index.ids.length ||
         !index.ids.includes(index.activeId)) throw new Error("invalid_connections");
     const connections: DirectConnection[] = [];
-    for (const id of index.ids) {
+    for (const id of activeOnly ? [index.activeId] : index.ids) {
       const stored = await SecureStore.getItemAsync(connectionKey(profile, index.generation, id));
       if (!stored) throw new Error("connection_missing");
       const item = JSON.parse(stored) as DirectConnection & { credentialIdentity?: string };
@@ -332,7 +332,7 @@ export async function saveDirectConnections(profile: string, value: DirectConnec
 }
 
 export async function loadDirectSettings(profile: string): Promise<DirectAgentSettings> {
-  const value = await loadDirectConnections(profile);
+  const value = await loadDirectConnections(profile,true);
   const active = value.connections.find(c => c.id === value.activeId);
   if (!active) throw new Error("Выберите подключение в настройках");
   return active;
