@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly } from "../dialogue";
 import { diagnosticToolArguments } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
@@ -18,6 +19,22 @@ import { createTurnState } from "./turn-state";
 import { text, queryParameters } from "./helpers";
 import { builtinConsentTool, REQUEST_BUILTIN } from "../web-tools";
 export type { ToolDefinition, ToolSpec } from "./types";
+/** Scope before prefetch, prompt construction and replay, including private
+ * turns started by a button. The caller retains the original chat state. */
+export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions {
+  if (!options.listInboxForTriage && !options.contextOnly && !options.skipLocalMemory) return options;
+  return {...options, settings:{...options.settings,allowWeb:false}, skipLocalMemory:true,
+    history:[], attachments:[], previousSources:[], pendingNotes:[], localPhotoCount:0,
+    approvedHistory:undefined, taskState:undefined, onTaskState:undefined, context:undefined,
+    contextClassificationEnabled:options.contextOnly && options.contextClassificationEnabled,
+    articleContinuation:undefined, articleSelection:undefined, rewrite:false};
+}
+
+export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
+  if(count>5) throw new Error("Модель запросила слишком много инструментов");
+  if(attempt>=maxRequests) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
+}
+
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
 export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false, isolateBuiltin = false) {
   const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
@@ -72,12 +89,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   // The host must separately authorize transmission before setting contextOnly.
   const activeSpecs = options.contextOnly
     ? options.importTagsEnabled ? [conversations.importMetadataTool] : specs.filter(s => s.definition.name === "set_conversation_context")
-    // Apply the same narrowing to both advertised tools and actual execution.
-    // The current attachment can still be viewed with its own separate grant.
-    : currentChatOnly(options.prompt) ? [conversations.taskTool, ...photos.specs.filter(s=>s.effect==="conversation")]
-    // An authorized private turn must not advertise web, drafting, memory
-    // search, workspaces, external actions or any other tool.
     : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
+    : options.skipLocalMemory ? []
+    : currentChatOnly(options.prompt) ? [conversations.taskTool, ...photos.specs.filter(s=>s.effect==="conversation")]
     : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
   const onlineTools = new Set([REQUEST_BUILTIN, ...web.definitions.map(tool=>tool.name)]);
@@ -91,6 +105,18 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       (spec===proposals.draft && !!options.stageHistoryDraft) ||
       (Boolean(options.localPhotoCount) && spec===conversations.taskTool);
   };
+  // A later tool in the same response may lose access, never gain it.
+  let offered:Set<string>|undefined;
+  function forRequest(remaining:number, publicOnly=false, mayAskOnline=true) {
+    const active = remaining>0 && !publicOnly ? activeSpecs.filter(({definition:{name}})=>
+      permitted(name) && photos.available(name) &&
+      (name!==REQUEST_BUILTIN || (mayAskOnline && remaining>=(isolateBuiltin ? 2 : 1)))) : [];
+    offered=new Set(active.map(s=>s.definition.name));
+    return {
+      definitions:active.map(s=>s.definition),
+      guidance:active.map(s=>({name:s.definition.name,...(s.guidance?{guidance:s.guidance}:{})})),
+    };
+  }
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: JSON.stringify(notes.map(n => ({ id: n.id, title: n.title }))).slice(0, 600) });
   if (sources.length) observe({ tool: "search_web", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: sources.join("\n").slice(0, 600) });
@@ -103,7 +129,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     let result: Record<string, unknown>, outcome: ToolOutcome | "state_updated" = "failed";
     const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
     try {
-      if (!spec || !permitted(canonical)) result = { error: "tool_not_allowed" };
+      if (!spec || (offered && !offered.has(canonical)) || !permitted(canonical)) result = { error: "tool_not_allowed" };
       else if (!args) result = { error: "invalid_tool_args" };
       else {
         result = await spec.execute(args);
@@ -140,6 +166,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // Only the current attachment can survive a scoped clarification. Never
     // persist the interpretation, citations in scratch state or an action.
     if (options.verifyHistory) return attachmentState;
+    if (options.skipLocalMemory && !options.contextOnly) return {
+      ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
+    };
     turn.state = { ...turn.state, turnStatus: "answered" }; emit();
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const checked = selected && articleCoverage.summary(selected);
@@ -177,12 +206,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
-  return { definitions: activeSpecs.map(s => s.definition),
-    // Only ACTIVE tools can contribute guidance to a future shared system prompt.
-    // Kept in canonical catalog order, without changing model tool schemas.
-    guidance: activeSpecs.map(s => ({ name: s.definition.name, ...(s.guidance ? { guidance: s.guidance } : {}) })),
+  return { ...forRequest((options.maxRequests??DEFAULT_MODEL_CALL_LIMIT)-1), forRequest,
     run, finish, observeSources, takePhotos: photos.takePhotos,
-    available: (tool:{name:string}, hasNext:boolean) => (tool.name!=="search_conversation_history" || hasNext) && permitted(tool.name) && photos.available(tool,hasNext),
     memory: () => {
       const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);
       // Photo originals are per attachment, not per note. Do not deduplicate

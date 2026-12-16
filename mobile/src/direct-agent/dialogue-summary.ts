@@ -1,3 +1,4 @@
+import { isolatedAnalysis } from "./dialogue";
 import { visibleMessageText } from "./dialogue";
 import type { SavedConversation } from "./conversations";
 import type { DirectAgentOptions, DirectResult } from "./engine";
@@ -71,14 +72,7 @@ export async function runDialogueSummary(
     throw new Error("Для полного конспекта нужно " + plan.calls +
       " обращений к ИИ, а разрешено " + budget + ". Ничего не отправлено.");
   check(options.signal);
-  const isolated: DirectAgentOptions = {
-    ...options, settings: {...options.settings, allowWeb:false},
-    attachments:[], history:[], previousSources:[], pendingNotes:[], sections:[],
-    skipLocalMemory:true, rewrite:false, lookup:async()=>[], propose:()=>undefined,
-    read:undefined,searchSources:undefined,listSources:undefined,readSource:undefined,
-    list:undefined,count:undefined,notify:undefined,onTaskState:undefined,
-    onText:undefined,maxRequests:1,
-  };
+  const isolated=isolatedAnalysis(options);
   let body = "";
   let requests = 0;
   const single = plan.calls === 1;

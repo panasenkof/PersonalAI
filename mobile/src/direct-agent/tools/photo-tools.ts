@@ -26,8 +26,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
     verify: result => typeof result.approved === "boolean" ? "state_updated" : "failed",
   };
   const specs: ToolSpec[] = [
-    ...(options.requestPhotoAccess && options.localPhotoCount && !options.skipLocalMemory &&
-      options.maxRequests !== 1 ? [readPhotos] : []),
+    ...(options.requestPhotoAccess && options.localPhotoCount && !options.skipLocalMemory ? [readPhotos] : []),
     ...(options.searchPhotos && !options.skipLocalMemory ? [{
       definition: {name: "search_local_photos",
         description: "Единый локальный поиск фотографий в памяти телефона. mode=text: description — описание из 3–160 символов. mode=image: используй выбранное в интерфейсе фото (только когда mode=image доступен в schema), description — пустая строка. LLM не получает пиксели или эмбеддинги. Результат — реальные фото-вложения и состояние модели/индекса; максимум 2 поиска за ход.",
@@ -102,8 +101,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
     // The model must receive the approved material before it can propose
     // a separate public query. A simultaneous tool call cannot skip this step.
     canProposeWeb: () => !options.localPhotoCount || (usage === "reading" && !approved),
-    available: (tool: {name:string}, hasNext: boolean) =>
-      tool.name !== REQUEST_PHOTOS || (hasNext && usage === "available"),
+    available: (name:string) => name !== REQUEST_PHOTOS || usage === "available",
     takePhotos() {
       const read = approved;
       approved = undefined;
