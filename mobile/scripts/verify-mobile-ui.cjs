@@ -183,8 +183,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // removal must preserve the selected model and cannot persist anything.
       await page.getByLabel('Удалить подключение', { exact: true }).click();
       await page.getByText('Убрать подключение?', { exact: true }).waitFor();
-      const removeBox = await page.getByLabel('Убрать из списка', { exact: true }).boundingBox();
-      assert(removeBox && removeBox.height >= 48 && removeBox.x >= 0 && removeBox.x + removeBox.width <= width,
+      // A visible sheet can still be sliding. Measure its reachable, settled
+      // action without confirming removal or rounding a smaller target up.
+      const removeAction = page.getByLabel('Убрать из списка', { exact: true });
+      await removeAction.click({ trial: true });
+      const removeBox = await removeAction.boundingBox();
+      assert(removeBox && removeBox.height >= 48 && removeBox.x >= 0 && removeBox.x + removeBox.width <= width &&
+        removeBox.y >= 0 && removeBox.y + removeBox.height <= page.viewportSize().height,
         'Connection removal confirmation must be a reachable 48dp Nebula button');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({animations:'disabled',path:path.join(process.env.SCREENSHOT_DIR,`connections-remove-${width}.png`)});
       await page.getByLabel('Оставить подключение', { exact: true }).click();
