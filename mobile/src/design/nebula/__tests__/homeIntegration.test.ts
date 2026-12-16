@@ -75,10 +75,9 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(home).toContain("onCancelSelectedPhoto={discardSelectedPhoto}");
     expect(home).toContain("onCancel={onCancelSelectedPhoto}");
     expect(photoActions).toContain('borderRadius:nebulaRadii.card');
-    for(const label of ['В интернете','В моей памяти','Сохранить заметку','Посмотреть']){
+    for(const label of ['В интернете','Сохранить заметку','Посмотреть']){
       expect(home).toContain('label:"'+label+'"');
     }
-    expect(home).toContain("store.searchPhotosWithAgent(settings,selectedPhoto,active.id)");
     expect(home).toContain("store.send(settings,id)");
     expect(home).toContain('navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged})');
     expect(home).not.toContain("cameraPurposeOpen");

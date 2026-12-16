@@ -20,9 +20,9 @@ export function ChatComposer({
   ready, busy, dictating, cameraBusy, attachments, selectedPhoto,
   question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
-  onCancelAttachmentPreparation, onPickAttachment, onDismissFailure,
+  onCancelAttachmentPreparation, onPickAttachment, onDismissFailure, onDismissPhotoReply,
   onSelectImage, onRemoveAttachment, onCancelSelectedPhoto,
-  onFindSelectedOnline, onSearchSelectedPhoto, onSaveSelectedPhotoNote,
+  onFindSelectedOnline, onSaveSelectedPhotoNote,
   onPreviewSelectedPhoto, onQuestionChange, onClearQuestion,
   onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
@@ -47,6 +47,7 @@ export function ChatComposer({
   normalizationAlternate: boolean;
   canSend: boolean;
   settings: DirectAgentSettings | null;
+  onDismissPhotoReply?: () => void;
   onCancelAttachmentPreparation: () => void;
   onPickAttachment: () => void;
   onDismissFailure: (index: number) => void;
@@ -54,7 +55,6 @@ export function ChatComposer({
   onRemoveAttachment: (id: string) => void;
   onCancelSelectedPhoto: () => void;
   onFindSelectedOnline: () => void;
-  onSearchSelectedPhoto: () => void;
   onSaveSelectedPhotoNote: () => void;
   onPreviewSelectedPhoto: () => void;
   onQuestionChange: (value: string) => void;
@@ -76,6 +76,8 @@ export function ChatComposer({
         <NebulaAction icon="x" label="Отмена" accessibilityLabel="Отменить распознавание аудио"
           onPress={onCancelAttachmentPreparation} />
       </View> : null}
+      {onDismissPhotoReply ? <NebulaAction icon="x" size="compact"
+        label="Убрать фото из уточнения" onPress={onDismissPhotoReply} /> : null}
       {draftImageSupport !== "no-images" ? <Text accessibilityLiveRegion="polite"
         style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
         {draftImageSupport === "unsupported" ? "Модель не принимает фото. Доступен поиск на телефоне."
@@ -96,7 +98,6 @@ export function ChatComposer({
           onCancel={onCancelSelectedPhoto}
           actions={[
             {id:"internet",label:"В интернете",run:onFindSelectedOnline},
-            {id:"memory",label:"В моей памяти",run:onSearchSelectedPhoto},
             {id:"note",label:"Сохранить заметку",run:onSaveSelectedPhotoNote},
             {id:"preview",label:"Посмотреть",run:onPreviewSelectedPhoto},
           ]} /> : null}

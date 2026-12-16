@@ -21,12 +21,14 @@ import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessi
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt } from "./proposals";
-import { buildAgentOptions, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
+import { type AgentSendIntent, buildAgentOptions, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
 /** `progressSince` is when the current stage began, for the elapsed timer. */
-export type LiveConversation = SavedConversation & { turnPhotos?: {rowId:string; files:ChatAttachment[]; localOnly:boolean}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
+export type LiveConversation = SavedConversation & {
+  turnPhotos?: {rowId:string; files:ChatAttachment[]; awaitingReply?:boolean};
+  busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
 type TransferRequest = WebRequest | {kind:"photos"; value:string};
@@ -36,7 +38,8 @@ export type ChatSnapshot = { transferApproval?: TransferApproval; ready: boolean
 export function canRetryTurn(conversation: LiveConversation, rowId: string): boolean {
   const last = conversation.rows.at(-1);
   return last?.id === rowId && ((last.role === "info" && last.error === true) ||
-    (last.role === "assistant" && Boolean(last.photoAction) && conversation.turnPhotos?.rowId === rowId));
+    (last.role === "assistant" && Boolean(last.photoAction) &&
+      Boolean([...conversation.rows].reverse().find(row=>row.role==="user")?.photoCount)));
 }
 
 /** Owns work independently of the navigation tree. Only an explicit Stop or
@@ -102,6 +105,8 @@ export class DirectChatStore {
     const previous = this.snapshot.conversations.find(c => c.id === id);
     if (!previous || this.disposed) return;
     const next = { ...previous, ...patch };
+    if (next.turnPhotos?.awaitingReply && (next.attachments?.length ||
+        next.rows.at(-1)?.id !== next.turnPhotos.rowId)) next.turnPhotos = undefined;
     this.publish({ conversations: this.snapshot.conversations.map(c => c.id === id ? next : c) });
     if (persist) void this.persist(next).catch(() => {});
     return next;
@@ -184,6 +189,11 @@ export class DirectChatStore {
   setQuestion(question: string) {
     if (this.snapshot.activeId) this.updateDraft(this.snapshot.activeId, { question });
   }
+  dismissPhotoReply(id:string, rowId:string) {
+    const chat = this.snapshot.conversations.find(c => c.id === id);
+    if (this.snapshot.activeId === id && chat?.turnPhotos?.awaitingReply && chat.turnPhotos.rowId === rowId)
+      this.update(id, {turnPhotos:undefined});
+  }
   private validateDraftAttachments(current: LiveConversation, files: ChatAttachment[]) {
     const checked = checkedChatAttachments(files);
     const total = [...current.rows.flatMap(r => r.attachments || []), ...checked].reduce((sum, f) => sum + f.size, 0);
@@ -233,22 +243,6 @@ export class DirectChatStore {
     this.writes = work;
     try { await work; } catch { this.update(id, { deleting: false }); this.publish({ error: "Не удалось удалить диалог." }); }
   }
-  /** A camera/gallery photo action is a normal model turn whose private image
-   * is exposed ONLY to the on-device photo tool, never to the provider payload.
-   * Unrelated draft text and attachments remain in the composer. */
-  async searchPhotosWithAgent(settings: DirectAgentSettings, camera: ChatAttachment,
-    expectedConversationId?: string): Promise<void> {
-    const id=expectedConversationId||this.snapshot.activeId;
-    const current=this.snapshot.conversations.find(c=>c.id===id);
-    if(!id||!current||id!==this.snapshot.activeId||current.busy||current.deleting||
-      this.disposed||!this.snapshot.ready||camera.kind!=="image"||
-      !current.attachments?.some(f=>f.id===camera.id && f.kind==="image" && f.data===camera.data))return;
-    await this.send(settings,undefined,undefined,false,{
-      prompt:"Найди похожие фотографии в моей памяти",
-      privatePhoto:camera,conversationId:id,preserveDraft:true,
-    });
-  }
-
   /** Follow the pinned article cursor through the LLM's existing
    * continue_local_articles tool; never do a hidden local chat reply. */
   async continueArticlesWithAgent(settings:DirectAgentSettings,sourceRowId:string):Promise<void>{
@@ -265,8 +259,7 @@ export class DirectChatStore {
   /** Explicit internet photo action reuses the existing model and web tools,
    * without consuming the user's unrelated composer draft. */
   async send(settings: DirectAgentSettings, internetPhotoId?:string, documentApprovalKey?:string,
-    rerun = false, intent?:{prompt:string;privatePhoto?:ChatAttachment;articleRowId?:string;
-      inboxApprovalRowId?:string;conversationId:string;preserveDraft:true}) {
+    rerun = false, intent?:AgentSendIntent) {
     const id = this.snapshot.activeId;
     const current = this.snapshot.conversations.find(c => c.id === id);
     if (!id || !current || current.busy || current.deleting || this.disposed ||
@@ -274,7 +267,11 @@ export class DirectChatStore {
     // On retry the original user row is the input, not part of its own history.
     // The composer may already contain an unrelated draft.
     let submitted = current;
-    let localOnly = Boolean(intent?.privatePhoto);
+    // Only the immediate answer to a current question can refer to its photos.
+    // The original row remains the sole owner. Never copy them into the composer.
+    const reply = !intent && !internetPhotoId && !rerun && current.question.trim() &&
+      current.turnPhotos?.awaitingReply ? current.turnPhotos : undefined;
+    if (reply) submitted = {...current, attachments:reply.files};
     if (rerun) {
       const row = [...current.rows].reverse().find(r => r.role === "user");
       if (!row) return;
@@ -284,7 +281,6 @@ export class DirectChatStore {
         this.publish({notice:"Фото больше недоступно. Прикрепите его заново."});
         return;
       }
-      localOnly = previous?.localOnly ?? false;
       submitted = { ...current, question: row.text, attachments: [...(row.attachments || []), ...(previous?.files || [])],
         rows: current.rows.slice(0, current.rows.indexOf(row)) };
     }
@@ -340,7 +336,7 @@ export class DirectChatStore {
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments,
         confirmWeb: request => this.requestTransferApproval(currentTransfer, aborter.signal, request),
-        requestPhotoAccess: localPhotos.length && !localOnly && imageCapability(settings,localPhotos) !== "unsupported"
+        requestPhotoAccess: localPhotos.length && imageCapability(settings,localPhotos) !== "unsupported"
           ? async () => {
             const granted = await this.requestTransferApproval(currentTransfer, aborter.signal, {
               kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + localPhotos.length,
@@ -383,9 +379,11 @@ export class DirectChatStore {
         internetPhotoId ? {...result, contextCandidate: undefined} : result,
         c, [], updatedAt,
       );
+      const awaitingReply = Boolean(result.awaitingClarification && !result.photoAction &&
+        !reply && !c.question.trim() && !c.attachments?.length);
       const patch: Partial<LiveConversation> = {
-        turnPhotos: localPhotos.length && result.photoAction && currentTransfer()
-          ? {rowId:answerRowId,files:localPhotos,localOnly} : undefined,
+        turnPhotos: localPhotos.length && (result.photoAction || awaitingReply) && currentTransfer()
+          ? {rowId:answerRowId,files:localPhotos,awaitingReply} : undefined,
         taskState: mergeTaskReceipts({ ...(result.taskState || c.taskState || taskState), turnStatus: "answered" }, c.taskState),
         rows: [...c.rows,
           ...view.notices.map(text => ({ id: Crypto.randomUUID(), role: "info" as const, text })),
@@ -413,8 +411,8 @@ export class DirectChatStore {
         // The store remains responsible for updating this conversation.
         this.update(id, interruptedAssistantPatch({
           conversation:c,taskState,internetPhotoId:Boolean(internetPhotoId),
-          photos:localPhotos.length && currentTransfer() ? {files:localPhotos,localOnly} : undefined,
-          intentPreserveDraft:Boolean(rerun || intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
+          photos:localPhotos.length && currentTransfer() ? {files:localPhotos} : undefined,
+          intentPreserveDraft:Boolean(rerun || reply || intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
           modelStarted,beforeModelError,
           prompt,draftFiles,signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,
           newId:Crypto.randomUUID,

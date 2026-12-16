@@ -7,6 +7,7 @@ import type { ChatAttachment } from "../chat-attachments";
 jest.mock("../../local-memory/storage",()=>({
   waitForApplicationSession:jest.fn(async()=>{}),
   withLocalMemoryDatabase:jest.fn(),
+  onLocalMemorySessionChange:jest.fn(()=>()=>{}),
   localMemorySessionUnlocked:jest.fn(()=>true),
 }));
 jest.mock("../../media/vision-chat-search",()=>({
@@ -55,33 +56,6 @@ test("all ordinary photo chat queries call agent; no automatic direct photo rout
   store.dispose();
 });
 
-test("camera-selected photo goes through LLM; provider receives no original; tool gets local photo",async()=>{
-  const {records,repo,runner}=fixture();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setAttachments(id,[image]);
-  store.setQuestion("Это мой несвязанный черновик");
-  runner.mockImplementationOnce(async(options:any)=>{
-    expect(options.localPhotoCount).toBe(1);
-    expect(options.attachments).toEqual([]);
-    expect(JSON.stringify(options.history)).not.toContain(image.data);
-    const result=await options.searchPhotos({mode:"image",description:""});
-    expect(result.memory[0]).toMatchObject({photoAttachmentId:"saved-image"});
-    return {...matching,sources:[],requests:2};
-  });
-  await store.searchPhotosWithAgent(settings,image,id);
-  expect(runner).toHaveBeenCalledTimes(1);
-  expect(search).toHaveBeenCalledWith("guest",
-    {mode:"image",description:""},[image],expect.any(Object));
-  const saved=records.get(id)!;
-  expect(saved.question).toBe("Это мой несвязанный черновик");
-  expect(saved.attachments).toEqual([]);
-  expect(saved.rows.map(row=>row.role)).toEqual(["user","assistant"]);
-  expect(saved.rows[1].memory?.[0]).toMatchObject({photo:true,photoAttachmentId:"saved-image"});
-  expect(JSON.stringify(saved)).not.toContain(image.data);
-  store.dispose();
-});
-
 test("inaccessible or locked photo tool cannot show data after AppLock changes",async()=>{
   const {repo,runner}=fixture();
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
@@ -103,16 +77,19 @@ test("failed camera search cannot silently fall back to a direct search",async()
   const id=store.getSnapshot().activeId!;
   store.setAttachments(id,[image]);
   runner.mockRejectedValueOnce(new Error("model_unavailable"));
-  await store.searchPhotosWithAgent(settings,image,id);
+  store.setQuestion("У меня есть такой снимок?");
+  await store.send(settings);
   expect(runner).toHaveBeenCalledTimes(1);
   expect(search).not.toHaveBeenCalled();
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.role).toBe("info");
   expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   expect(store.getSnapshot().conversations[0].busy).toBe(false);
   const failed=store.getSnapshot().conversations[0].rows.at(-1)!;
+  store.setQuestion("Черновик про выставку");
   await store.retry(settings,id,failed.id);
   expect(runner).toHaveBeenCalledTimes(2);
-  expect(runner.mock.calls[1][0].requestPhotoAccess).toBeUndefined();
+  expect(runner.mock.calls[1][0]).toMatchObject({prompt:"У меня есть такой снимок?",localPhotoCount:1,attachments:[]});
+  expect(store.getSnapshot().conversations[0].question).toBe("Черновик про выставку");
   expect(store.getSnapshot().conversations[0].rows.filter(row=>row.role==="user")).toHaveLength(1);
   store.dispose();
 });
@@ -126,12 +103,51 @@ test("model missing local vision keeps a retry handle, never saves the query ima
     text:"Установите модель для поиска фотографий",sources:[],requests:2,
     photoAction:"model",
   });
-  await store.searchPhotosWithAgent(settings,image,id);
+  store.setQuestion("У меня есть такой снимок?");
+  await store.send(settings);
   const state=store.getSnapshot().conversations[0];
   expect(state.turnPhotos).toMatchObject({files:[image]});
   expect(records.get(id)?.rows.at(-1)?.photoAction).toBe("model");
   expect(JSON.stringify(records.get(id))).not.toContain(image.data);
+  const reopened=new DirectChatStore("guest",repo,runner);
+  await reopened.initialize();
+  await reopened.retry(settings,id,state.rows.at(-1)!.id);
+  expect(reopened.getSnapshot().notice).toContain("Прикрепите");
+  expect(runner).toHaveBeenCalledTimes(1);
+  reopened.dispose();
+  runner.mockImplementationOnce(async options=>{
+    const found=await options.searchPhotos({mode:"image",description:""});
+    return {...found,sources:[],requests:2};
+  });
   await store.retry(settings,id,state.rows.at(-1)!.id);
+  expect(search).toHaveBeenCalledWith("guest",{mode:"image",description:""},[image],expect.any(Object));
+  expect(records.get(id)?.rows.at(-1)?.memory?.[0].photoAttachmentId).toBe("saved-image");
+  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  expect(JSON.stringify(records.get(id))).not.toContain(image.data);
   expect(runner).toHaveBeenCalledTimes(2);
+  store.dispose();
+});
+
+test.each(["dismiss","replace","lock"])("a pending photo reference expires on %s and can't follow a new message",async reason=>{
+  const {repo,runner,records}=fixture();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  runner.mockResolvedValueOnce({text:"Что проверить?",sources:[],requests:1,awaitingClarification:true});
+  store.setAttachments(id,[image]);
+  await store.send(settings);
+  const reference=store.getSnapshot().conversations[0].turnPhotos!;
+  expect(reference.files).toEqual([image]);
+  store.setQuestion("Новая задача");
+  if(reason==="dismiss")store.dismissPhotoReply(id,reference.rowId);
+  if(reason==="replace"){
+    store.setAttachments(id,[{id:"file",kind:"text",mime:"text/plain",name:"list.txt",data:"Текст",size:5}]);
+    store.setAttachments(id,[]);
+  }
+  if(reason==="lock")require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
+  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  await store.send(settings);
+  expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:0,prompt:"Новая задача"});
+  expect(JSON.stringify(records.get(id))).not.toContain(image.data);
   store.dispose();
 });
