@@ -309,7 +309,23 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Прикрепить файл к сообщению', { exact: true }).click();
       await page.clock.runFor(100);
       await page.getByLabel('Убрать вложение note.txt', { exact: true }).waitFor();
-      assert.equal(replyNumber, 0, 'Picking never sends to the model');
+      const typedBeforePreview = await prompt.inputValue();
+      for (const label of ['Сделать снимок', 'Прикрепить файл к сообщению', 'Открыть note.txt', 'Отправить запрос']) {
+        const box = await page.getByLabel(label, {exact:true}).boundingBox();
+        assert(box && box.width >= 48 && box.height >= 48 && box.x >= 0 && box.x + box.width <= width + 1,
+          label+' must remain a named 48dp target inside the composer');
+      }
+      await page.getByLabel('Открыть note.txt', {exact:true}).click();
+      await page.clock.runFor(450);
+      await page.getByText('Рецепт: индейка, чеснок, паприка. Запекать до готовности.', {exact:true}).waitFor();
+      assert.equal(await page.getByText('PersAI · Защищено',{exact:true}).count(),0,
+        'Opening an in-app preview must not cover the chat as if it were backgrounded');
+      await captureAction('chat-material-preview','Закрыть панель Вложение');
+      await page.getByLabel('Закрыть панель Вложение',{exact:true}).click();
+      await page.clock.runFor(450);
+      await page.getByLabel('Закрыть панель Вложение',{exact:true}).waitFor({state:'hidden'});
+      assert.equal(await prompt.inputValue(),typedBeforePreview,'Returning from preview keeps the edited caption');
+      assert.equal(replyNumber, 0, 'Picking and previewing never send to the model');
       await page.getByLabel('Убрать вложение note.txt', { exact: true }).click();
       await page.getByLabel('Прикрепить файл к сообщению', { exact: true }).click();
       await page.clock.runFor(100);
@@ -1079,7 +1095,9 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         const artwork = entry.getByTestId("nebula-home-empty-state").getByTestId("nebula-home-approved-art");
         await composer.blur();
         await artwork.waitFor();
-        await composer.focus();
+        // A user click waits for the returning navigation screen to be stable.
+        await composer.click();
+        assert(await composer.evaluate(el=>el===document.activeElement), "Returning composer receives focus");
         await artwork.waitFor({state:"hidden"});
         await composer.blur();
         await artwork.waitFor();

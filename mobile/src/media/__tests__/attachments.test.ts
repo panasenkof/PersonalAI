@@ -21,6 +21,8 @@ jest.mock('expo-crypto', () => ({
 jest.mock('../../local-memory/storage', () => ({
   ...jest.requireActual('../../local-memory/storage'),
   localMemorySessionUnlocked: () => mockUnlocked,
+  waitForApplicationSession: async()=>{},
+  onLocalMemorySessionChange: ()=>()=>{},
   withLocalMemoryDatabase: async (_p: string, cb: any) => cb(mockDb),
 }));
 jest.mock('expo-file-system', () => ({
@@ -57,6 +59,77 @@ beforeEach(() => {
   mockFiles.set('file:///photo.png', new Uint8Array(600_000).fill(83));
 });
 afterEach(() => sqlite.close());
+jest.mock("../../direct-agent/agent-preferences",()=>({loadModelCallLimit:async()=>4}));
+jest.mock("../vision-chat-camera",()=>({
+  discardCameraPhotoDraft83:(uri:string)=>mockFiles.delete(uri),
+  stageChatImageForNote83:async(file:{data:string})=>{
+    const uri="file:///copy.jpg";
+    mockFiles.set(uri,Buffer.from(file.data,"base64"));
+    return uri;
+  },
+}));
+
+test("X002/X011/X013: the reviewed camera draft writes one original, rolls back a failed read and releases its temporary file",async()=>{
+  const {DirectChatStore}=require("../../direct-agent/chat-store") as typeof import("../../direct-agent/chat-store");
+  const {parseConversation}=require("../../direct-agent/conversations") as typeof import("../../direct-agent/conversations");
+  let snapshot="";
+  const repo={load:async()=>[],save:async(c:unknown)=>{snapshot=JSON.stringify(c);},remove:async()=>{}};
+  const runner=jest.fn(async options=>{
+    options.propose({title:"Покупка",body:"Итого 420 ₽",kind:"fact"});
+    return {text:"Проверьте сумму",sources:[],requests:1};
+  });
+  const settings={provider:"openai",apiKey:"test",model:"model",allowWeb:false} as any;
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  const photo={id:"camera",name:"Снимок.jpg",kind:"image" as const,mime:"image/jpeg",data:"/9j/2Q==",size:4};
+  const originalUri="file:///photo.png";
+  const originalBytes=mockFiles.get(originalUri)!;
+  const count=(table:string)=>sqlite.prepare("SELECT count(*) n FROM "+table).get().n;
+  store.setAttachments(chat().id,[photo],{attachment:photo,originalUri});
+  store.setQuestion("Сохрани сумму с чека");
+  await store.send(settings);
+  const first=chat().drafts[0];
+  expect(first.photos).toEqual({count:1,originals:1});
+  expect(mockFiles.has(originalUri)).toBe(true);
+  store.includeDraftPhotos(first,true);
+  store.editDraft(first.id,"body","Итого 430 ₽");
+  await store.approve(first);
+  expect(chat().draftError?.message).toContain("изменился");
+  expect(count("memory_entities")).toBe(0);
+  const reviewed=chat().drafts[0];
+  mockFailure=true;
+  await store.approve(reviewed);
+  expect(chat().draftError).toBeDefined();
+  expect(count("memory_attachments")).toBe(0);
+  expect(count("memory_entities")).toBe(0);
+  expect(mockFiles.has(originalUri)).toBe(true);
+  await store.checkpoint();
+  expect(snapshot).not.toContain(originalUri);
+  expect(snapshot).not.toContain(photo.data);
+  const restored=parseConversation(snapshot)!;
+  expect(restored.drafts[0].photos).toEqual({count:1,originals:1,include:true});
+  mockFailure=false;
+  await Promise.all([store.approve(reviewed),store.approve(reviewed)]);
+  expect(chat().drafts).toEqual([]);
+  expect(count("memory_entities")).toBe(1);
+  expect(count("memory_attachments")).toBe(1);
+  expect(sqlite.prepare("SELECT payload_json FROM memory_entities").get().payload_json).toContain("Итого 430 ₽");
+  expect(mockFiles.has(originalUri)).toBe(false);
+  const saved=sqlite.prepare("SELECT * FROM memory_attachments").get();
+  const uri=await materializeAttachment("guest",saved);
+  expect(Buffer.compare(Buffer.from(mockFiles.get(uri)!), Buffer.from(originalBytes))).toBe(0);
+  store.dispose();
+
+  const reopened=new DirectChatStore("guest",{...repo,load:async()=>[restored]},runner);
+  await reopened.initialize();
+  await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
+  expect(reopened.getSnapshot().conversations[0].draftError).toBeDefined();
+  expect(count("memory_entities")).toBe(1);
+  expect(runner).toHaveBeenCalledTimes(1);
+  reopened.dispose();
+});
+
 const input = { file: { uri: 'file:///photo.png', name: 'photo.png', mimeType: 'image/png' }, title: 'Фото', body: '', sensitivity: 'sensitive' as const };
 test('saves original without transcript, bounds memory, preserves bytes on reopen and deduplicates retries', async () => {
   const id = await saveMediaNote('guest', input);

@@ -1,10 +1,18 @@
 import React from "react";
 import {fireEvent,render} from "@testing-library/react-native";
+import {Modal} from "react-native";
+import {ChatAttachmentPreview} from "../ChatAttachmentList";
+import {ChatDraftFooter} from "../../components/chat/ChatListExtras";
 import {ChatComposer} from "../../components/chat/ChatComposer";
 import {ChatRowView} from "../../components/chat/ChatRowView";
 import {themeFor} from "../../theme";
 import {defaultDirectPreferences} from "../../direct-agent/settings";
 
+jest.mock("react-native-safe-area-context",()=>({
+  SafeAreaProvider:({children}:any)=>children,
+  useSafeAreaInsets:()=>({top:24,bottom:48,left:0,right:0}),
+}));
+jest.mock("../../design/nebula/NebulaHomeArtwork",()=>({NebulaHomeArtwork:()=>null}));
 jest.mock("@expo/vector-icons/Feather",()=>() => null);
 jest.mock("../../components/VoiceInput",()=>({VoiceInput:()=>null}));
 
@@ -13,22 +21,23 @@ const noop=()=>{};
 const attachments=[{id:"file",kind:"text" as const,mime:"text/plain",name:"notes.txt",data:"Итого",size:15}];
 
 test("X016: the composer identifies the recipient of an uncaptioned file before explicit Send",()=>{
-  const send=jest.fn();
+  const send=jest.fn(), preview=jest.fn(), remove=jest.fn();
   const props:React.ComponentProps<typeof ChatComposer>={
     t,ready:true,canSend:true,busy:false,failedFiles:[],question:"",attachments,
     pickingAttachment:false,audioPreparing:false,draftImageSupport:"no-images",
     dictating:false,cameraBusy:false,voiceReset:0,showWhisperImprove:false,
     normalizationBusy:false,normalizationNormalized:false,normalizationAlternate:false,
     onCancelAttachmentPreparation:noop,onPickAttachment:noop,onDismissFailure:noop,
-    onSelectImage:noop,onRemoveAttachment:noop,onCancelSelectedPhoto:noop,
-    onSaveSelectedPhotoNote:noop,
-    onPreviewSelectedPhoto:noop,onQuestionChange:noop,onClearQuestion:noop,
+    onPreview:preview,onRemoveAttachment:remove,onQuestionChange:noop,onClearQuestion:noop,
     onFocusChange:noop,onCaptureCamera:noop,onVoiceChange:noop,onVoiceError:noop,
     onVoiceSetup:noop,onVoiceBegin:noop,onVoicePhaseChange:noop,onToggleNormalization:noop,
     settings:{...defaultDirectPreferences,model:"test-model",apiKey:"",webSearchKey:""},onSendOrStop:send,
   };
   const ui=render(<ChatComposer {...props}/>);
   expect(ui.getByText(/Подпись необязательна.*test-model/)).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByLabelText("Открыть notes.txt"));
+  expect(preview).toHaveBeenCalledWith("file");
   expect(send).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText("Отправить запрос"));
   expect(send).toHaveBeenCalledTimes(1);
@@ -38,6 +47,12 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
     attachments={[{id:"i",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}]}/>);
   expect(ui.getByText(/Фото останутся на телефоне/)).toBeTruthy();
   expect(ui.queryByText(/получит модель/)).toBeNull();
+  fireEvent.press(ui.getByLabelText("Открыть img.jpg"));
+  expect(preview).toHaveBeenLastCalledWith("i");
+  expect(ui.queryByText("Сохранить заметку")).toBeNull();
+  fireEvent.press(ui.getByLabelText("Убрать вложение img.jpg"));
+  expect(remove).toHaveBeenCalledWith("i");
+  expect(send).toHaveBeenCalledTimes(1);
   const dismiss=jest.fn();
   ui.rerender(<ChatComposer {...props} attachments={[]} onDismissPhotoReply={dismiss}/>);
   fireEvent.press(ui.getByText("Убрать фото из уточнения"));
@@ -60,4 +75,37 @@ test("X016: the user bubble shows the attachment without an empty line or a subs
   ui.rerender(<ChatRowView {...props} item={{...props.item,attachments:undefined,photoCount:1}}/>);
   expect(ui.getByText("Фото в сообщении: 1")).toBeTruthy();
   expect(ui.getByTestId("chat-message-user").children).toHaveLength(1);
+});
+
+test("X016: Android Back and Close only dismiss the attachment preview",()=>{
+  const close=jest.fn();
+  const ui=render(<ChatAttachmentPreview file={attachments[0]} onClose={close}/>);
+  expect(ui.getByText("Итого")).toBeTruthy();
+  fireEvent(ui.UNSAFE_getByType(Modal),"requestClose");
+  ui.rerender(<ChatAttachmentPreview file={{id:"p",kind:"image",name:"img.jpg",mime:"image/jpeg",data:"/9j/2Q==",size:4}} onClose={close}/>);
+  expect(ui.getByLabelText("Просмотр фотографии")).toBeTruthy();
+  fireEvent.press(ui.getByLabelText("Закрыть панель Вложение"));
+  expect(close).toHaveBeenCalledTimes(2);
+  ui.rerender(<ChatAttachmentPreview onClose={close}/>);
+  expect(ui.queryByLabelText("Закрыть панель Вложение")).toBeNull();
+});
+
+test("X016: review prepared copy and extracted text, opt in and block a lost photo without silently saving text",()=>{
+  const draft={id:"d",title:"Цена",body:"70 ₽",photos:{count:1,originals:0},textSource:true as const};
+  const onIncludePhotos=jest.fn(),onApprove=jest.fn(),onDismiss=jest.fn();
+  const actions={t,onApprove,onDismiss,onIncludePhotos,onChange:noop,onEdit:noop};
+  const ui=render(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[
+    {id:"p",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}
+  ]}/>);
+  expect(ui.getByText(/Копий из чата/)).toBeTruthy();
+  expect(ui.getByText(/Исходный файл/)).toBeTruthy();
+  fireEvent.press(ui.getByLabelText("Сохранить вместе с фото"));
+  expect(onIncludePhotos).toHaveBeenCalledWith(draft,true);
+  const included={...draft,photos:{...draft.photos,include:true as const}};
+  ui.rerender(<ChatDraftFooter {...actions} drafts={[included]} photosFor={()=>[]}/>);
+  expect(ui.getByText(/Фото недоступно/)).toBeTruthy();
+  fireEvent.press(ui.getByText("Сохранить"));
+  expect(onApprove).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByLabelText("Отменить сохранение"));
+  expect(onDismiss).toHaveBeenCalledWith(included);
 });

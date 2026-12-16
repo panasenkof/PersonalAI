@@ -17,12 +17,12 @@ test("sent image is a bounded card without a giant empty Android ScrollView",()=
   expect(screen.getByLabelText("Изображение "+file.name).props.style.height).toBe(110);
 });
 test("draft image actions stay accessible and do not stretch the message",()=>{
-  const onRemove=jest.fn(),onSelectImage=jest.fn();
+  const onRemove=jest.fn(),onPreview=jest.fn();
   const screen=render(<ChatAttachmentList files={[file]} onRemove={onRemove}
-    onSelectImage={onSelectImage} selectedImageId={file.id}/>);
+    onPreview={onPreview}/>);
   expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([file],true,testFontScale));
-  fireEvent.press(screen.getByLabelText("Выбрать фото "+file.name));
-  expect(onSelectImage).toHaveBeenCalledWith("photo");
+  fireEvent.press(screen.getByLabelText("Открыть "+file.name));
+  expect(onPreview).toHaveBeenCalledWith("photo");
   fireEvent.press(screen.getByLabelText("Убрать вложение "+file.name));
   expect(onRemove).toHaveBeenCalledWith("photo");
 });
@@ -87,7 +87,7 @@ test("PDF transcript and mixed cards reserve the tallest actual content height",
     mime:"text/plain",data:"Расшифровка",size:12};
   const textHeight=chatAttachmentRailHeight([transcript],true,1);
   const photoHeight=chatAttachmentRailHeight([file],true,1);
-  expect(textHeight).toBe(116);
+  expect(textHeight).toBe(146); // 48dp preview target, two lines of explanation and removal
   expect(chatAttachmentRailHeight([transcript],true,2)).toBeGreaterThan(textHeight);
   expect(chatAttachmentRailHeight([transcript,file],true,1)).toBe(photoHeight);
   expect(chatAttachmentRailHeight([transcript],true,1.5)).toBeGreaterThan(textHeight);

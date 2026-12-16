@@ -64,25 +64,17 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(voice).toContain("onPhaseChange?.(phase)");
     expect(voice).toContain("onActiveChange?.(phase !== \"idle\")");
   });
-  it("camera opens directly and shows shared photo actions after capturing", () => {
+  it("camera and picker enter one composer with preview, removal and ordinary Send", () => {
     expect(home).toContain('onCaptureCamera={() => { void captureToDraft(); }}');
     expect(home).toContain("onPress={onCaptureCamera}");
     expect(home).toContain("await capturePhotoDraft83(controller.signal)");
-    const photoActions=readFileSync(join(base, "..", "..", "media", "PhotoContextActions.tsx"), "utf8");
-    expect(home).toContain("<PhotoContextActions");
-    expect(photoActions).toContain('testID="photo-context-actions"');
-    expect(photoActions).toContain('testID="photo-action-cancel"');
-    expect(home).toContain("onCancelSelectedPhoto={discardSelectedPhoto}");
-    expect(home).toContain("onCancel={onCancelSelectedPhoto}");
-    expect(photoActions).toContain('borderRadius:nebulaRadii.card');
-    for(const label of ['Сохранить заметку','Посмотреть']){
-      expect(home).toContain('label:"'+label+'"');
-    }
-    expect(home).toContain('navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged})');
-    expect(home).not.toContain("cameraPurposeOpen");
+    expect(home).toContain("draft.attachment],draft)");
+    expect(home).toContain("useChatAttachments(store, active?.id, isFocused, setNotice)");
+    expect(home).toContain("onPreview={setPreviewId}");
+    expect(home).toContain("<ChatAttachmentPreview file={preview}");
+    expect(home).toContain("filter(f => f.id !== id)");
+    expect(home).toContain("void store.send(settings)");
     const importer = readFileSync(join(base, "..", "..", "screens", "MemoryImportScreen.tsx"), "utf8");
-    expect(importer).toContain("route.params?.initialPhotoUri");
-    expect(importer).toContain("discardCameraPhotoDraft83(uri)");
     expect(importer.split("async function camera()")[1].split("useEffect")[0]).toContain("setKeepOriginal(true)");
   });
   it("keeps the Nebula Home theme and opens settings from the root chat", () => {

@@ -35,7 +35,7 @@ export type RootStackParams = {
   SettingsDetail: { topic: SettingsTopic };
   MemoryBackup: undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; initialPhotoUri?:string; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;

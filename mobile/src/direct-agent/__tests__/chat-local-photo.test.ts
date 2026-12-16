@@ -10,6 +10,11 @@ jest.mock("../../local-memory/storage",()=>({
   onLocalMemorySessionChange:jest.fn(()=>()=>{}),
   localMemorySessionUnlocked:jest.fn(()=>true),
 }));
+jest.mock("../../media/vision-chat-camera",()=>({
+  discardCameraPhotoDraft83:jest.fn(),
+  stageChatImageForNote83:jest.fn(async()=>"file:///staged"),
+}));
+jest.mock("../../media/attachments",()=>({saveMediaNote:jest.fn(async()=>"saved")}));
 jest.mock("../../media/vision-chat-search",()=>({
   searchLocalPhotosFromChat83:jest.fn(),
 }));
@@ -149,5 +154,39 @@ test.each(["dismiss","replace","lock"])("a pending photo reference expires on %s
   await store.send(settings);
   expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:0,prompt:"Новая задача"});
   expect(JSON.stringify(records.get(id))).not.toContain(image.data);
+  store.dispose();
+});
+
+test("X016: cancel frees camera ownership, the next gallery draft saves just its prepared copy",async()=>{
+  const {discardCameraPhotoDraft83:discard,stageChatImageForNote83:stage}=require("../../media/vision-chat-camera");
+  const {saveMediaNote}=require("../../media/attachments");
+  const {repo,runner}=fixture();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  const camera={attachment:image,originalUri:"file:///camera"};
+  runner.mockImplementation(async options=>{
+    options.propose({title:"Росток",body:"Расцвёл"});
+    return {text:"Проверьте",sources:[],requests:1};
+  });
+  store.setAttachments(chat().id,[image],camera);
+  await store.send(settings);
+  const draft=chat().drafts[0];
+  store.dismiss(draft);
+  expect(discard).toHaveBeenCalledWith(camera.originalUri);
+  expect(store.draftPhotos(draft.id)).toEqual([]);
+  expect(saveMediaNote).not.toHaveBeenCalled();
+  expect(stage).not.toHaveBeenCalled();
+
+  const gallery={...image,id:"gallery"};
+  store.setAttachments(chat().id,[gallery]);
+  await store.send(settings);
+  expect(chat().drafts[0].photos).toEqual({count:1,originals:0});
+  store.includeDraftPhotos(chat().drafts[0],true);
+  await store.approve(chat().drafts[0]);
+  expect(stage).toHaveBeenCalledWith(gallery);
+  expect(saveMediaNote).toHaveBeenCalledTimes(1);
+  expect(saveMediaNote.mock.calls[0][1].files).toEqual([{name:image.name,uri:"file:///staged",mimeType:image.mime}]);
+  expect(discard).toHaveBeenLastCalledWith("file:///staged");
   store.dispose();
 });
