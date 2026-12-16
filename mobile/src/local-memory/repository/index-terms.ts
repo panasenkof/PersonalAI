@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "../sections";
 /** ARCH-6c: authoritative index-term operations moved from the SQLCipher facade.
  * The existing transaction writer and its cancellation/CAS guards remain intact.
  * Readers are injected by the facade to avoid a second entity/collection reader.
@@ -64,7 +65,7 @@ export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot,
       const entity = await lookupEntity(snapshot.entityId);
       const collections = await listCollections();
       const collection = collections.find(c => c.id === entity?.collection_id);
-      if (!entity || !enrichable(entity, collection) || entity.record_version !== snapshot.recordVersion ||
+      if (!entity || !enrichable(entity, collections) || entity.record_version !== snapshot.recordVersion ||
           entity.sensitivity !== snapshot.sensitivity || entity.collection_id !== snapshot.collectionId ||
           collection!.name !== snapshot.collectionName || collection!.slug !== snapshot.collectionSlug) return;
       const source = "model:auto", timestamp = now();
@@ -108,7 +109,7 @@ export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot,
       for (const name of [...new Set(people)].slice(0, 8)) {
         checkCancelled();
         const candidates = (await entitiesByAlias(name, "person")).filter(p =>
-          p.id !== entity.id && enrichable(p, collections.find(c => c.id === p.collection_id)));
+          p.id !== entity.id && enrichable(p, collections));
         // Never choose an arbitrary namesake or a protected target.
         if (candidates.length !== 1) continue;
         const person = candidates[0];
@@ -138,7 +139,7 @@ export async function indexTermsStatus(db:SQL, source: string): Promise<{ done: 
               sum(CASE WHEN ${freshness} THEN 0 ELSE 1 END) AS pending
        FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id
        LEFT JOIN memory_index_terms t ON t.entity_id=e.id AND t.source=?
-       WHERE e.record_status='active' AND e.domain='notes' AND c.sensitivity='standard' AND c.slug<>'documents'
+       WHERE e.record_status='active' AND e.domain='notes' AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
          AND e.sensitivity IN ('standard','inherit') AND COALESCE(json_extract(e.payload_json,'$.index_enrichment_opt_out'),0)=0`, [source]);
     return { done: Number(row?.done ?? 0), pending: Number(row?.pending ?? 0) };
   }
@@ -152,7 +153,7 @@ export async function staleIndexTerms(db:SQL, source: string, limit = 20): Promi
     const rows = await db.getAllAsync<Row>(
       `SELECT e.id FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id
        LEFT JOIN memory_index_terms t ON t.entity_id=e.id AND t.source=?
-       WHERE e.record_status='active' AND e.domain='notes' AND c.sensitivity='standard' AND c.slug<>'documents'
+       WHERE e.record_status='active' AND e.domain='notes' AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
          AND e.sensitivity IN ('standard','inherit') AND COALESCE(json_extract(e.payload_json,'$.index_enrichment_opt_out'),0)=0 AND COALESCE(${freshness},0)=0
        ORDER BY e.updated_at, e.id LIMIT ?`, [source, Math.min(200, Math.max(1, Math.trunc(limit)))]);
     return rows.map(r => String(r.id));

@@ -1,3 +1,4 @@
+import { standardCollectionIds } from "../sections";
 import { countAllowedNotes, listAllowedNotes } from "../agent-catalog";
 const { DatabaseSync } = require("node:sqlite");
 const { SCHEMA_SQL } = require("../storage");
@@ -225,4 +226,27 @@ test("9A5b: publication-day window uses only explicit source metadata, not note 
     .rejects.toThrow("invalid_catalog_publication_window");
   await expect(countAllowedNotes(db as never,{unknownPublicationOnly:true}))
     .rejects.toThrow("invalid_catalog_publication_window");
+});
+
+test("X014: the same tree governs SQL metadata, counts, duplicates and the enrichment queue",async()=>{
+  const db=new Db();
+  try{
+    const {staleIndexTerms}=require("../repository/index-terms");
+    for(const [id,parent] of [["inbox",null],["documents",null],["a","c-secret"],["b","inbox"],
+        ["c","documents"],["d","c-standard"],["e","d"]] as const){
+      db.sqlite.prepare("INSERT INTO memory_collections(id,name,slug,sensitivity,created_at,parent_id) VALUES(?,?,?,'standard','now',?)")
+        .run(id,id,id,parent);
+      db.add("note-"+id,id,"active","inherit","Совпадение","2026-01-01");
+    }
+    const rows=db.sqlite.prepare("SELECT * FROM memory_collections").all();
+    const allowed=standardCollectionIds(rows);
+    expect([...allowed].sort()).toEqual(["c-standard","d","e"]);
+    db.sqlite.exec(`UPDATE memory_entities SET payload_json='{"source_url":"https://test.invalid/"}'`);
+    const page=await listAllowedNotes(db as never,{linkedOnly:true});
+    expect(page.records.map(r=>r.id).sort()).toEqual(["note-d","note-e"]);
+    expect(page.records.map(r=>r.duplicateCount)).toEqual([1,1]);
+    expect((await countAllowedNotes(db as never)).count).toBe(2);
+    await expect(countAllowedNotes(db as never,{collectionId:"b"})).rejects.toThrow("catalog_scope_unavailable");
+    expect((await staleIndexTerms(db,"model:auto")).sort()).toEqual(["note-d","note-e"]);
+  }finally{db.sqlite.close();}
 });

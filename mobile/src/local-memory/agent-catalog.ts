@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from "expo-crypto";
 import { noteTagsFromPayload } from "./note-tags";
 /** Cloud-visible *metadata* catalogue. The native SQLCipher lease is owned by
@@ -59,7 +60,7 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
      ((options.publicationFrom || options.publicationBefore) && (options.savedFrom || options.savedBefore)) ||
      (options.unknownPublicationOnly && (!options.linkedOnly || options.publicationFrom || options.publicationBefore)))
     throw new Error("invalid_catalog_publication_window");
-  const where = ["e.record_status='active'", "e.domain='notes'", "c.sensitivity='standard'",
+  const where = ["e.record_status='active'", "e.domain='notes'", "e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "e.sensitivity IN ('standard','inherit')"];
   const params: (string | number)[] = [];
   if (options.collectionId) {
@@ -131,7 +132,7 @@ export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions
     // A nonexistent/private scope must not be reported as zero. This was the
     // DEF-4a ambiguity observed in the Android chat/UI comparison.
     const section = await db.getFirstAsync<{sensitivity:string}>(
-      "SELECT sensitivity FROM memory_collections WHERE id=?", [options.collectionId]);
+      "SELECT sensitivity FROM memory_collections WHERE id=? AND id IN "+STANDARD_COLLECTIONS_SQL, [options.collectionId]);
     if (!section || section.sensitivity !== "standard")
       throw new Error("catalog_scope_unavailable");
   }
@@ -156,7 +157,7 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {})
     (options.linkedOnly ? `, (SELECT count(*) FROM memory_entities d
       JOIN memory_collections dc ON dc.id=d.collection_id
       WHERE d.id<>e.id AND d.record_status='active' AND d.domain='notes'
-        AND dc.sensitivity='standard' AND d.sensitivity IN ('standard','inherit')
+        AND d.collection_id IN ${STANDARD_COLLECTIONS_SQL} AND d.sensitivity IN ('standard','inherit')
         AND json_type(d.payload_json,'$.source_url')='text'
         AND json_extract(d.payload_json,'$.source_url')=json_extract(e.payload_json,'$.source_url')
       ) AS duplicate_count ` : "") +
@@ -210,13 +211,6 @@ export type DuplicateCandidatesPage = {
 };
 export const DUPLICATE_SCAN_LIMIT = 500;
 
-/** All ancestors must be ordinary. Cycles and missing parents have no
- * rootward path and are therefore excluded, including a standard child
- * accidentally nested under a private section. */
-const STANDARD_TREE_SQL = "e.collection_id IN (WITH RECURSIVE safe(id) AS (" +
-  "SELECT id FROM memory_collections WHERE parent_id IS NULL AND sensitivity='standard' " +
-  "UNION SELECT c.id FROM memory_collections c JOIN safe s ON c.parent_id=s.id " +
-  "WHERE c.sensitivity='standard') SELECT id FROM safe)";
 const SOURCE_URL_SQL = "CASE WHEN json_valid(e.payload_json) " +
   "THEN json_extract(e.payload_json,'$.source_url') ELSE NULL END";
 const FINGERPRINT = (value: string) =>
@@ -258,7 +252,7 @@ const DUPLICATE_ROW_SQL =
   "SELECT e.id,e.record_version AS version,e.title,c.name AS section,"+
   "e.collection_id,(SELECT COUNT(*) FROM memory_attachments a WHERE a.entity_id=e.id) "+
   "AS attachment_count,e.payload_json " + FROM;
-const DUPLICATE_SCOPE = filters({},false).where + " AND " + STANDARD_TREE_SQL;
+const DUPLICATE_SCOPE = filters({},false).where;
 
 /** Returns only versioned permitted metadata. Same URL uses the already
  * indexed source_url in SQLCipher JSON; same text hashes on-device, never

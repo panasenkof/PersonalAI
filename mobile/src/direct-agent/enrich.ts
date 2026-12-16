@@ -75,7 +75,7 @@ export async function enrichEntity(repo: MemoryRepository, entityId: string, set
   if (!entity) return "skipped";
   const collections = await repo.listCollections();
   const collection = collections.find(c => c.id === entity.collection_id);
-  if (!enrichable(entity, collection)) return "skipped";
+  if (!enrichable(entity, collections)) return "skipped";
   // The provider sees only saved readable text, never the original file bytes.
   const observations = await repo.observations(entityId);
   const readable = [entity.payload.body, entity.payload.extracted_text,

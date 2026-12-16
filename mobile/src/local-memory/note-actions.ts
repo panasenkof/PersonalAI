@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { withUnlockedTransaction } from './transaction';
@@ -125,7 +126,7 @@ export async function changeNotes(db: SQL, action: NoteAction, selection: NoteSe
     if(moveGuard){
       const note=rows[0];
       const sections=await tx.getAllAsync<Row>(
-        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?)",
+        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?) AND id IN "+STANDARD_COLLECTIONS_SQL,
         [moveGuard.fromCollectionId,moveGuard.toCollectionId]);
       if(note.id!==moveGuard.noteId || note.domain!=="notes" ||
          note.record_status!=="active" ||
@@ -353,7 +354,7 @@ export async function undoNotes(db: SQL, batch: string, moveGuard?: ChatMoveGuar
       const before=JSON.parse(revisions[0].before_json);
       const after=JSON.parse(revisions[0].after_json);
       const sections=await tx.getAllAsync<Row>(
-        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?)",
+        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?) AND id IN "+STANDARD_COLLECTIONS_SQL,
         [moveGuard.fromCollectionId,moveGuard.toCollectionId]);
       if(before.id!==moveGuard.noteId || after.id!==moveGuard.noteId ||
          before.collection_id!==moveGuard.fromCollectionId ||

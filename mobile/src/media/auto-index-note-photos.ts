@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "../local-memory/sections";
 /** Automatically prepare newly saved accessible note photos, using the existing
  * SQLCipher manifest, ACL, fingerprint CAS and vision index writer.
  * Invoked only after the note transaction commits while the app is unlocked.
@@ -32,7 +33,7 @@ export async function autoIndexNotePhotos83(
          LEFT JOIN memory_attachment_vectors v
            ON v.attachment_id=a.id AND v.model=?
         WHERE e.id=? AND e.record_status='active' AND e.domain='notes'
-          AND e.sensitivity IN ('standard','inherit') AND c.sensitivity='standard'
+          AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
           AND a.mime IN ('image/jpeg','image/png','image/webp')
         ORDER BY a.id LIMIT 10`,
       [model?.modelSpace || "", entityId],

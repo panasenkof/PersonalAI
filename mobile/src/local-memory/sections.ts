@@ -32,6 +32,15 @@ export const isSectionSlug = (value: unknown): value is SectionSlug =>
   typeof value === "string" && (SECTION_SLUGS as string[]).includes(value);
 export const sectionBySlug = (slug: string) => SECTIONS.find(s => s.slug === slug);
 
+// Only app-owned constants enter this SQL. The same reserved sections and
+// rootward reachability apply in standardCollectionIds and before SQL paging.
+const privateRoots=["documents","inbox"];
+const ordinary="c.sensitivity='standard' AND coalesce(c.slug,'') NOT IN ('"+privateRoots.join("','")+"')";
+export const STANDARD_COLLECTIONS_SQL = "(WITH RECURSIVE safe(id) AS (" +
+  "SELECT c.id FROM memory_collections c WHERE c.parent_id IS NULL AND "+ordinary+
+  " UNION SELECT c.id FROM memory_collections c JOIN safe s ON c.parent_id=s.id WHERE "+ordinary+
+  ") SELECT id FROM safe)";
+
 /** Legacy profiles may still carry ordinary records under protected folders.
  * Check the current ancestry for both lookup and direct reads. */
 export function standardCollectionIds(collections: CollectionRecord[]): Set<string> {
@@ -41,7 +50,7 @@ export function standardCollectionIds(collections: CollectionRecord[]): Set<stri
     const seen = new Set<string>();
     let current: CollectionRecord | undefined = collection;
     while (current && !seen.has(current.id) && current.sensitivity === "standard" &&
-           current.slug !== "documents" && current.slug !== "inbox") {
+           !privateRoots.includes(current.slug)) {
       seen.add(current.id);
       if (!current.parent_id || allowed.has(current.id)) {
         for (const id of seen) allowed.add(id);
