@@ -19,8 +19,7 @@ import { useProfile } from "../profile/ProfileContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDirectChat } from "../direct-agent/ChatContext";
 import { canRetryTurn } from "../direct-agent/chat-store";
-import { anonymousLocalAllowed, loadDirectConnections, searchKeyOf } from "../direct-agent/settings";
-import { searchProviderOf } from "../direct-agent/web-search";
+import { anonymousLocalAllowed, loadDirectConnections } from "../direct-agent/settings";
 import type { DirectAgentSettings } from "../direct-agent/settings";
 import type { RootStackParams } from "../navigation";
 import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals";
@@ -219,34 +218,6 @@ function NebulaHomeContent() {
     setPreviewPhotoId(value=>value===photoId?null:value);
     setSelectedPhotoId(null);
   }
-  function findSelectedOnline() {
-    if(!selectedPhoto || !active?.id || busy || cameraBusy)return;
-    if(!settings || !(settings.apiKey || anonymousLocalAllowed(settings))) {
-      Alert.alert("Модель не подключена","Для распознавания фотографии требуется модель с поддержкой изображений.",
-        [{text:"Закрыть"},{text:"Настройки",onPress:()=>openConnections()}]);return;
-    }
-    if(!settings.allowWeb){
-      Alert.alert("Интернет-поиск выключен","Включите интернет-поиск у выбранного подключения.",
-        [{text:"Закрыть"},{text:"Настройки",onPress:()=>openConnections()}]);return;
-    }
-    const webProvider=searchProviderOf(settings);
-    const webConfigured=webProvider==="builtin"
-      ? settings.provider==="openai"
-      : Boolean(searchKeyOf(settings,webProvider));
-    if(!webConfigured){
-      Alert.alert("Интернет-поиск не настроен","Выберите и настройте поисковый сервис в параметрах подключения, чтобы получить ссылки на источники.",
-        [{text:"Закрыть"},{text:"Настройки",onPress:()=>openConnections()}]);return;
-    }
-    const id=selectedPhoto.id;
-    const conversationId=active.id;
-    Alert.alert("Поиск в интернете","Фотография будет отправлена выбранной модели. Она определит объект и попробует найти сведения в интернете.",
-      [{text:"Отмена",style:"cancel"},{text:"Найти",onPress:()=>{
-        const snapshot = store.getSnapshot();
-        if(snapshot.activeId === conversationId &&
-          snapshot.conversations.find(c=>c.id===conversationId)?.attachments === active.attachments)
-          void store.send(settings,id);
-      }}]);
-  }
   async function saveSelectedPhotoNote() {
     if(!selectedPhoto || !active?.id || busy || cameraBusy)return;
     const photo=selectedPhoto;
@@ -295,7 +266,7 @@ function NebulaHomeContent() {
           "Оригинальные PDF/аудиофайлы не отправляются. Без согласия сеть не используется.",
           [{text:"Отмена",style:"cancel"},{text:"Разрешить и обработать",onPress:()=>{
             if(store.getSnapshot().activeId===conversationId)
-              void store.send(selectedSettings,undefined,approvedPlan.approvalKey);
+              void store.send(selectedSettings,approvedPlan.approvalKey);
           }}]);
       }).catch(()=>setNotice("Не удалось проверить лимит обращений к ИИ; документы не отправлены."));
     }
@@ -420,6 +391,8 @@ function NebulaHomeContent() {
       <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
         {transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
+          : transferApproval.kind === "builtin" && transferApproval.publicOnly
+          ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы. Для поиска передадим только текст ниже, без переписки и вложений."
           : transferApproval.kind === "builtin"
           ? "Разрешить OpenAI поиск для этого ответа? Сервис сам составит запросы и может использовать сведения из диалога и памяти. Проверить запросы заранее нельзя."
           : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
@@ -476,7 +449,6 @@ function NebulaHomeContent() {
         if (selectedPhotoId === id) setSelectedPhotoId(null);
       } catch (e) { setNotice((e as Error).message); } }}
       onCancelSelectedPhoto={discardSelectedPhoto}
-      onFindSelectedOnline={findSelectedOnline}
       onSaveSelectedPhotoNote={() => { void saveSelectedPhotoNote(); }}
       onPreviewSelectedPhoto={() => { if (selectedPhoto) setPreviewPhotoId(selectedPhoto.id); }}
       onQuestionChange={value => store.setQuestion(value)}

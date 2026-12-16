@@ -250,16 +250,14 @@ export class DirectChatStore {
     const current=this.snapshot.conversations.find(c=>c.id===id);
     if(!id||!current||current.busy||current.deleting||this.disposed||
       !current.rows.some(r=>r.id===sourceRowId&&Boolean(r.articlePage?.nextCursor)))return;
-    await this.send(settings,undefined,undefined,false,{
+    await this.send(settings,undefined,false,{
       prompt:"Покажи ещё сохранённые статьи из этой подборки",
       articleRowId:sourceRowId,conversationId:id,preserveDraft:true,
     });
   }
 
-  /** Explicit internet photo action reuses the existing model and web tools,
-   * without consuming the user's unrelated composer draft. */
-  async send(settings: DirectAgentSettings, internetPhotoId?:string, documentApprovalKey?:string,
-    rerun = false, intent?:AgentSendIntent) {
+  /** All ordinary and conversational sends pass the same preflight. */
+  async send(settings: DirectAgentSettings, documentApprovalKey?:string, rerun = false, intent?:AgentSendIntent) {
     const id = this.snapshot.activeId;
     const current = this.snapshot.conversations.find(c => c.id === id);
     if (!id || !current || current.busy || current.deleting || this.disposed ||
@@ -269,7 +267,7 @@ export class DirectChatStore {
     let submitted = current;
     // Only the immediate answer to a current question can refer to its photos.
     // The original row remains the sole owner. Never copy them into the composer.
-    const reply = !intent && !internetPhotoId && !rerun && current.question.trim() &&
+    const reply = !intent && !rerun && current.question.trim() &&
       current.turnPhotos?.awaitingReply ? current.turnPhotos : undefined;
     if (reply) submitted = {...current, attachments:reply.files};
     if (rerun) {
@@ -284,14 +282,14 @@ export class DirectChatStore {
       submitted = { ...current, question: row.text, attachments: [...(row.attachments || []), ...(previous?.files || [])],
         rows: current.rows.slice(0, current.rows.indexOf(row)) };
     }
-    if (!internetPhotoId && !intent && !submitted.question.trim() && !submitted.attachments?.length) return;
+    if (!intent && !submitted.question.trim() && !submitted.attachments?.length) return;
     settings = {...settings};
     const drafted = prepareAgentDraft({
-      current: submitted, settings, internetPhotoId, documentApprovalKey, intent,
+      current: submitted, settings, documentApprovalKey, intent,
       report: patch => this.publish(patch),
     });
     if (!drafted) return;
-    const { prompt, displayPrompt, draftFiles, localPhotos, textFiles, attachments, documentPlan } = drafted;
+    const { prompt, draftFiles, localPhotos, textFiles, documentPlan } = drafted;
     const transferEpoch = this.transferEpoch;
     const trace = diagnosticTrace(this.profile, id, Crypto.randomUUID());
     const startedAt = Date.now();
@@ -301,11 +299,11 @@ export class DirectChatStore {
     const currentTransfer = () => !this.disposed && !aborter.signal.aborted && this.snapshot.activeId === id &&
       this.transferEpoch === transferEpoch && this.requests.get(id) === aborter && localMemorySessionUnlocked();
     const { previousSources, history, taskState } = prepareTurnHistory(
-      submitted, prompt, Boolean(internetPhotoId),
+      submitted, prompt,
     );
     this.publish({ error: "" });
     const pending = this.update(id, pendingTurnPatch({
-      current, taskState, displayPrompt, internetPhotoId, intent, rerun, textFiles, fileCount:draftFiles.length,
+      current, taskState, prompt, intent, rerun, textFiles, fileCount:draftFiles.length,
     }))!;
     let modelStarted = false;
     let beforeModelError = "Запрос не отправлен: не удалось сохранить историю.";
@@ -334,7 +332,7 @@ export class DirectChatStore {
         this.activeInboxTurns.add(id);
       }
       const agentOptions = buildAgentOptions({
-        profile: this.profile, id, current, settings, maxRequests, prompt, attachments,
+        profile: this.profile, id, current, settings, maxRequests, prompt, attachments:textFiles,
         confirmWeb: request => this.requestTransferApproval(currentTransfer, aborter.signal, request),
         requestPhotoAccess: localPhotos.length && imageCapability(settings,localPhotos) !== "unsupported"
           ? async () => {
@@ -343,7 +341,7 @@ export class DirectChatStore {
             });
             return granted ? () => currentTransfer() ? localPhotos : [] : undefined;
           } : undefined,
-        skipLocalMemory: Boolean(internetPhotoId), history, previousSources, taskState, localPhotos,
+        transferAvailable: currentTransfer, history, previousSources, taskState, localPhotos,
         articleContinuation, articleSelection, signal: aborter.signal,
         inboxTriage: {
           requestInboxTriageApproval: limit => {
@@ -376,7 +374,7 @@ export class DirectChatStore {
       const updatedAt=new Date().toISOString();
       // Preserve a legacy pin locally, without reading or disclosing the folder tree.
       const view = assistantRowFromResult(
-        internetPhotoId ? {...result, contextCandidate: undefined} : result,
+        result,
         c, [], updatedAt,
       );
       const awaitingReply = Boolean(result.awaitingClarification && !result.photoAction &&
@@ -410,7 +408,7 @@ export class DirectChatStore {
       if (c && !this.disposed) {
         // The store remains responsible for updating this conversation.
         this.update(id, interruptedAssistantPatch({
-          conversation:c,taskState,internetPhotoId:Boolean(internetPhotoId),
+          conversation:c,taskState,
           photos:localPhotos.length && currentTransfer() ? {files:localPhotos} : undefined,
           intentPreserveDraft:Boolean(rerun || reply || intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
           modelStarted,beforeModelError,
@@ -433,7 +431,7 @@ export class DirectChatStore {
     if (this.snapshot.activeId !== conversationId) return;
     const current = this.snapshot.conversations.find(c => c.id === conversationId);
     if (!current || !canRetryTurn(current, errorRowId)) return;
-    await this.send(settings, undefined, undefined, true);
+    await this.send(settings, undefined, true);
   }
   /** H-SAVE1b still uses the same encrypted conversation writer and owner. */
   async summarizeForNote(
@@ -494,7 +492,7 @@ export class DirectChatStore {
         if(!updated)throw new Error("Диалог недоступен.");
         await this.persist(updated);
         if(this.snapshot.activeId!==c.id)throw new Error("Диалог изменился.");
-        await this.send(settings,undefined,undefined,false,{
+        await this.send(settings,undefined,false,{
           prompt:"Прочитай разрешённую пачку «Входящих» и предложи разделы и теги для каждой записи. Пока ничего не сохраняй.",
           conversationId:c.id,preserveDraft:true,inboxApprovalRowId:rowId,
         });

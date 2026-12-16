@@ -22,7 +22,7 @@ export function ChatComposer({
   normalizationNormalized, normalizationAlternate, canSend, settings,
   onCancelAttachmentPreparation, onPickAttachment, onDismissFailure, onDismissPhotoReply,
   onSelectImage, onRemoveAttachment, onCancelSelectedPhoto,
-  onFindSelectedOnline, onSaveSelectedPhotoNote,
+  onSaveSelectedPhotoNote,
   onPreviewSelectedPhoto, onQuestionChange, onClearQuestion,
   onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
@@ -54,7 +54,6 @@ export function ChatComposer({
   onSelectImage: (id: string) => void;
   onRemoveAttachment: (id: string) => void;
   onCancelSelectedPhoto: () => void;
-  onFindSelectedOnline: () => void;
   onSaveSelectedPhotoNote: () => void;
   onPreviewSelectedPhoto: () => void;
   onQuestionChange: (value: string) => void;
@@ -97,7 +96,6 @@ export function ChatComposer({
         {selectedPhoto ? <PhotoContextActions disabled={busy || cameraBusy || pickingAttachment}
           onCancel={onCancelSelectedPhoto}
           actions={[
-            {id:"internet",label:"В интернете",run:onFindSelectedOnline},
             {id:"note",label:"Сохранить заметку",run:onSaveSelectedPhotoNote},
             {id:"preview",label:"Посмотреть",run:onPreviewSelectedPhoto},
           ]} /> : null}

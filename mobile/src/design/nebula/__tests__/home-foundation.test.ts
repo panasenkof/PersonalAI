@@ -48,7 +48,6 @@ describe("Nebula Home native B+C screen contracts", () => {
     expect(home).toContain("onCaptureCamera={() => { void captureToDraft(); }}");
     expect(home).toContain("onPress={onCaptureCamera}");
     expect(home).toContain("capturePhotoDraft83(controller.signal)");
-    expect(home).toContain("store.send(settings,id)");
     expect(home).toContain('navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged})');
     // Found media still opens the corresponding memory entry, including after results UI extraction.
     expect(home).toContain('onOpenNote(result.id, original ? result.photoAttachmentId : undefined)');

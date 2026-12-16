@@ -15,7 +15,7 @@ import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
 import { createTurnState } from "./turn-state";
 import { text } from "./helpers";
-import { builtinConsentTool } from "../web-tools";
+import { builtinConsentTool, REQUEST_BUILTIN } from "../web-tools";
 export type { ToolDefinition, ToolSpec } from "./types";
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
 export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false) {
@@ -65,6 +65,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
     : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
+  const onlineTools = new Set([REQUEST_BUILTIN, ...web.definitions.map(tool=>tool.name)]);
+  const permitted = (name:string) => !onlineTools.has(name) ||
+    (photos.canProposeWeb() && options.transferAvailable?.() !== false);
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: JSON.stringify(notes.map(n => ({ id: n.id, title: n.title }))).slice(0, 600) });
   if (sources.length) observe({ tool: "search_web", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: sources.join("\n").slice(0, 600) });
@@ -76,7 +79,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     let result: Record<string, unknown>, outcome: ToolOutcome | "state_updated" = "failed";
     const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
     try {
-      if (!spec) result = { error: "tool_not_allowed" };
+      if (!spec || !permitted(canonical)) result = { error: "tool_not_allowed" };
       else if (!args) result = { error: "invalid_tool_args" };
       else {
         result = await spec.execute(args);
@@ -147,7 +150,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // Only ACTIVE tools can contribute guidance to a future shared system prompt.
     // Kept in canonical catalog order, without changing model tool schemas.
     guidance: activeSpecs.map(s => ({ name: s.definition.name, ...(s.guidance ? { guidance: s.guidance } : {}) })),
-    run, finish, observeSources, available: photos.available, takePhotos: photos.takePhotos,
+    run, finish, observeSources, takePhotos: photos.takePhotos,
+    available: (tool:{name:string}, hasNext:boolean) => permitted(tool.name) && photos.available(tool,hasNext),
     memory: () => {
       const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);
       // Photo originals are per attachment, not per note. Do not deduplicate

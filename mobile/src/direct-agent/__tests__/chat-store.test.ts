@@ -382,69 +382,9 @@ test('external Share appends atomically to the current draft without model invoc
   store.create();expect(()=>store.appendSharedDraft(id,'late',[])).toThrow('недоступен');store.dispose();
 });
 
-test("internet photo action sends only selected photo, requests web and preserves the unsent draft",async()=>{
-  const {repo,records}=repository();const runner=jest.fn().mockResolvedValue({text:"Информация найдена",sources:["https://example.org/source"],requests:1});
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  const data=Buffer.from([255,216,255,224,1,2,3,4]).toString("base64");
-  const image={id:"photo",name:"Снимок.jpg",kind:"image" as const,mime:"image/jpeg",data,size:8};
-  const text={id:"note",name:"note.txt",kind:"text" as const,mime:"text/plain",data:"Черновик",size:8};
-  store.setAttachments(id,[image,text]);store.setQuestion("Неотправленный вопрос");
-  await store.send({...settings,allowWeb:true},"photo");
-  expect(runner).toHaveBeenCalledTimes(1);
-  const call=runner.mock.calls[0][0];
-  expect(call.prompt).toContain("Найди в интернете");
-  expect(call.prompt).toContain("проверяемые факты");
-  expect(call.attachments).toHaveLength(1);
-  expect(call.attachments[0].id).toBe("photo");
-  expect(call.history).toEqual([]);
-  expect(call.pendingNotes).toEqual([]);
-  expect(call.skipLocalMemory).toBe(true);
-  expect(call.taskState.webPreference).toBe("allow");
-  const result=store.getSnapshot().conversations[0];
-  expect(result.question).toBe("Неотправленный вопрос");
-  // The selected photo is consumed; unrelated draft files are preserved.
-  expect(result.attachments).toHaveLength(1);
-  expect(result.attachments?.[0].id).toBe("note");
-  expect(result.rows[0].photoCount).toBe(1);
-  expect(result.rows[0].attachments).toBeUndefined();
-  expect(JSON.stringify(records.get(id))).not.toContain(data);
-  expect(result.rows[0].text).toBe("Что изображено на фото? Найти информацию в интернете");
-  expect(result.title).not.toContain("Найди в интернете сведения");
-  expect(records.get(id)?.rows.at(-1)?.sources).toEqual(["https://example.org/source"]);
-  store.dispose();
-});
-
-test("internet photo action needs the exact selected image and enabled web, never silently sends",async()=>{
-  const {repo}=repository(),runner=jest.fn();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setQuestion("Обычный вопрос");
-  await store.send({...settings,allowWeb:false},"missing");
-  expect(runner).not.toHaveBeenCalled();
-  expect(store.getSnapshot().conversations[0].rows).toHaveLength(0);
-  store.dispose();
-});
-
 const tinyImage={id:"i",name:"bike.png",mime:"image/png" as const,kind:"image" as const,
   data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVz8AAAAASUVORK5CYII=",size:68};
 const deepseekPro={...settings,provider:"openai-compatible" as const,baseUrl:"https://api.deepseek.com",model:"deepseek-v4-pro"};
-test("H5: text-only endpoint rejects an explicit upload and preserves the entire draft",async()=>{
-  const {repo,records}=repository(),runner=jest.fn();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setQuestion("Посмотри фото");store.setAttachments(id,[tinyImage]);
-  await store.send({...deepseekPro,allowWeb:true},tinyImage.id);
-  expect(runner).not.toHaveBeenCalled();
-  const draft=store.getSnapshot().conversations[0];
-  expect(draft.question).toBe("Посмотри фото");
-  expect(draft.attachments).toEqual([tinyImage]);
-  expect(draft.rows).toEqual([]);
-  expect(draft.busy).toBe(false);
-  expect(store.getSnapshot().notice).toContain("не принимает изображения");
-  // Draft can already be encrypted/persisted; only a network/model call is forbidden.
-  store.dispose();
-});
 test.each(["deepseek-v4-pro","deepseek-flash","custom"])("H5: no historical photos go to %s",async model=>{
   const {repo,records}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Без фото ответить нельзя",sources:[],requests:1}));
   records.set("old",{id:"old",title:"Фото",createdAt:"2026-11-02",updatedAt:"2026-11-02",
@@ -487,7 +427,7 @@ test("H-DOC1b2: long documents require an explicit approval key before store/mod
   expect(store.getSnapshot().conversations[0].rows).toHaveLength(0);
   const plan=planDocumentSynthesis(sources,settings.model)!;
   (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(5);
-  await store.send(settings,undefined,plan.approvalKey);
+  await store.send(settings,plan.approvalKey);
   expect(runner).toHaveBeenCalledTimes(5);
   expect(store.getSnapshot().conversations[0].rows.at(-1)).toMatchObject({role:"assistant",text:"Общий вывод"});
   expect(records.get(id)?.rows[0].attachments).toEqual(sources);

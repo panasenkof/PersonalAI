@@ -50,7 +50,6 @@ export function interruptedAssistantPatch(input: {
   conversation: import("./chat-store").LiveConversation;
   taskState: NonNullable<import("./engine").DirectAgentOptions["taskState"]>;
   photos?: Omit<NonNullable<import("./chat-store").LiveConversation["turnPhotos"]>, "rowId">;
-  internetPhotoId: boolean;
   intentPreserveDraft: boolean;
   inboxTriageResult?: boolean;
   modelStarted: boolean;
@@ -63,7 +62,7 @@ export function interruptedAssistantPatch(input: {
   newId: () => string;
 }): Partial<import("./chat-store").LiveConversation> {
   const {
-    conversation: c, taskState, photos, internetPhotoId, intentPreserveDraft,
+    conversation: c, taskState, photos, intentPreserveDraft,
     modelStarted, beforeModelError, prompt, draftFiles, signalAborted, inboxTriageResult,
     latest, error: e, newId,
   } = input;
@@ -73,7 +72,7 @@ export function interruptedAssistantPatch(input: {
         return {
           turnPhotos:photos && !aborted ? {rowId:errorRowId,...photos} : undefined,
           taskState: { ...(c.taskState || taskState), turnStatus: "interrupted" },
-          ...(!internetPhotoId && !intentPreserveDraft && !modelStarted && !aborted
+          ...(!intentPreserveDraft && !modelStarted && !aborted
             ? { question: c.question || prompt, attachments:draftFiles } : {}),
           rows: [...c.rows,
             ...(partial ? [{ id: newId(), role: "assistant" as const, text: partial,

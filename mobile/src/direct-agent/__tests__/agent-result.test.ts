@@ -54,7 +54,7 @@ test("ARCH-6a: Stop retains the streamed fragment and does not restore submitted
   const patch = interruptedAssistantPatch({
     conversation: { ...c, busy: true, progress: "" },
     taskState: { turnStatus: "running" } as any,
-    internetPhotoId: false, intentPreserveDraft: false, modelStarted: true,
+    intentPreserveDraft: false, modelStarted: true,
     beforeModelError: "Не удалось сохранить историю",
     prompt: "Запрос", draftFiles: [], signalAborted: true,
     latest: "Частичный ответ    ", error: new Error("aborted"),
@@ -74,7 +74,7 @@ test("ARCH-6a: pre-model failure preserves the draft without claiming an answer"
   const patch = interruptedAssistantPatch({
     conversation: { ...c, busy: true, progress: "" },
     taskState: { turnStatus: "running" } as any,
-    internetPhotoId: false, intentPreserveDraft: false, modelStarted: false,
+    intentPreserveDraft: false, modelStarted: false,
     beforeModelError: "Не удалось сохранить историю",
     prompt: "Запрос", draftFiles: [], signalAborted: false,
     latest: "", error: new Error("disk error"), newId: () => "failure-row",

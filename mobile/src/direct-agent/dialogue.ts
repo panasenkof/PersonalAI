@@ -28,8 +28,7 @@ export function webPreference(options: Pick<DirectAgentOptions, "prompt" | "hist
   return allowed ? "allow" : "deny";
 }
 export function webAllowed(options: DirectAgentOptions): boolean {
-  // Permission to inspect local material is never permission to use it online.
-  return !options.localPhotoCount && options.settings.allowWeb && Boolean(options.confirmWeb) &&
+  return options.transferAvailable?.() !== false && options.settings.allowWeb && Boolean(options.confirmWeb) &&
     !options.contextOnly && !options.listInboxForTriage && webPreference(options) === "allow";
 }
 
