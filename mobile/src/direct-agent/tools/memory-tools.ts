@@ -8,14 +8,19 @@ export function memoryTools(
   options: DirectAgentOptions, turn: TurnState,
 ): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[]} {
   const {web, used, readNotes, admitMoveHandle} = turn;
+  const searched=new Set<string>();
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
       execute: async args => {
         const query = text(args.query, 120).trim();
         if (query.length < 2) return { error: "invalid_search_query" };
+        const key=query.toLowerCase().replace(/\s+/g," ");
+        if (searched.has(key)) return {error:"search_already_checked",hint:"Новых сведений нет. Заверши поиск и укажи его границы."};
+        searched.add(key);
         options.status?.("Поиск в памяти телефона");
-        const found = await options.lookup(query);
-        if (!Array.isArray(found) || found.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
+        const matches = await options.lookup(query);
+        if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
+        const found=matches.slice(0,5);
         for (const n of usedNotes(found, "assistant")) used.set(n.id, n);
         found.forEach(admitMoveHandle);
         web.addNotes(found);

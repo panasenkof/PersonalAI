@@ -1,3 +1,4 @@
+import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
 import type { MemorySnippet } from "./memory";
@@ -52,7 +53,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const prefetch = !restricted && !options.skipLocalMemory && Boolean(options.prompt.trim());
   if (prefetch) {
     status?.("Сначала проверяю память телефона");
-    try { notes = await options.lookup(options.prompt);
+    try { notes = (await options.lookup(options.prompt)).slice(0,5);
       options.diagnostic?.("memory.initial_search", { found: notes.length,
         noteIds: notes.map(n => n.id), excerptCount: notes.filter(n => n.excerptOnly).length,
         totalBodyChars: notes.reduce((sum, n) => sum + n.body.length, 0),
@@ -60,12 +61,18 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     catch { memoryError = true; options.diagnostic?.("memory.initial_search_failed"); }
     check();
   }
+  // Reserve the existing inline text budget for the new request first.
+  const room=MAX_USER_PROMPT_CHARS-options.prompt.length-
+    (options.attachments||[]).reduce((n,f)=>n+(f.kind==="text"?f.data.length:0),0);
+  const evidence = !restricted && !options.skipLocalMemory && !options.contextOnly && !options.listInboxForTriage &&
+    options.approvedHistory ? await readApprovedHistory(options,room) : undefined;
+  check();
   let used = usedNotes(notes, "search");
   // Nothing as asked: the model suggests other ways to search, then memory is
   // searched again (п. 14). A failure only means the usual «ничего не нашлось».
   const aboutMe = /(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(options.prompt);
   const asksAboutLink = !restricted && (options.previousSources || []).length > 0 && OPEN_LINK_REQUEST.test(options.prompt);
-  if (prefetch && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
+  if (prefetch && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
     status?.("Ищу в памяти другими словами");
     options.diagnostic?.("memory.rewrite_started");
     try {
@@ -87,7 +94,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const native = eligible && builtin && settings.provider === "openai";
   // A direct request can be confirmed before the first call, including with a
   // one-call limit. Otherwise let the model propose a search in the tool loop.
-  const explicit = native && !options.localPhotoCount && asksForWeb(options.prompt);
+  const explicit = native && !evidence && !options.localPhotoCount && asksForWeb(options.prompt);
   const builtinWeb = explicit && await options.confirmWeb!(builtinWebRequest(options)) === true;
   const offerBuiltin = native && !explicit && options.maxRequests !== 1;
   check();
@@ -96,9 +103,6 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     memoryFound: notes.length, memoryError, webSettingEnabled: settings.allowWeb,
     reason: !allowed ? "disabled" : asksAboutLink ? "previous_link" : "agent_decides_next_step",
   });
-  const evidence = prefetch && !options.contextOnly && !options.listInboxForTriage && !builtinWeb &&
-    options.approvedHistory ? await readApprovedHistory(options) : undefined;
-  check();
   const previous = restricted ? [] : options.previousSources || [];
   if (memoryError) options.notify?.("Память телефона сейчас недоступна, поэтому записи не проверены.");
   // Prefetch is provisional. Tools can still find the source during this turn.

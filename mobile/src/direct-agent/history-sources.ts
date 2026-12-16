@@ -2,6 +2,8 @@ import type { DirectAgentOptions } from "./engine";
 import type { HistoryExcerpt, HistorySource } from "./conversations";
 
 export const HISTORY_CHARS = 480;
+export const HISTORY_LIMIT = 5;
+export const HISTORY_PARTIAL = "Проверена только часть прошлых бесед. Важные сведения могли остаться за пределами поиска.";
 
 /** Never restore cached text or trust source objects supplied by a model. */
 export function historyLinks(rows:readonly HistorySource[]):HistorySource[] {
@@ -14,7 +16,7 @@ export function historyLinks(rows:readonly HistorySource[]):HistorySource[] {
         links.some(link=>link.conversationId===row.conversationId && link.rowId===row.rowId)) continue;
     const {conversationId,rowId,role,version}=row;
     links.push({conversationId,rowId,role,version});
-    if (links.length===5) break;
+    if (links.length===HISTORY_LIMIT) break;
   }
   return links;
 }
@@ -45,28 +47,64 @@ export class HistoryAccessError extends Error {
 
 /** The host re-reads only the authorized rows, with current rights, on every
  * invocation. A turn cannot silently replace a citation or change recipients. */
-export async function readApprovedHistory(options:DirectAgentOptions) {
-  const {provider,model,baseUrl}=options.settings;
+export async function readApprovedHistory(options:DirectAgentOptions,room:number) {
+  const {provider,model,baseUrl,apiKey}=options.settings;
   const read=options.approvedHistory;
   const current=()=>!options.signal?.aborted && options.transferAvailable?.()===true &&
-    options.settings.provider===provider && options.settings.model===model && options.settings.baseUrl===baseUrl;
+    options.settings.provider===provider && options.settings.model===model &&
+    options.settings.baseUrl===baseUrl && options.settings.apiKey===apiKey;
   if (!read || !current()) return;
-  const resolve=async()=>{
-    if (!current()) throw new HistoryAccessError();
-    let rows:readonly HistoryExcerpt[];
-    try { rows=await read(); } catch {throw new HistoryAccessError();}
-    if (!current()) throw new HistoryAccessError();
-    return historyEvidence(rows);
+  let incomplete=false;
+  const warn=()=>{
+    if (!incomplete) options.notify?.(HISTORY_PARTIAL);
+    incomplete=true;
   };
-  const evidence=await resolve();
-  if (!evidence) return;
-  const expected=JSON.stringify(evidence);
-  const verifyHistory=async()=>{
-    if (JSON.stringify(await resolve())!==expected) throw new HistoryAccessError();
+  if (room<1) {warn();return {text:HISTORY_PARTIAL};}
+  const resolve=async(query?:string)=>{
+    if (!current()) throw new HistoryAccessError();
+    const result=await read(query,room).catch(()=>{throw new HistoryAccessError();});
+    if (!current()) throw new HistoryAccessError();
+    if (result.incomplete) warn();
+    return historyEvidence(result.rows);
   };
-  // No partial display or durable scratchpad while a provider can still
-  // return an answer to a revoked request. Manual saving reopens the originals.
-  const protect=():DirectAgentOptions=>({...options,verifyHistory,confirmWeb:undefined,
-    onText:undefined,onTaskState:undefined,diagnostic:(event,fields)=>options.diagnostic?.(event,fields)});
-  return {...evidence,protect};
+  const lastUser=options.history.filter(t=>t.role==="user").at(-1)?.content;
+  const query=[options.prompt,options.taskState?.selection,options.taskState?.goal,lastUser?.slice(-500),
+    ...options.attachments?.filter(a=>a.kind==="text").map(a=>a.data.slice(0,512))||[]].filter(Boolean).join(" ");
+  let evidence=await resolve(query);
+  const links:HistorySource[]=[];
+  const guarded:DirectAgentOptions={...options};
+  const protect=()=>{
+    if (!evidence) return;
+    if (evidence.links.length===HISTORY_LIMIT) guarded.refineHistory=undefined;
+    links.splice(0,links.length,...evidence.links);
+    guarded.verifyHistory=async()=>{
+      if (JSON.stringify(await resolve())!==JSON.stringify(evidence)) throw new HistoryAccessError();
+    };
+    // A revoked answer must not leave partial text, tool arguments or a durable scratchpad.
+    guarded.onText=undefined;
+    guarded.onTaskState=undefined;
+    guarded.confirmWeb=undefined;
+    guarded.diagnostic=(event,fields)=>options.diagnostic?.(event,fields);
+  };
+  const attempted=new Set<string>();
+  const key=(value:string)=>value.toLowerCase().trim().replace(/\s+/g," ");
+  attempted.add(key(query));
+  attempted.add(key(options.prompt));
+  guarded.refineHistory=async value=>{
+    const term=key(value);
+    if (!attempted.has(term) && links.length<HISTORY_LIMIT) {
+      attempted.add(term);
+      const next=await resolve(term);
+      if (next && next.links.length>links.length) {
+        evidence=next;
+        protect();
+        return {evidence:next.text,incomplete};
+      }
+    }
+    guarded.refineHistory=undefined;
+    warn();
+    return {incomplete};
+  };
+  protect();
+  return {text:[evidence?.text,incomplete && HISTORY_PARTIAL].filter(Boolean).join("\n"),links,protect:()=>guarded};
 }

@@ -21,15 +21,18 @@ function run(provider: DirectProvider, maxRequests: number, transport: jest.Mock
 
 test.each(protocols)("%s stops at the chosen limit and displays that limit in progress", async provider => {
   const transport = jest.fn(async () => response(provider)); const status = jest.fn();
-  await expect(run(provider, 2, transport, status)).rejects.toThrow("лимит обращений к LLM за один вопрос: 2");
-  expect(transport).toHaveBeenCalledTimes(2);
-  expect(status).toHaveBeenCalledWith("Запрос к LLM (2/2)");
+  for (const limit of [1,2]) {
+    transport.mockClear();
+    await expect(run(provider, limit, transport, status)).rejects.toThrow("лимит обращений к LLM за один вопрос: "+limit);
+    expect(transport).toHaveBeenCalledTimes(limit);
+    expect(status).toHaveBeenCalledWith("Запрос к LLM ("+limit+"/"+limit+")");
+  }
 });
 test.each(protocols)("%s can finish beyond the old four-call limit when the user raises it", async provider => {
   let count = 0;
-  const transport = jest.fn(async () => response(provider, ++count === 6));
-  expect(await run(provider, 6, transport)).toMatchObject({ text: "Готово", requests: 6 });
-  expect(transport).toHaveBeenCalledTimes(6);
+  const transport = jest.fn(async () => response(provider, ++count === 20));
+  expect(await run(provider, 20, transport)).toMatchObject({ text: "Готово", requests: 20 });
+  expect(transport).toHaveBeenCalledTimes(20);
 });
 test.each(protocols)("%s rejects invalid limits before spending a request", async provider => {
   const transport = jest.fn();

@@ -444,7 +444,8 @@ function NebulaHomeContent() {
         onPress={createSummary} />
       <NebulaAction icon="x" label="Отмена" size="compact" onPress={() => setSummaryId(null)} />
     </BottomSheet>
-    <ConversationHistorySheet visible={historyOpen} conversations={conversations} activeId={active?.id}
+    <ConversationHistorySheet onToggleHistory={c=>void store.toggleHistoryExclusion(c.id)}
+      visible={historyOpen} conversations={conversations} activeId={active?.id}
       onClose={() => setHistoryOpen(false)}
       onSelect={(c, rowId) => {
          setHistoryTarget(rowId ? { conversationId: c.id, rowId } : null);

@@ -29,9 +29,11 @@ test("when memory finds nothing, the model's other wording finds the record befo
   });
   const notices: string[] = [];
   const lookup = jest.fn(async (q: string) => /жена|супруга/.test(q) ? [lena] : []);
-  const result = await runDirectAgent({ settings, prompt: "Как зовут мою вторую половинку?", history: [], rewrite: true,
+  const result = await runDirectAgent({ settings, prompt: "Как зовут мою вторую половинку?", history: [], rewrite: true, maxRequests:1,
     transport: transport as unknown as typeof fetch, lookup, propose: () => {}, notify: t => notices.push(t) });
   expect(result.text).toBe("Её зовут Лена.");
+  expect(result.requests).toBe(1);
+  expect(sent).toHaveLength(2);
   expect(result.memory).toEqual([{ id: "lena", title: "Лена", via: "rewrite" }]);
   expect(notices.join(" ")).not.toContain("ничего не нашлось");
   // Memory reaches the answering model in the user's turn, marked as data.

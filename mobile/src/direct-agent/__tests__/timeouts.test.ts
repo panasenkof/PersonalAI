@@ -6,17 +6,19 @@ const tiny = { connectMs: 30, idleMs: 30, totalMs: 200 };
 /** A fake XHR driven by a script of [delay ms, action] steps. */
 function scripted(steps: Array<[number, "headers" | "data" | "load" | "error", string?]>) {
   return () => {
-    const x: any = { status: 0, readyState: 0, responseText: "", open: jest.fn(), setRequestHeader: jest.fn(), abort: jest.fn(),
+    const timers:ReturnType<typeof setTimeout>[]=[];
+    const x: any = { status: 0, readyState: 0, responseText: "", open: jest.fn(), setRequestHeader: jest.fn(),
+      abort: jest.fn(()=>timers.forEach(timer=>clearTimeout(timer))),
       send() {
         let at = 0;
         for (const [delay, action, text = ""] of steps) {
           at += delay;
-          setTimeout(() => {
+          timers.push(setTimeout(() => {
             if (action === "headers") { x.status = 200; x.readyState = 2; x.onreadystatechange?.(); }
             if (action === "data") { x.responseText += text; x.readyState = 3; x.onprogress?.(); }
             if (action === "load") { x.readyState = 4; x.onload?.(); }
             if (action === "error") { x.responseText = text; x.onerror?.(); }
-          }, at);
+          }, at));
         }
       } };
     return x;
@@ -88,7 +90,7 @@ test("X017: native transport with a quoted source withholds tokens and rejects a
   const run=runDirectAgent({
     settings:{provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",apiKey:"k",webSearchKey:"",allowWeb:false},
     prompt:"Сколько стоил ремонт?",history:[],lookup:async()=>[],propose:()=>undefined,
-    transferAvailable:()=>granted,approvedHistory:async()=>[original],onText:text,
+    transferAvailable:()=>granted,approvedHistory:async()=>({rows:[original]}),onText:text,
     streamXhr:()=>{
       const xhr=scripted([[1,"headers"],[1,"data",response],[1,"load"]])();
       const send=xhr.send;
