@@ -1,3 +1,4 @@
+import { currentChatOnly } from "../dialogue";
 import { diagnosticToolArguments } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
 import type { UsedNote } from "../context";
@@ -60,6 +61,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   // The host must separately authorize transmission before setting contextOnly.
   const activeSpecs = options.contextOnly
     ? options.importTagsEnabled ? [conversations.importMetadataTool] : specs.filter(s => s.definition.name === "set_conversation_context")
+    // Apply the same narrowing to both advertised tools and actual execution.
+    // The current attachment can still be viewed with its own separate grant.
+    : currentChatOnly(options.prompt) ? [conversations.taskTool, ...photos.specs.filter(s=>s.effect==="conversation")]
     // An authorized private turn must not advertise web, drafting, memory
     // search, workspaces, external actions or any other tool.
     : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")

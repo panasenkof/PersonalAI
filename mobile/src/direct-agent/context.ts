@@ -4,7 +4,7 @@ import { searchProviderOf } from "./web-search";
 import { builtinWebRequest } from "./web-tools";
 import { rewriteQuestion, searchRewritten } from "./rewrite";
 import { taskContext } from "./task-state";
-import { asksForWeb, webAllowed } from "./dialogue";
+import { asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
 import { anonymousLocalAllowed } from "./settings";
 
 /** Memory data and search results go to the model in the user's turn, marked
@@ -47,7 +47,8 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   let notes: MemorySnippet[] = [];
   let memoryError = false;
   // Without a caption the agent can use the current task and request a meaningful lookup.
-  const prefetch = !options.skipLocalMemory && Boolean(options.prompt.trim());
+  const restricted = currentChatOnly(options.prompt);
+  const prefetch = !restricted && !options.skipLocalMemory && Boolean(options.prompt.trim());
   if (prefetch) {
     status?.("Сначала проверяю память телефона");
     try { notes = await options.lookup(options.prompt);
@@ -62,7 +63,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // Nothing as asked: the model suggests other ways to search, then memory is
   // searched again (п. 14). A failure only means the usual «ничего не нашлось».
   const aboutMe = /(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(options.prompt);
-  const asksAboutLink = (options.previousSources || []).length > 0 && OPEN_LINK_REQUEST.test(options.prompt);
+  const asksAboutLink = !restricted && (options.previousSources || []).length > 0 && OPEN_LINK_REQUEST.test(options.prompt);
   if (prefetch && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
     status?.("Ищу в памяти другими словами");
     options.diagnostic?.("memory.rewrite_started");
@@ -94,16 +95,17 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     memoryFound: notes.length, memoryError, webSettingEnabled: settings.allowWeb,
     reason: !allowed ? "disabled" : asksAboutLink ? "previous_link" : "agent_decides_next_step",
   });
-  const previous = options.previousSources || [];
+  const previous = restricted ? [] : options.previousSources || [];
   if (memoryError) options.notify?.("Память телефона сейчас недоступна, поэтому записи не проверены.");
   // Prefetch is provisional. Tools can still find the source during this turn.
   const context = [
     todayLine(options.now),
-    taskContext(options.taskState),
+    restricted ? "" : taskContext(options.taskState),
     options.localPhotoCount ? "Локальных фото в сообщении: " + options.localPhotoCount +
       ". Ты пока не видел содержимое. Не запрашивай доступ ради определения цели." : "",
     options.localPhotoCount && !options.requestPhotoAccess ? "Для этого сообщения просмотр снимка моделью недоступен." : "",
     !allowed ? "Интернет запрещён настройками или просьбой пользователя; не вызывай веб-инструменты." : "",
+    restricted ? "Используй только это сообщение и доступные реплики текущего чата. Если сведений недостаточно, скажи об этом." :
     options.skipLocalMemory ? "Для этой операции личная память не проверялась." :
       !prefetch ? "Вложения без подписи. Первичный поиск в памяти не выполнялся." :
       memoryError ? "Локальная память недоступна. Не утверждай, что она пуста." :
