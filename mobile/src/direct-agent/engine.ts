@@ -29,11 +29,12 @@ import type { SectionActionRequest, ChatSectionProposal } from "./section-action
 import type { ContextCandidate, ConversationContext } from "./conversation-context";
 
 
-export type AgentTurn = { role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
+import type { NoteSource } from "../local-memory/types";
+export type AgentTurn = { noteSources?:NoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
-  historySources?: HistorySource[];
+  historySources?: HistorySource[]; noteSources?:NoteSource[];
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
@@ -55,6 +56,9 @@ export type DirectAgentOptions = {
   refineHistory?: (query:string) => Promise<{evidence?:string; incomplete:boolean}>;
   /** Installed internally only after prior messages are actually selected. */
   verifyHistory?: () => Promise<void>;
+  /** One fresh set per turn, separate from the display limit on memory links. */
+  verifyNotes?: (refs:NoteSource[])=>Promise<void>;
+  noteSources?: NoteSource[];
   /** Only the explicitly selected, reauthorized article page may supply these. */
   articleSources?: HistorySource[];
   attachments?: ChatAttachment[];
@@ -211,7 +215,20 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   const attachments = checkedChatAttachments(options.attachments);
   if (!prompt && !attachments.length && !options.localPhotoCount) throw new Error("Введите вопрос");
   if (prompt.length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
-  options = { ...options, prompt, attachments };
+  options = { ...options, prompt, attachments, noteSources:undefined };
+  // Only reintroduce a dependent answer after checking every underlying
+  // record. Preserve independent messages even if an old source is gone.
+  if(options.history.some(turn=>turn.noteSources)) {
+    const history:AgentTurn[]=[];
+    for(const turn of options.history) {
+      if(turn.noteSources) {
+        if(!options.verifyNotes || !turn.noteSources.length) continue;
+        try { await options.verifyNotes(turn.noteSources); } catch { continue; }
+      }
+      history.push(turn);
+    }
+    options.history=history;
+  }
   options.diagnostic?.("agent.route", { provider: settings.provider, model: settings.model });
   if (settings.provider !== "openai") return runCompatibleAgent(options);
   const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);

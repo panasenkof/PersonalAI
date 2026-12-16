@@ -4,7 +4,7 @@ import { text } from "./helpers";
 
 /** ARCH-2: source extraction tools retain their canonical ACL/version readers. */
 export function sourceTools(
-  options: DirectAgentOptions, _turn: TurnState,
+  options: DirectAgentOptions, turn: TurnState,
 ): ToolSpec[] {
   return [
     ...(options.searchSources ? [{
@@ -24,7 +24,10 @@ export function sourceTools(
             !Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > 2_000_000) {
           return { error: "invalid_source_search_request" };
         }
-        return options.searchSources!(query, Number(limit), Number(offset));
+        const result=await options.searchSources!(query, Number(limit), Number(offset));
+        if(Array.isArray(result.segments)) for(const segment of result.segments)
+          turn.trackNote({id:segment.recordId,version:segment.recordVersion});
+        return result;
       },
       verify: (r: Record<string,unknown>) => Array.isArray(r.segments) &&
         r.scope === "standard_active_notes" &&
@@ -44,7 +47,9 @@ export function sourceTools(
             !Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 30) {
           return { error: "invalid_source_list_request" };
         }
-        return options.listSources!(id, Number(version), Number(limit));
+        const result=await options.listSources!(id, Number(version), Number(limit));
+        if(Array.isArray(result.segments)) turn.trackNote({id,version:Number(version)});
+        return result;
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.segments) &&
         r.metadataOnly === true && r.scope === "standard_active_notes" ? "read" as const : "failed" as const,
@@ -72,8 +77,10 @@ export function sourceTools(
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 4000) {
           return { error: "invalid_source_read_request" };
         }
-        return options.readSource!(id, Number(version), attachmentId, extractionId, segmentId,
+        const result=await options.readSource!(id, Number(version), attachmentId, extractionId, segmentId,
           Number(offset), Number(budget));
+        if(typeof result.content==="string") turn.trackNote({id,version:Number(version)});
+        return result;
       },
       verify: (r: Record<string, unknown>) => typeof r.content === "string" &&
         typeof r.hasMore === "boolean" && r.sourceCheck === "part_manifest_revision" &&

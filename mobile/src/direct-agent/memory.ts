@@ -11,6 +11,13 @@ import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSect
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
 export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
+  repository?:SqliteMemoryRepository) {
+  const db=repository || await localMemoryRepository(profile);
+  if (!await db.noteSourcesCurrent(refs))
+    throw new Error("Запись изменилась или недоступна. Повторите вопрос.");
+}
+
 /** Return complete ordinary notes when possible, but bound the total data sent to an external LLM. */
 const FULL_NOTE_CHARS = 12_000;
 const MAX_CONTEXT_NOTE_CHARS = 24_000;

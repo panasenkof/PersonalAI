@@ -1,3 +1,4 @@
+import type { NoteSource } from "../../local-memory/types";
 import type { DirectAgentOptions } from "../engine";
 import type { UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
@@ -17,6 +18,23 @@ import { webPreference } from "../dialogue";
 /** One independent, per-LLM-turn state. Nothing is cached across turns. */
 export function createTurnState(options:DirectAgentOptions,sources:string[],
   notes:MemorySnippet[],initialUsed:UsedNote[]){
+  // Keep the dependencies of every payload, including earlier results for
+  // the same note. A later lookup must not silently replace an older version.
+  function trackNote(n:Omit<NoteSource,"version"> & {version?:number}) {
+    if(!options.verifyNotes) return;
+    if(!n.id || typeof n.version!=="number" || !Number.isSafeInteger(n.version) || n.version<1)
+      throw new Error("missing_memory_source");
+    if(!options.noteSources?.length) {
+      const diagnostic=options.diagnostic;
+      options.diagnostic=(event,fields)=>diagnostic?.(event,fields);
+    }
+    const refs=options.noteSources ??= [];
+    if(!refs.some(r=>r.id===n.id && r.version===n.version &&
+      r.event?.id===n.event?.id && r.event?.version===n.event?.version))
+      refs.push({id:n.id,version:n.version,...(n.event?{event:n.event}:{})});
+  }
+  for(const row of options.history) row.noteSources?.forEach(trackNote);
+  notes.forEach(trackNote);
   const web = createWebTools(options, sources, notes);
   const used = new Map(initialUsed.map(n => [n.id, n]));
   // IDs/versions are admitted ONLY from verified current-turn memory readers.
@@ -43,7 +61,8 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   let photoRecovery: "model" | "import" | "prepare" | undefined;
   let photoLookups = 0;
   let state:TaskState = { ...beginTask(options.taskState, options.prompt), webPreference: webPreference(options) };
-  const emit = () => { if (!options.verifyHistory) options.onTaskState?.(state); };
+  const protectedTurn = () => Boolean(options.verifyHistory || options.noteSources?.length);
+  const emit = () => { if (!protectedTurn()) options.onTaskState?.(state); };
   const observe = (e: TaskEvidence) => { state = { ...recordEvidence(state, e), webPreference: state.webPreference }; emit(); };
   const fingerprint = (p: { title: string; body: string; section?: string; newSection?: string; kind?: string; person?: string; date?: string }) => JSON.stringify([p.title, p.body, p.section, p.newSection, p.kind, p.person, p.date]);
   const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n), n.id as string | undefined]));
@@ -69,6 +88,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     if (page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
         !Number.isSafeInteger(page.count) || page.count<0 || typeof page.hasMore!=="boolean" ||
         (page.hasMore && !page.nextCursor)) return { error:"invalid_article_reader_result" };
+    page.records.slice(0,8).forEach(trackNote);
     const filterKey=JSON.stringify([intent.topic,intent.dateMode,intent.savedFrom,intent.savedBefore]);
     if (articleFilterKey !== undefined && articleFilterKey !== filterKey) mixedArticleFilters=true;
     articleFilterKey=filterKey;
@@ -149,12 +169,13 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
       totalChars:number;hasMore:boolean;nextOffset?:number;
       evidence:Record<string,unknown>;
     };
+    trackNote(handle);
     articleCoverage.record(handle,{offset:verified.offset,content:verified.content,
       totalChars:verified.totalChars,hasMore:verified.hasMore,title:verified.title});
     return verified;
   };
   return {
-    web,used,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
+    web,used,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedSelectedArticleRead,

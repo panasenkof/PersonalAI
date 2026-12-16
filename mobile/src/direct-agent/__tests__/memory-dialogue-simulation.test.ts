@@ -470,7 +470,50 @@ test.each(["Посадки весной","Грядки. ".repeat(1700)])("SEARCH
       question:"",drafts:[],rows:[row]}));
     expect(parsed?.rows[0].memory?.[0].event).toEqual(hits[0].event);
     expect(JSON.stringify(parsed?.rows[0].memory)).not.toContain("17 мая");
+    const refs=[{id,version:1,event:hits[0].event}];
+    expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);
     await f.repo.reviseObservation(event.id,1,{text:"Перцы высажены 19 мая"},"Правка");
+    expect(await f.repo.noteSourcesCurrent(refs)).toBe(false);
     expect((await f.lookup("Перцы"))[0]).toMatchObject({version:1,eventText:"Перцы высажены 19 мая",event:{version:2}});
+  }finally{f.sql.close();}
+});
+
+test.each(["edit","trash","close","event"])("SEC-07/08: %s between model steps invalidates the response before replay",async change=>{
+  const f=fixture();
+  const marker="ONLY_IN_NOTE_2754";
+  try{
+    const id=await saveApprovedNote("guest",{title:"Рассада",body:marker},f.repo);
+    const event=await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-03-01",payload:{text:"Петуния 5 мая"}});
+    const verifyNotes=(refs:import("../../local-memory/types").NoteSource[])=>
+      require("../memory").verifyNoteSources("guest",refs,f.repo);
+    const again=jest.fn();
+    await expect(f.run("Петуния",[
+      {tool:"draft_memory_fact",args:{title:"Вчера",body:marker},inspect:async p=>{
+        expect(JSON.stringify(p)).toContain(marker);
+        if(change==="trash") await f.repo.changeNotes("trash",[{id,record_version:1}]);
+        if(change==="close") await f.sql.execAsync("UPDATE memory_collections SET sensitivity='sensitive' WHERE slug='notes'");
+        if(change==="edit") await f.repo.reviseEntity(id,1,{body:"Изменено"},"Правка");
+        if(change==="event") await f.repo.reviseObservation(event.id,1,{text:"Скоро"},"Правка");
+      }},
+      {answer:"Старый ответ",inspect:again},
+    ],[],{verifyNotes})).rejects.toThrow("изменил");
+    expect(f.proposals).toHaveLength(0);
+    expect(again).not.toHaveBeenCalled();
+  }finally{f.sql.close();}
+});
+
+test("old task excerpts cannot survive a restored chat, receipts can",async()=>{
+  const marker="OLD_NOTE_1756";
+  const evidence=[
+    {tool:"read_local_note",subject:marker,outcome:"read",excerpt:marker},
+    {tool:"search_local_notes",subject:"find",outcome:"found",excerpt:marker},
+    {tool:"draft_memory_fact",subject:"draft-1",outcome:"saved",excerpt:""}];
+  const saved=parseConversation(JSON.stringify({id:"old",title:"",createdAt:"now",updatedAt:"now",
+    rows:[],drafts:[],question:"",taskState:{version:1,evidence}}))!;
+  const f=fixture();
+  try{
+    const result=await f.run("Что дальше?",[{answer:"Продолжаем"}],[],{taskState:saved.taskState});
+    expect(JSON.stringify(result.transport.mock.calls)).not.toContain(marker);
+    expect(result.answer.taskState?.evidence).toContainEqual(evidence[2]);
   }finally{f.sql.close();}
 });

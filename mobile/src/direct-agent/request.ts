@@ -21,7 +21,10 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     const content = chatContent("", photos.map((file,i) => ({...file,name:"Фото " + (i+1)})), protocol);
     payload = {...payload, [key]: [...payload[key] as unknown[], {role:"user",content}]};
   }
-  const { onText, signal } = options;
+  const { signal } = options;
+  // Do not publish partial text before its sources pass the final check.
+  const protectedNotes=Boolean(options.noteSources?.length);
+  const onText=protectedNotes ? undefined : options.onText;
   const timeouts = options.timeouts || (reasoning ? REASONING_TIMEOUTS : DEFAULT_TIMEOUTS);
   const secrets = [options.settings.apiKey, options.settings.webSearchKey, ...Object.values(options.settings.searchKeys || {})].filter((v): v is string => Boolean(v));
   const started = Date.now();
@@ -41,6 +44,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
   try {
     if (!streaming) options.phase?.("connecting");
     if (options.verifyHistory) await options.verifyHistory();
+    if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
     checkTransfer();
     let result: any;
     let status: number|undefined;
@@ -67,6 +71,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       result = await response.json();
     }
     if (options.verifyHistory) await options.verifyHistory();
+    if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
     options.diagnostic?.("llm.request_completed", { protocol, host, elapsedMs: Date.now() - started,
       streaming: streaming && Boolean(onText), ...(!streaming ? {httpStatus:status} : {}) });
     return result;
@@ -76,6 +81,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       errorType: e instanceof ModelRequestError ? e.kind : (e as Error)?.name || "Error",
       aborted: signal?.aborted || false }, { error: String((e as Error)?.message || e) });
     // A provider error may echo quoted personal data even after revocation.
+    if (protectedNotes && e instanceof ModelRequestError && e.status) throw httpError(e.status,host);
     if (options.verifyHistory && !(e instanceof HistoryAccessError)) {
       if (e instanceof ModelRequestError && e.status) throw httpError(e.status,host);
       throw new Error("Не удалось получить ответ модели. Повторите вопрос.");

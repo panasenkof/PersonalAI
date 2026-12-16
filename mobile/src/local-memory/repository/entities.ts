@@ -244,9 +244,9 @@ export async function setAliases(db: SQL, entityId: string, aliases: string[]): 
 
 export async function writeAliases(tx:SQL,entityId:string,aliases:string[]) {
     const names = prepareAliases(aliases);
-      if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_entities WHERE id=?", [entityId])) throw new MemoryAccessError("entity_not_found");
-      await replaceAliases(tx, entityId, names);
-      await indexEntity(tx, entityId);
+    if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_entities WHERE id=?", [entityId])) throw new MemoryAccessError("entity_not_found");
+    await replaceAliases(tx, entityId, names);
+    await indexEntity(tx, entityId);
     return [...names.values()];
   }
 

@@ -19,7 +19,7 @@ import { hostOf } from "./net";
 import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
 import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { MAX_NOTE_BODY_CHARS, validDate } from "./fact-tool";
-import { saveApprovedNote } from "./memory";
+import { saveApprovedNote, verifyNoteSources } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
 import { conversationRepository } from "./conversations";
@@ -104,7 +104,14 @@ export class DirectChatStore {
     const find=()=>this.snapshot.conversations.find(c=>c.id===conversationId && !c.deleting)
       ?.rows.find(row=>row.id===rowId && row.role==="assistant");
     const answer=find();
-    if (required && !answer?.historySources?.length) throw new Error("Исходное сообщение недоступно.");
+    if (required && !answer?.historySources?.length && !answer?.noteSources?.length) throw new Error("Исходное сообщение недоступно.");
+    if (answer?.noteSources) {
+      const epoch=this.transferEpoch;
+      if(!answer.noteSources.length) throw new Error("Исходная запись недоступна.");
+      await verifyNoteSources(this.profile,answer.noteSources);
+      if(epoch!==this.transferEpoch || find()!==answer || this.disposed || !localMemorySessionUnlocked())
+        throw new Error("Доступ к беседе изменился.");
+    }
     if (answer?.historySources) {
       const epoch=this.transferEpoch;
       const sources=answer.historySources;
@@ -504,13 +511,15 @@ export class DirectChatStore {
         return draft.id;
       };
       const result = documentPlan ? await runDocumentSynthesis(agentOptions,documentPlan,this.runner) : await this.runner(agentOptions);
+      const protectedResult=Boolean(result.historySources?.length || result.noteSources?.length);
+      if(result.noteSources?.length) await agentOptions.verifyNotes!(result.noteSources);
       if (result.historySources?.length && !currentTransfer()) throw new Error("Доступ к беседе изменился.");
       const c = this.snapshot.conversations.find(c => c.id === id);
       if (!c || this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
       trace("turn.completed", { elapsedMs: Date.now() - startedAt, requests: result.requests,
         answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0 },
-        intent?.inboxApprovalRowId || result.historySources?.length ? undefined : { answer: result.text, sources: result.sources.join("\n") });
+        intent?.inboxApprovalRowId || protectedResult ? undefined : { answer: result.text, sources: result.sources.join("\n") });
       const answerRowId=Crypto.randomUUID();
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");
@@ -518,7 +527,7 @@ export class DirectChatStore {
       // Protected proposals live only in this turn until the verified answer.
       // Publish together so a cancellation cannot leave an orphaned draft.
       if (staged.length) {
-        if (!result.historySources?.length || !currentTransfer()) throw new Error("Доступ к беседе изменился.");
+        if (!protectedResult || (result.historySources?.length && !currentTransfer())) throw new Error("Доступ к беседе изменился.");
         for (const draft of staged) {
           draft.historyAnswerId=answerRowId;
           if (textFiles.length) draft.textSource=true;
@@ -643,7 +652,7 @@ export class DirectChatStore {
       if(!c || c.busy || c.movingRowId || c.deleting || this.disposed) return;
       if(!settings){this.publish({error:"Сначала подключите модель для разбора «Входящих»."});return;}
       try{
-        if (row.historySources) {
+        if (row.historySources || row.noteSources) {
           await this.checkReplySources({conversationId:c.id,rowId},true);
           if(this.snapshot.activeId!==c.id || !this.snapshot.conversations.some(x=>x===c))
             throw new Error("Диалог изменился.");
@@ -670,7 +679,7 @@ export class DirectChatStore {
     const { handler, proposal } = selected;
     this.update(c.id, { movingRowId: rowId });
     try {
-      if (row?.historySources) {
+      if (row?.historySources || row?.noteSources) {
         await this.checkReplySources({conversationId:c.id,rowId},true);
         if(this.snapshot.activeId!==c.id || this.snapshot.conversations.find(x=>x.id===c.id)?.movingRowId!==rowId)
           throw new Error("Предложение изменилось.");

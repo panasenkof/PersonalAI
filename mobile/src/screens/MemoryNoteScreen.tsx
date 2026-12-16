@@ -23,7 +23,7 @@ import { noteHistoryLabel } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord, RevisionRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
 import { memoryErrorMessage } from "../local-memory/errors";
-import { collectionTree, ensureSections, standardCollectionIds } from "../local-memory/sections";
+import { collectionTree, ensureSections } from "../local-memory/sections";
 import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import { KIND_NAMES } from "../direct-agent/fact-tool";
@@ -166,11 +166,14 @@ const [termsOpen, setTermsOpen] = useState(false);
         const ref=link.event;
         const event=await db.observation(ref.id);
         const value=event?.payload[ref.field];
+        // The note and the event may change independently during navigation.
+        // Recheck both and the entire folder path in a single database read.
+        const current=note.id===link.id && note.record_version===link.version &&
+          event?.entity_id===note.id && event.record_version===ref.version &&
+          await db.noteSourcesCurrent([link]);
         if(!stillCurrent()) return;
-        if(note.id===link.id && note.record_version===link.version && note.record_status==="active" &&
-           standardCollectionIds(sections).has(note.collection_id) && ["inherit","standard"].includes(note.sensitivity) &&
-           event?.entity_id===note.id && event.record_version===ref.version && ["inherit","standard"].includes(event.sensitivity) &&
-           ["text","body"].includes(ref.field) && typeof value==="string" && ref.endChar<=value.length)
+        if(current && ["text","body"].includes(ref.field) && typeof value==="string" &&
+           ref.startChar>=0 && ref.endChar>ref.startChar && ref.endChar<=value.length)
           setLinkedEvent(value.slice(ref.startChar,ref.endChar));
       }
       const initialTitle = note?.title || fromChat?.title || "";

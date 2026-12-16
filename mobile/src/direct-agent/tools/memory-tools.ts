@@ -21,6 +21,7 @@ export function memoryTools(
         const matches = await options.lookup(query);
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
         const found=matches.slice(0,5);
+        found.forEach(turn.trackNote);
         for (const n of usedNotes(found, "assistant")) used.set(n.id, n);
         found.forEach(admitMoveHandle);
         web.addNotes(found);
@@ -50,10 +51,12 @@ export function memoryTools(
         // the note was first discovered through a metadata catalogue.
         if (result.id===id && result.revision===Number(version) &&
             typeof result.content==="string" && typeof result.title==="string") {
+          turn.trackNote({id,version:Number(version)});
           used.set(id,{...used.get(id),id,version:Number(version),title:result.title.slice(0,160),via:"assistant"});
           readNotes.add(id);
+          return result;
         }
-        return result;
+        return {error:"invalid_memory_result"};
       },
       verify: (r: Record<string, unknown>) => typeof r.content === "string" &&
         typeof r.revision === "number" && typeof r.hasMore === "boolean" ? "read" as const : "failed" as const,
@@ -80,7 +83,7 @@ export function memoryTools(
         if(page.scope==="standard_active_notes" && Array.isArray(page.records) &&
            page.records.every(row=>row && typeof row==="object" &&
              typeof row.id==="string" && Number.isSafeInteger(row.version) && row.version>0))
-          (page.records as Array<{id:string;version:number}>).forEach(admitMoveHandle);
+          (page.records as Array<{id:string;version:number}>).forEach(n=>{turn.trackNote(n);admitMoveHandle(n);});
         return page;
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.records) &&
@@ -143,6 +146,7 @@ export function memoryTools(
       // Only complete groups can authorize a proposal in this very turn.
       // A subsequent search invalidates old handles so the model cannot
       // mix candidate sets from different discovery calls.
+      for(const group of page.groups) group.records.forEach(turn.trackNote);
       turn.duplicateGroups.splice(0,turn.duplicateGroups.length,
         ...page.groups.filter(g=>g.complete===true));
       return page;

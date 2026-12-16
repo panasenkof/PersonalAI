@@ -1,3 +1,4 @@
+import type { NoteSource } from "../local-memory/types";
 import { HISTORY_CHARS, HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
@@ -22,6 +23,21 @@ function eventLink(v:any):import("../local-memory/types").EventSource|undefined 
     !["text","body"].includes(v.field) || !Number.isSafeInteger(v.startChar) || !Number.isSafeInteger(v.endChar) ||
     v.startChar<0 || v.endChar<=v.startChar || v.endChar>4000 || v.endChar-v.startChar>900) return;
   return {id:v.id,version:v.version,field:v.field,startChar:v.startChar,endChar:v.endChar};
+}
+
+// An empty list means the row has lost its source proof. Never downgrade it
+// into an unrestricted reply by ignoring malformed/missing records.
+function parseNoteSources(raw:unknown):NoteSource[] {
+  if(!Array.isArray(raw)) return [];
+  const result:NoteSource[]=[];
+  for(const item of raw) {
+    if(!item || typeof item.id!=="string" || !item.id || item.id.length>128 ||
+      !Number.isSafeInteger(item.version) || item.version<1) return [];
+    const event=eventLink(item.event);
+    if("event" in item && !event) return [];
+    result.push({id:item.id,version:item.version,...(event?{event}:{})});
+  }
+  return result;
 }
 
 /** `memory`: records the answer used, with how each was found («Из памяти»). */
@@ -62,7 +78,7 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   /** A private Inbox result is displayed locally but never replayed to a future model. */
   inboxTriageResult?: boolean; contextChange?: ContextChange;
   /** A derived answer remains local even if no valid source links survive. */
-  historySources?: HistorySource[] };
+  historySources?: HistorySource[]; noteSources?: NoteSource[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
 export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string; reviewDate?: boolean; reviewPerson?: boolean;
@@ -228,6 +244,7 @@ export function parseConversation(json: string): SavedConversation | null {
       ? {...r.inboxTriageReceipt} as InboxTriageReceipt : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       // Preserve the restriction even if every link is obsolete or malformed.
+      ...(r.role==="assistant" && "noteSources" in r ? {noteSources:parseNoteSources(r.noteSources)} : {}),
       ...(r.role==="assistant" && "historySources" in r ?
         {historySources:Array.isArray(r.historySources) ? historyLinks(r.historySources) : []} : {}),
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
