@@ -8,7 +8,7 @@ import { Pressable, Text, View } from "react-native";
 import { NebulaAction } from "../design/nebula/components";
 import type { ChatRow } from "../direct-agent/conversations";
 import type { InboxTriageProposal } from "../direct-agent/inbox-triage-proposal";
-import { rowProposal, rowReceipt, type ProposalCardView, type ProposalKind, type ReceiptView } from "../direct-agent/proposals";
+import { rowProposals, rowReceipts, type ProposalCardView, type ProposalKind, type ReceiptView } from "../direct-agent/proposals";
 import { useTheme } from "../theme";
 
 export function ProposalCard({ view, busy, working, onConfirm, onDismiss, onOpenNote }: {
@@ -127,29 +127,30 @@ export function ChatProposalCards({ row, busy, working, onConfirm, onDismiss, on
   row: ChatRow;
   busy: boolean;
   working: boolean;
-  onConfirm: (selectedIds?:readonly string[]) => void;
-  onDismiss: () => void;
-  onUndo: () => void;
+  onConfirm: (target:object, selectedIds?:readonly string[]) => void;
+  onDismiss: (target:object) => void;
+  onUndo: (target:object) => void;
   onOpenNote: (id: string) => void;
 }) {
-  const proposed = rowProposal(row);
-  const receipt = rowReceipt(row);
+  const approval = row.inboxApproval;
   return <>
-    {row.inboxApproval ? <ProposalCard
+    {approval ? <ProposalCard
       view={{heading:"Разрешить разбор «Входящих»?",
-        lines:[row.inboxApproval.label],
-        note:"После подтверждения выбранной модели будет передано не более "+row.inboxApproval.limit+" записей: заголовок, до 600 символов текста и теги каждой. Без вашего согласия записи не читаются. Сейчас никаких изменений в памяти не выполняется.",
+        lines:[approval.label],
+        note:"После подтверждения выбранной модели будет передано не более "+approval.limit+" записей: заголовок, до 600 символов текста и теги каждой. Без вашего согласия записи не читаются. Сейчас никаких изменений в памяти не выполняется.",
         confirmLabel:"Разрешить разбор",confirmIcon:"check",danger:false}}
-      busy={busy} working={working} onConfirm={onConfirm} onDismiss={onDismiss}
+      busy={busy} working={working} onConfirm={()=>onConfirm(approval)} onDismiss={()=>onDismiss(approval)}
       onOpenNote={onOpenNote} /> : null}
-    {proposed?.handler.kind==="inbox_triage" && row.inboxTriageProposal ?
-      <InboxTriageProposalCard key={row.id} proposal={row.inboxTriageProposal}
-        busy={busy} working={working}
-        onConfirm={ids=>onConfirm(ids)} onDismiss={onDismiss}/> :
-      proposed ? <ProposalCard view={proposed.handler.present(proposed.proposal)}
-        busy={busy} working={working} onConfirm={()=>onConfirm()}
-        onDismiss={onDismiss} onOpenNote={onOpenNote} /> : null}
-    {receipt ? <ReceiptLine view={receipt.handler.presentReceipt(receipt.receipt)}
-      kind={receipt.handler.kind} busy={busy} working={working} onUndo={onUndo} /> : null}
+    {rowProposals(row).map(({handler,proposal}) =>
+      handler.kind==="inbox_triage" ?
+        <InboxTriageProposalCard key={row.id+handler.kind} proposal={proposal}
+          busy={busy} working={working} onConfirm={ids=>onConfirm(proposal,ids)}
+          onDismiss={()=>onDismiss(proposal)}/> :
+        <ProposalCard key={handler.kind} view={handler.present(proposal)}
+          busy={busy} working={working} onConfirm={()=>onConfirm(proposal)}
+          onDismiss={()=>onDismiss(proposal)} onOpenNote={onOpenNote} />)}
+    {rowReceipts(row).map(({handler,receipt}) =>
+      <ReceiptLine key={handler.kind} view={handler.presentReceipt(receipt)}
+        kind={handler.kind} busy={busy} working={working} onUndo={()=>onUndo(receipt)} />)}
   </>;
 }

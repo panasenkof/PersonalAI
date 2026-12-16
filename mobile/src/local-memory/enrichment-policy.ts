@@ -1,8 +1,9 @@
+import { standardCollectionIds } from "./sections";
 import type { CollectionRecord, EntityRecord } from "./types";
 
 /** Shared by request admission and the transaction that accepts its answer. */
-export function enrichable(entity: EntityRecord, collection: CollectionRecord | undefined): boolean {
-  return Boolean(collection) && collection!.sensitivity === "standard" && collection!.slug !== "documents" &&
+export function enrichable(entity: EntityRecord, collections: CollectionRecord[]): boolean {
+  return standardCollectionIds(collections).has(entity.collection_id) &&
     entity.record_status === "active" && entity.domain === "notes" &&
     (entity.sensitivity === "standard" || entity.sensitivity === "inherit") &&
     entity.payload.index_enrichment_opt_out !== true;

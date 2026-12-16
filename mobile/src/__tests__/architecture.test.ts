@@ -56,12 +56,7 @@ test("production imports have no new cyclic edges", () => {
     sources.set(file, readFileSync(join(root, file), "utf8"));
   }
   expect(sources.has("direct-agent/engine.ts")).toBe(true);
-  // Debt at fb74c834. Remove retired edges here in the same PR that breaks the cycle.
-  expect(cyclicEdges(sources)).toEqual([
-    "local-memory/search-index.ts -> local-memory/vector-jobs.ts",
-    "local-memory/vector-jobs.ts -> local-memory/vectors.ts",
-    "local-memory/vectors.ts -> local-memory/search-index.ts",
-  ]);
+  expect(cyclicEdges(sources)).toEqual([]);
 });
 
 test("type-only imports, type re-exports and comments do not introduce a cycle", () => {

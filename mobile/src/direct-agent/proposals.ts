@@ -228,27 +228,39 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
   },
 };
 
-/** One ordered registry. A malformed historic row that has both proposals
- * renders at most one card, matching the pre-refactor UI's section-first order.
- */
+// Registry order is presentation order only. A live proposal/receipt object
+// is the identity of the rendered button. It is never accepted from the model.
 export const proposalHandlers: ProposalHandler<any, any>[] = [
   sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler,
 ];
 
-export function rowProposal(row: ChatRow):
-  { handler: ProposalHandler<any, any>; proposal: unknown } | undefined {
-  for (const handler of proposalHandlers) {
-    const proposal = handler.fromRow(row);
-    if (proposal !== undefined) return { handler, proposal };
-  }
-  return undefined;
+export function rowProposals(row:ChatRow) {
+  return proposalHandlers.flatMap(handler=>{
+    const proposal=handler.fromRow(row);
+    return proposal ? [{handler,proposal}] : [];
+  });
 }
 
-export function rowReceipt(row: ChatRow):
-  { handler: ProposalHandler<any, any>; receipt: unknown } | undefined {
-  for (const handler of proposalHandlers) {
-    const receipt = handler.receiptFromRow(row);
-    if (receipt !== undefined) return { handler, receipt };
-  }
-  return undefined;
+export function rowReceipts(row:ChatRow) {
+  return proposalHandlers.flatMap(handler=>{
+    const receipt=handler.receiptFromRow(row);
+    return receipt ? [{handler,receipt}] : [];
+  });
+}
+
+/** Older single-card callers can omit the target only when unambiguous. */
+export function rowProposal(row:ChatRow, target?:object) {
+  const actions=rowProposals(row);
+  return target ? actions.find(a=>a.proposal===target)
+    : !row.inboxApproval && actions.length===1 ? actions[0] : undefined;
+}
+
+export function rowReceipt(row:ChatRow, target?:object) {
+  const receipts=rowReceipts(row);
+  return target ? receipts.find(a=>a.receipt===target)
+    : receipts.length===1 ? receipts[0] : undefined;
+}
+
+export function targetsInbox(row:ChatRow, target?:object) {
+  return Boolean(row.inboxApproval && (target ? target===row.inboxApproval : !rowProposals(row).length));
 }

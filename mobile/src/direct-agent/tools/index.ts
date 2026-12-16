@@ -105,7 +105,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const name=spec.definition.name;
     if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
     if (onlineTools.has(name) && !photos.canProposeWeb()) return "unavailable";
-    if (options.verifyHistory && !onlineTools.has(name)) {
+    if (turn.protectedTurn() && !onlineTools.has(name)) {
       // A title outlives the turn and has no provenance. Conversation writes
       // below are ephemeral and proposals belong to the verified row.
       if (spec===proposals.draft && !options.stageHistoryDraft) return "unavailable";
@@ -131,11 +131,12 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return describe(offered);
   }
   emit();
-  if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: JSON.stringify(notes.map(n => ({ id: n.id, title: n.title }))).slice(0, 600) });
+  if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject:"", excerpt:"" });
   if (sources.length) observe({ tool: "search_web", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: sources.join("\n").slice(0, 600) });
   async function run(name: string, raw: unknown): Promise<Record<string, unknown>> {
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
     if (options.verifyHistory) await options.verifyHistory();
+    if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
     const canonical = name === "draft_local_note" ? FACT_TOOL_NAME : name;
     const spec = registry.get(canonical);
     options.diagnostic?.("llm.tool_requested", { name, argumentsChars: JSON.stringify(raw)?.length || 0 }, diagnosticToolArguments(canonical, raw));
@@ -171,7 +172,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
-  function finish(): Pick<DirectResult, "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
+  function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
     const attachmentState={
       ...(turn.askedForClarification && photos.canClarify() && !proposalIds.size
         ? {awaitingClarification:true} : {}),
@@ -181,7 +182,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (options.skipLocalMemory && !options.contextOnly) return {
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
     };
-    if (!options.verifyHistory) {
+    const protectedTurn=turn.protectedTurn();
+    if (!protectedTurn) {
       turn.state = { ...turn.state, turnStatus: "answered" }; emit();
     }
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
@@ -205,7 +207,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
           }))} : {}),
       })),
     } : undefined;
-    return { ...(!options.verifyHistory ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
+    return { ...(options.noteSources?.length ? {noteSources:options.noteSources} : {}),
+      ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
         turn.usedSelectedArticleTool && options.articleSelection ? {articlePage:options.articleSelection} : {}),
@@ -216,8 +219,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),
       ...(inbox.approval() ? {inboxApproval:inbox.approval()} : {}),
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
-      ...(!options.verifyHistory && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}),
-      ...(!options.verifyHistory && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
+      ...(!protectedTurn && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}),
+      ...(!protectedTurn && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
   return { forRequest,

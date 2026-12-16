@@ -19,6 +19,11 @@ export type CollectionRecord = {
   id: string; name: string; slug: string; description: string | null;
   sensitivity: MemorySensitivity; created_at: string; parent_id?: string | null;
 };
+/** Coordinates only. Text is re-read under the current profile on open. */
+export type EventSource = {
+  id:string;version:number;field:"text"|"body";startChar:number;endChar:number;
+};
+export type NoteSource = {id:string;version:number;event?:EventSource};
 export type EntityRecord = {
   id: string; collection_id: string; domain: string; schema_version: string;
   payload: Record<string, unknown>; title: string | null; record_status: RecordStatus;

@@ -45,7 +45,13 @@ export function parseTaskState(value: unknown): TaskState | undefined {
     ...(v.webPreference === "allow" || v.webPreference === "deny" ? { webPreference: v.webPreference } : {}),
     evidence: Array.isArray(v.evidence) ? v.evidence.flatMap((e): TaskEvidence[] => {
       if (!e || typeof e !== "object" || !outcomes.has(e.outcome)) return [];
-      return [{ tool: clip(e.tool, 60), outcome: e.outcome, subject: clip(e.subject, 600), excerpt: clip(e.excerpt, 600) }];
+      // Old local tool results can contain whole records in either field.
+      // Keep public web evidence and durable draft receipts, never local text.
+      const tool=clip(e.tool,60);
+      const web=["search_web","web_search","read_web_page"].includes(tool);
+      const receipt=tool==="draft_memory_fact" && ["saved","dismissed","pending_confirmation"].includes(e.outcome);
+      return [{tool,outcome:e.outcome,subject:web || receipt ? clip(e.subject,600) : "",
+        excerpt:web ? clip(e.excerpt,600) : ""}];
     }).slice(-10) : [],
     ...(entries ? {workspace:{version:1 as const,goal:w!.goal as string,entries}} : {}) };
 }

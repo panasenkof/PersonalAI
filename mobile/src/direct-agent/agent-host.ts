@@ -6,7 +6,7 @@ import * as Crypto from "expo-crypto";
 import { mergeTaskReceipts } from "./task-state";
 import { runDirectAgent } from "./engine";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
-import { searchApprovedNotes, readApprovedNote } from "./memory";
+import { searchApprovedNotes, readApprovedNote, verifyNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
 import { previewMove } from "./move-proposal";
@@ -67,6 +67,12 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     articleSelection, signal, onText, trace, host, disposed,
     getConversation, getWritableConversation, update, persist, inboxTriage,
   } = input;
+  // Ordinary memory follows the unlocked profile, independently of any
+  // one-shot web/photo grant dismissed while a request is running.
+  const checkSession=()=>{
+    if(signal.aborted || disposed() || !localMemorySessionUnlocked() || !getWritableConversation())
+      throw new Error("Доступ к памяти изменился.");
+  };
   let photoDraftId = input.pendingPhotoDraft;
   const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
@@ -103,6 +109,11 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
     lookup: query => searchApprovedNotes(profile, query),
+    verifyNotes: async refs=>{
+      checkSession();
+      await verifyNoteSources(profile,refs);
+      checkSession();
+    },
     previewSectionAction: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -251,9 +262,13 @@ export function prepareTurnHistory(
   prompt: string,
 ) {
     const restricted = currentChatOnly(prompt);
-    const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
-    const previousHistory = current.rows.filter(r =>
-      r.role !== "info" && !r.historySources && (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8)
+    const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && !r.noteSources && !r.memory?.length && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
+    const recent = current.rows.filter(r =>
+      r.role !== "info" && !r.historySources &&
+      !(r.role==="assistant" && r.memory?.some(m=>!m.photo) && !r.noteSources) &&
+      (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8);
+    const previousHistory = recent
+      .filter(r=>!r.noteSources || r.noteSources.every(n=>!n.originRowId || recent.some(o=>o.id===n.originRowId)))
       .map(r => {
         const role = r.role as "user" | "assistant";
         if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
@@ -262,7 +277,8 @@ export function prepareTurnHistory(
         const attachments = restricted ? undefined : r.attachments?.filter(f => f.kind === "text");
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
         const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
-        return { role, content, ...(attachments?.length ? {attachments} : {}) };
+        const noteSources=r.noteSources?.map(n=>({...n,originRowId:n.originRowId ?? r.id}));
+        return { role, content, ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;

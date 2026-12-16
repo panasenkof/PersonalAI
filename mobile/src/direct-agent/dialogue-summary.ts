@@ -24,7 +24,8 @@ export function planDialogueSummary(
   if (!conversation?.id || !["all", "last10"].includes(scope) || !model || !provider)
     throw new Error("Не выбран диалог, диапазон или модель.");
   const all = conversation.rows.filter(row =>
-    (row.role === "user" || row.role === "assistant") && !row.dialogueSummary && !row.historySources && !row.inboxTriageResult && Boolean(row.text.trim()));
+    (row.role === "user" || row.role === "assistant") && !row.dialogueSummary && !row.historySources &&
+    !row.noteSources && !row.memory?.some(m=>!m.photo) && !row.inboxTriageResult && Boolean(row.text.trim()));
   const selected = scope === "last10" ? all.slice(-10) : all;
   if (!selected.length) throw new Error("В диалоге пока нет текстовых сообщений для итогового конспекта.");
   const source = selected.map((row, i) =>

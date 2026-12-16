@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "../local-memory/sections";
 /** #83.2 single-original ingestion into the existing encrypted visual index.
  * NO separate file writer, vector table, search route, remote upload or
  * background queue. Foreground opt-in only, until real Vivo runtime QA passes.
@@ -43,7 +44,7 @@ export async function indexSavedPhoto83(
          FROM memory_attachments a JOIN memory_entities e ON e.id=a.entity_id
          JOIN memory_collections c ON c.id=e.collection_id
         WHERE a.id=? AND e.record_status='active' AND e.domain='notes'
-          AND e.sensitivity IN ('standard','inherit') AND c.sensitivity='standard'`,
+          AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}`,
       [attachmentId]);
     if(!row)throw new Error("memory_source_not_available_or_stale");
     const sourceVersion=await fingerprintExtractionSource(db,attachmentId);

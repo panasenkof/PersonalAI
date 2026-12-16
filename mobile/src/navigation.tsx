@@ -30,7 +30,7 @@ export type RootStackParams = {
   LocalMemory: undefined;
   /** `presetId` adds and selects a ready-made provider (first-run setup). */
   ModelConnections: { presetId?: string } | undefined;
-  MemoryNote: { fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
+  MemoryNote: { eventSource?:import("./local-memory/types").NoteSource; fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
   PhotoSearchSettings: undefined;
   SettingsDetail: { topic: SettingsTopic };
   MemoryBackup: undefined;

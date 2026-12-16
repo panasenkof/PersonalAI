@@ -1,3 +1,5 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
+import type { NoteSource } from "./types";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
 import { readTrashPurgeSnapshot } from "./trash-clear";
 import { MemoryHygieneService } from "./hygiene";
@@ -13,7 +15,7 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, reviseEntity, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
 import { listNoteTags, searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteCardFields } from "./repository/entities";
 import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
@@ -43,6 +45,56 @@ import { CURRENT_MODEL_TERMS, AUTO_SEARCH_VERSION, enrichable, type EnrichmentSn
 import { now, uid, TEXT, type SQL, type Row } from "./repository/shared";
 export class SqliteMemoryRepository implements MemoryRepository {
   constructor(private readonly db: SQL) {}
+
+  /** One snapshot and one SQL round trip, even for paged model calls.
+   * Do not retrieve bodies or trust a precomputed list of allowed IDs. */
+  async noteSourcesCurrent(sources:readonly NoteSource[]):Promise<boolean> {
+    if (!sources.length) return false;
+    const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
+      FROM json_each(?) s JOIN memory_entities e ON e.id=json_extract(s.value,'$.id')
+      LEFT JOIN memory_observations o ON o.id=json_extract(s.value,'$.event.id') AND o.entity_id=e.id
+      WHERE e.record_version=json_extract(s.value,'$.version') AND e.record_status='active'
+        AND e.domain='notes' AND e.sensitivity IN ('standard','inherit')
+        AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
+        AND (json_type(s.value,'$.event') IS NULL OR
+          (o.sensitivity IN ('standard','inherit') AND o.record_version=json_extract(s.value,'$.event.version')))`,
+      [JSON.stringify(sources)]);
+    return valid?.n===sources.length;
+  }
+
+  /** A confirmed draft owns one transaction, including identity lookup, the
+   * optional person/alias/link and both indexes. No nested BEGIN on SQLite. */
+  async commitDraft(
+    key: { id:string; digest:string } | undefined,
+    write: (db:Pick<MemoryRepository,"listCollections"|"entitiesByAlias"|"createEntity"|"setAliases"|"linkEntities">)=>Promise<string>,
+  ):Promise<string> {
+    let result!:string;
+    await withUnlockedTransaction(this.db, async tx=>{
+      const previous=key && await entity(tx,key.id);
+      if (previous && key) {
+        if (previous.source_ref!=="device-approved-agent" || previous.payload.approval_digest!==key.digest ||
+            previous.record_version!==1 || previous.record_status!=="active")
+          throw new MemoryConflictError("stale_memory_version");
+        result=previous.id;
+        return;
+      }
+      let primary=true;
+      result=await write({
+        listCollections:()=>listCollections(tx),
+        entitiesByAlias:(name,kind)=>entitiesByAlias(tx,name,kind),
+        createEntity:item=>{
+          const approval=primary ? key : undefined;
+          primary=false;
+          return insertEntity(tx,approval ? {...item,payload:{...item.payload,approval_digest:approval.digest}} : item,
+            undefined,undefined,approval?.id);
+        },
+        setAliases:(id,names)=>writeAliases(tx,id,names),
+        linkEntities:(from,to,kind)=>linkEntities(tx,from,to,kind,id=>entity(tx,id)),
+      });
+      if (key && result!==key.id) throw new MemoryConflictError("draft_not_committed");
+    });
+    return result;
+  }
 
   /** Explicit typed user workflow. Not exposed as an automatic agent tool. */
   stageTypedTemporalFact(candidate: TemporalClaimCandidate) {

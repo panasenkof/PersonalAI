@@ -12,7 +12,7 @@ import { assistantRowFromResult } from "../agent-result";
 import { parseConversation,type ConversationRepository,type SavedConversation } from "../conversations";
 import {appendDictation} from "../../media/voice";
 import {MAX_USER_PROMPT_CHARS} from "../limits";
-import { searchApprovedNotes,readApprovedNote,saveApprovedNote } from "../memory";
+import { searchApprovedNotes,readApprovedNote,saveApprovedNote,verifyNoteSources } from "../memory";
 import { previewMove,confirmMove,undoMove } from "../move-proposal";
 import { localMemorySessionUnlocked,waitForApplicationSession } from "../../local-memory/storage";
 import { searchLocalPhotosFromChat83 } from "../../media/vision-chat-search";
@@ -26,7 +26,7 @@ jest.mock("../memory",()=>({
   proposableMemorySections:jest.fn().mockResolvedValue([{slug:"notes",name:"Заметки"},
     {slug:"recipes",name:"Рецепты"}]),
   searchApprovedNotes:jest.fn(),readApprovedNote:jest.fn(),
-  saveApprovedNote:jest.fn(),
+  saveApprovedNote:jest.fn(),verifyNoteSources:jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock("../move-proposal",()=>({
   ...jest.requireActual("../move-proposal"),
@@ -1031,5 +1031,114 @@ test("X017: a direct web request cannot bypass private scope when only two model
     const body=JSON.parse(init.body);
     expect(init.body).toContain("Покупка за 8700");
     expect(body.tools.some((t:any)=>t.type==="web_search"||t.name==="request_online_access")).toBe(false);
+  }
+});
+
+test.each([true,false])("mixed cards: only the chosen action runs (Inbox first %s)",async inboxFirst=>{
+  const steps=[tool("request_inbox_triage_access",{limit:2},"grant"),
+    tool("propose_move_local_note",moveArgs,"move")];
+  const {store,transport}=fixture([...(inboxFirst?steps:steps.reverse()),answer("Две карточки")]);
+  await store.initialize();
+  store.setQuestion("Перенеси лазанью и разбери входящие");
+  await store.send(settings);
+  const row=()=>store.getSnapshot().conversations[0].rows.find(r=>r.role==="assistant")!;
+  const {id,inboxApproval,moveProposal}=row();
+  expect(inboxApproval).toBeDefined();
+  expect(moveProposal).toBeDefined();
+  await store.confirmProposal(id,settings); // ambiguous
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(confirmMove).not.toHaveBeenCalled();
+  store.dismissProposal(id,{...moveProposal!}); // stale
+  expect(row().moveProposal).toBe(moveProposal);
+  await store.confirmProposal(id,settings,undefined,moveProposal);
+  expect(confirmMove).toHaveBeenCalledTimes(1);
+  expect(row().moveReceipt).toEqual(receipt);
+  await store.confirmProposal(id,settings,undefined,moveProposal);
+  expect(row().inboxApproval).toBe(inboxApproval);
+  expect(transport).toHaveBeenCalledTimes(3);
+  store.dismissProposal(id,inboxApproval);
+  expect(row().inboxApproval).toBeUndefined();
+  expect(row().moveReceipt).toEqual(receipt);
+  store.dispose();
+});
+
+test.each(connections)("SEC-07/08 %s: a tool read cannot outlive its source",async(provider,baseUrl,model)=>{
+  const marker="ONLY_IN_TOOL_READ_742";
+  for(const phase of ["beforeReplay","late","current"]){
+    let active=true;
+    const verifyNotes=jest.fn(async refs=>{
+      expect(refs).toEqual([{id:"a",version:2}]);
+      if(!active) throw new Error("Запись изменилась");
+    });
+    const read=jest.fn(async()=>{
+      if(phase==="beforeReplay") active=false;
+      return {id:"a",revision:2,content:marker,title:"Рассада",hasMore:false};
+    });
+    const transport=jest.fn(async(_url:string,init:{body:string})=>{
+      if(!JSON.stringify(init.body).includes(marker))
+        return step(provider,"read_local_note",{id:"a",version:2,offset:0,budget:800});
+      if(phase==="late") active=false;
+      return step(provider);
+    });
+    const send=runDirectAgent({settings:{...settings,provider,baseUrl,model},prompt:"Что известно про рассаду?",
+      history:[],lookup:async()=>[],read,verifyNotes,propose:jest.fn(),transport:transport as unknown as typeof fetch});
+    if(phase==="current") await expect(send).resolves.toMatchObject({text:"Готово",noteSources:[{id:"a",version:2}]});
+    else await expect(send).rejects.toThrow("изменилась");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(phase==="beforeReplay"?1:2);
+    expect(JSON.stringify(transport.mock.calls).includes(marker)).toBe(phase!=="beforeReplay");
+    expect(verifyNotes).toHaveBeenCalled();
+  }
+});
+
+test("SEC-07: restored replies and staged drafts require their original note",async()=>{
+  const marker="PAST_REPLY_439";
+  const {store,repo,records,runner,transport}=fixture([
+    tool("draft_memory_fact",{title:"Обед",body:"Приготовить соус",kind:"note",date:null,person:null},"d"),
+    answer(marker),answer("Сейчас посмотрю"),
+  ]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Сохрани рецепт соуса");
+  await store.send(settings);
+  const original=records.get(id)!;
+  const parsed=parseConversation(JSON.stringify(original))!;
+  const row=parsed.rows.at(-1)!;
+  expect(row.noteSources).toEqual([{id:move.noteId,version:4}]);
+  expect(parsed.drafts[0].historyAnswerId).toBe(row.id);
+  expect(planDialogueSummary(parsed,"all",settings.model,settings.provider).source).not.toContain(marker);
+  records.set(id,parsed);
+  store.dispose();
+  const reopened=new DirectChatStore("guest",repo,runner);
+  const verify=verifyNoteSources as jest.Mock;
+  try {
+    await reopened.initialize(); reopened.select(id);
+    verify.mockImplementation(async (_profile,refs)=>{
+      if(refs.some((r:{version:number})=>r.version===4)) throw new Error("Запись изменилась.");
+    });
+    await reopened.approve(reopened.getSnapshot().conversations.find(c=>c.id===id)!.drafts[0]);
+    expect(saveApprovedNote).not.toHaveBeenCalled();
+    await expect(reopened.prepareReplyNote({conversationId:id,rowId:row.id})).rejects.toThrow("изменилась");
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([{id:move.noteId,title:"Рецепт",body:"NEW_VERSION_440",version:5}]);
+    reopened.setQuestion("Повтори рецепт");
+    await reopened.send(settings);
+    expect(transport).toHaveBeenCalledTimes(3);
+    const last=transport.mock.calls[2][1].body;
+    expect(last).not.toContain(marker);
+    expect(last).toContain("NEW_VERSION_440");
+    expect(records.get(id)?.rows.some(r=>r.text===marker)).toBe(true);
+  } finally {verify.mockResolvedValue(undefined);reopened.dispose();}
+});
+
+test("a fresh read renews an inherited source without exposing the local row ID",async()=>{
+  const inherited={id:"n",version:2,originRowId:"private-origin-379"};
+  for(const refresh of [false,true]) {
+    const transport=jest.fn().mockResolvedValue(answer("Готово"));
+    const result=await runDirectAgent({settings,prompt:"Теперь подробнее о событии",propose:jest.fn(),
+      history:[{role:"assistant",content:"Событие",noteSources:[inherited]}],
+      lookup:async()=>refresh?[{id:"n",version:2,body:"Событие",title:"Дата"}]:[],
+      verifyNotes:jest.fn(),transport});
+    expect(result.noteSources).toEqual([refresh?{id:"n",version:2}:inherited]);
+    expect(JSON.stringify(transport.mock.calls)).not.toContain("private-origin-379");
   }
 });

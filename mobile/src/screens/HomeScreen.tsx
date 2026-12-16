@@ -321,14 +321,14 @@ function NebulaHomeContent() {
         ready={ready} busy={busy} canSend={canSend} settings={settings}
         movingRowId={active?.movingRowId}
         onSaveReply={saveReplyToNotes}
-        onOpenNote={(noteId, photoAttachmentId) => navigation.navigate("MemoryNote",
-          {entityId:noteId, fromChat:true, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
+        onOpenNote={(noteId, photoAttachmentId,eventSource) => navigation.navigate("MemoryNote",
+          {entityId:noteId, fromChat:true, ...(eventSource?{eventSource}:{}), ...(photoAttachmentId ? {photoAttachmentId} : {})})}
         onRetryRequest={active && settings && (item.error || item.photoAction) && canRetryTurn(active, item.id)
           ? () => { void store.retry(settings, active.id, item.id); } : undefined}
         onPhotoAction={action => action === "import" ? navigation.navigate("MemoryImport", {source:"photo"}) : navigation.navigate("PhotoSearchSettings")}
-        onConfirmProposal={(rowId, selectedInboxIds) => { void store.confirmProposal(rowId, settings || undefined, selectedInboxIds); }}
-        onDismissProposal={rowId => store.dismissProposal(rowId)}
-        onUndoProposal={rowId => { void store.undoProposal(rowId); }}
+        onConfirmProposal={(rowId,target,ids) => { void store.confirmProposal(rowId,settings || undefined,ids,target); }}
+        onDismissProposal={(rowId,target) => store.dismissProposal(rowId,target)}
+        onUndoProposal={(rowId,target) => { void store.undoProposal(rowId,target); }}
         onContinueArticles={rowId => { if (settings) void store.continueArticlesWithAgent(settings,rowId); }}
         onOpenHistory={source=>{void store.openSource(source);}}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}

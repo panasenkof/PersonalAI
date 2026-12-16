@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 /**
  * №60б/45.1/77.1: provenance-aware, *scoped* source retrieval for the agent.
  * This is not cross-corpus OCR search. First find a permitted note, then list
@@ -18,7 +19,7 @@ type Row = Record<string, unknown>;
  * Keep original provenance/version checks separate from ACL. */
 const APPROVED_SOURCE_ACL =
   "e.domain='notes' AND e.record_status='active' " +
-  "AND e.sensitivity IN ('standard','inherit') AND c.sensitivity='standard'";
+  "AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN "+STANDARD_COLLECTIONS_SQL;
 export type ApprovedSourcePreview = {
   attachmentId: string; attachmentName: string; mime: string;
   extractionId: string; segmentId: string; sourceVersion: string;

@@ -289,3 +289,14 @@ test("FTS attachment search continues past 80 candidates without duplicate or hi
       .rejects.toThrow("invalid_source_search_cursor");
   } finally { db.close(); }
 });
+
+test("SEC-01: an ordinary child under Documents loses all model segment access",async()=>{
+  const {db,entity,run}=await fixture();
+  try {
+    const {segments}=await listApprovedSourceSegments(db as never,entity.id,1);
+    db.sqlite.exec("INSERT INTO memory_collections(id,name,slug,sensitivity,created_at) VALUES('private','private','documents','standard','now'); UPDATE memory_collections SET parent_id='private' WHERE slug='notes'");
+    await expect(listApprovedSourceSegments(db as never,entity.id,1)).rejects.toThrow();
+    await expect(readApprovedSourceSegment(db as never,entity.id,1,"a1",run,segments[0].segmentId,0,10)).rejects.toThrow();
+    expect((await searchApprovedSourceSegments(db as never,"информация")).segments).toEqual([]);
+  } finally {db.close();}
+});

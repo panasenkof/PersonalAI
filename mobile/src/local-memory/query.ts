@@ -99,3 +99,10 @@ export function searchSteps(query: string): MemorySearchStep[] {
 /** One quoted FTS5 phrase: user input never becomes query operators. */
 export const ftsPhrase = (term: string, prefix = false, column?: "terms"): string =>
   (column ? "{terms aliases} : " : "") + '"' + foldText(term).replace(/"/g, '""') + '"' + (prefix ? "*" : "");
+
+/** Change detection only (FNV-1a, 32 bits, plus the length); not a security hash. */
+export function contentHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
+  return hash.toString(16).padStart(8, "0") + ":" + text.length.toString(16);
+}

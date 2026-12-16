@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "../local-memory/sections";
 /**
  * #83.2 — bounded, explicit, app-unlocked photo-index pass.
  *
@@ -33,7 +34,7 @@ export type PhotoIndexPageResult = {
 };
 
 const PHOTO_INDEX_SCOPE83 = `e.record_status='active' AND e.domain='notes'
-          AND e.sensitivity IN ('standard','inherit') AND c.sensitivity='standard'
+          AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
           AND a.mime IN ('image/jpeg','image/png','image/webp')`;
 const ID = /^[a-zA-Z0-9-]{1,128}$/;
 let pageRunning = false;

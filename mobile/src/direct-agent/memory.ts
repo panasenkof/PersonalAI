@@ -1,15 +1,23 @@
-import { memoryDisplayTitle } from "../design/nebula/memoryNotePresentation";
+import * as Crypto from "expo-crypto";
 import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/repository";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import type { MemoryRepository } from "../local-memory/types";
+import { foldText, searchSteps } from "../local-memory/query";
+import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, normalizeAlias as normalizeName } from "../local-memory/search-index";
 import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSections, validDate } from "./fact-tool";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
-export type MemorySnippet = { id: string; title: string; body: string; version?: number; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
+  repository?:SqliteMemoryRepository) {
+  const db=repository || await localMemoryRepository(profile);
+  if (!await db.noteSourcesCurrent(refs))
+    throw new Error("Запись изменилась или недоступна. Повторите вопрос.");
+}
+
 /** Return complete ordinary notes when possible, but bound the total data sent to an external LLM. */
 const FULL_NOTE_CHARS = 12_000;
 const MAX_CONTEXT_NOTE_CHARS = 24_000;
@@ -40,6 +48,31 @@ export { wordStem } from "../local-memory/query";
 export type QueryEmbedder = (text: string) => Promise<Float32Array | null>;
 /** On the phone the question is also compared by meaning, when the model is downloaded. */
 const deviceEmbedder: QueryEmbedder = text => (require("../media/embedder") as typeof import("../media/embedder")).embedQuery(text);
+
+// Resolve an indexed event to its own revision. A mixed FTS chunk can
+// include the note, structured fields and several events: never send it as
+// though all those characters belonged to the parent body.
+async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:string) {
+  const fold=(s:string)=>foldText(s).toLowerCase();
+  const terms=searchSteps(query).filter(s=>!s.column && s.term).map(s=>fold(s.term));
+  const fragment=fold(chunk);
+  const candidates=terms.filter(t=>fragment.includes(t));
+  if(!candidates.length) return;
+  const events=await db.observations(id);
+  for(const term of candidates) for(const event of events) {
+    if(event.entity_id!==id || !["standard","inherit"].includes(event.sensitivity)) continue;
+    for(const field of ["text","body"] as const) {
+      const value=event.payload[field];
+      if(typeof value!=="string") continue;
+      const at=fold(value.slice(0,4000)).indexOf(term);
+      if(at<0) continue;
+      const startChar=Math.max(0,at-240);
+      const eventText=value.slice(startChar,Math.min(4000,startChar+EXCERPT_CHARS));
+      return {eventText,event:{id:event.id,version:event.record_version,field,
+        startChar,endChar:startChar+eventText.length}};
+    }
+  }
+}
 
 export async function searchApprovedNotes(
   profile: string,
@@ -76,25 +109,30 @@ export async function searchApprovedNotes(
     const allowed=hits.filter(({entity})=>standards.has(entity.collection_id)&&
       entity.record_status==="active"&&["standard","inherit"].includes(entity.sensitivity));
     let remaining=MAX_CONTEXT_NOTE_CHARS;
-    return allowed.map(({entity,chunk},index)=>{
+    const snippets:MemorySnippet[]=[];
+    for (const [index,{entity,chunk}] of allowed.entries()) {
       const body=memoryText(entity.payload);
+      const original=chunk && body.includes(chunk) ? chunk : undefined;
+      const match=chunk && !original ? await matchingEvent(db,entity.id,chunk,query) : undefined;
+      remaining-=match?.eventText.length || 0;
       const available=Math.max(0,remaining-(allowed.length-index-1)*EXCERPT_CHARS);
       const complete=body.length<=FULL_NOTE_CHARS&&body.length<=available;
-      const text=complete?body:(chunk||body).slice(0,Math.min(EXCERPT_CHARS,available));
+      const text=complete?body:(original||body).slice(0,Math.min(EXCERPT_CHARS,available));
       // A hit in the tail of a 60k note must not force the LLM to read from
       // offset zero blindly. Only advertise a source offset if exact text occurs
       // in the saved body, never fabricate coordinates for derived text/OCR.
-      const sourceOffset=!complete && chunk ? body.indexOf(text) : -1;
+      const sourceOffset=!complete && text ? body.indexOf(text) : -1;
       remaining-=text.length;
-      return {
-        id:entity.id,
+      snippets.push({
+        id:entity.id, ...match,
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
-        title:memoryDisplayTitle(entity).slice(0,160),
+        title:(entity.title?.trim() || "Без названия").slice(0,160),
         body:text,
         ...(complete?{}:{excerptOnly:true,totalChars:body.length}),
         ...(sourceOffset>=0 ? {excerptStartChar:sourceOffset} : {}),
-      };
-    });
+      });
+    }
+    return snippets;
   };
   if(repository)return read(repository); // Test-only injection; production uses the atomic lease below.
   let result:MemorySnippet[]=[];
@@ -139,7 +177,7 @@ export async function readApprovedNote(
     const nextOffset = offset + content.length;
     return {
       id: entity.id, revision: entity.record_version,
-      title: memoryDisplayTitle(entity).slice(0, 160),
+      title: (entity.title?.trim() || "Без названия").slice(0, 160),
       content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
       source: { recordId: entity.id, sourceRef: entity.source_ref, location: "unknown" },
@@ -161,6 +199,7 @@ export async function readApprovedNote(
 
 export async function saveApprovedNote(
   profile: string, proposal: NoteProposal, repository?: MemoryRepository,
+  approval?: {conversationId:string;draftId:string},
 ): Promise<string> {
   // The final approved writer must enforce the same calendar contract as the
   // draft parser. A restored/stale caller may bypass the parser entirely.
@@ -170,58 +209,75 @@ export async function saveApprovedNote(
   const body = proposal.body.trim();
   if (body.length > MAX_NOTE_BODY_CHARS) throw new Error("Заметка слишком длинная (максимум 60 000 символов). Разделите её на части.");
   if (!title && !body) throw new Error("Пустую заметку сохранить нельзя");
-  const db = repository || await localMemoryRepository(profile);
-  const all = await ensureSections(db);
-  // Only a restored draft can specify a destination. Never create an
-  // unreviewed folder or expose a stale/unknown destination to a provider.
-  const previous = proposal.section && all.find(c => c.slug === proposal.section);
-  const col = previous || all.find(c => c.slug === "notes");
-  if (!col || (col.sensitivity !== "standard" && col.sensitivity !== "sensitive"))
-    throw new Error("Доступ к памяти ограничен. Запись не сохранена.");
-  const legacyFallback = !previous && Boolean(proposal.section || proposal.newSection);
-  const allowed = standardCollectionIds(all);
-  const plannedSensitivity = legacyFallback || !allowed.has(col.id) ? "sensitive" : "standard";
-  const kind = proposal.kind && (PROPOSABLE_KINDS as readonly string[]).includes(proposal.kind) ? proposal.kind : undefined;
-  const person = proposal.person?.trim();
-  // Resolve identity BEFORE writing any note. A name match is not a stable ID.
-  // Never infer a person from a private collection in a standard LLM flow.
-  let target: Awaited<ReturnType<MemoryRepository["entitiesByAlias"]>>[number] | undefined;
-  if (person && kind !== "person") {
-    if (plannedSensitivity !== "standard") {
-      throw new Error("Для связи с человеком нужен отдельный доступ. Сохраните без связи.");
-    }
-    const matches = await db.entitiesByAlias(person, "person");
-    if (matches.length > 1) {
-      throw new Error("Личность неоднозначна. Уточните человека или сохраните запись без связи.");
-    }
-    target = matches[0];
-    if (target) {
-      if (target.record_status !== "active" ||
-          !allowed.has(target.collection_id) ||
-          !["standard","inherit"].includes(target.sensitivity)) {
-        throw new Error("Автоматическая связь с этим человеком недоступна. Сохраните запись без связи.");
+  const repo = repository || await localMemoryRepository(profile);
+  const initial = await ensureSections(repo);
+  const write:Parameters<SqliteMemoryRepository["commitDraft"]>[1] = async db=>{
+    const all = db===repo ? initial : await db.listCollections();
+    // Only a restored draft can specify a destination. Never create an
+    // unreviewed folder or expose a stale/unknown destination to a provider.
+    const previous = proposal.section && all.find(c => c.slug === proposal.section);
+    const col = previous || all.find(c => c.slug === "notes");
+    if (!col || (col.sensitivity !== "standard" && col.sensitivity !== "sensitive"))
+      throw new Error("Доступ к памяти ограничен. Запись не сохранена.");
+    const legacyFallback = !previous && Boolean(proposal.section || proposal.newSection);
+    const allowed = standardCollectionIds(all);
+    const plannedSensitivity = legacyFallback || !allowed.has(col.id) ? "sensitive" : "standard";
+    const kind = proposal.kind && (PROPOSABLE_KINDS as readonly string[]).includes(proposal.kind) ? proposal.kind : undefined;
+    const person = proposal.person?.trim();
+    // Resolve identity BEFORE writing any note. A name match is not a stable ID.
+    // Never infer a person from a private collection in a standard LLM flow.
+    let target: Awaited<ReturnType<MemoryRepository["entitiesByAlias"]>>[number] | undefined;
+    if (person && kind !== "person") {
+      if (plannedSensitivity !== "standard") {
+        throw new Error("Для связи с человеком нужен отдельный доступ. Сохраните без связи.");
+      }
+      const matches = await db.entitiesByAlias(person, "person");
+      if (matches.length > 1) {
+        throw new Error("Личность неоднозначна. Уточните человека или сохраните запись без связи.");
+      }
+      target = matches[0];
+      if (target) {
+        if (target.record_status !== "active" ||
+            !allowed.has(target.collection_id) ||
+            !["standard","inherit"].includes(target.sensitivity)) {
+          throw new Error("Автоматическая связь с этим человеком недоступна. Сохраните запись без связи.");
+        }
       }
     }
-  }
-  const saved = await db.createEntity({
-    collection_id: col.id, domain: "notes", title,
-    payload: { type: "note", title, body, ...(proposal.date ? { date: proposal.date } : {}) },
-    sensitivity: plannedSensitivity, source_kind: "user", source_ref: "device-approved-agent",
-    ...(kind ? { kind } : {}),
-    ...(proposal.date ? { valid_from: proposal.date } : {}),
-  });
-  // A fact about someone is linked to that person's record; a person seen for
-  // the first time gets a record in «Люди», saved with the same confirmation.
-  if (person && kind !== "person") {
-    if (!target) {
-      const people = all.find(c => c.slug === "people");
-      if (people) target = await db.createEntity({ collection_id: people.id, domain: "notes", title: person.slice(0, 160),
-        payload: { type: "note", title: person.slice(0, 160), body: "" }, sensitivity: people.sensitivity === "standard" ? "standard" : "inherit",
-        source_kind: "user", source_ref: "device-approved-agent", kind: "person" });
+    const saved = await db.createEntity({
+      collection_id: col.id, domain: "notes", title,
+      payload: { type: "note", title, body, ...(proposal.date ? { date: proposal.date } : {}) },
+      sensitivity: plannedSensitivity, source_kind: "user", source_ref: "device-approved-agent",
+      ...(kind ? { kind } : {}),
+      ...(proposal.date ? { valid_from: proposal.date } : {}),
+    });
+    // A fact about someone is linked to that person's record; a person seen for
+    // the first time gets a record in «Люди», saved with the same confirmation.
+    if (person && kind !== "person") {
+      if (!target) {
+        const people = all.find(c => c.slug === "people");
+        if (!people || !allowed.has(people.id)) throw new Error("Для создания связи нужен доступный раздел «Люди».");
+        target = await db.createEntity({ collection_id: people.id, domain: "notes", title: person.slice(0, 160),
+          payload: { type: "note", title: person.slice(0, 160), body: "" }, sensitivity: people.sensitivity === "standard" ? "standard" : "inherit",
+          source_kind: "user", source_ref: "device-approved-agent", kind: "person" });
+      }
+      if (target && target.id !== saved.id) await db.linkEntities(saved.id, target.id, "about");
+    } else if (person && kind === "person") {
+      if (normalizeName(person) !== normalizeName(title)) await db.setAliases(saved.id, [person]);
     }
-    if (target && target.id !== saved.id) await db.linkEntities(saved.id, target.id, "about");
-  } else if (person && kind === "person") {
-    if (normalizeName(person) !== normalizeName(title)) await db.setAliases(saved.id, [person]);
+    return saved.id;
+  };
+  if (repository && !(repository instanceof SqliteMemoryRepository)) {
+    if (approval) throw new Error("atomic_draft_writer_required");
+    return write(repository); // isolated interface fixtures, no real connection
   }
-  return saved.id;
+  // The profile owns the DB. The local chat and draft IDs identify the
+  // operation across restarts. Two deliberate copies have distinct IDs.
+  const hash=(parts:unknown[])=>Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,JSON.stringify(parts));
+  if (approval && (!approval.conversationId || !approval.draftId)) throw new Error("invalid_draft_identity");
+  const key=approval ? {
+    id:await hash(["chat-draft-v1",approval.conversationId,approval.draftId]),
+    digest:await hash([title,body,proposal.date,proposal.person,proposal.kind,proposal.section,proposal.newSection]),
+  } : undefined;
+  return (repo as SqliteMemoryRepository).commitDraft(key,write);
 }
