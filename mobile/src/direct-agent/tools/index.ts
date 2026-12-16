@@ -101,9 +101,14 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (name==="search_conversation_history" && !options.refineHistory) return false;
     if (onlineTools.has(name)) return photos.canProposeWeb() && options.transferAvailable?.()!==false;
     const spec=registry.get(name);
-    return !options.verifyHistory || spec?.effect==="read" || name==="request_photo_access" ||
-      (spec===proposals.draft && !!options.stageHistoryDraft) ||
-      (Boolean(options.localPhotoCount) && spec===conversations.taskTool);
+    if (!spec) return false;
+    if (!options.verifyHistory) return true;
+    // A title outlives the turn and has no provenance. All other conversation
+    // writes below are ephemeral, proposals are tied to the verified row.
+    if (spec===proposals.draft) return !!options.stageHistoryDraft;
+    return spec.effect==="read" || spec.effect==="proposal" ||
+      spec===conversations.taskTool || conversations.workspace.includes(spec) ||
+      name==="request_photo_access";
   };
   // A later tool in the same response may lose access, never gain it.
   let offered:Set<string>|undefined;
@@ -163,13 +168,13 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
         ? {awaitingClarification:true} : {}),
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
-    // Only the current attachment can survive a scoped clarification. Never
-    // persist the interpretation, citations in scratch state or an action.
-    if (options.verifyHistory) return attachmentState;
+    // Only verified answer annotations and proposals may leave a protected turn.
     if (options.skipLocalMemory && !options.contextOnly) return {
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
     };
-    turn.state = { ...turn.state, turnStatus: "answered" }; emit();
+    if (!options.verifyHistory) {
+      turn.state = { ...turn.state, turnStatus: "answered" }; emit();
+    }
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const checked = selected && articleCoverage.summary(selected);
     // This is a historic, read-only answer annotation. It is NOT promoted into
@@ -191,7 +196,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
           }))} : {}),
       })),
     } : undefined;
-    return { taskState: turn.state, proposalIds: [...proposalIds],
+    return { ...(!options.verifyHistory ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
         turn.usedSelectedArticleTool && options.articleSelection ? {articlePage:options.articleSelection} : {}),
@@ -202,8 +207,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),
       ...(inbox.approval() ? {inboxApproval:inbox.approval()} : {}),
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
-      ...(turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}),
-      ...(turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
+      ...(!options.verifyHistory && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}),
+      ...(!options.verifyHistory && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
   return { ...forRequest((options.maxRequests??DEFAULT_MODEL_CALL_LIMIT)-1), forRequest,

@@ -58,6 +58,8 @@ export type DirectAgentOptions = {
   refineHistory?: (query:string) => Promise<{evidence?:string; incomplete:boolean}>;
   /** Installed internally only after prior messages are actually selected. */
   verifyHistory?: () => Promise<void>;
+  /** Only the explicitly selected, reauthorized article page may supply these. */
+  articleSources?: HistorySource[];
   attachments?: ChatAttachment[];
   /** Restricted imports and document synthesis skip personal-memory prefetch. */
   skipLocalMemory?: boolean;
@@ -291,7 +293,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
       const partial = extractText(data);
-      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), historySources: initial.historySources, ...catalog.finish() };
+      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
       throw new Error(data.incomplete_details?.reason === "max_output_tokens"
         ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
         : "Модель не закончила ответ. Повторите запрос.");
@@ -308,7 +310,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!calls.length) {
       const text = extractText(data);
       if (!text) throw new Error("Модель не вернула текст ответа");
-      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), historySources: initial.historySources, ...catalog.finish() };
+      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
     }
     if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
     checkToolBatch(calls.length,attempt,maxRequests);

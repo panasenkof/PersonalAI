@@ -95,7 +95,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       if (!calls.length) {
         const answer = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
         if (!answer) throw new Error("Модель не вернула текст ответа");
-        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: search.historySources, ...catalog.finish() };
+        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: blocks });
@@ -120,7 +120,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       if (!calls.length) {
         const answer = safe(message.content, 24000).trim();
         if (!answer) throw new Error("Модель не вернула текст ответа");
-        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: search.historySources, ...catalog.finish() };
+        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });

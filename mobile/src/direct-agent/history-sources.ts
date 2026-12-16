@@ -85,16 +85,7 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     guarded.verifyHistory=async()=>{
       if (JSON.stringify(await resolve())!==JSON.stringify(evidence)) throw new HistoryAccessError();
     };
-    // A revoked answer must not leave partial text, tool arguments or a durable scratchpad.
-    guarded.onText=undefined;
-    guarded.onTaskState=undefined;
-    guarded.confirmWeb=options.confirmWeb && (async request=>{
-      if (request.kind==="builtin" && !request.publicOnly) return false;
-      const approved=await options.confirmWeb!(request);
-      if (approved) await guarded.verifyHistory!();
-      return approved;
-    });
-    guarded.diagnostic=(event,fields)=>options.diagnostic?.(event,fields);
+    protectHistoryTurn(guarded,options);
   };
   const attempted=new Set<string>();
   const key=(value:string)=>value.toLowerCase().trim().replace(/\s+/g," ");
@@ -118,4 +109,18 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   // Coverage belongs to the evidence, never to an unrelated chat message.
   const limit=incomplete && evidence ? "\nВыборка неполная. Уточни границы, только если они влияют на вывод." : "";
   return {text:(evidence?.text ?? "")+limit,links,protect:()=>guarded};
+}
+
+/** Pinned article continuations carry the authorization but no copied quote. */
+export function protectHistoryTurn(guarded:DirectAgentOptions,options:DirectAgentOptions) {
+  // A revoked answer must not leave partial text, tool arguments or a durable scratchpad.
+  guarded.onText=undefined;
+  guarded.onTaskState=undefined;
+  guarded.confirmWeb=options.confirmWeb && (async request=>{
+    if (request.kind==="builtin" && !request.publicOnly) return false;
+    const approved=await options.confirmWeb!(request);
+    if (approved) await guarded.verifyHistory!();
+    return approved;
+  });
+  guarded.diagnostic=(event,fields)=>options.diagnostic?.(event,fields);
 }
