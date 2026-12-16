@@ -43,7 +43,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   let photoRecovery: "model" | "import" | "prepare" | undefined;
   let photoLookups = 0;
   let state:TaskState = { ...beginTask(options.taskState, options.prompt), webPreference: webPreference(options) };
-  const emit = () => { options.onTaskState?.(state); };
+  const emit = () => { if (!options.verifyHistory) options.onTaskState?.(state); };
   const observe = (e: TaskEvidence) => { state = { ...recordEvidence(state, e), webPreference: state.webPreference }; emit(); };
   const fingerprint = (p: { title: string; body: string; section?: string; newSection?: string; kind?: string; person?: string; date?: string }) => JSON.stringify([p.title, p.body, p.section, p.newSection, p.kind, p.person, p.date]);
   const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n), n.id as string | undefined]));

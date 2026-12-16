@@ -1,3 +1,5 @@
+import { historyGrantActive } from "./settings";
+import { HistoryAccessError, protectHistoryTurn } from "./history-sources";
 import { historyForTurn } from "./history-search";
 import { visibleMessageText } from "./dialogue";
 import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
@@ -441,7 +443,7 @@ export class DirectChatStore {
       if (!accepted || this.disposed) return;
       trace("turn.question_persisted");
       if (aborter.signal.aborted) throw new Error("aborted");
-      const { articleSelection, articleContinuation } = articleTurnContext(submitted, intent?.articleRowId);
+      const { articleSelection, articleContinuation, pinned } = articleTurnContext(submitted, intent?.articleRowId);
       if (intent?.inboxApprovalRowId) {
         if (!this.inboxTriage.beginTurn(id,intent.inboxApprovalRowId,inboxTurnId))
           throw new Error("Разрешение на разбор «Входящих» истекло. Запросите его снова.");
@@ -479,6 +481,16 @@ export class DirectChatStore {
         update: (patch, save) => this.update(id, patch, save),
         persist: conversation => this.persist(conversation),
       });
+      if (pinned?.historySources) {
+        agentOptions.articleSources=pinned.historySources;
+        agentOptions.verifyHistory=async()=>{
+          if (!currentTransfer() || !await historyGrantActive(this.profile,settings)) throw new HistoryAccessError();
+          await this.checkReplySources({conversationId:id,rowId:pinned.id},true);
+          if (!currentTransfer()) throw new HistoryAccessError();
+        };
+        await agentOptions.verifyHistory();
+        protectHistoryTurn(agentOptions,{...agentOptions});
+      }
       if (!documentPlan && !intent?.inboxApprovalRowId && !intent?.articleRowId)
         agentOptions.approvedHistory=historyForTurn({
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
@@ -631,6 +643,11 @@ export class DirectChatStore {
       if(!c || c.busy || c.deleting || this.disposed) return;
       if(!settings){this.publish({error:"Сначала подключите модель для разбора «Входящих»."});return;}
       try{
+        if (row.historySources) {
+          await this.checkReplySources({conversationId:c.id,rowId},true);
+          if(this.snapshot.activeId!==c.id || !this.snapshot.conversations.some(x=>x===c))
+            throw new Error("Диалог изменился.");
+        }
         if(!this.inboxTriage.confirm(c.id,rowId,row.inboxApproval))
           throw new Error("Разрешение устарело. Запросите разбор «Входящих» снова.");
         const updated=this.update(c.id,{rows:c.rows.map(r=>r.id===rowId
@@ -653,6 +670,11 @@ export class DirectChatStore {
     const { handler, proposal } = selected;
     this.update(c.id, { movingRowId: rowId });
     try {
+      if (row?.historySources) {
+        await this.checkReplySources({conversationId:c.id,rowId},true);
+        if(this.snapshot.activeId!==c.id || this.snapshot.conversations.find(x=>x.id===c.id)?.movingRowId!==rowId)
+          throw new Error("Предложение изменилось.");
+      }
       const receipt = handler.kind==="inbox_triage"
         ? await handler.confirm(this.profile, proposal, selectedInboxIds)
         : await handler.confirm(this.profile, proposal);

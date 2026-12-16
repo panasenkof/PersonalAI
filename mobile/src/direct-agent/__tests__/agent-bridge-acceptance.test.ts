@@ -707,6 +707,8 @@ test("X017: a protected note is staged until the answer and rechecks the origina
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const note={title:"Ремонт",body:"За ремонт заплатил 1870 рублей.",kind:"note",date:null,person:null};
   const {store,repo,records,transport,diagnostic}=fixture([
+    tool("workspace_put",{key:"amount",kind:"finding",content:note.body},"private"),
+    tool("propose_move_local_note",moveArgs,"move"),
     tool("draft_memory_fact",note,"d"),answer("Проверьте запись."),
   ]);
   const source={text:"Ремонт велосипеда — 1870 рублей",role:"user" as const,conversationId:"old",rowId:"r",version:"e".repeat(64)};
@@ -722,6 +724,8 @@ test("X017: a protected note is staged until the answer and rechecks the origina
     const chat=records.get(id)!;
     expect(transport.mock.calls[0][1].body).toContain("draft_memory_fact");
     expect(chat.rows.map(r=>r.role)).toEqual(["user","assistant"]);
+    expect(chat.rows[1].moveProposal).toMatchObject({noteId:move.noteId});
+    expect(transport.mock.calls[1][1].body).toContain("current_turn");
     expect(chat.drafts).toHaveLength(1);
     expect(chat.drafts[0]).toMatchObject({historyAnswerId:chat.rows[1].id,body:note.body});
     expect(JSON.stringify([diagnostic.mock.calls,chat.taskState])).not.toContain("1870");
@@ -732,14 +736,32 @@ test("X017: a protected note is staged until the answer and rechecks the origina
     await reopened.initialize(); reopened.select(id);
     const draft=reopened.getSnapshot().conversations.find(c=>c.id===id)!.drafts[0];
     await reopened.toggleHistoryExclusion("old");
+    await reopened.confirmProposal(chat.rows[1].id);
+    expect(confirmMove).not.toHaveBeenCalled();
     await reopened.approve(draft);
     expect(saveApprovedNote).not.toHaveBeenCalled();
     await reopened.toggleHistoryExclusion("old");
+    await Promise.all([reopened.confirmProposal(chat.rows[1].id),reopened.confirmProposal(chat.rows[1].id)]);
+    expect(confirmMove).toHaveBeenCalledTimes(1);
     (saveApprovedNote as jest.Mock).mockResolvedValueOnce("saved");
     await Promise.all([reopened.approve(draft),reopened.approve(draft)]);
     expect(saveApprovedNote).toHaveBeenCalledTimes(1);
     reopened.dispose();
   } finally {store.dispose();grant.mockRestore();}
+});
+
+test.each(connections)("X017 %s: a late citation preserves the prepared Inbox card, without persisting task state",async(provider,baseUrl,model)=>{
+  const source={conversationId:"old",rowId:"r",role:"user" as const,version:"e".repeat(64),text:"Другая запись"};
+  const transport=jest.fn().mockResolvedValueOnce(step(provider,"request_inbox_triage_access",{limit:2}))
+    .mockResolvedValueOnce(step(provider,"search_conversation_history",{query:"уточнение"}))
+    .mockResolvedValueOnce(step(provider));
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},prompt:"Разбери входящие",history:[],
+    lookup:async()=>[],propose:jest.fn(),transferAvailable:()=>true,transport,
+    approvedHistory:async q=>({rows:!q||q==="уточнение"?[source]:[]}),
+    requestInboxTriageApproval:limit=>({conversationId:"c",limit,label:"Разрешить"})});
+  expect(result.historySources).toHaveLength(1);
+  expect(result.inboxApproval).toMatchObject({limit:2});
+  expect(result.taskState).toBeUndefined();
 });
 
 test("X017: AppLock while waiting for an answer leaves no partial text, action or draft in the encrypted chat",async()=>{
@@ -843,7 +865,8 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
     expect(transport.mock.calls[3][1].body).toContain("делали в мастерской");
     expect(transport.mock.calls[3][1].body).not.toContain("1870");
     expect(transport.mock.calls[4][1].body).toContain("1870 рублей");
-    expect(transport.mock.calls[4][1].body).not.toMatch(/базилика|Личное о|workspace_put/);
+    expect(transport.mock.calls[4][1].body).not.toMatch(/базилика|Личное о/);
+    expect(transport.mock.calls[4][1].body).toContain("только до конца текущего ответа");
     expect(transport.mock.calls[4][1].body).toContain("draft_memory_fact");
     expect(records.get(second)?.rows.at(-1)?.historySources?.map(link=>link.rowId)).toEqual(["r3","r2"]);
     expect(JSON.stringify([records.get(second)?.taskState,diagnostic.mock.calls])).not.toMatch(/1870|белые пятна/);

@@ -1,3 +1,4 @@
+import * as connections from "../settings";
 import { DirectChatStore } from "../chat-store";
 import { selectSavedAiArticles } from "../article-selection";
 import { parseConversation, type ConversationRepository, type SavedConversation,
@@ -100,6 +101,36 @@ test("button 'Показать ещё' creates a model turn, pinned to the click
   expect(store.getSnapshot().conversations[0].question).toBe("Несвязанный черновик");
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toBe("Вторая страница");
   store.dispose();
+});
+
+test("protected cursor needs an explicit click and live original on each continuation",async()=>{
+  const grant=jest.spyOn(connections,"historyGrantActive").mockResolvedValue(true);
+  const {repo,records,runner}=fixture();
+  const link={conversationId:"old",rowId:"r",role:"user" as const,version:"e".repeat(64)};
+  const original={...link,text:"Не пересылать цитату"};
+  records.set("old",{id:"old",title:"Старый",createdAt:"now",updatedAt:"now",question:"",drafts:[],
+    rows:[{id:"r",role:"user",text:original.text}]});
+  repo.readHistorySource=async()=>original;
+  const store=new DirectChatStore("guest",repo,runner);
+  try {
+    await store.initialize();store.create();
+    const id=store.getSnapshot().activeId!;
+    runner.mockResolvedValueOnce({text:"Выборка",sources:[],requests:1,articlePage:page,historySources:[link]});
+    store.setQuestion("Подбери статьи");await store.send(settings);
+    const first=records.get(id)!.rows.at(-1)!;
+    runner.mockResolvedValueOnce({text:"Ответ",sources:[],requests:1});
+    store.setQuestion("Другая задача");await store.send(settings);
+    expect(runner.mock.calls[1][0].articleContinuation).toBeUndefined();
+    await store.continueArticlesWithAgent(settings,first.id);
+    const pinned=runner.mock.calls[2][0];
+    expect(pinned.articleContinuation).toEqual(page);
+    expect(pinned.articleSources).toEqual([link]);
+    expect(JSON.stringify(pinned)).not.toContain(original.text);
+    await store.toggleHistoryExclusion("old");
+    await expect(pinned.verifyHistory()).rejects.toThrow();
+    await store.continueArticlesWithAgent(settings,first.id);
+    expect(runner).toHaveBeenCalledTimes(3);
+  } finally {store.dispose();grant.mockRestore();}
 });
 
 test("typed 'Покажи ещё' also uses the agent and receives the prior cursor",async()=>{

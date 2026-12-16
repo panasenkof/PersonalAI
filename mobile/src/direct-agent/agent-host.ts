@@ -304,18 +304,16 @@ export function pendingTurnPatch(input: {
 /** Prefer the explicit cursor pinned to the clicked article page; never
  * resurrect an exhausted selection from an older page. */
 export function articleTurnContext(current: LiveConversation, articleRowId?: string) {
-      const articleSelection=[...current.rows].reverse().find(row=>
-        row.role==="assistant" && row.articlePage?.selected?.length)?.articlePage;
-      // Do not reuse an obsolete cursor if a newer article page has already
-      // exhausted the selection. An explicit button can pin its own row.
-      const latestArticleRow=[...current.rows].reverse().find(row=>
-        row.role==="assistant" && row.articlePage);
-      const articleContinuation=(articleRowId
-        ? current.rows.find(row=>row.id===articleRowId &&
-          row.role==="assistant" && row.articlePage?.nextCursor)
-        : latestArticleRow?.articlePage?.nextCursor ? latestArticleRow : undefined)?.articlePage;
-
-  return { articleSelection, articleContinuation };
+  const pages=[...current.rows].reverse().filter(row=>row.role==="assistant" && row.articlePage);
+  const pinned=articleRowId ? pages.find(row=>row.id===articleRowId && row.articlePage?.nextCursor) : undefined;
+  const latest=pinned ?? pages[0];
+  // Never replay protected filters implicitly or fall back to an older cursor.
+  const selected=pinned ?? pages.find(row=>row.articlePage?.selected?.length);
+  return {
+    articleSelection:pinned || !selected?.historySources ? selected?.articlePage : undefined,
+    articleContinuation:(pinned || !latest?.historySources) && latest?.articlePage?.nextCursor ? latest.articlePage : undefined,
+    pinned,
+  };
 }
 
 /** Identical H-SAVE1b workflow over the same serialized chat writer.

@@ -79,7 +79,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // searched again (п. 14). A failure only means the usual «ничего не нашлось».
   const aboutMe = /(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(options.prompt);
   const asksAboutLink = !restricted && (options.previousSources || []).length > 0 && OPEN_LINK_REQUEST.test(options.prompt);
-  if (prefetch && !attached && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
+  if (prefetch && !attached && !options.verifyHistory && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
     status?.("Ищу в памяти другими словами");
     options.diagnostic?.("memory.rewrite_started");
     try {
@@ -103,7 +103,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // one-call limit. Otherwise let the model propose a search in the tool loop.
   // A personal lookup requires one isolated public call and one private
   // synthesis, in the same main-call budget. Never grant native web on replay.
-  const combinePublic=Boolean(native && (evidence || (notes.length && !options.localPhotoCount)));
+  const combinePublic=Boolean(native && (evidence || options.verifyHistory || (notes.length && !options.localPhotoCount)));
   const explicit = native && !combinePublic && !options.localPhotoCount && asksForWeb(options.prompt);
   const builtinWeb = explicit && await options.confirmWeb!(builtinWebRequest(options)) === true;
   const offerBuiltin = native && !explicit && options.maxRequests !== 1 &&

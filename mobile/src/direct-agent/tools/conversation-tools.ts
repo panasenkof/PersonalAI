@@ -61,7 +61,7 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
         // A question left in an older saved TaskState cannot retain a new file.
         turn.askedForClarification = turn.state.openQuestions.some(Boolean);
         turn.emit();
-        return { status: "state_updated", personalMemorySaved: false };
+        return { status: "state_updated", ...(options.verifyHistory?{scope:"current_turn"}:{}), personalMemorySaved: false };
       }, verify: r => r.status === "state_updated" ? "state_updated" : "failed" },
     ...(options.saveWorkspace && options.workspaceAvailable && !options.skipLocalMemory ? [
       { definition:{name:"workspace_put",
@@ -87,9 +87,9 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
           return {error:"workspace_capacity_reached"};
         const entries=[...previous.filter(e=>e.key!==entry.key),entry];
         const next={...turn.state,workspace:{version:1 as const,goal:turn.state.goal,entries}};
-        await options.saveWorkspace!(next);
+        if (!options.verifyHistory) await options.saveWorkspace!(next);
         turn.state=next;
-        return {status:"workspace_written",scope:"current_task",
+        return {status:"workspace_written",scope:options.verifyHistory?"current_turn":"current_task",
           key:entry.key,kind:entry.kind,entries:entries.length,
           personalMemorySaved:false,verifiedSource:false};
       },
@@ -138,9 +138,9 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
         if(Object.keys(args).length)return {error:"invalid_workspace_args"};
         const discarded=turn.state.workspace?.entries.length||0;
         const next={...turn.state,workspace:undefined};
-        await options.saveWorkspace!(next);
+        if (!options.verifyHistory) await options.saveWorkspace!(next);
         turn.state=next;
-        return {status:"workspace_cleared",discarded,personalMemoryDeleted:false};
+        return {status:"workspace_cleared",...(options.verifyHistory?{scope:"current_turn"}:{}),discarded,personalMemoryDeleted:false};
       },
       verify:(r:Record<string,unknown>)=>r.status==="workspace_cleared"&&
         r.personalMemoryDeleted===false?"state_updated" as const:"failed" as const,

@@ -17,11 +17,11 @@ const page = {
   nextCursor: { beforeCreatedAt: "2026-09-01T12:00:00.000Z", beforeId: "note-1" },
   unknownPublicationCount: 4,
 };
-function harness(enabled = true) {
+function harness(enabled = true, verifyHistory?:()=>Promise<void>) {
   const selectArticles = jest.fn().mockResolvedValue(page);
   const opts = { settings, prompt: "Обобщи мои статьи об ИИ за неделю",
     history: [], lookup: jest.fn().mockResolvedValue([]),
-    propose: jest.fn(), ...(enabled ? {selectArticles} : {}) };
+    propose: jest.fn(), verifyHistory, ...(enabled ? {selectArticles} : {}) };
   return { selectArticles, catalog: createToolCatalog(opts, [], [], []) };
 }
 
@@ -87,8 +87,8 @@ test("9T1: empty is not invented as a read article", async () => {
   expect(result).toMatchObject({outcome:"empty",count:0,records:[],contentIncluded:false});
 });
 
-test("9T1: an LLM shortlist saves its exact anchored continuation for the existing Show More flow",async()=>{
-  const {catalog}=harness();
+test.each([true,false])("9T1: exact Show More cursor with protected context=%s",async protectedTurn=>{
+  const {catalog}=harness(true,protectedTurn?async()=>{}:undefined);
   const result=await catalog.run("select_local_articles",request);
   expect(result).toMatchObject({outcome:"found",hasMore:true});
   const saved=catalog.finish().articlePage;
