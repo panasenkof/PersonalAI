@@ -509,8 +509,22 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
       await returnToChat();
-      await page.getByLabel('Новый диалог', { exact: true }).click();
-      await page.getByText('Начать пустой диалог. Предыдущие диалоги останутся в истории.', { exact: true }).waitFor();
+      const newChat=page.getByLabel('Новый диалог', {exact:true});
+      assert(await newChat.isEnabled());
+      await newChat.hover();
+      await page.mouse.down();
+      try {
+        await page.getByText('Начать пустой диалог. Предыдущие диалоги останутся в истории.', {exact:true}).waitFor();
+      } finally { await page.mouse.up(); }
+      await newChat.click();
+      assert(await newChat.isDisabled());
+      await page.getByLabel('История диалогов', {exact:true}).click();
+      const addChat=page.getByLabel('Создать новый диалог', {exact:true});
+      await addChat.waitFor();
+      assert(await addChat.isDisabled());
+      assert.equal(await page.getByLabel('Открыть диалог Новый диалог', {exact:true}).count(),0);
+      await page.getByLabel('Закрыть панель Мои диалоги', {exact:true}).click();
+      await addChat.waitFor({state:'hidden'});
       assert.equal(await page.getByLabel('Сообщение ассистенту', { exact: true }).inputValue(), '', 'New-chat action opens an empty usable conversation');
       await page.getByLabel('Сообщение ассистенту', { exact: true }).fill('Второй вопрос');
       await page.getByLabel('Отправить запрос', { exact: true }).click();

@@ -12,7 +12,7 @@ const PAGE_SIZE = 30;
 
 /** U1 history surface. The active chat, drafts and running agent stay in ChatStore. */
 export function ConversationHistorySheet({
-  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, onSummary, onToggleHistory,
+  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, newChatEnabled=true, onSummary, onToggleHistory,
 }: {
   visible: boolean;
   conversations: readonly LiveConversation[];
@@ -20,6 +20,7 @@ export function ConversationHistorySheet({
   onClose: () => void;
   onSelect: (conversation: LiveConversation, rowId?: string) => void;
   onDelete: (conversation: LiveConversation) => void;
+  newChatEnabled?: boolean;
   onNewChat: () => void;
   onToggleHistory?: (conversation: LiveConversation) => void;
   onSummary?: (conversation: LiveConversation) => void;
@@ -118,6 +119,6 @@ export function ConversationHistorySheet({
         onPress={() => setLimit(previous => previous + PAGE_SIZE)} />
     </View> : null}
     <NebulaAction icon="plus" label="Новый диалог"
-      accessibilityLabel="Создать новый диалог" onPress={onNewChat} />
+      accessibilityLabel="Создать новый диалог" disabled={!newChatEnabled} onPress={onNewChat} />
   </BottomSheet>;
 }
