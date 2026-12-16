@@ -31,6 +31,39 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s searches af
   expect(result.sources).toContain("https://recipe.example/new"); expect(result.requests).toBe(3);
   expect(diagnostic).toHaveBeenCalledWith("agent.tools_available", expect.objectContaining({ names: expect.arrayContaining(["search_web", "read_web_page"]) }));
 });
+test("X017: typed cancellation carries no negative finding, a web-only refusal still permits a targeted note search", async () => {
+  const prompt = "Всё не надо покупать";
+  const saved = { id:"pump", title:"Насос", body:"Grundfos за 8450" };
+  const lookup = jest.fn(async (query:string) => query.includes("Grundfos") ? [saved] : []);
+  const quote = { conversationId:"old", rowId:"r", version:"a".repeat(64), role:"user" as const, text:saved.body };
+  const approvedHistory = jest.fn(async (query?:string) => ({
+    rows: query === undefined || query.includes("Grundfos") ? [quote] : [],
+  }));
+  const transport = jest.fn().mockResolvedValueOnce(reply("chat"))
+    .mockResolvedValueOnce(reply("chat", "search_local_notes", {query:"Grundfos"}))
+    .mockResolvedValueOnce(reply("chat"));
+  const confirmWeb = jest.fn();
+  const scenario = { ...opts(), lookup, approvedHistory, transferAvailable:()=>true, transport, confirmWeb,
+    history:[{role:"user" as const, content:"Сколько сейчас стоит Grundfos?"},
+      {role:"assistant" as const, content:"Проверить цену в интернете?"}] };
+  await runDirectAgent({ ...scenario, prompt });
+  expect(lookup).toHaveBeenCalledWith(prompt);
+  expect(confirmWeb).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(1);
+  const {messages} = JSON.parse(transport.mock.calls[0][1].body);
+  const input = messages.at(-1).content;
+  expect(input).toContain(quote.text);
+  expect(input).toContain(prompt);
+  expect(input).not.toMatch(/Сначала проверена память телефона|без совпадений|При отказе ответь на личную часть/);
+  expect(messages[0].content).toContain("отменил задачу");
+  expect(messages[0].content).toContain("только по итогам поиска самой записи");
+
+  const result = await runDirectAgent({ ...scenario, prompt:"Без интернета, напомни только цену покупки" });
+  expect(lookup).toHaveBeenLastCalledWith("Grundfos");
+  expect(result.memory).toContainEqual(expect.objectContaining({id:saved.id, via:"assistant"}));
+  expect(transport.mock.calls[1][1].body).not.toContain("search_web");
+  expect(confirmWeb).not.toHaveBeenCalled();
+});
 test("the log's recipe can be read from memory without a search", async () => {
   let step = 0;
   const transport = jest.fn(async (url: string) => {
