@@ -262,7 +262,8 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
   }
 }
 
-export async function saveDirectConnections(profile: string, value: DirectConnections): Promise<void> {
+/** Restored data is never proof of current permission to send conversation excerpts. */
+export async function saveDirectConnections(profile: string, value: DirectConnections, source?:"owner"): Promise<void> {
   if (value.connections.length < 1 || value.connections.length > 20 ||
       new Set(value.connections.map(c => c.id)).size !== value.connections.length ||
       !value.connections.some(c => c.id === value.activeId)) throw new Error("Выберите активное подключение");
@@ -291,7 +292,8 @@ export async function saveDirectConnections(profile: string, value: DirectConnec
     if (item.allowWeb && searchProvider === "yandex" && !searchFolderId) throw new Error("Введите идентификатор каталога Yandex Cloud (folder ID)");
     if (item.allowWeb && searchProvider === "builtin" && provider !== "openai") throw new Error("Встроенный поиск доступен через OpenAI Responses");
     const { allowMemory: _legacyMemoryFlag, ...current } = item as DirectConnection & { allowMemory?: boolean };
-    return { ...current, name: item.name.trim().slice(0, 60), provider, baseUrl,
+    return { ...current, allowHistory:source==="owner" && item.allowHistory===true ? true : undefined,
+      name: item.name.trim().slice(0, 60), provider, baseUrl,
       model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), searchProvider, searchFolderId,
       apiKey: item.apiKey.trim() ? validateSecret(item.apiKey) : "",
       webSearchKey: "", searchKeys, searchSecret: JSON.stringify(searchKeys),

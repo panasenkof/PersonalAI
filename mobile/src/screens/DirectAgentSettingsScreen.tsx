@@ -173,7 +173,7 @@ export function DirectAgentSettingsScreen() {
     setBusy(true); setNotice("");
     try {
       await saveDirectConnections(profile, { ...value, activeId: selectedId,
-        connections: value.connections.map(c => c.searchProvider === "builtin" && c.provider !== "openai" ? { ...c, searchProvider: "tavily" as const } : c) });
+        connections: value.connections.map(c => c.searchProvider === "builtin" && c.provider !== "openai" ? { ...c, searchProvider: "tavily" as const } : c) }, "owner");
       setLeaving(true);
     } catch (e) { setNotice((e as Error).message); }
     finally { pending.current = false; setBusy(false); }

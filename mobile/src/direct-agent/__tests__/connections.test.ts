@@ -12,18 +12,21 @@ beforeEach(() => {
 test("switching active connection and reloading preserves all credentials, endpoints and models", async () => {
   const a = { ...newDirectConnection("openai", "one"), name: "Cloud", allowHistory:true, apiKey: "key-a", model: "gpt-4.1" };
   const b = { ...newDirectConnection("anthropic", "two"), name: "Gateway", baseUrl: "https://my.example/v1", apiKey: "key-b", model: "vendor/claude" };
-  await saveDirectConnections("guest", { activeId: "one", connections: [a, b] });
+  await saveDirectConnections("guest", { activeId: "one", connections: [a, b] }, "owner");
   let saved = await loadDirectConnections("guest");
   expect(saved.connections).toEqual(expect.arrayContaining([expect.objectContaining(a), expect.objectContaining(b)]));
   expect(await historyGrantActive("guest",a)).toBe(true);
   for (const patch of [{model:"other"},{apiKey:"other"},{baseUrl:"https://other.example"},{id:"two"}])
     expect(await historyGrantActive("guest",{...a,...patch})).toBe(false);
-  await saveDirectConnections("guest", { ...saved, activeId: "two" });
+  await saveDirectConnections("guest", { ...saved, activeId: "two" }, "owner");
   expect(await historyGrantActive("guest",a)).toBe(false);
   expect(await historyGrantActive("guest",b)).toBe(false);
   expect(await loadDirectSettings("guest")).toMatchObject(b);
   saved = await loadDirectConnections("guest");
   expect(saved.connections.find(c => c.id === "one")).toMatchObject(a);
+  await saveDirectConnections("guest", JSON.parse(JSON.stringify({...saved,activeId:"one"})));
+  expect((await loadDirectSettings("guest")).allowHistory).toBeUndefined();
+  expect(await historyGrantActive("guest",a)).toBe(false);
   expect((await loadDirectSettings("other-profile")).apiKey).toBe("");
 });
 test("an interrupted save leaves the whole previous configuration active", async () => {
