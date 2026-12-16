@@ -1314,6 +1314,20 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         assert.equal(await composer.inputValue(),"Я ещё пишу…");
         assert.equal(requests.length,beforeSource);
         console.log("PASS "+width+"px: local conversation source, return and unsent draft");
+        if (width===320) {
+          const notesBefore=await savedNotes();
+          await action("Сохранить ответ в заметки").click();
+          await entry.getByText(/Черновик из ответа ИИ/).waitFor();
+          await entry.evaluate(()=>{
+            const key=Object.keys(localStorage).find(k=>k.startsWith("qa.chats."));
+            localStorage.setItem(key,JSON.stringify(JSON.parse(localStorage.getItem(key)).filter(c=>c.id!=="garden")));
+          });
+          await action("Сохранить запись").click();
+          await entry.getByText(/Исходные сообщения изменились или недоступны/).waitFor();
+          assert.deepEqual(await savedNotes(),notesBefore);
+          assert.equal(requests.length,beforeSource);
+          console.log("PASS 320px: deleting an original with its reply editor open prevents a stale save");
+        }
       }
       assert.deepEqual(errors,[]);
       console.log(`PASS ${width}px: scripted portions of X002/X011/X014 voice setup, dictated draft, manual correction, dismissal, one approval, source + Back, offline manual note and correction`);

@@ -53,8 +53,10 @@ export type DirectAgentOptions = {
   settings: DirectAgentSettings;
   prompt: string;
   history: AgentTurn[];
-  /** Host-only, already approved for this recipient and turn. Absent by default. */
+  /** Re-read with fresh scoped permissions, preserving order. No default grant. */
   approvedHistory?: () => Promise<readonly HistoryExcerpt[]>;
+  /** Installed internally only after prior messages are actually selected. */
+  verifyHistory?: () => Promise<void>;
   attachments?: ChatAttachment[];
   /** Restricted imports and document synthesis skip personal-memory prefetch. */
   skipLocalMemory?: boolean;
@@ -212,6 +214,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);
   options.diagnostic?.("agent.call_limit", { maxRequests });
   const initial = await prepareDirectContext(options);
+  if (initial.protect) options=initial.protect();
   options.diagnostic?.("agent.context", { chars: initial.context.length, notes: initial.notes.length,
     used: initial.used.length, builtinWeb: initial.builtinWeb });
   // The same authoritative registry both advertises and executes tools.

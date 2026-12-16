@@ -1,3 +1,4 @@
+import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
 import { imageCapability } from "./attachment-capabilities";
 import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachment } from "./chat-attachments";
 
@@ -60,27 +61,50 @@ export class DirectChatStore {
   closeSource() {
     if (this.snapshot.sourcePreview) this.publish({sourcePreview:undefined});
   }
-  /** Owner-initiated local view only. Never change chats or reuse cached text. */
-  async openSource(source:HistorySource) {
-    const currentId=this.snapshot.activeId;
-    if (!currentId || this.disposed || !localMemorySessionUnlocked() || this.snapshot.transferApproval) return;
-    const preview={source};
+  /** A local request by the owner never grants permission to an agent. */
+  private async readOriginal(currentId:string,source:HistorySource,active:()=>boolean) {
     const canRead=(profile:string,id:string,rowId?:string)=>{
-      const {activeId,conversations,sourcePreview}=this.snapshot;
-      return !this.disposed && sourcePreview===preview && activeId===currentId && localMemorySessionUnlocked() &&
+      const {conversations}=this.snapshot;
+      return !this.disposed && active() && localMemorySessionUnlocked() &&
         profile===this.profile && id===source.conversationId && id!==currentId &&
         (!rowId || rowId===source.rowId) &&
         conversations.some(c=>c.id===currentId && !c.deleting && c.rows.some(r=>r.historySources?.includes(source))) &&
         conversations.some(c=>c.id===id && !c.deleting && c.rows.some(r=>r.id===source.rowId));
     };
-    this.publish({sourcePreview:preview});
     const origin=canRead(this.profile,source.conversationId) && await this.repository.readHistorySource?.({
       currentId,conversationIds:[source.conversationId],signal:this.lifetime.signal,canRead,
     },source).catch(()=>undefined);
+    return origin && origin.version===source.version && origin.role===source.role &&
+      canRead(this.profile,origin.conversationId,origin.rowId) ? origin : undefined;
+  }
+  async openSource(source:HistorySource) {
+    const currentId=this.snapshot.activeId;
+    if (!currentId || this.disposed || !localMemorySessionUnlocked() || this.snapshot.transferApproval) return;
+    const preview={source};
+    this.publish({sourcePreview:preview});
+    const origin=await this.readOriginal(currentId,source,()=>this.snapshot.sourcePreview===preview &&
+      this.snapshot.activeId===currentId);
     if (this.snapshot.sourcePreview!==preview) return;
-    if (origin && canRead(this.profile,origin.conversationId,origin.rowId)) {
+    if (origin) {
       this.publish({sourcePreview:{source,text:origin.text}});
     } else this.publish({sourcePreview:undefined,notice:"Исходное сообщение недоступно или изменилось."});
+  }
+  /** Revalidate at both entry to the editor and final confirmation. */
+  async prepareReplyNote(locator:ChatReplyLocator) {
+    const {conversationId,rowId}=locator;
+    const find=()=>this.snapshot.conversations.find(c=>c.id===conversationId && !c.deleting)
+      ?.rows.find(row=>row.id===rowId && row.role==="assistant");
+    const answer=find();
+    if (answer?.historySources) {
+      const epoch=this.transferEpoch;
+      const sources=answer.historySources;
+      const active=()=>epoch===this.transferEpoch && find()===answer && !this.disposed && localMemorySessionUnlocked() &&
+        sources.every(link=>this.snapshot.conversations.some(c=>c.id===link.conversationId && !c.deleting));
+      const originals=await Promise.all(sources.map(source=>this.readOriginal(conversationId,source,active)));
+      if (!active() || !originals.length || originals.some(row=>!row))
+        throw new Error("Исходные сообщения изменились или недоступны. Заново запросите ответ перед сохранением.");
+    }
+    return prepareAssistantReplyNote(this.snapshot.conversations,locator);
   }
   dismissPrivateOverlays() {
     this.closeSource();
@@ -426,12 +450,13 @@ export class DirectChatStore {
         persist: conversation => this.persist(conversation),
       });
       const result = documentPlan ? await runDocumentSynthesis(agentOptions,documentPlan,this.runner) : await this.runner(agentOptions);
+      if (result.historySources && !currentTransfer()) throw new Error("Доступ к беседе изменился.");
       const c = this.snapshot.conversations.find(c => c.id === id);
       if (!c || this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
       trace("turn.completed", { elapsedMs: Date.now() - startedAt, requests: result.requests,
         answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0 },
-        intent?.inboxApprovalRowId ? undefined : { answer: result.text, sources: result.sources.join("\n") });
+        intent?.inboxApprovalRowId || result.historySources ? undefined : { answer: result.text, sources: result.sources.join("\n") });
       const answerRowId=Crypto.randomUUID();
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");

@@ -39,6 +39,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   const endpoint = apiEndpoint(settings);
   const model = validateModel(settings.model);
   const search = await prepareDirectContext(options);
+  if (search.protect) options=search.protect();
   options.diagnostic?.("agent.context", { chars: search.context.length,
     used: search.used.length, builtinWeb: search.builtinWeb });
   const sources: string[] = [];

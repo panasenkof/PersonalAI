@@ -67,7 +67,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // An authorized private turn must not advertise web, drafting, memory
     // search, workspaces, external actions or any other tool.
     : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
-    : specs;
+    // No action, workspace or remote service may acquire a persistent grant
+    // from a quoted conversation. The protected turn has no web tools.
+    : options.verifyHistory ? specs.filter(s=>s.effect==="read") : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
   const onlineTools = new Set([REQUEST_BUILTIN, ...web.definitions.map(tool=>tool.name)]);
   const permitted = (name:string) => !onlineTools.has(name) ||
@@ -77,6 +79,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   if (sources.length) observe({ tool: "search_web", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: sources.join("\n").slice(0, 600) });
   async function run(name: string, raw: unknown): Promise<Record<string, unknown>> {
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
+    if (options.verifyHistory) await options.verifyHistory();
     const canonical = name === "draft_local_note" ? FACT_TOOL_NAME : name;
     const spec = registry.get(canonical);
     options.diagnostic?.("llm.tool_requested", { name, argumentsChars: JSON.stringify(raw)?.length || 0 }, diagnosticToolArguments(canonical, raw));
@@ -111,6 +114,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
   function finish(): Pick<DirectResult, "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
+    // No continuation, pending action or workspace survives a scoped read.
+    if (options.verifyHistory) return {};
     turn.state = { ...turn.state, turnStatus: "answered" }; emit();
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const checked = selected && articleCoverage.summary(selected);
