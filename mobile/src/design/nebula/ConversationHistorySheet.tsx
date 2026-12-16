@@ -12,7 +12,7 @@ const PAGE_SIZE = 30;
 
 /** U1 history surface. The active chat, drafts and running agent stay in ChatStore. */
 export function ConversationHistorySheet({
-  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, onSummary,
+  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, onSummary, onToggleHistory,
 }: {
   visible: boolean;
   conversations: readonly LiveConversation[];
@@ -21,6 +21,7 @@ export function ConversationHistorySheet({
   onSelect: (conversation: LiveConversation, rowId?: string) => void;
   onDelete: (conversation: LiveConversation) => void;
   onNewChat: () => void;
+  onToggleHistory?: (conversation: LiveConversation) => void;
   onSummary?: (conversation: LiveConversation) => void;
 }) {
   const t = useTheme();
@@ -66,7 +67,8 @@ export function ConversationHistorySheet({
       const target = searching ? findHistoryMessageMatch(c, query) : null;
       const date = Date.parse(c.updatedAt);
       const dateText = Number.isFinite(date) ? new Date(date).toLocaleDateString() : "";
-      return <View key={c.id} style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
+      return <View key={c.id}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
         <Pressable testID={`chat-history-item-${c.id}`} accessibilityRole="button"
           accessibilityLabel={"Открыть диалог " + c.title}
           accessibilityHint={target ? "Перейти к найденному сообщению" : undefined}
@@ -98,6 +100,15 @@ export function ConversationHistorySheet({
             borderWidth:1,borderColor:t.secondary,borderRadius:12,backgroundColor:t.panel }}>
           <Feather name="trash-2" size={19} color={t.err} />
         </Pressable>
+        </View>
+        {onToggleHistory ? <Pressable accessibilityRole="checkbox" testID={"chat-history-exclude-"+c.id}
+          accessibilityLabel={"Исключить из ответов в других чатах — "+c.title}
+          aria-checked={Boolean(c.excludeFromHistory)} accessibilityState={{checked:Boolean(c.excludeFromHistory),disabled:cannotDelete}} disabled={cannotDelete}
+          onPress={()=>onToggleHistory(c)}
+          style={{minHeight:nebulaTouch.minimum,flexDirection:"row",alignItems:"center",gap:8,opacity:cannotDelete?0.5:1}}>
+          <Feather name={c.excludeFromHistory ? "check-square" : "square"} size={20} color={t.accent}/>
+          <Text style={{color:t.secondary,flex:1}}>Исключить из ответов в других чатах</Text>
+        </Pressable> : null}
       </View>;
     })}
     {shown.length < results.length ? <View style={{ alignItems: "flex-start" }}>

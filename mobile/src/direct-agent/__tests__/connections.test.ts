@@ -1,5 +1,5 @@
 import * as SecureStore from "expo-secure-store";
-import { loadDirectConnections, loadDirectSettings, newDirectConnection, saveDirectConnections } from "../settings";
+import { historyGrantActive, loadDirectConnections, loadDirectSettings, newDirectConnection, saveDirectConnections } from "../settings";
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(), WHEN_UNLOCKED_THIS_DEVICE_ONLY: "device" }));
 jest.mock("expo-crypto", () => ({ randomUUID: jest.fn(() => "generation-" + Math.random().toString(36).slice(2)) }));
 const vault = new Map<string, string>();
@@ -10,12 +10,17 @@ beforeEach(() => {
   (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async k => { vault.delete(k); });
 });
 test("switching active connection and reloading preserves all credentials, endpoints and models", async () => {
-  const a = { ...newDirectConnection("openai", "one"), name: "Cloud", apiKey: "key-a", model: "gpt-4.1" };
+  const a = { ...newDirectConnection("openai", "one"), name: "Cloud", allowHistory:true, apiKey: "key-a", model: "gpt-4.1" };
   const b = { ...newDirectConnection("anthropic", "two"), name: "Gateway", baseUrl: "https://my.example/v1", apiKey: "key-b", model: "vendor/claude" };
   await saveDirectConnections("guest", { activeId: "one", connections: [a, b] });
   let saved = await loadDirectConnections("guest");
   expect(saved.connections).toEqual(expect.arrayContaining([expect.objectContaining(a), expect.objectContaining(b)]));
+  expect(await historyGrantActive("guest",a)).toBe(true);
+  for (const patch of [{model:"other"},{apiKey:"other"},{baseUrl:"https://other.example"},{id:"two"}])
+    expect(await historyGrantActive("guest",{...a,...patch})).toBe(false);
   await saveDirectConnections("guest", { ...saved, activeId: "two" });
+  expect(await historyGrantActive("guest",a)).toBe(false);
+  expect(await historyGrantActive("guest",b)).toBe(false);
   expect(await loadDirectSettings("guest")).toMatchObject(b);
   saved = await loadDirectConnections("guest");
   expect(saved.connections.find(c => c.id === "one")).toMatchObject(a);

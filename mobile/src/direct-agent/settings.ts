@@ -23,6 +23,8 @@ export function migrateSearchProvider(value: unknown): { provider: SearchProvide
 }
 const validFolder = (value: unknown) => typeof value === "string" && /^[a-z0-9]{1,50}$/i.test(value.trim()) ? value.trim() : "";
 export type DirectAgentSettings = DirectAgentPreferences & {
+  id?: string;
+  allowHistory?: boolean;
   apiKey: string;
   /** Key of the selected search service (kept in step with `searchKeys`). */
   webSearchKey: string;
@@ -241,6 +243,7 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
       connections.push({
         id, name: String(item.name || "Модель").slice(0, 60), provider, baseUrl,
         model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), allowWeb: item.allowWeb === true,
+        ...(item.allowHistory === true && item.credentialIdentity === identityOf({provider,baseUrl}) ? {allowHistory:true} : {}),
         searchProvider: search.provider, searchFolderId: validFolder(item.searchFolderId),
         apiKey: item.credentialIdentity === identityOf({ provider, baseUrl }) ? savedApiKey || "" : "",
         ...(() => {
@@ -331,6 +334,14 @@ export async function loadDirectSettings(profile: string): Promise<DirectAgentSe
   const active = value.connections.find(c => c.id === value.activeId);
   if (!active) throw new Error("Выберите подключение в настройках");
   return active;
+}
+
+/** Compare locally, without logging or persisting a second copy of credentials. */
+export async function historyGrantActive(profile:string, recipient:DirectAgentSettings) {
+  if (recipient.allowHistory!==true || !recipient.id) return false;
+  const active=await loadDirectSettings(profile);
+  return active.allowHistory===true && active.id===recipient.id && active.provider===recipient.provider &&
+    active.model===recipient.model && active.baseUrl===recipient.baseUrl && active.apiKey===recipient.apiKey;
 }
 
 export type ProviderPreset = {

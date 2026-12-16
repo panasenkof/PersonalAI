@@ -62,6 +62,7 @@ export type DraftField = "title" | "body" | "date" | "person";
 export type ChatDraft = NoteProposal & { id: string; reviewDate?: boolean; reviewPerson?: boolean;
   textSource?:true; photos?:{count:number; originals:number; include?:true} };
 export type SavedConversation = {
+  excludeFromHistory?: true;
   id: string; title: string; createdAt: string; updatedAt: string;
   attachments?: ChatAttachment[]; rows: ChatRow[]; drafts: ChatDraft[]; question: string; interrupted?: boolean; taskState?: TaskState;
   context?: ConversationContext;
@@ -71,6 +72,7 @@ export type SavedConversation = {
 export type HistoryReadScope = {
   currentId:string;
   conversationIds:readonly string[];
+  versions?:ReadonlyMap<string,string>;
   signal:AbortSignal;
   canRead:(profile:string,conversationId:string,rowId?:string)=>boolean;
 };
@@ -249,6 +251,7 @@ export function parseConversation(json: string): SavedConversation | null {
   return {
     id: value.id, title: typeof value.title === "string" && value.title ? value.title : "Диалог",
     createdAt: value.createdAt, updatedAt: value.updatedAt, rows, drafts, ...(value.attachments?.length ? {attachments:checkedChatAttachments(value.attachments)} : {}),
+    ...(value.excludeFromHistory!=null && value.excludeFromHistory!==false ? {excludeFromHistory:true as const} : {}),
     question: typeof value.question === "string" ? value.question : "",
     ...(parseConversationContext(value.context) ? {context:parseConversationContext(value.context)} : {}),
     ...(parseTaskState(value.taskState) ? { taskState: parseTaskState(value.taskState) } : {}),
@@ -276,6 +279,8 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     page.incomplete=true;
     return;
   }
+  if (scope.versions && scope.versions.get(source.id)!==source.updated_at) return;
+  if (snapshot.excludeFromHistory!=null && snapshot.excludeFromHistory!==false) return;
   const seen = new Set<string>();
   const repeated = new Set<string>();
   for (const row of snapshot.rows) {

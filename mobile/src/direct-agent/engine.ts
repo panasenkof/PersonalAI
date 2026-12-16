@@ -54,7 +54,8 @@ export type DirectAgentOptions = {
   prompt: string;
   history: AgentTurn[];
   /** Re-read with fresh scoped permissions, preserving order. No default grant. */
-  approvedHistory?: () => Promise<readonly HistoryExcerpt[]>;
+  approvedHistory?: (query?:string,room?:number) => Promise<{rows:readonly HistoryExcerpt[]; incomplete?:boolean}>;
+  refineHistory?: (query:string) => Promise<{evidence?:string; incomplete:boolean}>;
   /** Installed internally only after prior messages are actually selected. */
   verifyHistory?: () => Promise<void>;
   attachments?: ChatAttachment[];

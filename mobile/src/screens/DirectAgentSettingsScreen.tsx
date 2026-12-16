@@ -115,7 +115,9 @@ export function DirectAgentSettingsScreen() {
   }
   function update(patch: Partial<DirectConnection>) {
     setCheck(null); setSearchCheck(null);
-    setValue(v => v ? { ...v, connections: v.connections.map(c => c.id === selectedId ? { ...c, ...patch } : c) } : v);
+    const recipientChanged = "baseUrl" in patch || "provider" in patch || "model" in patch || "apiKey" in patch;
+    setValue(v => v ? { ...v, connections: v.connections.map(c => c.id === selectedId ?
+      { ...c, ...patch, ...(recipientChanged ? {allowHistory:undefined} : {}) } : c) } : v);
   }
   /** The model key is bound to its address: a new address or type needs the key of that service. */
   function setAddress(baseUrl: string) { update({ baseUrl, provider: providerFor(type, baseUrl), apiKey: "" }); }
@@ -251,6 +253,16 @@ export function DirectAgentSettingsScreen() {
           {check ? <Text selectable accessibilityRole="alert" style={{ color: check.ok ? t.ok : t.err }}>{check.ok ? "Связь есть. Модель ответила: «" + check.reply + "»" : check.message}</Text> : null}
         </View>
         </Collapsible>
+
+        <View style={card}>
+          <View style={{flexDirection:"row",alignItems:"center",gap:12,minHeight:48}}>
+            <Text style={{color:t.text,flex:1}}>Учитывать прошлые беседы</Text>
+            <Switch disabled={busy} style={{minWidth:48,minHeight:48}} accessibilityLabel="Учитывать прошлые беседы"
+              accessibilityHint="Разрешить этому подключению получать подходящие фрагменты других диалогов"
+              value={selected.allowHistory===true} onValueChange={allowHistory=>update({allowHistory})}/>
+          </View>
+          <Text style={{color:t.muted,lineHeight:21}}>После сохранения это подключение сможет получать до пяти коротких фрагментов из других чатов для ответа. Исключить отдельный чат можно в «Моих диалогах». Чтобы отозвать доступ, выключите и сохраните настройки.</Text>
+        </View>
 
         <Collapsible id="connection.search" card={false} title="Интернет-поиск" summary={selected.allowWeb ? "Включён · " + SEARCH_OPTIONS.find(o => o.id === search)!.name : "Выключен"}>
         <View style={card}>

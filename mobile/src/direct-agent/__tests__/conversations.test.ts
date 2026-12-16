@@ -299,7 +299,7 @@ test("X017: historical excerpts are bounded and access is rechecked after SQLite
 test("X017: a link is local to the profile, author and complete original, including text after the excerpt",async()=>{
   const db=new DatabaseSync(":memory:"); db.exec(SCHEMA_SQL);
   (withLocalMemoryDatabase as jest.Mock).mockImplementation(async(_,work)=>work({
-    getAllAsync:async(sql:string,args:any[])=>db.prepare(sql).all(...args),
+    getAllAsync:async(sql:string,args:any[]=[])=>db.prepare(sql).all(...args),
     runAsync:async(sql:string,args:any[])=>db.prepare(sql).run(...args),
   }));
   const repo=conversationRepository("guest");
@@ -323,6 +323,10 @@ test("X017: a link is local to the profile, author and complete original, includ
   expect(await repo.readHistorySource({...scope,conversationIds:[]},ref)).toBeUndefined();
   expect(await repo.readHistorySource({...scope,canRead:()=>false},ref)).toBeUndefined();
   expect(await repo.readHistorySource(scope,{...ref,role:"assistant"})).toBeUndefined();
+  await repo.save({...old,excludeFromHistory:true});
+  expect((await repo.load())[0].excludeFromHistory).toBe(true);
+  expect(await open()).toBeUndefined();
+  expect((await repo.readHistory(scope).next()).done).toBe(true);
   // Local navigation must still work when the source has left the search window.
   await repo.save({...old,updatedAt:"later",rows:[...old.rows,
     ...Array.from({length:25},(_,i)=>({id:String(i),role:"user" as const,text:"Другая тема"}))]});
