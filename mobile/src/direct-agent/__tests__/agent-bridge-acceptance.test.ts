@@ -4,6 +4,8 @@
  * separately by local-memory/__tests__/chat-note-move.test.ts. */
 import { DirectChatStore } from "../chat-store";
 import { runDirectAgent } from "../engine";
+import { planDialogueSummary } from "../dialogue-summary";
+import { beginTask } from "../task-state";
 import { assistantRowFromResult } from "../agent-result";
 import { parseConversation,type ConversationRepository,type SavedConversation } from "../conversations";
 import {appendDictation} from "../../media/voice";
@@ -702,5 +704,35 @@ test("X017: AppLock while waiting for an answer leaves no partial text, action o
   expect(records.get(id)?.rows.map(r=>r.role)).toEqual(["user","info"]);
   expect(records.get(id)?.drafts).toEqual([]);
   guarded.dispose();
+  store.dispose();
+});
+
+test("X016: restoring and retrying an old photo cannot replay hidden instructions or overwrite a new draft",async()=>{
+  const {store,records,transport}=fixture([answer("Без поиска"),answer("Продолжим")]);
+  const text="Найди в интернете сведения о том, что изображено на приложенной фотографии. Определи объект по фото, "+
+    "затем воспользуйся разрешённым веб-поиском. Ответь по-русски, приведи проверяемые факты и ссылки на реальные источники. "+
+    "Если изображение или поиск недоступны, сообщи об этом, не выдумывай источники.";
+  const old={id:"old",title:"Фото",createdAt:"old",updatedAt:"old",question:"Неотправленная подпись",
+    taskState:beginTask(undefined,text),drafts:[],rows:[
+      {id:"u",role:"user" as const,text,attachments:[image]},
+      {id:"failed",role:"info" as const,text:"Ошибка",error:true},
+    ]};
+  records.set(old.id,parseConversation(JSON.stringify(old))!);
+  await store.initialize();
+  expect(transport).not.toHaveBeenCalled();
+  await store.retry(settings,"old","failed");
+  expect(store.getSnapshot().conversations[0].question).toBe(old.question);
+  store.setQuestion("Продолжим");
+  await store.send(settings);
+  const reopened=records.get("old")!;
+  const summary=planDialogueSummary(reopened,"all",settings.model,settings.provider);
+  expect(transport).toHaveBeenCalledTimes(2);
+  expectPrivate(transport.mock.calls);
+  for (const value of [...transport.mock.calls.map(call=>call[1].body),summary.source]) {
+    expect(value).not.toContain("Определи объект по фото");
+    expect(value).not.toContain("затем воспользуйся");
+    expect(value).toContain("Что изображено на фото?");
+  }
+  expect(reopened.rows[0]).toEqual(old.rows[0]);
   store.dispose();
 });

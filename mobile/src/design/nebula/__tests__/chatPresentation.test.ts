@@ -33,6 +33,8 @@ it("legacy internal web-photo prompts render as a concise message without modify
   expect(shown[0].text).toBe("Что изображено на фото? Найти информацию в интернете");
   expect(legacy.text).toContain("Определи объект по фото");
   expect(presentChatRows([{...legacy,attachments:undefined}],false)[0].text).toBe(legacy.text);
+  const own=legacy.text+" Только это мой текст, не запускай поиск.";
+  expect(presentChatRows([{...legacy,text:own}],false)[0].text).toBe(own);
 });
 
 it("old save notices no longer show the destination, user text and stored rows survive",()=>{

@@ -1,3 +1,4 @@
+import { visibleMessageText } from "./dialogue";
 import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
 import { imageCapability } from "./attachment-capabilities";
 import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachment } from "./chat-attachments";
@@ -354,7 +355,7 @@ export class DirectChatStore {
         this.publish({notice:"Фото больше недоступно. Прикрепите его заново."});
         return;
       }
-      submitted = { ...current, question: row.text, attachments: [...(row.attachments || []), ...(previous?.files || [])],
+      submitted = { ...current, question: visibleMessageText(row), attachments: [...(row.attachments || []), ...(previous?.files || [])],
         rows: current.rows.slice(0, current.rows.indexOf(row)) };
     }
     if (!intent && !submitted.question.trim() && !submitted.attachments?.length) return;

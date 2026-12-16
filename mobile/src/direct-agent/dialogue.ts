@@ -15,6 +15,21 @@ export const DIALOGUE_GUIDE =
   "Для сложного продолжения используй update_task_state, чтобы сохранить цель, выбор и открытые вопросы; при смене темы очисти прежний выбор. Статусы действий устанавливает приложение, не твоя уверенность. " +
   "Если нужен конкретный источник, не подменяй его своим вариантом. Отличай прочитанное от предположений, приводи ссылки только на полученные источники. ";
 
+// Read compatibility only. Earlier releases persisted the internal wording in
+// a photo row or in its task goal. Never generate a new request from this text.
+const OLD_PHOTO_REQUEST = "Найди в интернете сведения о том, что изображено на приложенной фотографии. "+
+  "Определи объект по фото, затем воспользуйся разрешённым веб-поиском.";
+const OLD_PHOTO_SUFFIX = " Ответь по-русски, приведи проверяемые факты и ссылки на реальные источники. "+
+  "Если изображение или поиск недоступны, сообщи об этом, не выдумывай источники.";
+export function visiblePhotoRequest(text:string) {
+  return text===OLD_PHOTO_REQUEST || text===OLD_PHOTO_REQUEST+OLD_PHOTO_SUFFIX
+    ? "Что изображено на фото? Найти информацию в интернете" : text;
+}
+export function visibleMessageText(row:ChatRow) {
+  return row.role==="user" && row.attachments?.some(f=>f.kind==="image")
+    ? visiblePhotoRequest(row.text) : row.text;
+}
+
 /** In the absence of an authorized source re-read, only an unannotated
  * utterance can be reused. Unknown and derived provenance stays local. */
 export function plainHistoryMessage(row:ChatRow) {
