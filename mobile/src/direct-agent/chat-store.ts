@@ -1,3 +1,4 @@
+import { imageCapability } from "./attachment-capabilities";
 import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachment } from "./chat-attachments";
 
 import * as Crypto from "expo-crypto";
@@ -25,11 +26,19 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
 /** `progressSince` is when the current stage began, for the elapsed timer. */
-export type LiveConversation = SavedConversation & { retryPhoto?: {rowId:string; image:ChatAttachment}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
+export type LiveConversation = SavedConversation & { turnPhotos?: {rowId:string; files:ChatAttachment[]; localOnly:boolean}; busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
-type WebApproval = WebRequest & { decide: (allow: boolean) => void };
-export type ChatSnapshot = { webApproval?: WebApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+type TransferRequest = WebRequest | {kind:"photos"; value:string};
+type TransferApproval = TransferRequest & { decide: (allow: boolean) => void };
+export type ChatSnapshot = { transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+/** Only the last failed request or recoverable photo search owns a retry. */
+export function canRetryTurn(conversation: LiveConversation, rowId: string): boolean {
+  const last = conversation.rows.at(-1);
+  return last?.id === rowId && ((last.role === "info" && last.error === true) ||
+    (last.role === "assistant" && Boolean(last.photoAction) && conversation.turnPhotos?.rowId === rowId));
+}
+
 /** Owns work independently of the navigation tree. Only an explicit Stop or
  * a profile change aborts the model; focus/blur and overlays never do. */
 export class DirectChatStore {
@@ -37,25 +46,23 @@ export class DirectChatStore {
   private skipped = 0;
   private listeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
-  private webEpoch = 0;
-  cancelWebApproval() {
-    this.webEpoch++;
-    this.snapshot.webApproval?.decide(false);
+  private transferEpoch = 0;
+  cancelTransferApproval() {
+    this.transferEpoch++;
+    this.snapshot.transferApproval?.decide(false);
   }
-  private async requestWebApproval(id: string, epoch: number, signal: AbortSignal, request: WebRequest) {
-    const current = () => !this.disposed && !signal.aborted && this.snapshot.activeId === id &&
-      this.webEpoch === epoch && this.requests.get(id)?.signal === signal && localMemorySessionUnlocked();
-    if (!current() || this.snapshot.webApproval) return false;
+  private async requestTransferApproval(current: () => boolean, signal: AbortSignal, request: TransferRequest) {
+    if (!current() || this.snapshot.transferApproval) return false;
     const granted = await new Promise<boolean>(resolve => {
       const cancel = () => decide(false);
       const decide = (allow: boolean) => {
-        if (this.snapshot.webApproval?.decide !== decide) return;
+        if (this.snapshot.transferApproval?.decide !== decide) return;
         signal.removeEventListener("abort", cancel);
-        this.publish({ webApproval:undefined });
+        this.publish({ transferApproval:undefined });
         resolve(allow);
       };
       signal.addEventListener("abort", cancel, {once:true});
-      this.publish({ webApproval:{...request, decide} });
+      this.publish({ transferApproval:{...request, decide} });
     });
     return granted && current();
   }
@@ -75,7 +82,10 @@ export class DirectChatStore {
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
-          this.cancelWebApproval();
+          this.cancelTransferApproval();
+          for (const chat of this.snapshot.conversations) {
+            if (chat.turnPhotos) this.update(chat.id, {turnPhotos:undefined});
+          }
           this.inboxTriage.revokeAll();
           for (const id of this.activeInboxTurns) this.requests.get(id)?.abort();
         } })
@@ -136,7 +146,7 @@ export class DirectChatStore {
   create() {
     if (!this.snapshot.ready || this.disposed) return;
     this.flushDraft();
-    this.cancelWebApproval();
+    this.cancelTransferApproval();
     const conversation = newConversation();
     this.inboxTriage.revokeAll();
     for(const id of this.activeInboxTurns)this.requests.get(id)?.abort();
@@ -147,7 +157,7 @@ export class DirectChatStore {
     if (this.snapshot.conversations.some(c => c.id === id)) {
       if (id !== this.snapshot.activeId) {
         this.flushDraft();
-        this.cancelWebApproval();
+        this.cancelTransferApproval();
         this.inboxTriage.revokeAll();
         for(const active of this.activeInboxTurns)this.requests.get(active)?.abort();
       }
@@ -232,8 +242,7 @@ export class DirectChatStore {
     const current=this.snapshot.conversations.find(c=>c.id===id);
     if(!id||!current||id!==this.snapshot.activeId||current.busy||current.deleting||
       this.disposed||!this.snapshot.ready||camera.kind!=="image"||
-      !(current.attachments?.some(f=>f.id===camera.id && f.kind==="image")||
-        current.retryPhoto?.image.id===camera.id))return;
+      !current.attachments?.some(f=>f.id===camera.id && f.kind==="image" && f.data===camera.data))return;
     await this.send(settings,undefined,undefined,false,{
       prompt:"Найди похожие фотографии в моей памяти",
       privatePhoto:camera,conversationId:id,preserveDraft:true,
@@ -261,26 +270,46 @@ export class DirectChatStore {
     const id = this.snapshot.activeId;
     const current = this.snapshot.conversations.find(c => c.id === id);
     if (!id || !current || current.busy || current.deleting || this.disposed ||
-      (!internetPhotoId && !intent && !current.question.trim() && !current.attachments?.length) ||
       (intent && intent.conversationId!==id)) return;
+    // On retry the original user row is the input, not part of its own history.
+    // The composer may already contain an unrelated draft.
+    let submitted = current;
+    let localOnly = Boolean(intent?.privatePhoto);
+    if (rerun) {
+      const row = [...current.rows].reverse().find(r => r.role === "user");
+      if (!row) return;
+      const previous = current.turnPhotos;
+      if (row.photoCount && (previous?.rowId !== current.rows.at(-1)?.id ||
+          previous?.files.length !== row.photoCount)) {
+        this.publish({notice:"Фото больше недоступно. Прикрепите его заново."});
+        return;
+      }
+      localOnly = previous?.localOnly ?? false;
+      submitted = { ...current, question: row.text, attachments: [...(row.attachments || []), ...(previous?.files || [])],
+        rows: current.rows.slice(0, current.rows.indexOf(row)) };
+    }
+    if (!internetPhotoId && !intent && !submitted.question.trim() && !submitted.attachments?.length) return;
+    settings = {...settings};
     const drafted = prepareAgentDraft({
-      current, settings, internetPhotoId, documentApprovalKey, intent,
+      current: submitted, settings, internetPhotoId, documentApprovalKey, intent,
       report: patch => this.publish(patch),
     });
     if (!drafted) return;
-    const { prompt, displayPrompt, draftFiles, privatePhoto, attachments, documentPlan } = drafted;
-    const webEpoch = this.webEpoch;
+    const { prompt, displayPrompt, draftFiles, localPhotos, textFiles, attachments, documentPlan } = drafted;
+    const transferEpoch = this.transferEpoch;
     const trace = diagnosticTrace(this.profile, id, Crypto.randomUUID());
     const startedAt = Date.now();
     const inboxTurnId = Crypto.randomUUID();
     const aborter = new AbortController();
     this.requests.set(id, aborter);
+    const currentTransfer = () => !this.disposed && !aborter.signal.aborted && this.snapshot.activeId === id &&
+      this.transferEpoch === transferEpoch && this.requests.get(id) === aborter && localMemorySessionUnlocked();
     const { previousSources, history, taskState } = prepareTurnHistory(
-      current, settings, prompt, Boolean(internetPhotoId),
+      submitted, prompt, Boolean(internetPhotoId),
     );
     this.publish({ error: "" });
     const pending = this.update(id, pendingTurnPatch({
-      current, taskState, displayPrompt, internetPhotoId, intent, rerun, attachments,
+      current, taskState, displayPrompt, internetPhotoId, intent, rerun, textFiles, fileCount:draftFiles.length,
     }))!;
     let modelStarted = false;
     let beforeModelError = "Запрос не отправлен: не удалось сохранить историю.";
@@ -302,7 +331,7 @@ export class DirectChatStore {
       if (this.disposed || aborter.signal.aborted) throw new Error("aborted");
       if(documentPlan && documentPlan.calls>maxRequests)throw new Error("Для полного анализа требуется "+documentPlan.calls+" обращений к модели, но в настройках разрешено "+maxRequests+". Измените лимит перед отправкой.");
       modelStarted = true;
-      const { articleSelection, articleContinuation } = articleTurnContext(current, intent?.articleRowId);
+      const { articleSelection, articleContinuation } = articleTurnContext(submitted, intent?.articleRowId);
       if (intent?.inboxApprovalRowId) {
         if (!this.inboxTriage.beginTurn(id,intent.inboxApprovalRowId,inboxTurnId))
           throw new Error("Разрешение на разбор «Входящих» истекло. Запросите его снова.");
@@ -310,10 +339,15 @@ export class DirectChatStore {
       }
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments,
-        confirmWeb: request => this.requestWebApproval(id, webEpoch, aborter.signal, request),
-        skipLocalMemory: Boolean(internetPhotoId), history: privatePhoto
-          ? history.map(turn => ({...turn, attachments: undefined})) : history,
-        previousSources, taskState, privatePhoto,
+        confirmWeb: request => this.requestTransferApproval(currentTransfer, aborter.signal, request),
+        requestPhotoAccess: localPhotos.length && !localOnly && imageCapability(settings,localPhotos) !== "unsupported"
+          ? async () => {
+            const granted = await this.requestTransferApproval(currentTransfer, aborter.signal, {
+              kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + localPhotos.length,
+            });
+            return granted ? () => currentTransfer() ? localPhotos : [] : undefined;
+          } : undefined,
+        skipLocalMemory: Boolean(internetPhotoId), history, previousSources, taskState, localPhotos,
         articleContinuation, articleSelection, signal: aborter.signal,
         inboxTriage: {
           requestInboxTriageApproval: limit => {
@@ -350,8 +384,8 @@ export class DirectChatStore {
         c, [], updatedAt,
       );
       const patch: Partial<LiveConversation> = {
-        retryPhoto: privatePhoto && result.photoAction
-          ? {rowId:answerRowId,image:privatePhoto} : undefined,
+        turnPhotos: localPhotos.length && result.photoAction && currentTransfer()
+          ? {rowId:answerRowId,files:localPhotos,localOnly} : undefined,
         taskState: mergeTaskReceipts({ ...(result.taskState || c.taskState || taskState), turnStatus: "answered" }, c.taskState),
         rows: [...c.rows,
           ...view.notices.map(text => ({ id: Crypto.randomUUID(), role: "info" as const, text })),
@@ -378,8 +412,9 @@ export class DirectChatStore {
       if (c && !this.disposed) {
         // The store remains responsible for updating this conversation.
         this.update(id, interruptedAssistantPatch({
-          conversation:c,taskState,privatePhoto,internetPhotoId:Boolean(internetPhotoId),
-          intentPreserveDraft:Boolean(intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
+          conversation:c,taskState,internetPhotoId:Boolean(internetPhotoId),
+          photos:localPhotos.length && currentTransfer() ? {files:localPhotos,localOnly} : undefined,
+          intentPreserveDraft:Boolean(rerun || intent?.preserveDraft),inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
           modelStarted,beforeModelError,
           prompt,draftFiles,signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,
           newId:Crypto.randomUUID,
@@ -395,16 +430,11 @@ export class DirectChatStore {
       if (final) await this.persist(final).catch(() => {});
     }
   }
-  /** Re-runs the last submitted question after a failed answer.
-   * The user bubble stays single: the question is put back into the draft slot
-   * and send() runs its normal guarded path with `rerun` set. */
-  async retry(settings: DirectAgentSettings) {
-    const id = this.snapshot.activeId;
-    const current = this.snapshot.conversations.find(c => c.id === id);
-    if (!id || !current || current.busy || current.deleting || this.disposed) return;
-    const lastUser = [...current.rows].reverse().find(r => r.role === "user");
-    if (!lastUser || !lastUser.text.trim()) return;
-    this.update(id, { question: lastUser.text, attachments: lastUser.attachments || [] });
+  /** Re-run the last submitted turn without borrowing the draft slot. */
+  async retry(settings: DirectAgentSettings, conversationId: string, errorRowId: string) {
+    if (this.snapshot.activeId !== conversationId) return;
+    const current = this.snapshot.conversations.find(c => c.id === conversationId);
+    if (!current || !canRetryTurn(current, errorRowId)) return;
     await this.send(settings, undefined, undefined, true);
   }
   /** H-SAVE1b still uses the same encrypted conversation writer and owner. */
@@ -589,7 +619,7 @@ export class DirectChatStore {
   }
   dispose() {
     this.clearDraftTimer();
-    this.cancelWebApproval();
+    this.cancelTransferApproval();
     this.disposed = true;
     this.lifetime.abort();
     for (const request of this.requests.values()) request.abort();

@@ -2,7 +2,7 @@ import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import type { DirectAgentSettings } from "./settings";
-import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./settings";
+import { validateBaseUrl, validateModel } from "./settings";
 
 export { fetchWebContext } from "./web-search";
 import { createToolCatalog } from "./tool-catalog";
@@ -14,7 +14,7 @@ import { requestModel } from "./request";
 
 
 
-import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_USER_PROMPT_CHARS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
+import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
 const MAX_OUTPUT_TOKENS = MAX_DIRECT_REPLY_TOKENS;
 
 const safe = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
@@ -29,7 +29,7 @@ function conversation(options: DirectAgentOptions, context: string, systemText: 
   return [
     { role: "system", content: systemText },
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat")})),
-    { role: "user", content: chatContent(withData(context, options.prompt.trim()), options.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat") },
+    { role: "user", content: chatContent(withData(context, options.prompt), options.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat") },
   ];
 }
 
@@ -37,9 +37,6 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   const { settings, signal } = options;
   const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);
   options.diagnostic?.("agent.call_limit", { maxRequests });
-  if (!settings.model || (!settings.apiKey && !anonymousLocalAllowed(settings))) throw new Error("Сначала укажите API-ключ и модель");
-  if (!options.prompt.trim()) throw new Error("Введите вопрос");
-  if (options.prompt.trim().length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
   const endpoint = apiEndpoint(settings);
   const model = validateModel(settings.model);
   const search = await prepareDirectContext(options);
@@ -59,13 +56,13 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   options.diagnostic?.("agent.prompt", { chars: systemText.length });
   const messages: Array<Record<string, unknown>> = conversation(options, search.context, systemText);
   const memory = catalog.memory;
-  const tools = catalog.definitions;
-  options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
   const anthropic = settings.provider === "anthropic";
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
+    const tools = catalog.definitions.filter(tool => catalog.available(tool, attempt < maxRequests));
+    options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
     const payload = anthropic
       ? {
           model, system: String(messages[0].content), max_tokens: MAX_OUTPUT_TOKENS,
@@ -87,7 +84,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       : { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: "Bearer " + settings.apiKey } : {}),
           // Yandex AI Studio identifies the cloud folder from the model URI.
           ...(yandexFolder(model) ? { "OpenAI-Project": yandexFolder(model)! } : {}) },
-      payload, anthropic ? "anthropic" : "chat") as Record<string, any>;
+      payload, anthropic ? "anthropic" : "chat", false, catalog.takePhotos()) as Record<string, any>;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error) { options.diagnostic?.("llm.provider_error", { protocol: anthropic ? "anthropic" : "chat", attempt });
       throw new Error("Модель не смогла обработать запрос"); }

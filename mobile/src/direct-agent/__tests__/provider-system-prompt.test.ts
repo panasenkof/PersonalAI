@@ -58,7 +58,7 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
     read: jest.fn(), list: jest.fn(), count: jest.fn(),
     searchSources: jest.fn(), listSources: jest.fn(), readSource: jest.fn(),
     previewMove: jest.fn(), previewSectionAction: jest.fn(),
-    selectArticles: jest.fn(), searchPhotos: jest.fn(), photoQueryAvailable: true,
+    selectArticles: jest.fn(), searchPhotos: jest.fn(), localPhotoCount: 1, requestPhotoAccess: jest.fn(),
     workspaceAvailable: jest.fn(() => true), saveWorkspace: jest.fn(),
   };
   const responses = await request("openai", common);
@@ -72,6 +72,7 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
   // Tool count depends on article cursor / enabled host adapters. Assert
   // the actual advertised registry, not a fragile hard-coded fixture size.
   expect(expectedNames).toContain("selected_article_read_coverage");
+  expect(expectedNames).toContain("request_photo_access");
   for (const item of [responses, compatible, anthropic]) {
     const names = item.body.tools.map((tool: any) => tool.function?.name || tool.name);
     expect(names).toEqual(expectedNames);

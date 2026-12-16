@@ -1,3 +1,4 @@
+import { chatContent, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions } from "./engine";
 import { postModel, streamingAvailable } from "./stream";
 import type { Protocol } from "./stream";
@@ -11,7 +12,14 @@ import { DEFAULT_TIMEOUTS, ModelRequestError, REASONING_TIMEOUTS, fetchWithTimeo
  * Tests pass `transport` (fetch) instead. Both return the provider's
  * non-streaming JSON shape. */
 export async function requestModel(options: DirectAgentOptions, url: string, headers: Record<string, string>,
-  payload: Record<string, unknown>, protocol: Protocol, reasoning = false): Promise<any> {
+  payload: Record<string, unknown>, protocol: Protocol, reasoning = false, photos: ChatAttachment[] = []): Promise<any> {
+  if (photos.length) {
+    // Append only to this request. Tool outputs, replay history and diagnostics
+    // must not acquire an image or its local filename.
+    const key = protocol === "responses" ? "input" : "messages";
+    const content = chatContent("", photos.map((file,i) => ({...file,name:"Фото " + (i+1)})), protocol);
+    payload = {...payload, [key]: [...payload[key] as unknown[], {role:"user",content}]};
+  }
   const { onText, signal } = options;
   const timeouts = options.timeouts || (reasoning ? REASONING_TIMEOUTS : DEFAULT_TIMEOUTS);
   const secrets = [options.settings.apiKey, options.settings.webSearchKey, ...Object.values(options.settings.searchKeys || {})].filter((v): v is string => Boolean(v));
@@ -30,7 +38,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       try { result = await send(Boolean(onText)); }
       catch (e) {
         // Some compatible servers reject the stream parameter: one retry without it.
-        if (onText && e instanceof ModelRequestError && e.status === 400 && /stream/i.test(e.message)) {
+        if (!photos.length && onText && e instanceof ModelRequestError && e.status === 400 && /stream/i.test(e.message)) {
           options.diagnostic?.("llm.stream_fallback", { protocol, host, httpStatus: e.status });
           result = await send(false);
         } else throw e;

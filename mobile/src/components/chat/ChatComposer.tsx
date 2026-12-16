@@ -76,12 +76,10 @@ export function ChatComposer({
         <NebulaAction icon="x" label="Отмена" accessibilityLabel="Отменить распознавание аудио"
           onPress={onCancelAttachmentPreparation} />
       </View> : null}
-      {draftImageSupport === "unsupported" ? <Text accessibilityRole="alert"
-        style={{color:t.accent,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
-        Выбранная модель не принимает фотографии. Фото останется в черновике: выберите другую модель или уберите вложение.
-      </Text> : draftImageSupport === "unverified" ? <Text
-        style={{color:t.muted,fontSize:12,lineHeight:18,paddingHorizontal:6}}>
-        Поддержка фото моделью «{settings?.model}» не подтверждена. Если она не принимает изображения, выберите другую модель. Текстовые вложения продолжат работать.
+      {draftImageSupport !== "no-images" ? <Text accessibilityLiveRegion="polite"
+        style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
+        {draftImageSupport === "unsupported" ? "Модель не принимает фото. Доступен поиск на телефоне."
+          : "Фото останутся на телефоне, пока вы не разрешите передачу модели."}
       </Text> : null}
       {failedFiles.length ? <ChatAttachmentIssues issues={failedFiles}
         disabled={!ready || busy || pickingAttachment || dictating}
@@ -90,6 +88,10 @@ export function ChatComposer({
         <ChatAttachmentList files={attachments} disabled={busy || cameraBusy || pickingAttachment}
           selectedImageId={selectedPhoto?.id} onSelectImage={onSelectImage}
           onRemove={onRemoveAttachment}/>
+        {!busy && canSend && settings && !question.trim() && attachments.some(file=>file.kind==="text") ?
+          <Text accessibilityLiveRegion="polite" style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
+            Подпись необязательна. По кнопке «Отправить» текст файлов получит модель «{settings.model}».
+          </Text> : null}
         {selectedPhoto ? <PhotoContextActions disabled={busy || cameraBusy || pickingAttachment}
           onCancel={onCancelSelectedPhoto}
           actions={[

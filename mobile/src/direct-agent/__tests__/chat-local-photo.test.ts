@@ -1,6 +1,6 @@
 import { DirectChatStore } from "../chat-store";
 import type { ConversationRepository, SavedConversation } from "../conversations";
-import { localPhotoIntent83, searchLocalPhotosFromChat83 } from "../../media/vision-chat-search";
+import { searchLocalPhotosFromChat83 } from "../../media/vision-chat-search";
 import { waitForApplicationSession, localMemorySessionUnlocked } from "../../local-memory/storage";
 import type { ChatAttachment } from "../chat-attachments";
 
@@ -10,12 +10,10 @@ jest.mock("../../local-memory/storage",()=>({
   localMemorySessionUnlocked:jest.fn(()=>true),
 }));
 jest.mock("../../media/vision-chat-search",()=>({
-  localPhotoIntent83:jest.fn(),
   searchLocalPhotosFromChat83:jest.fn(),
 }));
 jest.mock("expo-crypto",()=>({randomUUID:()=>"id-"+Math.random().toString(36).slice(2)}));
 jest.mock("../agent-preferences",()=>({loadModelCallLimit:jest.fn(async()=>4)}));
-const intent=localPhotoIntent83 as jest.Mock;
 const search=searchLocalPhotosFromChat83 as jest.Mock;
 const settings={provider:"openai",apiKey:"never-send",model:"remote",
   baseUrl:"https://api.openai.com/v1",allowWeb:false} as any;
@@ -40,9 +38,6 @@ beforeEach(()=>{
   jest.clearAllMocks();
   (waitForApplicationSession as jest.Mock).mockResolvedValue(undefined);
   (localMemorySessionUnlocked as jest.Mock).mockReturnValue(true);
-  intent.mockImplementation((q:string,files:ChatAttachment[])=>
-    q.toLowerCase().includes("похож")&&files.some(x=>x.kind==="image")
-      ? {mode:"image",description:""} : null);
   search.mockResolvedValue(matching);
 });
 
@@ -67,7 +62,7 @@ test("camera-selected photo goes through LLM; provider receives no original; too
   store.setAttachments(id,[image]);
   store.setQuestion("Это мой несвязанный черновик");
   runner.mockImplementationOnce(async(options:any)=>{
-    expect(options.photoQueryAvailable).toBe(true);
+    expect(options.localPhotoCount).toBe(1);
     expect(options.attachments).toEqual([]);
     expect(JSON.stringify(options.history)).not.toContain(image.data);
     const result=await options.searchPhotos({mode:"image",description:""});
@@ -84,37 +79,6 @@ test("camera-selected photo goes through LLM; provider receives no original; too
   expect(saved.rows.map(row=>row.role)).toEqual(["user","assistant"]);
   expect(saved.rows[1].memory?.[0]).toMatchObject({photo:true,photoAttachmentId:"saved-image"});
   expect(JSON.stringify(saved)).not.toContain(image.data);
-  store.dispose();
-});
-
-test("normal attached-image search goes through LLM; only local tool sees the image",async()=>{
-  const {records,repo,runner}=fixture();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setAttachments(id,[image]);
-  store.setQuestion("Найди похожие фотографии в моей памяти");
-  runner.mockImplementationOnce(async(options:any)=>{
-    expect(options.photoQueryAvailable).toBe(true);
-    expect(options.attachments).toEqual([]);
-    expect(options.history).toEqual([]);
-    await options.searchPhotos({mode:"image",description:""});
-    return {...matching,sources:[],requests:2};
-  });
-  await store.send(settings);
-  expect(search).toHaveBeenCalledTimes(1);
-  expect(records.get(id)?.rows[0].attachments).toBeUndefined();
-  expect(JSON.stringify(records.get(id))).not.toContain(image.data);
-  store.dispose();
-});
-
-test("simple non-photo image-understanding chat still follows normal model route",async()=>{
-  const {repo,runner}=fixture();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  store.setQuestion("Что изображено здесь?");
-  await store.send(settings);
-  expect(runner).toHaveBeenCalledTimes(1);
-  expect(runner.mock.calls[0][0].photoQueryAvailable).toBe(false);
-  expect(search).not.toHaveBeenCalled();
   store.dispose();
 });
 
@@ -143,10 +107,13 @@ test("failed camera search cannot silently fall back to a direct search",async()
   expect(runner).toHaveBeenCalledTimes(1);
   expect(search).not.toHaveBeenCalled();
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.role).toBe("info");
-  expect(store.getSnapshot().conversations[0].retryPhoto?.image).toEqual(image);
+  expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   expect(store.getSnapshot().conversations[0].busy).toBe(false);
-  await store.searchPhotosWithAgent(settings,image,id);
+  const failed=store.getSnapshot().conversations[0].rows.at(-1)!;
+  await store.retry(settings,id,failed.id);
   expect(runner).toHaveBeenCalledTimes(2);
+  expect(runner.mock.calls[1][0].requestPhotoAccess).toBeUndefined();
+  expect(store.getSnapshot().conversations[0].rows.filter(row=>row.role==="user")).toHaveLength(1);
   store.dispose();
 });
 
@@ -161,24 +128,10 @@ test("model missing local vision keeps a retry handle, never saves the query ima
   });
   await store.searchPhotosWithAgent(settings,image,id);
   const state=store.getSnapshot().conversations[0];
-  expect(state.retryPhoto).toMatchObject({image});
+  expect(state.turnPhotos).toMatchObject({files:[image]});
   expect(records.get(id)?.rows.at(-1)?.photoAction).toBe("model");
   expect(JSON.stringify(records.get(id))).not.toContain(image.data);
-  await store.searchPhotosWithAgent(settings,state.retryPhoto!.image,id);
+  await store.retry(settings,id,state.rows.at(-1)!.id);
   expect(runner).toHaveBeenCalledTimes(2);
-  store.dispose();
-});
-
-test("web-image search remains explicitly authorized and separate from local image mode",async()=>{
-  const {repo,runner}=fixture();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setAttachments(id,[image]);
-  store.setQuestion("Несохранённый вопрос");
-  await store.send({...settings,allowWeb:true},image.id);
-  expect(runner).toHaveBeenCalledTimes(1);
-  expect(runner.mock.calls[0][0].attachments).toEqual([image]);
-  expect(runner.mock.calls[0][0].skipLocalMemory).toBe(true);
-  expect(store.getSnapshot().conversations[0].question).toBe("Несохранённый вопрос");
   store.dispose();
 });

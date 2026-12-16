@@ -22,6 +22,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
   const {web,used,articleCoverage,readNotes,photoMatches,emit,observe,proposalIds,
     selectedArticleHandles} = turn;
+  const photos = photoTools(options,turn);
   const memory = memoryTools(options,turn);
   const proposals = proposalTools(options,turn);
   const conversations = conversationTools(options,turn);
@@ -29,7 +30,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const specs: ToolSpec[] = [
     ...(options.contextClassificationEnabled ? [conversations.contextTool] : []),
     memory.search,
-    ...photoTools(options,turn),
+    ...photos.specs,
     ...memory.read,
     ...sourceTools(options,turn),
     ...memory.listing,
@@ -144,7 +145,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // Only ACTIVE tools can contribute guidance to a future shared system prompt.
     // Kept in canonical catalog order, without changing model tool schemas.
     guidance: activeSpecs.map(s => ({ name: s.definition.name, ...(s.guidance ? { guidance: s.guidance } : {}) })),
-    run, finish, observeSources,
+    run, finish, observeSources, available: photos.available, takePhotos: photos.takePhotos,
     memory: () => {
       const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);
       // Photo originals are per attachment, not per note. Do not deduplicate

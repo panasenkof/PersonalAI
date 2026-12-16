@@ -14,7 +14,7 @@ const full = (): DirectAgentOptions => ({
   contextClassificationEnabled: true,
   read: jest.fn(), list: jest.fn(), count: jest.fn(),
   searchSources: jest.fn(), listSources: jest.fn(), readSource: jest.fn(),
-  selectArticles: jest.fn(), searchPhotos: jest.fn(), photoQueryAvailable: true,
+  selectArticles: jest.fn(), searchPhotos: jest.fn(), localPhotoCount: 1, requestPhotoAccess: jest.fn(),
   previewMove: jest.fn(), previewSectionAction: jest.fn(),
   saveWorkspace: jest.fn(), workspaceAvailable: jest.fn(() => true),
 });

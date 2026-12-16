@@ -1,4 +1,4 @@
-import { checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
+import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import type { NoteProposal } from "./memory";
@@ -39,7 +39,7 @@ export type ChatArticleReadReport = {
      * Older answer reports may lack ranges and therefore cannot make inline links. */
     ranges?:Array<{startChar:number;endChar:number}>}>;
 };
-export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   /** A proposal answer has its own save action, including after reload. */
   memoryProposal?: boolean;
   /** Only one of these can exist on an assistant row; authorizations always
@@ -191,7 +191,10 @@ export function parseConversation(json: string): SavedConversation | null {
       ? {...r.duplicateMergeReceipt} as DuplicateMergeReceipt : undefined;
     const inboxTriageReceipt=r.role==="assistant"&&validInboxTriageReceipt(r.inboxTriageReceipt)
       ? {...r.inboxTriageReceipt} as InboxTriageReceipt : undefined;
-    return [{ id: r.id, role: r.role, text: r.text, ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
+    return [{ id: r.id, role: r.role, text: r.text,
+      ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
+          r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
+      ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
       ...(moveProposal?{moveProposal}:{}),...(moveReceipt?{moveReceipt}:{}),
       ...(sectionProposal?{sectionProposal}:{}),...(sectionReceipt?{sectionReceipt}:{}),
       ...(inboxTriageReceipt?{inboxTriageReceipt}:{}),

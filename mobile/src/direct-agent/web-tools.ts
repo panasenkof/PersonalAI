@@ -1,4 +1,4 @@
-import type { DirectAgentOptions } from "./engine";
+import type { DirectAgentOptions, WebRequest } from "./engine";
 import type { ToolSpec } from "./tools/types";
 import type { MemorySnippet } from "./memory";
 import { webAllowed } from "./dialogue";
@@ -6,6 +6,12 @@ import { searchKeyOf } from "./settings";
 import { fetchWebContext, fetchWebPage, searchProviderOf } from "./web-search";
 
 export const REQUEST_BUILTIN = "request_online_access";
+
+/** Display only. Neither provider output nor file contents supply consent text. */
+export function builtinWebRequest({prompt, attachments}: Pick<DirectAgentOptions, "prompt" | "attachments">): WebRequest {
+  const notice = attachments?.length ? "При поиске OpenAI может использовать содержимое вложений этого сообщения." : "";
+  return { provider:"builtin", kind:"builtin", value:[prompt, notice].filter(Boolean).join("\n\n") };
+}
 
 /** A model can propose a search, never authorize one or provide the text of
  * the consent panel. This decision exists only for this Responses loop. */
@@ -23,7 +29,7 @@ export function builtinConsentTool(options: DirectAgentOptions): ToolSpec {
           options.settings.provider !== "openai" || searchProviderOf(options.settings) !== "builtin")
         return { error:"tool_not_allowed" };
       asked = true;
-      const approved = await options.confirmWeb?.({provider:"builtin", kind:"builtin", value:options.prompt});
+      const approved = await options.confirmWeb?.(builtinWebRequest(options));
       return { approved: approved === true && !options.signal?.aborted && webAllowed(options) };
     },
     verify: result => typeof result.approved === "boolean" ? "state_updated" : "failed",

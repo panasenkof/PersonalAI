@@ -17,8 +17,7 @@ import type { ChatAttachment } from "./chat-attachments";
 import type { ChatArticlePage, SavedConversation } from "./conversations";
 import type { LiveConversation } from "./chat-store";
 import { checkedChatAttachments } from "./chat-attachments";
-import { imageCapability, historyForImageCapability } from "./attachment-capabilities";
-import { localPhotoIntent83 } from "../media/vision-chat-search";
+import { imageCapability } from "./attachment-capabilities";
 import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-synthesis";
 import { planDialogueSummary, runDialogueSummary, type DialogueSummaryScope } from "./dialogue-summary";
 import { loadModelCallLimit } from "./agent-preferences";
@@ -41,7 +40,8 @@ export type AgentHostInput = {
   history: AgentOptions["history"];
   previousSources: string[];
   taskState: NonNullable<AgentOptions["taskState"]>;
-  privatePhoto?: ChatAttachment;
+  localPhotos: ChatAttachment[];
+  requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   articleContinuation?: ChatArticlePage;
   articleSelection?: ChatArticlePage;
   signal: AbortSignal;
@@ -62,14 +62,15 @@ export type AgentHostInput = {
 export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runDirectAgent>[0] {
   const {
     profile, id, current, settings, maxRequests, prompt, attachments, skipLocalMemory,
-    history, previousSources, taskState, privatePhoto, articleContinuation,
+    history, previousSources, taskState, localPhotos, articleContinuation,
     articleSelection, signal, onText, trace, host, disposed,
     getConversation, getWritableConversation, update, persist, inboxTriage,
   } = input;
+  const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
   return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
-    confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, skipLocalMemory:Boolean(skipLocalMemory), history:privatePhoto ? history.map(turn=>({...turn,attachments:undefined})) : history, previousSources, taskState, pendingNotes: skipLocalMemory ? [] : current.drafts,
-    photoQueryAvailable:Boolean(privatePhoto),
+    confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, skipLocalMemory:Boolean(skipLocalMemory), history, previousSources, taskState, pendingNotes: skipLocalMemory ? [] : current.drafts,
+    localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
     ...(!skipLocalMemory && articleContinuation ? {articleContinuation} : {}),
     ...(!skipLocalMemory && articleSelection ? {articleSelection} : {}),
     // Scratchpad belongs to this unlocked conversation and is serialized by
@@ -116,8 +117,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return preview;
     },
-    // 9T1: the same encrypted, ACL-scoped visual search used by the fast
-    // chat route. Only verified note/photo handles go back to the model.
+    // Only the local adapter receives the query image.
     searchPhotos: async query => {
       if (signal.aborted || !localMemorySessionUnlocked() || disposed())
         throw new Error("application_locked");
@@ -217,23 +217,20 @@ export function prepareAgentDraft(input: DraftInputs) {
     if(internetPhotoId && (!selected || !settings.allowWeb))return;
     const prompt = internetPhotoId
       ? "Найди в интернете сведения о том, что изображено на приложенной фотографии. Определи объект по фото, затем воспользуйся разрешённым веб-поиском. Ответь по-русски, приведи проверяемые факты и ссылки на реальные источники. Если изображение или поиск недоступны, сообщи об этом, не выдумывай источники."
-      : intent?.prompt || current.question.trim() || "Посмотри приложенные файлы.";
+      : intent?.prompt ?? current.question.trim();
     const displayPrompt = internetPhotoId ? "Что изображено на фото? Найти информацию в интернете" : prompt;
-    const draftFiles = checkedChatAttachments(internetPhotoId ? [selected!] :
-      intent?.preserveDraft ? [] : current.attachments);
-    const localPhotoMatch=!internetPhotoId&&!intent ? localPhotoIntent83(prompt,draftFiles):null;
-    const imageQueryFiles=localPhotoMatch?.mode==="image"
-      ? draftFiles.filter(f=>f.kind==="image") : [];
-    if(imageQueryFiles.length>1){
-      report({notice:"Для поиска похожих фотографий выберите один снимок."});return;
-    }
-    const privatePhoto=intent?.privatePhoto||imageQueryFiles[0];
-    // The model is responsible for deciding which tool to call. The app only
-    // keeps image bytes out of the provider request for local-photo intents.
-    const attachments=privatePhoto
-      ? draftFiles.filter(f=>f.id!==privatePhoto.id):draftFiles;
+    let draftFiles: ChatAttachment[];
+    try {
+      draftFiles = checkedChatAttachments(internetPhotoId ? [selected!] :
+        intent?.privatePhoto ? [intent.privatePhoto] : intent?.preserveDraft ? [] : current.attachments);
+    } catch (e) { report({error:(e as Error).message}); return; }
+    // A caption, the model's capabilities and previous grants never authorize pixels.
+    // The existing, separately confirmed single-photo web action has its own scope.
+    const localPhotos = internetPhotoId ? [] : draftFiles.filter(file => file.kind === "image");
+    const textFiles = draftFiles.filter(file => file.kind === "text");
+    const attachments = internetPhotoId ? draftFiles : textFiles;
     let documentPlan;
-    try { documentPlan = internetPhotoId ? null : planDocumentSynthesis(attachments,settings.model); }
+    try { documentPlan = internetPhotoId ? null : planDocumentSynthesis(draftFiles,settings.model); }
     catch(e) { report({error:String((e as Error).message)}); return; }
     if(documentPlan && documentApprovalKey!==documentPlan.approvalKey) {
       report({notice:"Для отправки большого документа подтвердите объём и вызовы ИИ в окне отправки."});
@@ -255,28 +252,30 @@ export function prepareAgentDraft(input: DraftInputs) {
       return;
     }
 
-  return { prompt, displayPrompt, draftFiles, privatePhoto, attachments, documentPlan };
+  return { prompt, displayPrompt, draftFiles, localPhotos, textFiles, attachments, documentPlan };
 }
 
 /** The history and task state still derive solely from the encrypted active
  * conversation. Private photo attachments never enter a cloud model payload. */
 export function prepareTurnHistory(
-  current: LiveConversation, settings: AgentOptions["settings"],
+  current: LiveConversation,
   prompt: string, internetPhotoId: boolean,
 ) {
     // A one-tap image-to-web query is a standalone purpose. Never transmit
     // unrelated history images, private drafts or prior conversation selections.
     const previousSources = internetPhotoId ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
     const previousHistory = internetPhotoId ? [] : current.rows.filter(r => r.role !== "info").slice(-8)
-      .map(r => ({ role: r.role as "user" | "assistant",
-        // Private Inbox summaries stay in encrypted/local UI history only.
-        // The next ordinary turn requires its OWN permission to see them.
-        content: r.inboxTriageResult ? "[Приватный разбор «Входящих» скрыт из истории для модели]" : r.text,
-        ...(r.attachments?.length && !r.inboxTriageResult ? {attachments:r.attachments} : {}) }));
-    // After switching to a model known to be text-only, historical photo
-    // originals stay encrypted in prior turns but are not uploaded again.
-    const history = historyForImageCapability(historyWithoutLargeDocuments(previousHistory),
-      imageCapability(settings,previousHistory.flatMap(r => r.attachments || [])));
+      .map(r => {
+        const role = r.role as "user" | "assistant";
+        if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
+        // Legacy encrypted rows keep their images for the owner. A new turn
+        // never inherits permission, even on the same vision-capable endpoint.
+        const attachments = r.attachments?.filter(f => f.kind === "text");
+        const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
+        const content = hadPhotos ? r.text + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
+        return { role, content, ...(attachments?.length ? {attachments} : {}) };
+      });
+    const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = internetPhotoId ? undefined : current.taskState;
     const taskState = { ...beginTask(previousTaskState, prompt), webPreference: webPreference({ prompt, history, taskState: previousTaskState }) };
 
@@ -292,22 +291,26 @@ export function pendingTurnPatch(input: {
   internetPhotoId?: string;
   intent?: AgentSendIntent;
   rerun: boolean;
-  attachments: ChatAttachment[];
+  textFiles: ChatAttachment[];
+  fileCount: number;
 }): Partial<LiveConversation> {
-  const { current, taskState, displayPrompt, internetPhotoId, intent, rerun, attachments } = input;
+  const { current, taskState, displayPrompt, internetPhotoId, intent, rerun, textFiles, fileCount } = input;
+    const photoCount = fileCount - textFiles.length;
     return {
-      taskState, question: (internetPhotoId||intent?.preserveDraft) ? current.question : "",
+      taskState, turnPhotos: undefined, question: (rerun||internetPhotoId||intent?.preserveDraft) ? current.question : "",
       // Camera/selected-photo and article-more actions preserve unrelated
       // drafts. A local query photo is never persisted as a chat attachment.
       attachments: internetPhotoId
         ? (current.attachments || []).filter(file=>file.id!==internetPhotoId)
         : intent?.privatePhoto
           ? (current.attachments||[]).filter(file=>file.id!==intent.privatePhoto!.id)
-          : intent?.preserveDraft ? current.attachments : [],
+          : rerun || intent?.preserveDraft ? current.attachments : [],
       busy: true, progress: "Сохраняю вопрос…", updatedAt: new Date().toISOString(),
-      title: current.rows.length ? current.title : displayPrompt.slice(0, 60),
+      title: current.rows.length ? current.title : displayPrompt.slice(0, 60) ||
+        (fileCount > 1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
       // A retry re-runs the same question: the user bubble already exists.
-      rows: rerun ? current.rows : [...current.rows, { id: Crypto.randomUUID(), role: "user", text: displayPrompt, ...(attachments.length ? {attachments} : {}) }],
+      rows: rerun ? current.rows : [...current.rows, { id: Crypto.randomUUID(), role: "user", text: displayPrompt,
+        ...(photoCount ? {photoCount} : {}), ...(textFiles.length ? {attachments:textFiles} : {}) }],
     };
 }
 
@@ -417,7 +420,7 @@ export const newConversation = (): LiveConversation => {
   return { id: Crypto.randomUUID(), title: "Новый диалог", createdAt: timestamp, updatedAt: timestamp,
     rows: [], drafts: [], question: "", busy: false, progress: "" };
 };
-export const saved = ({ busy, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, retryPhoto, ...conversation }: LiveConversation): SavedConversation =>
+export const saved = ({ busy, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, ...conversation }: LiveConversation): SavedConversation =>
   ({ ...conversation, interrupted: busy });
 
 

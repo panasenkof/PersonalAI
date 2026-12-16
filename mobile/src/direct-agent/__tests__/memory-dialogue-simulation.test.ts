@@ -7,7 +7,11 @@
 import {runDirectAgent} from "../engine";
 import {saveApprovedNote,searchApprovedNotes,readApprovedNote} from "../memory";
 import {SqliteMemoryRepository} from "../../local-memory/repository";
-import {SCHEMA_SQL} from "../../local-memory/storage";
+import {authorizeLocalMemorySession, revokeLocalMemorySession, SCHEMA_SQL} from "../../local-memory/storage";
+import {DirectChatStore} from "../chat-store";
+import {parseConversation, type SavedConversation} from "../conversations";
+import {appendDictation} from "../../media/voice";
+import {MAX_USER_PROMPT_CHARS} from "../limits";
 import type {NoteProposal} from "../fact-tool";
 import type {AgentTurn,DirectAgentOptions} from "../engine";
 import {defaultDirectPreferences} from "../settings";
@@ -19,6 +23,7 @@ jest.mock("expo-crypto",()=>({
     require("node:crypto").createHash("sha256").update(value).digest("hex"),
 }));
 
+jest.mock("../agent-preferences",()=>({loadModelCallLimit:async()=>5}));
 const {DatabaseSync}=require("node:sqlite");
 class RealSql {
   private readonly sql=new DatabaseSync(":memory:");
@@ -73,7 +78,8 @@ function fixture(){
       lookup,read,propose:(p)=>{proposals.push(p);return "proposal-"+proposals.length;},
       ...override,
     });
-    expect(index).toBe(script.length);
+    // Every scripted step must reach the model endpoint, never a search service.
+    expect(transport.mock.calls.map(([url])=>url)).toEqual(Array(script.length).fill(settings.baseUrl+"/chat/completions"));
     return {answer,transport};
   }
   return {sql,repo,proposals,lookup,read,run};
@@ -262,10 +268,30 @@ test("DIALOGUE-06 SEARCH-07: missing memory remains empty; the engine never sile
   }finally{f.sql.close();}
 });
 
-test.each([
+const everydayCases = [
   ["Лён для фестиваля","Купил лён на фестиваль за 840 ₽.","Сколько стоила ткань?","фестиваль","лён"],
   ["Птицы у воды","У пруда на рассвете появились цапли.","Кого я видел рано утром?","цапли","пруда"],
-])("X002/X011/X014: %s — approve once, recover one source by two clues",async(title,body,question,query,other)=>{
+];
+async function approveAndFind(f:ReturnType<typeof fixture>, draft:NoteProposal,
+  question:string,query:string,other:string,options:Partial<DirectAgentOptions>={}) {
+  expect(await f.lookup(query)).toEqual([]);
+  const id=await saveApprovedNote("dialogue-fixture",draft,f.repo);
+  const {answer}=await f.run(question,[
+    {tool:"search_local_notes",args:{query}},
+    {answer:draft.body,inspect:payload=>{
+      const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body}]);
+    }},
+  ],[],options);
+  expect(answer.memory?.map(note=>note.id)).toEqual([id]);
+  expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
+  const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
+  expect(source).toMatchObject({title:draft.title,content:draft.body,evidence:{recordId:id,recordVersion:1}});
+  expect(await f.sql.getFirstAsync("SELECT count(*) AS n FROM memory_entities")).toEqual({n:1});
+  return id;
+}
+
+test.each(everydayCases)("X002/X011/X014: %s — approve once, recover one source by two clues",async(title,body,question,query,other)=>{
   const f=fixture();
   try{
     await f.run("Запомни. "+body,[
@@ -273,20 +299,47 @@ test.each([
       {answer:"Проверьте текст."},
     ]);
     expect(f.proposals).toEqual([{title,body,kind:"note"}]);
-    expect(await f.lookup(query)).toEqual([]);
-    const id=await saveApprovedNote("dialogue-fixture",f.proposals[0],f.repo);
-    const turn=await f.run(question,[
-      {tool:"search_local_notes",args:{query}},
-      {answer:body,inspect:payload=>{
-        const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
-        expect(result.notes).toEqual([{id,version:1,title,body}]);
-      }},
-    ]);
-    expect(turn.answer.memory?.map(note=>note.id)).toEqual([id]);
-    expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
-    const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
-    expect(source).toMatchObject({title,content:body,evidence:{recordId:id,recordVersion:1}});
+    await approveAndFind(f,f.proposals[0],question,query,other);
   }finally{f.sql.close();}
+});
+
+test.each(everydayCases)("X016: %s — typed and dictated caption, source and return to draft",async(title,body,question,query,other)=>{
+  const f=fixture(), records=new Map<string,SavedConversation>();
+  const enabled={...settings,allowWeb:true,webSearchKey:"fixture-only"};
+  const confirmWeb=jest.fn(async()=>false);
+  const store=new DirectChatStore("dialogue-fixture",{
+    load:async()=>[...records.values()],
+    save:async row=>{records.set(row.id,parseConversation(JSON.stringify(row))!);},
+    remove:async id=>{records.delete(id);},
+  },async turn=>{
+    const {answer}=await f.run(turn.prompt,[
+      {tool:"draft_memory_fact",args:{title,body,kind:"note",date:null,person:null},inspect:p=>{
+        const parts=p.messages.at(-1).content;
+        expect(parts.filter((part:{text:string})=>part.text.includes(body))).toHaveLength(1);
+        expect(parts.at(-1).text).toContain("Сохрани текст из файла");
+      }},
+      {answer:"Проверьте текст."},
+    ],turn.history,{settings:enabled,confirmWeb,attachments:turn.attachments,propose:turn.propose});
+    return answer;
+  });
+  authorizeLocalMemorySession();
+  try{
+    await store.initialize();
+    const id=store.getSnapshot().activeId!;
+    store.setAttachments(id,[{id:"file",kind:"text",mime:"text/plain",name:"note.txt",data:body,size:body.length*3}]);
+    store.setQuestion(appendDictation("Сохрани","текст из файла",MAX_USER_PROMPT_CHARS)!);
+    await store.send(enabled);
+    const submitted=records.get(id)!;
+    expect(submitted.drafts).toMatchObject([{title,body}]);
+    const savedId=await approveAndFind(f,submitted.drafts[0],question,query,other,{settings:enabled,confirmWeb});
+    expect(confirmWeb).not.toHaveBeenCalled();
+    store.setQuestion("Продолжу позже");
+    store.create();
+    expect((await f.read(savedId,1)).content).toBe(body);
+    store.select(id);
+    await store.checkpoint();
+    expect(records.get(id)?.question).toBe("Продолжу позже");
+  }finally{store.dispose();revokeLocalMemorySession();f.sql.close();}
 });
 
 test("X014: owner keeps old records, only the ordinary control reaches the provider", async()=>{
