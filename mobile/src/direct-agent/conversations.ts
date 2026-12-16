@@ -17,8 +17,15 @@ import { validDuplicateMergeReceipt, type DuplicateMergeReceipt } from "./duplic
 import { validInboxTriageReceipt, type InboxTriageReceipt } from "./inbox-triage-actions";
 import { validSectionProposal, validSectionReceipt, type ChatSectionProposal, type ChatSectionReceipt } from "./section-actions";
 
+function eventLink(v:any):import("../local-memory/types").EventSource|undefined {
+  if(!v || typeof v.id!=="string" || !v.id || v.id.length>128 || !Number.isSafeInteger(v.version) || v.version<1 ||
+    !["text","body"].includes(v.field) || !Number.isSafeInteger(v.startChar) || !Number.isSafeInteger(v.endChar) ||
+    v.startChar<0 || v.endChar<=v.startChar || v.endChar>4000 || v.endChar-v.startChar>900) return;
+  return {id:v.id,version:v.version,field:v.field,startChar:v.startChar,endChar:v.endChar};
+}
+
 /** `memory`: records the answer used, with how each was found («Из памяти»). */
-export type ChatMemoryRef = { id: string; title: string; section?: string; via: "search" | "rewrite" | "assistant"; photo?: boolean; photoAttachmentId?: string };
+export type ChatMemoryRef = { version?:number;event?:import("../local-memory/types").EventSource; id: string; title: string; section?: string; via: "search" | "rewrite" | "assistant"; photo?: boolean; photoAttachmentId?: string };
 export type DialogueSummaryOrigin = {
   scope: "last10" | "all"; includedRows: number; totalRows: number;
   omittedAttachments: number; sourceChars: number; parts: number;
@@ -45,8 +52,7 @@ export type ChatArticleReadReport = {
 export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   /** A proposal answer has its own save action, including after reload. */
   memoryProposal?: boolean;
-  /** Only one of these can exist on an assistant row; authorizations always
-   * re-check CURRENT SQLCipher record and collection ACL on the user's click. */
+  /** Independent cards may coexist. Recheck the selected object and current rights at the click. */
   moveProposal?: ChatMoveProposal; moveReceipt?: ChatMoveReceipt;
   sectionProposal?: ChatSectionProposal; sectionReceipt?: ChatSectionReceipt; inboxApproval?: InboxTriageApproval;
   /** Permission and suggestion cards are in-memory; only the undo receipt survives reload. */
@@ -111,7 +117,9 @@ export function parseConversation(json: string): SavedConversation | null {
     if (r.role==="info" && !r.error && r.text===HISTORY_PARTIAL) return [];
     const sources = Array.isArray(r.sources) ? r.sources.filter((url: unknown) => typeof url === "string" && url.startsWith("https://")) : undefined;
     const memory = Array.isArray(r.memory) ? r.memory.filter((m: any) => m && typeof m.id === "string" && typeof m.title === "string" && VIA.has(m.via))
-      .slice(0, r.memory.some((m: any) => m?.photo === true) ? 40 : 8).map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via, ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
+      .slice(0, r.memory.some((m: any) => m?.photo === true) ? 40 : 8).map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via,
+          ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(eventLink(m.event)?{event:eventLink(m.event)}:{})} : {}),
+          ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
     const ap = r.articlePage;
     const iso = (v:unknown) => typeof v === "string" &&
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v) &&

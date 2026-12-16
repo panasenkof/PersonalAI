@@ -50,7 +50,7 @@ export function memoryTools(
         // the note was first discovered through a metadata catalogue.
         if (result.id===id && result.revision===Number(version) &&
             typeof result.content==="string" && typeof result.title==="string") {
-          used.set(id,{id,title:result.title.slice(0,160),via:"assistant"});
+          used.set(id,{...used.get(id),id,version:Number(version),title:result.title.slice(0,160),via:"assistant"});
           readNotes.add(id);
         }
         return result;

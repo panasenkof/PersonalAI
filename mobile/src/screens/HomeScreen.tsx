@@ -321,8 +321,8 @@ function NebulaHomeContent() {
         ready={ready} busy={busy} canSend={canSend} settings={settings}
         movingRowId={active?.movingRowId}
         onSaveReply={saveReplyToNotes}
-        onOpenNote={(noteId, photoAttachmentId) => navigation.navigate("MemoryNote",
-          {entityId:noteId, fromChat:true, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
+        onOpenNote={(noteId, photoAttachmentId,eventSource) => navigation.navigate("MemoryNote",
+          {entityId:noteId, fromChat:true, ...(eventSource?{eventSource}:{}), ...(photoAttachmentId ? {photoAttachmentId} : {})})}
         onRetryRequest={active && settings && (item.error || item.photoAction) && canRetryTurn(active, item.id)
           ? () => { void store.retry(settings, active.id, item.id); } : undefined}
         onPhotoAction={action => action === "import" ? navigation.navigate("MemoryImport", {source:"photo"}) : navigation.navigate("PhotoSearchSettings")}

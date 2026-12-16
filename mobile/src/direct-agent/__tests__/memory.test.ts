@@ -23,6 +23,7 @@ function fake() {
         title: "Архив", payload: { body: "Нельзя отправлять" } },
     ].map(entity => ({ entity, chunk: "", score: 1 }))),
     entity: jest.fn().mockResolvedValue(null),
+    observations: jest.fn().mockResolvedValue([]),
     createEntity: jest.fn().mockResolvedValue({ id: "new-note" }),
     entitiesByAlias: jest.fn().mockResolvedValue([]),
     linkEntities: jest.fn().mockResolvedValue({ id: "relation-1" }),

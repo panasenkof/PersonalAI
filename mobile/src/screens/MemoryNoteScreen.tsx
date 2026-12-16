@@ -23,7 +23,7 @@ import { noteHistoryLabel } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord, RevisionRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
 import { memoryErrorMessage } from "../local-memory/errors";
-import { collectionTree, ensureSections } from "../local-memory/sections";
+import { collectionTree, ensureSections, standardCollectionIds } from "../local-memory/sections";
 import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import { KIND_NAMES } from "../direct-agent/fact-tool";
@@ -122,6 +122,7 @@ export function MemoryNoteScreen() {
   const [metadataOpen, setMetadataOpen] = useState(false); const [fileContentOpen, setFileContentOpen] = useState(false);
 const [termsOpen, setTermsOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [linkedEvent,setLinkedEvent]=useState<string>();
   const [history, setHistory] = useState<RevisionRecord[]>([]); const [events, setEvents] = useState<ObservationRecord[]>([]);
   const [relations, setRelations] = useState<RelationRecord[]>([]); const [related, setRelated] = useState<EntityRecord[]>([]);
   const [eventText, setEventText] = useState(""); const [linkOpen, setLinkOpen] = useState(false); const [linkSearch, setLinkSearch] = useState("");
@@ -142,6 +143,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
     const sequence = ++loadSequence.current;
+    setLinkedEvent(undefined);
     const stillCurrent = () => alive.current && loadSequence.current === sequence && activeProfile.current === profile;
     alive.current = true; sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); setLoading(true); setAiField(null); setError(""); setMetadataOpen(false); setFileContentOpen(false); setTermsOpen(false); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]);
     void (async () => {
@@ -159,6 +161,18 @@ const [termsOpen, setTermsOpen] = useState(false);
       if (!stillCurrent()) return;
       sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
       repository.current = db; setCollections(sections); setSelected(note); setExtractedText(String(note?.payload.extracted_text || "")); setAllowAgent(false);
+      const link=route.params?.eventSource;
+      if(link?.event && note) {
+        const ref=link.event;
+        const event=await db.observation(ref.id);
+        const value=event?.payload[ref.field];
+        if(!stillCurrent()) return;
+        if(note.id===link.id && note.record_version===link.version && note.record_status==="active" &&
+           standardCollectionIds(sections).has(note.collection_id) && ["inherit","standard"].includes(note.sensitivity) &&
+           event?.entity_id===note.id && event.record_version===ref.version && ["inherit","standard"].includes(event.sensitivity) &&
+           ["text","body"].includes(ref.field) && typeof value==="string" && ref.endChar<=value.length)
+          setLinkedEvent(value.slice(ref.startChar,ref.endChar));
+      }
       const initialTitle = note?.title || fromChat?.title || "";
       const initialBody = note ? String(note.payload.body || "") : fromChat?.body || "";
       const initialCollection = note?.collection_id || route.params?.collectionId ||
@@ -176,7 +190,7 @@ const [termsOpen, setTermsOpen] = useState(false);
     })().catch(e => { if (stillCurrent()) setError(memoryErrorMessage(e)); }).finally(() => { if (stillCurrent()) setLoading(false); });
     return () => { loadSequence.current++; sourceCheckController.current?.abort(); sourceCheckSequence.current++; alive.current = false; repository.current = null; };
   }, [profile, chatStore, route.params?.entityId, route.params?.collectionId,
-    route.params?.chatReply?.conversationId, route.params?.chatReply?.rowId, retry]);
+    route.params?.chatReply?.conversationId, route.params?.chatReply?.rowId, route.params?.eventSource, retry]);
   // A recheck result belongs only to the exact saved record/version. Editing
   // or opening a different note invalidates the outstanding request and label.
   useEffect(() => {
@@ -487,6 +501,9 @@ const [termsOpen, setTermsOpen] = useState(false);
 
       {!loading && repository.current ? <>
         {!editing ? <>
+          {selected && route.params?.eventSource ? <Text selectable style={{color:t.text}}>
+            {linkedEvent ? "Событие из ответа ИИ · "+linkedEvent : "Событие изменилось или больше недоступно."}
+          </Text> : null}
           {selected && profile && route.params?.photoAttachmentId ? <AttachmentView key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} onRecognize={!editing && !busy && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
           {profile && selected && !route.params?.verifiedOriginal && !route.params?.photoAttachmentId && memoryNoteHasPhoto(selected) ? <Pressable
             testID="note-photo-open" accessibilityRole="button" accessibilityLabel="Открыть оригинал фотографии"

@@ -2,14 +2,15 @@ import * as Crypto from "expo-crypto";
 import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/repository";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import type { MemoryRepository } from "../local-memory/types";
+import { foldText, searchSteps } from "../local-memory/query";
+import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, normalizeAlias as normalizeName } from "../local-memory/search-index";
 import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSections, validDate } from "./fact-tool";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
-export type MemorySnippet = { id: string; title: string; body: string; version?: number; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
 /** Return complete ordinary notes when possible, but bound the total data sent to an external LLM. */
 const FULL_NOTE_CHARS = 12_000;
 const MAX_CONTEXT_NOTE_CHARS = 24_000;
@@ -40,6 +41,31 @@ export { wordStem } from "../local-memory/query";
 export type QueryEmbedder = (text: string) => Promise<Float32Array | null>;
 /** On the phone the question is also compared by meaning, when the model is downloaded. */
 const deviceEmbedder: QueryEmbedder = text => (require("../media/embedder") as typeof import("../media/embedder")).embedQuery(text);
+
+// Resolve an indexed event to its own revision. A mixed FTS chunk can
+// include the note, structured fields and several events: never send it as
+// though all those characters belonged to the parent body.
+async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:string) {
+  const fold=(s:string)=>foldText(s).toLowerCase();
+  const terms=searchSteps(query).filter(s=>!s.column && s.term).map(s=>fold(s.term));
+  const fragment=fold(chunk);
+  const candidates=terms.filter(t=>fragment.includes(t));
+  if(!candidates.length) return;
+  const events=await db.observations(id);
+  for(const term of candidates) for(const event of events) {
+    if(event.entity_id!==id || !["standard","inherit"].includes(event.sensitivity)) continue;
+    for(const field of ["text","body"] as const) {
+      const value=event.payload[field];
+      if(typeof value!=="string") continue;
+      const at=fold(value.slice(0,4000)).indexOf(term);
+      if(at<0) continue;
+      const startChar=Math.max(0,at-240);
+      const eventText=value.slice(startChar,Math.min(4000,startChar+EXCERPT_CHARS));
+      return {eventText,event:{id:event.id,version:event.record_version,field,
+        startChar,endChar:startChar+eventText.length}};
+    }
+  }
+}
 
 export async function searchApprovedNotes(
   profile: string,
@@ -76,25 +102,30 @@ export async function searchApprovedNotes(
     const allowed=hits.filter(({entity})=>standards.has(entity.collection_id)&&
       entity.record_status==="active"&&["standard","inherit"].includes(entity.sensitivity));
     let remaining=MAX_CONTEXT_NOTE_CHARS;
-    return allowed.map(({entity,chunk},index)=>{
+    const snippets:MemorySnippet[]=[];
+    for (const [index,{entity,chunk}] of allowed.entries()) {
       const body=memoryText(entity.payload);
+      const original=chunk && body.includes(chunk) ? chunk : undefined;
+      const match=chunk && !original ? await matchingEvent(db,entity.id,chunk,query) : undefined;
+      remaining-=match?.eventText.length || 0;
       const available=Math.max(0,remaining-(allowed.length-index-1)*EXCERPT_CHARS);
       const complete=body.length<=FULL_NOTE_CHARS&&body.length<=available;
-      const text=complete?body:(chunk||body).slice(0,Math.min(EXCERPT_CHARS,available));
+      const text=complete?body:(original||body).slice(0,Math.min(EXCERPT_CHARS,available));
       // A hit in the tail of a 60k note must not force the LLM to read from
       // offset zero blindly. Only advertise a source offset if exact text occurs
       // in the saved body, never fabricate coordinates for derived text/OCR.
-      const sourceOffset=!complete && chunk ? body.indexOf(text) : -1;
+      const sourceOffset=!complete && text ? body.indexOf(text) : -1;
       remaining-=text.length;
-      return {
-        id:entity.id,
+      snippets.push({
+        id:entity.id, ...match,
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
         title:(entity.title?.trim() || "Без названия").slice(0,160),
         body:text,
         ...(complete?{}:{excerptOnly:true,totalChars:body.length}),
         ...(sourceOffset>=0 ? {excerptStartChar:sourceOffset} : {}),
-      };
-    });
+      });
+    }
+    return snippets;
   };
   if(repository)return read(repository); // Test-only injection; production uses the atomic lease below.
   let result:MemorySnippet[]=[];

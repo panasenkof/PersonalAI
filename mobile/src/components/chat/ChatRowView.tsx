@@ -48,7 +48,7 @@ export function ChatRowView({
   settings: DirectAgentSettings | null;
   movingRowId?: string;
   onSaveReply: (rowId: string) => void;
-  onOpenNote: (noteId: string, photoAttachmentId?: string) => void;
+  onOpenNote: (noteId: string, photoAttachmentId?: string, eventSource?:import("../../local-memory/types").NoteSource) => void;
   onRetryRequest?: () => void;
   onPhotoAction: (action: NonNullable<PresentedChatRow["photoAction"]>) => void;
   onConfirmProposal: (rowId: string, target:object, selectedInboxIds?:readonly string[]) => void;
@@ -136,7 +136,7 @@ export function ChatRowView({
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
           {item.memory.filter(m=>!m.photo && !item.articleReadReport?.entries.some(e=>e.id===m.id)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
-              onPress={() => onOpenNote(m.id)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
+              onPress={() => onOpenNote(m.id,undefined,m.event && m.version ? {id:m.id,version:m.version,event:m.event} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
               <Text style={{color:t.accent,flex:1}}>{m.title}</Text>
               <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}

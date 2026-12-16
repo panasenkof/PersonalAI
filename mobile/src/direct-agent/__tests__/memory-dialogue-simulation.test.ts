@@ -449,3 +449,28 @@ test("SAVE-07: failing link rolls back the note, person, index and replay key",a
     await expect(saveApprovedNote("guest",draft,reopened,key)).rejects.toThrow();
   }finally{f.sql.close();}
 });
+
+test.each(["Посадки весной","Грядки. ".repeat(1700)])("SEARCH-04: event-only hit has its own version and source %#",async body=>{
+  const f=fixture();
+  try{
+    const id=await saveApprovedNote("guest",{title:"Теплица",body},f.repo);
+    const add=(text:string,sensitivity:"inherit"|"secret")=>f.repo.createObservation({
+      entity_id:id,kind:"note_event",occurred_at:"2026-05-17",payload:{text},sensitivity});
+    await add("Перцы не передавать", "secret");
+    const event=await add("Перцы высажены 17 мая", "inherit");
+    const hits=await f.lookup("Перцы");
+    expect(hits[0]).toMatchObject({id,version:1,eventText:"Перцы высажены 17 мая",
+      event:{id:event.id,version:1,field:"text",startChar:0,endChar:21}});
+    expect(JSON.stringify(hits)).not.toContain("не передавать");
+    const {answer}=await f.run("Перцы",[{answer:"17 мая",inspect:payload=>{
+      expect(JSON.stringify(payload)).toContain("Перцы высажены 17 мая");
+    }}]);
+    const row={...answer,id:"r",role:"assistant"};
+    const parsed=parseConversation(JSON.stringify({id:"c",title:"",createdAt:"now",updatedAt:"now",
+      question:"",drafts:[],rows:[row]}));
+    expect(parsed?.rows[0].memory?.[0].event).toEqual(hits[0].event);
+    expect(JSON.stringify(parsed?.rows[0].memory)).not.toContain("17 мая");
+    await f.repo.reviseObservation(event.id,1,{text:"Перцы высажены 19 мая"},"Правка");
+    expect((await f.lookup("Перцы"))[0]).toMatchObject({version:1,eventText:"Перцы высажены 19 мая",event:{version:2}});
+  }finally{f.sql.close();}
+});
