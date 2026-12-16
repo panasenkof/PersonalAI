@@ -84,7 +84,8 @@ test("a preliminary miss remains internal and the web restriction remains explic
   expect(transport).not.toHaveBeenCalled();
   expect(notify).not.toHaveBeenCalled();
   expect(result.context).toContain("Интернет запрещён");
-  expect(result.context).toContain("только по итогам поиска");
+  expect(result.used).toEqual([]);
+  expect(result.context).not.toMatch(/без совпадений|проверена память телефона|\[\]/i);
 });
 test("questions about the user are answered from memory only", async () => {
   const notify = jest.fn(); const transport = jest.fn();
