@@ -151,7 +151,10 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
         const key = turn.fingerprint(proposal);
         if (turn.pending.has(key) && turn.pending.get(key)) turn.proposalIds.add(turn.pending.get(key)!);
         if (turn.pending.has(key)) return { status: "awaiting_user_confirmation", saved: false, duplicate: true, ...(turn.pending.get(key) ? { proposalId: turn.pending.get(key) } : {}) };
-        const proposalId = options.propose(proposal);
+        // A protected turn can only stage a proposal for its verified reply.
+        const propose=options.verifyHistory ? options.stageHistoryDraft : options.propose;
+        if (!propose) return {error:"tool_not_allowed"};
+        const proposalId = propose(proposal);
         turn.pending.set(key, proposalId || undefined);
         if (proposalId) turn.proposalIds.add(proposalId);
         options.diagnostic?.("memory.tool_draft", { name: FACT_TOOL_NAME });

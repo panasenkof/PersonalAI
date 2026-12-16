@@ -73,7 +73,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
   return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
     history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
-      localPhotos.length ? d.id===photoDraftId : !d.photos),
+      d.historyAnswerId===undefined && (localPhotos.length ? d.id===photoDraftId : !d.photos)),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
     ...(articleContinuation ? {articleContinuation} : {}),
     ...(articleSelection ? {articleSelection} : {}),

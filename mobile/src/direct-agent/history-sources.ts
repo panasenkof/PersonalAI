@@ -64,17 +64,13 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     options.settings.baseUrl===baseUrl && options.settings.apiKey===apiKey;
   if (!read || !current()) return;
   let incomplete=false;
-  const warn=()=>{
-    if (!incomplete) options.notify?.(HISTORY_PARTIAL);
-    incomplete=true;
-  };
-  if (room<1) {warn();return {text:HISTORY_PARTIAL};}
+  if (room<1) return;
   const links:HistorySource[]=[];
   const resolve=async(query?:string)=>{
     if (!current()) throw new HistoryAccessError();
     const result=await read(query,room).catch(()=>{throw new HistoryAccessError();});
     if (!current()) throw new HistoryAccessError();
-    if (result.incomplete) warn();
+    incomplete ||= Boolean(result.incomplete);
     return historyEvidence(result.rows,links);
   };
   const lastUser=options.history.filter(t=>t.role==="user").at(-1)?.content;
@@ -116,9 +112,10 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
       }
     }
     guarded.refineHistory=undefined;
-    warn();
-    return {incomplete};
+    return {incomplete:true};
   };
   protect();
-  return {text:[evidence?.text,incomplete && HISTORY_PARTIAL].filter(Boolean).join("\n"),links,protect:()=>guarded};
+  // Coverage belongs to the evidence, never to an unrelated chat message.
+  const limit=incomplete && evidence ? "\nВыборка неполная. Уточни границы, только если они влияют на вывод." : "";
+  return {text:(evidence?.text ?? "")+limit,links,protect:()=>guarded};
 }

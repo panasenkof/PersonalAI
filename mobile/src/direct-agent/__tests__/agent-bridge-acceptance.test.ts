@@ -686,13 +686,54 @@ test.each(connections)("X010/X012/X017 %s: a revoked original cannot reach a fir
   }
 });
 
+test("X017: a protected note is staged until the answer and rechecks the original at confirmation",async()=>{
+  const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
+  const note={title:"Ремонт",body:"За ремонт заплатил 1870 рублей.",kind:"note",date:null,person:null};
+  const {store,repo,records,transport,diagnostic}=fixture([
+    tool("draft_memory_fact",note,"d"),answer("Проверьте запись."),
+  ]);
+  const source={text:"Ремонт велосипеда — 1870 рублей",role:"user" as const,conversationId:"old",rowId:"r",version:"e".repeat(64)};
+  records.set("old",{id:"old",title:"Старый",createdAt:"now",updatedAt:"now",question:"",drafts:[],
+    rows:[{id:"r",role:"user",text:source.text}]});
+  repo.readHistory=async function*(){yield {excerpts:[source],incomplete:true};};
+  repo.readHistorySource=async(scope,ref)=>scope.canRead("guest","old",ref.rowId)?source:undefined;
+  try {
+    await store.initialize(); store.create();
+    const id=store.getSnapshot().activeId!;
+    store.setQuestion("Сохрани сумму за ремонт велосипеда");
+    await store.send({...settings,allowHistory:true});
+    const chat=records.get(id)!;
+    expect(transport.mock.calls[0][1].body).toContain("draft_memory_fact");
+    expect(chat.rows.map(r=>r.role)).toEqual(["user","assistant"]);
+    expect(chat.drafts).toHaveLength(1);
+    expect(chat.drafts[0]).toMatchObject({historyAnswerId:chat.rows[1].id,body:note.body});
+    expect(JSON.stringify([diagnostic.mock.calls,chat.taskState])).not.toContain("1870");
+    expect(saveApprovedNote).not.toHaveBeenCalled();
+    records.set(id,parseConversation(JSON.stringify(chat))!);
+    store.dispose();
+    const reopened=new DirectChatStore("guest",repo,jest.fn());
+    await reopened.initialize(); reopened.select(id);
+    const draft=reopened.getSnapshot().conversations.find(c=>c.id===id)!.drafts[0];
+    await reopened.toggleHistoryExclusion("old");
+    await reopened.approve(draft);
+    expect(saveApprovedNote).not.toHaveBeenCalled();
+    await reopened.toggleHistoryExclusion("old");
+    (saveApprovedNote as jest.Mock).mockResolvedValueOnce("saved");
+    await Promise.all([reopened.approve(draft),reopened.approve(draft)]);
+    expect(saveApprovedNote).toHaveBeenCalledTimes(1);
+    reopened.dispose();
+  } finally {store.dispose();grant.mockRestore();}
+});
+
 test("X017: AppLock while waiting for an answer leaves no partial text, action or draft in the encrypted chat",async()=>{
   const {store,repo,records}=fixture([]);
   const row={conversationId:"old",rowId:"u",role:"user" as const,version:"a".repeat(64),text:"Личный размер"};
-  const transport=jest.fn(async()=>{
-    (localMemorySessionUnlocked as jest.Mock).mockReturnValue(false);
-    return answer("Устаревший ответ");
-  });
+  const transport=jest.fn().mockResolvedValueOnce(tool("draft_memory_fact",
+    {title:"Личный размер",body:"Размер из истории",kind:"note",date:null,person:null},"protected"))
+    .mockImplementationOnce(async()=>{
+      (localMemorySessionUnlocked as jest.Mock).mockReturnValue(false);
+      return answer("Устаревший ответ");
+    });
   const guarded=new DirectChatStore("guest",repo,options=>runDirectAgent({...options,
     approvedHistory:async()=>({rows:[row]}),transport:transport as unknown as typeof fetch}));
   await guarded.initialize();
@@ -701,7 +742,8 @@ test("X017: AppLock while waiting for an answer leaves no partial text, action o
   guarded.subscribe(()=>snapshots.push(JSON.stringify(guarded.getSnapshot())));
   guarded.setQuestion("Какой размер?");
   await guarded.send(settings);
-  expect(transport).toHaveBeenCalledTimes(1);
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(transport.mock.calls[1][1].body).toContain("awaiting_user_confirmation");
   expect(snapshots.join(" ")).not.toMatch(/Устаревший ответ|Личный размер/);
   expect(records.get(id)?.rows.map(r=>r.role)).toEqual(["user","info"]);
   expect(records.get(id)?.drafts).toEqual([]);
@@ -784,7 +826,8 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
     expect(transport.mock.calls[3][1].body).toContain("делали в мастерской");
     expect(transport.mock.calls[3][1].body).not.toContain("1870");
     expect(transport.mock.calls[4][1].body).toContain("1870 рублей");
-    expect(transport.mock.calls[4][1].body).not.toMatch(/базилика|Личное о|draft_memory_fact/);
+    expect(transport.mock.calls[4][1].body).not.toMatch(/базилика|Личное о|workspace_put/);
+    expect(transport.mock.calls[4][1].body).toContain("draft_memory_fact");
     expect(records.get(second)?.rows.at(-1)?.historySources?.map(link=>link.rowId)).toEqual(["r3","r2"]);
     expect(JSON.stringify([records.get(second)?.taskState,diagnostic.mock.calls])).not.toMatch(/1870|белые пятна/);
     expect(repo.readHistory).toHaveBeenCalledTimes(2);
@@ -798,6 +841,35 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
     await store.send(settings);
     expect(transport.mock.calls[6][1].body).not.toMatch(/1870|делали в мастерской|search_conversation_history/);
   } finally {store.dispose();grant.mockRestore();}
+});
+
+test("X016: a caption sharing one word with a saved screenshot does not import it or list it as a source",async()=>{
+  const {store,repo,transport,records}=fixture([answer("Что произошло?"),answer("Вижу запись об автомобиле.")]);
+  repo.readHistory=jest.fn(async function*(){throw new Error("no permission");});
+  const old={id:"car",title:"Ошибка автомобиля",body:"Снимок панели автомобиля",version:1};
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([old]);
+  await store.initialize();
+  for (const caption of ["Смотри, классная ошибка!", "Найди прошлую ошибку автомобиля"]) {
+    store.create();
+    const id=store.getSnapshot().activeId!;
+    store.setAttachments(id,[image]);
+    store.setQuestion(caption);
+    await store.send(settings);
+    const request=transport.mock.calls.at(-1)![1].body;
+    const chat=records.get(id)!;
+    if (caption.startsWith("Смотри")) {
+      expect(request).not.toContain(old.title);
+      expect(chat.rows.at(-1)?.memory).toBeUndefined();
+    } else {
+      expect(request).toContain(old.title);
+      expect(chat.rows.at(-1)?.memory).toContainEqual(expect.objectContaining({id:old.id}));
+    }
+    expect(request).not.toMatch(/search_conversation_history|часть прошлых бесед/);
+    expect(chat.rows.map(r=>r.role)).toEqual(["user","assistant"]);
+  }
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(repo.readHistory).not.toHaveBeenCalled();
+  store.dispose();
 });
 
 test("X017: an exhausted search cannot repeat, expand the excerpt budget or displace the request",async()=>{
@@ -817,12 +889,13 @@ test("X017: an exhausted search cannot repeat, expand the excerpt budget or disp
   expect(transport.mock.calls[0][1].body).toContain("Сумма 4");
   expect(transport.mock.calls[0][1].body).not.toContain("Сумма 5");
   expect(transport.mock.calls[2][1].body).toContain("tool_not_allowed");
-  expect(notify).toHaveBeenCalledTimes(1);
-  expect(notify).toHaveBeenCalledWith(expect.stringContaining("часть прошлых бесед"));
+  expect(notify).not.toHaveBeenCalled();
+  expect(transport.mock.calls[1][1].body).toContain("incomplete");
   const long="я".repeat(MAX_USER_PROMPT_CHARS);
   await runDirectAgent({...options,prompt:long});
   expect(transport.mock.calls[3][1].body).toContain(long);
-  expect(transport.mock.calls[3][1].body).toContain("часть прошлых бесед");
+  expect(transport.mock.calls[3][1].body).not.toMatch(/часть прошлых бесед|search_conversation_history/);
+  expect(notify).not.toHaveBeenCalled();
   expect(approvedHistory).toHaveBeenCalledTimes(2);
 });
 

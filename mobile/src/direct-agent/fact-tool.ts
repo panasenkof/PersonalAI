@@ -22,8 +22,8 @@ export const KIND_NAMES: Record<MemoryKind, string> = {
 export const FACT_TOOL_NAME = "draft_memory_fact";
 /** Same size as text imported through the mobile memory screen. Never silently trim a proposed note. */
 export const MAX_NOTE_BODY_CHARS = 60_000;
-export const FACT_TOOL_DESCRIPTION = "Предложить пользователю одну запись в памяти — один факт, человек, событие или предпочтение; " +
-  "никогда не сохраняет автоматически, только после подтверждения пользователя.";
+export const FACT_TOOL_DESCRIPTION = "Создать редактируемый черновик одной заметки или записи в памяти. " +
+  "Для просьб сохранить, записать или запомнить. Запись сохраняется после подтверждения пользователя.";
 
 /** Built-in sections without «Документы»: used before the user's list is known. */
 export const DEFAULT_SECTIONS: MemorySection[] = SECTIONS.filter(s => s.slug !== "documents")

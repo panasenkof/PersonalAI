@@ -1,5 +1,5 @@
 import { beginTask } from "../task-state";
-import { historyLinks } from "../history-sources";
+import { HISTORY_PARTIAL, historyLinks } from "../history-sources";
 import { conversationRepository, parseConversation } from "../conversations";
 import { SCHEMA_SQL, localMemorySessionUnlocked, withLocalMemoryDatabase } from "../../local-memory/storage";
 jest.mock("../../local-memory/storage", () => ({ ...jest.requireActual("../../local-memory/storage"), withLocalMemoryDatabase: jest.fn(), localMemorySessionUnlocked:jest.fn(()=>true) }));
@@ -45,13 +45,17 @@ test("one damaged chat does not hide the others and intact messages are kept", a
   const insert = db.prepare("INSERT INTO direct_conversations(id,title,snapshot_json,created_at,updated_at) VALUES (?,?,?,?,?)");
   insert.run("broken", "x", "{not json", "2026-10-14", "2026-10-14T12:00:00Z");
   insert.run("partly", "Частично", JSON.stringify({ id: "partly", title: "Частично", createdAt: "2026-10-14", updatedAt: "2026-10-14T11:00:00Z",
-    rows: [{ id: "ok", role: "user", text: "Целое сообщение", sources: ["https://example.org", "http://bad.test"] }, { id: 5, role: "user" }, null],
+    rows: [{ id: "ok", role: "user", text: "Целое сообщение", sources: ["https://example.org", "http://bad.test"] }, { id: 5, role: "user" }, null,
+      {id:"notice",role:"info",text:HISTORY_PARTIAL},{id:"quoted",role:"user",text:HISTORY_PARTIAL}],
     drafts: [{ id: "d", title: "Заметка", body: "Текст" }, { id: "bad" }], question: 3 }), "2026-10-14", "2026-10-14T11:00:00Z");
   insert.run("fine", "Целый", JSON.stringify({ id: "fine", title: "Целый", createdAt: "2026-10-13", updatedAt: "2026-10-13T10:00:00Z", rows: [], drafts: [], question: "" }), "2026-10-13", "2026-10-13T10:00:00Z");
   const skipped = jest.fn();
   const loaded = await conversationRepository("guest", skipped).load();
   expect(loaded.map(c => c.id)).toEqual(["partly", "fine"]);
-  expect(loaded[0].rows).toEqual([{ id: "ok", role: "user", text: "Целое сообщение", sources: ["https://example.org"] }]);
+  expect(loaded[0].rows).toEqual([
+    { id: "ok", role: "user", text: "Целое сообщение", sources: ["https://example.org"] },
+    {id:"quoted",role:"user",text:HISTORY_PARTIAL},
+  ]);
   expect(loaded[0].drafts).toEqual([{ id: "d", title: "Заметка", body: "Текст" }]);
   expect(loaded[0].question).toBe("");
   expect(skipped).toHaveBeenCalledWith(1);
