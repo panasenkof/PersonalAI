@@ -5,7 +5,7 @@ import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./setting
 import { runCompatibleAgent } from "./compatible";
 import { prepareDirectContext, withData } from "./context";
 import type { UsedNote } from "./context";
-import { createToolCatalog } from "./tool-catalog";
+import { createToolCatalog, scopeAgentInputs, checkToolBatch } from "./tool-catalog";
 import { REQUEST_BUILTIN } from "./web-tools";
 import { buildAgentSystemPrompt } from "./prompt";
 import type { TaskState } from "./task-state";
@@ -204,6 +204,7 @@ function toolArguments(value: unknown): Record<string, unknown> {
  * Native OpenAI requests use Responses; compatible endpoints use their own protocol.
  */
 export async function runDirectAgent(options: DirectAgentOptions): Promise<DirectResult> {
+  options=scopeAgentInputs(options);
   const { settings, signal, status } = options;
   if (!settings.model || (!settings.apiKey && !anonymousLocalAllowed(settings))) throw new Error("Сначала настройте API-ключ и модель");
   // Validate the same complete turn before any lookup or provider-specific work.
@@ -244,11 +245,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       publicQuery = undefined;
     }
     const photos = catalog.takePhotos();
-    const advertise = (tool: {name:string}) =>
-      !publicQuery && catalog.available(tool, attempt < maxRequests) &&
-      (tool.name !== REQUEST_BUILTIN || (offerBuiltin && attempt + (initial.combinePublic ? 1 : 0) < maxRequests));
-    const guidance = catalog.guidance.filter(advertise);
-    const tools: object[] = catalog.definitions.filter(advertise).map(t => ({ type:"function", ...t, strict:true }));
+    const {guidance,definitions}=catalog.forRequest(maxRequests-attempt,!!publicQuery,offerBuiltin);
+    const tools: object[] = definitions.map(t => ({ type:"function", ...t, strict:true }));
     if (nativeWeb) {
       guidance.push({ name:"web_search" });
       tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
@@ -313,17 +311,14 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), historySources: initial.historySources, ...catalog.finish() };
     }
     if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
-    if (attempt === maxRequests) {
-      throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
-    }
-    for (const call of calls.slice(0, 5)) {
+    checkToolBatch(calls.length,attempt,maxRequests);
+    for (const call of calls) {
       if (signal?.aborted) throw new Error("Запрос остановлен");
       if (!call.call_id) throw new Error("Инструмент не содержит идентификатор вызова");
       let result: Record<string, unknown>;
       try {
         const args = toolArguments(call.arguments);
-        result = call.name===REQUEST_BUILTIN && initial.combinePublic && attempt+1>=maxRequests
-          ? {error:"insufficient_budget"} : await catalog.run(call.name || "", args);
+        result = await catalog.run(call.name || "", args);
         if (call.name === REQUEST_BUILTIN && offerBuiltin && result.outcome === "state_updated") {
           offerBuiltin = false;
           nativeWeb = result.approved === true;
@@ -339,8 +334,6 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
         failed: "error" in result, chars: JSON.stringify(result).length }, diagnosticToolResultContent(call.name || "", result));
       input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
     }
-    // Refuse to accidentally omit any extra calls and break the input chain.
-    if (calls.length > 5) throw new Error("Модель запросила слишком много инструментов");
   }
   throw new Error("Превышен лимит запросов к LLM");
 }

@@ -279,6 +279,23 @@ test("9T3-C1: host rejects stale preview after model receives a valid note handl
   store.dispose();
 });
 
+test("Inbox consent limits the next wire request before prefetch, history and task replay",async()=>{
+  const {store,transport}=fixture([
+    tool("request_inbox_triage_access",{limit:2},"approve"),answer("Разрешите разбор"),answer("Просмотр завершён"),
+  ]);
+  await store.initialize();
+  store.setQuestion("Разбери входящие для ФИАЛКИ");
+  await store.send(settings);
+  const card=store.getSnapshot().conversations[0].rows.find(r=>r.inboxApproval)!;
+  (searchApprovedNotes as jest.Mock).mockClear();
+  await store.confirmProposal(card.id,settings);
+  const body=JSON.parse(transport.mock.calls[2][1].body);
+  expect(body.tools.map((t:any)=>t.name)).toEqual(["list_inbox_for_triage","propose_inbox_triage"]);
+  expect(JSON.stringify(body)).not.toMatch(/ФИАЛКИ|бешамель|workspace_get|update_task_state|note-lasagna/);
+  expect(searchApprovedNotes).not.toHaveBeenCalled();
+  store.dispose();
+});
+
 // Exercise the real transport encoders and tool loop, including a supported
 // vision model. The adapter may return only the approved result handles.
 const connections = [

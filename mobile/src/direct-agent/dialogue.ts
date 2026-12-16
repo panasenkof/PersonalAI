@@ -71,3 +71,11 @@ export function dialogueHistory(history: AgentTurn[]): AgentTurn[] {
   return history.slice(-8).map(turn => ({ ...turn, content: turn.content.length <= 6000 ? turn.content :
     turn.content.slice(0, 3000) + "\n[Середина длинного сообщения сокращена]\n" + turn.content.slice(-3000) }));
 }
+
+/** One text-only pass. Never inherit live adapters or state from the host chat. */
+export function isolatedAnalysis(options:DirectAgentOptions):DirectAgentOptions {
+  const {settings,signal,status,phase,diagnostic,transport,prompt}=options;
+  return {settings:{...settings,allowWeb:false},signal,status,phase,diagnostic,transport,prompt,
+    attachments:[],history:[],sections:[],skipLocalMemory:true,contextClassificationEnabled:false,
+    maxRequests:1,lookup:async()=>[],propose:()=>undefined};
+}

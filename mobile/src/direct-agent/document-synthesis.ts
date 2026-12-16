@@ -1,3 +1,4 @@
+import { isolatedAnalysis } from "./dialogue";
 import type { ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import { splitDocumentText } from "../media/document-chunks";
@@ -81,13 +82,7 @@ export async function runDocumentSynthesis(
   let requests=0;
   // Use the same configured provider/key and API as regular chat, but do not
   // fetch personal notes / web or propose facts as if file text was a memory.
-  const isolated:DirectAgentOptions={
-    ...options,settings:{...options.settings,allowWeb:false},attachments:[],history:[],
-    pendingNotes:[],previousSources:[],skipLocalMemory:true,rewrite:false,
-    lookup:async()=>[],propose:()=>undefined,searchSources:undefined,
-    read:undefined,readSource:undefined,listSources:undefined,list:undefined,count:undefined,
-    onText:undefined,maxRequests:1,contextClassificationEnabled:false,
-  };
+  const isolated=isolatedAnalysis(options);
   for(let i=0;i<plan.parts.length;i++){
     check(options.signal);
     const p=plan.parts[i];

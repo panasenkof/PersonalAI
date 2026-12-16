@@ -5,7 +5,7 @@ import type { DirectAgentSettings } from "./settings";
 import { validateBaseUrl, validateModel } from "./settings";
 
 export { fetchWebContext } from "./web-search";
-import { createToolCatalog } from "./tool-catalog";
+import { createToolCatalog, checkToolBatch } from "./tool-catalog";
 import { buildAgentSystemPrompt } from "./prompt";
 
 import { dialogueHistory } from "./dialogue";
@@ -53,13 +53,12 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     const photos = catalog.takePhotos();
-    const advertise = (tool: {name:string}) => catalog.available(tool, attempt < maxRequests);
-    const tools = catalog.definitions.filter(advertise);
+    const {definitions:tools,guidance}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
       hasHistoryEvidence:Boolean(search.historySources?.length),
       protocol:"compatible", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
       context:options.context, contextEnabled:options.contextClassificationEnabled,
-      tools:catalog.guidance.filter(advertise),
+      tools:guidance,
     });
     options.diagnostic?.("agent.prompt", {chars:systemText.length});
     options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
@@ -98,7 +97,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (!answer) throw new Error("Модель не вернула текст ответа");
         return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: search.historySources, ...catalog.finish() };
       }
-      if (attempt === maxRequests || calls.length > 5) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
+      checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: blocks });
       const results: Array<Record<string, unknown>> = [];
       for (const call of calls) {
@@ -123,7 +122,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (!answer) throw new Error("Модель не вернула текст ответа");
         return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: search.historySources, ...catalog.finish() };
       }
-      if (attempt === maxRequests || calls.length > 5) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
+      checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });
       for (const call of calls) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
