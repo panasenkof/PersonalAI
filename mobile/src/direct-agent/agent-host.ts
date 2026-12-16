@@ -21,7 +21,7 @@ import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-
 import { planDialogueSummary, runDialogueSummary, type DialogueSummaryScope } from "./dialogue-summary";
 import { loadModelCallLimit } from "./agent-preferences";
 import { beginTask } from "./task-state";
-import { currentChatOnly, plainHistoryMessage, webPreference } from "./dialogue";
+import { currentChatOnly, plainHistoryMessage, visibleMessageText, webPreference } from "./dialogue";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 
 type AgentOptions = Parameters<typeof runDirectAgent>[0];
@@ -260,7 +260,7 @@ export function prepareTurnHistory(
         // never inherits permission, even on the same vision-capable endpoint.
         const attachments = restricted ? undefined : r.attachments?.filter(f => f.kind === "text");
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
-        const content = hadPhotos ? r.text + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
+        const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
         return { role, content, ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);

@@ -1,3 +1,4 @@
+import { visiblePhotoRequest } from "./dialogue";
 /** Working state belongs to one encrypted conversation, never to personal memory. */
 export type ToolOutcome = "found" | "empty" | "read" | "pending_confirmation" | "saved" | "dismissed" | "failed";
 export type TaskEvidence = { tool: string; outcome: ToolOutcome; subject: string; excerpt: string };
@@ -65,8 +66,9 @@ export function taskContext(state?: TaskState): string {
     "Временная рабочая область хранит только недоказанные заметки самой модели, не доказательства, не постоянные пользовательские записи. Читай её отдельным workspace_get, проверяй выводы по оригинальным источникам. " +
     "Наблюдения — сокращённые выдержки; found не означает прочтение страницы, pending_confirmation не означает сохранение. " +
     "Старые источники могут устареть. При смене темы обнови цель и сбрось выбор/открытые вопросы через update_task_state.\n" +
-    JSON.stringify({ ...valid, ...(valid.workspace ? {workspace:valid.workspace.goal===valid.goal
-      ? {version:1,goal:valid.workspace.goal,entries:valid.workspace.entries.map(e=>({key:e.key,kind:e.kind,chars:e.content.length}))}
+    JSON.stringify({ ...valid, goal:visiblePhotoRequest(valid.goal), lastRequest:visiblePhotoRequest(valid.lastRequest),
+      ...(valid.workspace ? {workspace:valid.workspace.goal===valid.goal
+      ? {version:1,goal:visiblePhotoRequest(valid.workspace.goal),entries:valid.workspace.entries.map(e=>({key:e.key,kind:e.kind,chars:e.content.length}))}
       : {stale:true,requiresClear:true}} : {}) }) : "";
 }
 export const TASK_STATE_TOOL = {

@@ -1,3 +1,4 @@
+import { visibleMessageText } from "./dialogue";
 import type { SavedConversation } from "./conversations";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import { splitDocumentText, type DocumentPart } from "../media/document-chunks";
@@ -28,7 +29,7 @@ export function planDialogueSummary(
   const source = selected.map((row, i) =>
     "[Сообщение " + (i + 1) + " из " + selected.length + "; " +
     (row.role === "user" ? "пользователь" : "ассистент") + "; id=" + row.id + "]\n" +
-    row.text + (row.text.includes(TRUNCATED_NOTE) ? "\n[Ответ был обрезан моделью; не считать полным.]" : "")
+    visibleMessageText(row) + (row.text.includes(TRUNCATED_NOTE) ? "\n[Ответ был обрезан моделью; не считать полным.]" : "")
   ).join("\n\n");
   if (source.length > 240_000)
     throw new Error("Выбранный диапазон длиннее 240 000 символов. Выберите последние 10 сообщений: текст не будет обрезан.");
