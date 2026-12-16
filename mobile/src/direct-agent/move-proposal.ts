@@ -9,7 +9,6 @@ import { SqliteMemoryRepository } from "../local-memory/repository";
 import type { MemoryRepository } from "../local-memory/types";
 import { MemoryConflictError } from "../local-memory/types";
 import { changeNotes, undoNotes, type ChatMoveGuard } from "../local-memory/note-actions";
-import { memoryDisplayTitle } from "../design/nebula/memoryNotePresentation";
 
 export type ChatMoveProposal = {
   noteId:string; expectedVersion:number; title:string;
@@ -75,7 +74,7 @@ export async function inspectMove(
     throw new MemoryConflictError("stale_memory_version");
   const preview:ChatMoveProposal={
     noteId:entity.id,expectedVersion:entity.record_version,
-    title:memoryDisplayTitle(entity).slice(0,160)||"Без названия",
+    title:(entity.title?.trim() || "Без названия").slice(0,160),
     fromCollectionId:from.id,fromName:from.name.slice(0,160),
     toCollectionId:to.id,toName:to.name.slice(0,160),
     reason:normal(request.reason),attachmentCount,

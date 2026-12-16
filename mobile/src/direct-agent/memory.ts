@@ -1,5 +1,4 @@
 import * as Crypto from "expo-crypto";
-import { memoryDisplayTitle } from "../design/nebula/memoryNotePresentation";
 import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/repository";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
@@ -90,7 +89,7 @@ export async function searchApprovedNotes(
       return {
         id:entity.id,
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
-        title:memoryDisplayTitle(entity).slice(0,160),
+        title:(entity.title?.trim() || "Без названия").slice(0,160),
         body:text,
         ...(complete?{}:{excerptOnly:true,totalChars:body.length}),
         ...(sourceOffset>=0 ? {excerptStartChar:sourceOffset} : {}),
@@ -140,7 +139,7 @@ export async function readApprovedNote(
     const nextOffset = offset + content.length;
     return {
       id: entity.id, revision: entity.record_version,
-      title: memoryDisplayTitle(entity).slice(0, 160),
+      title: (entity.title?.trim() || "Без названия").slice(0, 160),
       content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
       source: { recordId: entity.id, sourceRef: entity.source_ref, location: "unknown" },

@@ -1,4 +1,5 @@
-import { chunkText, contentHash, defaultKind, normalizeAlias } from "../search-index";
+import { contentHash } from "../query";
+import { chunkText, defaultKind, normalizeAlias } from "../search-index";
 import { foldText, ftsPhrase, searchSteps } from "../query";
 
 test("chunks keep paragraphs together and never exceed the limit", () => {

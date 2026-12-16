@@ -3,7 +3,7 @@
  * and index words, in the same transaction as the change, so search never
  * shows a stale version. Backups carry the records; the index is rebuilt. */
 import type * as SQLite from "expo-sqlite";
-import { foldText } from "./query";
+import { contentHash, foldText } from "./query";
 import { noteTagsFromPayload } from "./note-tags";
 import { CURRENT_MODEL_TERMS } from "./enrichment-policy";
 import { markEntityVectorsDirty } from "./vector-jobs";
@@ -50,13 +50,6 @@ export function chunkText(text: string, limit = CHUNK_LIMIT): string[] {
     else chunks.push(piece);
   }
   return chunks;
-}
-
-/** Change detection only (FNV-1a, 32 bits, plus the length); not a security hash. */
-export function contentHash(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
-  return hash.toString(16).padStart(8, "0") + ":" + text.length.toString(16);
 }
 
 /** «  Маша  Петрова » → «маша петрова»; «ё» counts as «е». */
