@@ -144,9 +144,9 @@ test("9B: failed durable clear retains the prior workspace for safe retry",async
     .toMatchObject({entry:{content:"Intermediate draft"}});
 });
 
-test("9B: explicit isolated photo-to-web turns do not advertise the scratchpad",async()=>{
+test("Synthesis and other operations without memory access do not advertise the scratchpad",async()=>{
   const saveWorkspace=jest.fn(async()=>{});
-  const catalog=createToolCatalog({settings,prompt:"Найди это фото в интернете",
+  const catalog=createToolCatalog({settings,prompt:"Составь итог документа",
     history:[],skipLocalMemory:true,lookup:jest.fn().mockResolvedValue([]),
     propose:jest.fn(),onTaskState:jest.fn(),
     workspaceAvailable:()=>true,saveWorkspace,

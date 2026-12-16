@@ -1,3 +1,4 @@
+import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
@@ -277,12 +278,7 @@ function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope,profi
     const row = snapshot.rows[i];
     if (!row || typeof row.id!=="string" || !row.id || row.id.length>128 || repeated.has(row.id) ||
         typeof row.text!=="string" || !row.text.trim() ||
-        (row.role!=="user" && row.role!=="assistant") ||
-        !scope.canRead(profile,source.id,row.id)) continue;
-    // Keep only plain utterances. No files, inbox results, tool receipts,
-    // summaries, derived memory text, links or unknown legacy annotations.
-    if (Object.keys(row).some(key=>key!=="id" && key!=="role" && key!=="text" &&
-        !(key==="sources" && Array.isArray(row.sources) && row.sources.length===0))) continue;
+        !plainHistoryMessage(row) || !scope.canRead(profile,source.id,row.id)) continue;
     if (!remaining) { page.incomplete=true; break; }
     remaining--;
     if (row.text.length>HISTORY_CHARS) page.incomplete=true;

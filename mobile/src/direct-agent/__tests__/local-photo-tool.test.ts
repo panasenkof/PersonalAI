@@ -38,15 +38,15 @@ const final=(answer:string)=>({
   ]}),
 });
 
-test("9T1-R2: photo tool is opt-in per host adapter and hidden on internet-only turns",async()=>{
+test("9T1-R2: photo tool requires a host adapter and permission to access memory",async()=>{
   const noAdapter=harness();
   expect(noAdapter.definitions.some(t=>t.name==="search_local_photos")).toBe(false);
   expect(await noAdapter.run("search_local_photos",query()))
     .toEqual({error:"tool_not_allowed"});
   const search=jest.fn().mockResolvedValue({text:"Нашёл",memory:found});
-  const internet=harness(search,{skipLocalMemory:true});
-  expect(internet.definitions.some(t=>t.name==="search_local_photos")).toBe(false);
-  expect(await internet.run("search_local_photos",query()))
+  const isolated=harness(search,{skipLocalMemory:true});
+  expect(isolated.definitions.some(t=>t.name==="search_local_photos")).toBe(false);
+  expect(await isolated.run("search_local_photos",query()))
     .toEqual({error:"tool_not_allowed"});
   expect(search).not.toHaveBeenCalled();
 });

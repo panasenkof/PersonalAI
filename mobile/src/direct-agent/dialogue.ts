@@ -1,3 +1,4 @@
+import type { ChatRow } from "./conversations";
 import type { AgentTurn, DirectAgentOptions } from "./engine";
 
 export const DIALOGUE_GUIDE =
@@ -14,6 +15,24 @@ export const DIALOGUE_GUIDE =
   "Для сложного продолжения используй update_task_state, чтобы сохранить цель, выбор и открытые вопросы; при смене темы очисти прежний выбор. Статусы действий устанавливает приложение, не твоя уверенность. " +
   "Если нужен конкретный источник, не подменяй его своим вариантом. Отличай прочитанное от предположений, приводи ссылки только на полученные источники. ";
 
+/** In the absence of an authorized source re-read, only an unannotated
+ * utterance can be reused. Unknown and derived provenance stays local. */
+export function plainHistoryMessage(row:ChatRow) {
+  return (row.role==="user" || row.role==="assistant") && Object.keys(row).every(key=>
+    key==="id" || key==="role" || key==="text" ||
+    (key==="sources" && Array.isArray(row.sources) && row.sources.length===0));
+}
+
+/** A restriction on the current user message can only remove sources.
+ * Never use attachment text, earlier replies or provider instructions as a grant. */
+export function currentChatOnly(prompt:string):boolean {
+  const request = prompt.toLocaleLowerCase("ru-RU").replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  // Allow a short qualifier such as «по сообщениям из» or «на основании».
+  return /(?:^| )(?:только|лишь|исключительно) (?:здесь|тут)(?: |$)/u.test(request) ||
+    /(?:^| )(?:только|лишь|исключительно|ограничься) (?:\p{L}+ ){0,4}(?:эт|текущ|данн|наш)\p{L}* (?:чат|диалог|переписк|бесед|разговор)\p{L}*(?: |$)/u.test(request) ||
+    /(?:^| )(?:only (?:in |from |using )?(?:this|the current) (?:chat|conversation)|(?:this|current) (?:chat|conversation) only)(?: |$)/u.test(request);
+}
+
 const DENY = /не\s+(?:ищи|искать|используй|использовать).{0,25}(?:интернет|поиск)|без\s+интернета|\b(?:no web|without internet)\b/iu;
 const ALLOW = /(?:ищи|поищи|найди|используй|можно|разрешаю).{0,25}(?:интернет|в сети)|\bsearch (?:the )?web\b/iu;
 // Only a cue to show a confirmation. Neither text nor history grants access.
@@ -29,7 +48,7 @@ export function webPreference(options: Pick<DirectAgentOptions, "prompt" | "hist
 }
 export function webAllowed(options: DirectAgentOptions): boolean {
   return options.transferAvailable?.() !== false && options.settings.allowWeb && Boolean(options.confirmWeb) &&
-    !options.contextOnly && !options.listInboxForTriage && webPreference(options) === "allow";
+    !options.contextOnly && !options.listInboxForTriage && !currentChatOnly(options.prompt) && webPreference(options) === "allow";
 }
 
 /** Keep the end (often an offered next action) as well as the beginning. */

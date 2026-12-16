@@ -142,3 +142,20 @@ test("X016: invalid scope or a change during external consent never reaches tran
   expect(confirmWeb).toHaveBeenCalledTimes(1);
   expect(transport).not.toHaveBeenCalled();
 });
+
+test("X017: a restriction in the current request stops prefetch, rewriting, secondary reads and web tools",async()=>{
+  for (const prompt of ["Ответь только по этому чату","ТОЛЬКО ЗДЕСЬ. Найди в интернете цену","Лишь в рамках этой переписки","Ограничься этим диалогом","Используй только информацию из этой беседы"]) {
+    const lookup=jest.fn(),transport=jest.fn(),confirmWeb=jest.fn(),readNote=jest.fn(),searchPhotos=jest.fn();
+    const input={...options(prompt,lookup,transport),rewrite:true,confirmWeb,readNote,searchPhotos,
+      previousSources:["https://private.example"],settings:{...defaults,provider:"openai" as const,searchProvider:"builtin" as const}};
+    const prepared=await prepareDirectContext(input);
+    expect(prepared.notes).toEqual([]);
+    expect(prepared.builtinWeb || prepared.offerBuiltin).toBe(false);
+    expect(prepared.context).not.toContain("private.example");
+    const catalog=createToolCatalog(input,[],prepared.notes,prepared.used);
+    expect(catalog.definitions.map(d=>d.name)).toEqual(["update_task_state"]);
+    for(const name of ["read_local_note","search_local_notes","search_local_photos","workspace_list","search_web"])
+      expect(await catalog.run(name,{query:"секрет"})).toEqual({error:"tool_not_allowed"});
+    for(const fn of [lookup,transport,confirmWeb,readNote,searchPhotos]) expect(fn).not.toHaveBeenCalled();
+  }
+});

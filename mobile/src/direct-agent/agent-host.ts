@@ -21,7 +21,7 @@ import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-
 import { planDialogueSummary, runDialogueSummary, type DialogueSummaryScope } from "./dialogue-summary";
 import { loadModelCallLimit } from "./agent-preferences";
 import { beginTask } from "./task-state";
-import { webPreference } from "./dialogue";
+import { currentChatOnly, plainHistoryMessage, webPreference } from "./dialogue";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 
 type AgentOptions = Parameters<typeof runDirectAgent>[0];
@@ -99,7 +99,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
-    }, rewrite: true, signal: signal, onText, context:current.context,
+    }, rewrite: true, signal: signal, onText, context:currentChatOnly(prompt) ? undefined : current.context,
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
     lookup: query => searchApprovedNotes(profile, query),
@@ -249,14 +249,16 @@ export function prepareTurnHistory(
   current: LiveConversation,
   prompt: string,
 ) {
-    const previousSources = [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
-    const previousHistory = current.rows.filter(r => r.role !== "info").slice(-8)
+    const restricted = currentChatOnly(prompt);
+    const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
+    const previousHistory = current.rows.filter(r =>
+      r.role !== "info" && (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8)
       .map(r => {
         const role = r.role as "user" | "assistant";
         if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
         // Legacy encrypted rows keep their images for the owner. A new turn
         // never inherits permission, even on the same vision-capable endpoint.
-        const attachments = r.attachments?.filter(f => f.kind === "text");
+        const attachments = restricted ? undefined : r.attachments?.filter(f => f.kind === "text");
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
         const content = hadPhotos ? r.text + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
         return { role, content, ...(attachments?.length ? {attachments} : {}) };
