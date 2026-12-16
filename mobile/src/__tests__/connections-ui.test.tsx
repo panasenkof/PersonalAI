@@ -32,6 +32,7 @@ test("edits survive switching profiles; save selects the current profile and lea
   const v = render(<DirectAgentSettingsScreen />);
   await waitFor(() => v.getByLabelText("Адрес API LLM"));
   fireEvent.changeText(v.getByLabelText("Название модели"), "gpt-4.1");
+  fireEvent(v.getByLabelText("Учитывать прошлые беседы"), "valueChange", true);
   fireEvent.press(v.getByLabelText("Подключение Anthropic"));
   expect(v.getByLabelText("Адрес API LLM").props.value).toBe("https://my.example/v1");
   expect(v.getByLabelText("API-ключ LLM").props.value).toBe("key-b");
@@ -40,8 +41,8 @@ test("edits survive switching profiles; save selects the current profile and lea
   fireEvent.press(v.getByText("Сохранить настройки"));
   await waitFor(() => expect(mockBack).toHaveBeenCalledTimes(1));
   expect(saveDirectConnections).toHaveBeenCalledWith("guest", expect.objectContaining({ activeId: "one", connections: expect.arrayContaining([
-    expect.objectContaining({ id: "one", model: "gpt-4.1", apiKey: "key-a" }), expect.objectContaining({ id: "two", apiKey: "key-b" }),
-  ]) }));
+    expect.objectContaining({ id: "one", model: "gpt-4.1", apiKey: "key-a", allowHistory:true }), expect.objectContaining({ id: "two", apiKey: "key-b" }),
+  ]) }), "owner");
 });
 test("editing an endpoint clears only that connection's key, and a failed save keeps the editor open", async () => {
   const v = render(<DirectAgentSettingsScreen />); await waitFor(() => v.getByLabelText("Адрес API LLM"));
@@ -96,7 +97,7 @@ test("each search service keeps its own key when switching", async () => {
   await waitFor(() => expect(mockBack).toHaveBeenCalledTimes(1));
   expect(saveDirectConnections).toHaveBeenCalledWith("guest", expect.objectContaining({ connections: expect.arrayContaining([
     expect.objectContaining({ id: "one", searchProvider: "tavily", webSearchKey: "tvly-1", searchKeys: { tavily: "tvly-1", yandex: "AQVN-1", deepseek: "sk-ds-1" }, searchFolderId: "b1gfolder" }),
-  ]) }));
+  ]) }), "owner");
 });
 test("two API types: switching to Anthropic sets its address and asks for a new key", async () => {
   const v = render(<DirectAgentSettingsScreen />); await waitFor(() => v.getByLabelText("Адрес API LLM"));
@@ -124,7 +125,7 @@ test("removing a connection uses Nebula confirmation and persists only after sav
   expect(saveDirectConnections).not.toHaveBeenCalled();
   fireEvent.press(v.getByText("Сохранить настройки"));
   await waitFor(() => expect(saveDirectConnections).toHaveBeenCalledWith("guest",
-    expect.objectContaining({ activeId: "two", connections: [expect.objectContaining({ id: "two" })] })));
+    expect.objectContaining({ activeId: "two", connections: [expect.objectContaining({ id: "two" })] }), "owner"));
 });
 
 test("unsaved connection edits trigger a Nebula leave dialog with safe cancel", async () => {
