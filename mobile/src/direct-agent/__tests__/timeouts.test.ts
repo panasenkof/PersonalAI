@@ -79,3 +79,27 @@ test("a hanging provider ends the chat turn with the precise error instead of wa
   await expect(run).rejects.toBeInstanceOf(ModelRequestError);
   await expect(run).rejects.toThrow("api.openai.com: сервер не ответил за 0 с");
 });
+
+test("X017: native transport with a quoted source withholds tokens and rejects a late answer",async()=>{
+  const text=jest.fn();
+  const original={conversationId:"old",rowId:"u",role:"user" as const,version:"a".repeat(64),text:"Смета"};
+  let granted=true;
+  const response=JSON.stringify({status:"completed",output:[{type:"message",content:[{type:"output_text",text:"Поздно"}]}]});
+  const run=runDirectAgent({
+    settings:{provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",apiKey:"k",webSearchKey:"",allowWeb:false},
+    prompt:"Сколько стоил ремонт?",history:[],lookup:async()=>[],propose:()=>undefined,
+    transferAvailable:()=>granted,approvedHistory:async()=>[original],onText:text,
+    streamXhr:()=>{
+      const xhr=scripted([[1,"headers"],[1,"data",response],[1,"load"]])();
+      const send=xhr.send;
+      xhr.send=(body:string)=>{
+        expect(JSON.parse(body).stream).not.toBe(true);
+        granted=false;
+        send();
+      };
+      return xhr;
+    },
+  });
+  await expect(run).rejects.toThrow("Доступ к исходным");
+  expect(text).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+import { HistoryAccessError } from "./history-sources";
 import { chatContent, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions } from "./engine";
 import { postModel, streamingAvailable } from "./stream";
@@ -31,19 +32,22 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     connectTimeoutMs: timeouts.connectMs, idleTimeoutMs: timeouts.idleMs, totalTimeoutMs: timeouts.totalMs });
   // A paused or superseded turn cannot reuse a granted operation even on
   // a transport fallback. A normal text reply may continue in the background.
-  const limited = photos.length > 0 || (Array.isArray(payload.tools) &&
+  const limited = Boolean(options.verifyHistory) || photos.length > 0 || (Array.isArray(payload.tools) &&
     payload.tools.some(tool=>tool.type === "web_search"));
   function checkTransfer() {
     if (limited && options.transferAvailable?.() === false)
       throw new Error("Разрешение на передачу истекло. Повторите запрос.");
   }
   try {
+    if (!streaming) options.phase?.("connecting");
+    if (options.verifyHistory) await options.verifyHistory();
+    checkTransfer();
+    let result: any;
+    let status: number|undefined;
     if (streaming) {
-      checkTransfer();
       const send = (stream: boolean) => postModel(url, headers, payload, {
         protocol, stream, onText, onPhase: options.phase, signal, xhr: options.streamXhr, timeouts, secrets,
       });
-      let result: any;
       try { result = await send(Boolean(onText)); }
       catch (e) {
         // Some compatible servers reject the stream parameter: one retry without it.
@@ -52,26 +56,30 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
           result = await send(false);
         } else throw e;
       }
-      options.diagnostic?.("llm.request_completed", { protocol, host, elapsedMs: Date.now() - started, streaming: Boolean(onText) });
-      return result;
+    } else {
+      const response = await fetchWithTimeout(options.transport || fetch, url,
+        { method: "POST", headers, body: JSON.stringify(payload), signal }, timeouts, secrets);
+      status=response.status;
+      if (!response.ok) {
+        const body = typeof response.text === "function" ? await response.text().catch(() => "") : "";
+        throw httpError(response.status, host, providerDetail(body, secrets));
+      }
+      result = await response.json();
     }
-    options.phase?.("connecting");
-    checkTransfer();
-    const response = await fetchWithTimeout(options.transport || fetch, url,
-      { method: "POST", headers, body: JSON.stringify(payload), signal }, timeouts, secrets);
-    if (!response.ok) {
-      const body = typeof response.text === "function" ? await response.text().catch(() => "") : "";
-      throw httpError(response.status, host, providerDetail(body, secrets));
-    }
-    const data = await response.json();
+    if (options.verifyHistory) await options.verifyHistory();
     options.diagnostic?.("llm.request_completed", { protocol, host, elapsedMs: Date.now() - started,
-      streaming: false, httpStatus: response.status });
-    return data;
+      streaming: streaming && Boolean(onText), ...(!streaming ? {httpStatus:status} : {}) });
+    return result;
   } catch (e) {
     options.diagnostic?.("llm.request_failed", { protocol, host, elapsedMs: Date.now() - started,
       httpStatus: e instanceof ModelRequestError ? e.status || null : null,
       errorType: e instanceof ModelRequestError ? e.kind : (e as Error)?.name || "Error",
       aborted: signal?.aborted || false }, { error: String((e as Error)?.message || e) });
+    // A provider error may echo quoted personal data even after revocation.
+    if (options.verifyHistory && !(e instanceof HistoryAccessError)) {
+      if (e instanceof ModelRequestError && e.status) throw httpError(e.status,host);
+      throw new Error("Не удалось получить ответ модели. Повторите вопрос.");
+    }
     throw e;
   }
 }

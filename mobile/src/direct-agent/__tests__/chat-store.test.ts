@@ -791,6 +791,16 @@ test("X017: owner opens the original locally, returns to the same draft and igno
   await store.openSource(source);
   expect(store.getSnapshot().sourcePreview).toBeUndefined();
   expect(store.getSnapshot().notice).toContain("недоступно");
+  const locator={conversationId:"current",rowId:"a"};
+  (repo.readHistorySource as jest.Mock).mockResolvedValueOnce({...link,text:"Оригинал"});
+  expect((await store.prepareReplyNote(locator)).body).toBe("Из беседы");
+  await expect(store.prepareReplyNote(locator)).rejects.toThrow("Исходные сообщения");
+  const late=deferred<any>();
+  (repo.readHistorySource as jest.Mock).mockReturnValueOnce(late.promise);
+  const saving=store.prepareReplyNote(locator);
+  store.dismissPrivateOverlays();
+  late.resolve({...link,text:"Оригинал"});
+  await expect(saving).rejects.toThrow("Исходные сообщения");
   expect(store.getSnapshot().activeId).toBe("current");
   expect(store.getSnapshot().conversations[0].question).toBe(chat.question);
   expect(repo.save).not.toHaveBeenCalled();

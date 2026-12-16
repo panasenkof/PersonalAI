@@ -649,3 +649,58 @@ test.each(connections)("X005/X017 %s: scoped quotes preserve corrections, speake
   expect(saved.rows[0].historySources).toEqual(quotes.slice(1).map(({text,...ref})=>ref));
   expect(JSON.stringify(saved.rows[0])).not.toContain("теплицу");
 });
+
+test.each(connections)("X010/X012/X017 %s: a revoked original cannot reach a first, repeated or late response",async(provider,baseUrl,model)=>{
+  for (const phase of ["before","during","repeat","changeProvider","duringSelection"]) {
+    const recipient={...settings,provider,baseUrl,model,allowWeb:true};
+    const row={conversationId:"old",rowId:"u",role:"user" as const,version:"a".repeat(64),text:"Старая сумма"};
+    let permission=true;
+    const approvedHistory=jest.fn(async()=>permission ? [{...row}] : []);
+    const lookup=jest.fn(async(query:string)=>{
+      if (query==="мастерская") row.version="b".repeat(64);
+      return [];
+    });
+    const onText=jest.fn(),onTaskState=jest.fn(),propose=jest.fn(),confirmWeb=jest.fn(),diagnostic=jest.fn();
+    const transport=jest.fn(async()=>{
+      if (phase==="during") permission=false;
+      if (phase==="changeProvider") recipient.baseUrl="https://invalid.example";
+      return phase==="repeat" ? step(provider,"search_local_notes",{query:"мастерская"}) : step(provider);
+    });
+    if (phase==="before" || phase==="duringSelection") approvedHistory.mockImplementationOnce(async()=>{
+      if (phase==="duringSelection") recipient.model="some-other-model";
+      else permission=false;
+      return [row];
+    });
+    await expect(runDirectAgent({settings:recipient,prompt:"Сколько стоил ремонт?",history:[],lookup,propose,
+      approvedHistory,transferAvailable:()=>true,onText,onTaskState,confirmWeb,diagnostic,
+      transport:transport as unknown as typeof fetch})).rejects.toThrow("Доступ к исходным");
+    expect(transport).toHaveBeenCalledTimes(phase==="before" || phase==="duringSelection" ? 0 : 1);
+    expect(lookup).toHaveBeenCalledTimes(phase==="repeat" ? 2 : 1);
+    expect(JSON.stringify(transport.mock.calls)).not.toMatch(/draft_memory_fact|search_web|workspace_put|propose_move_note/);
+    for(const action of [onText,onTaskState,propose,confirmWeb]) expect(action).not.toHaveBeenCalled();
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/Старая сумма|мастерская|Готово/);
+  }
+});
+
+test("X017: AppLock while waiting for an answer leaves no partial text, action or draft in the encrypted chat",async()=>{
+  const {store,repo,records}=fixture([]);
+  const row={conversationId:"old",rowId:"u",role:"user" as const,version:"a".repeat(64),text:"Личный размер"};
+  const transport=jest.fn(async()=>{
+    (localMemorySessionUnlocked as jest.Mock).mockReturnValue(false);
+    return answer("Устаревший ответ");
+  });
+  const guarded=new DirectChatStore("guest",repo,options=>runDirectAgent({...options,
+    approvedHistory:async()=>[row],transport:transport as unknown as typeof fetch}));
+  await guarded.initialize();
+  const id=guarded.getSnapshot().activeId!;
+  const snapshots:string[]=[];
+  guarded.subscribe(()=>snapshots.push(JSON.stringify(guarded.getSnapshot())));
+  guarded.setQuestion("Какой размер?");
+  await guarded.send(settings);
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(snapshots.join(" ")).not.toMatch(/Устаревший ответ|Личный размер/);
+  expect(records.get(id)?.rows.map(r=>r.role)).toEqual(["user","info"]);
+  expect(records.get(id)?.drafts).toEqual([]);
+  guarded.dispose();
+  store.dispose();
+});

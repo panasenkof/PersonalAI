@@ -13,7 +13,6 @@ import { NebulaConfirmSheet } from "../components/NebulaConfirmSheet";
 import { MarkdownText } from "../components/Markdown";
 import { NoteAiEditor } from "../components/NoteAiEditor";
 import { mayEditNoteText, type NoteDraft } from "../direct-agent/edit-note";
-import { prepareAssistantReplyNote } from "../direct-agent/chat-response-note";
 import { useDirectChat } from "../direct-agent/ChatContext";
 import { MemoryCover } from "../media/MemoryCover";
 import { VoiceInput } from "../components/VoiceInput";
@@ -155,7 +154,7 @@ const [termsOpen, setTermsOpen] = useState(false);
       // Resolve from the encrypted store AFTER opening the user profile.
       // Never copy the private response body into navigation parameters.
       const fromChat = route.params?.chatReply
-        ? prepareAssistantReplyNote(chatStore.getSnapshot().conversations, route.params.chatReply)
+        ? await chatStore.prepareReplyNote(route.params.chatReply)
         : null;
       if (!stillCurrent()) return;
       sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
@@ -212,7 +211,7 @@ const [termsOpen, setTermsOpen] = useState(false);
     // Re-check source identity and current profile before writing a source-backed
     // copy. The existing SQLCipher writer is the only note write path.
     const fromChat = route.params?.chatReply && !selected
-      ? prepareAssistantReplyNote(chatStore.getSnapshot().conversations, route.params.chatReply)
+      ? await chatStore.prepareReplyNote(route.params.chatReply)
       : null;
     if (route.params?.chatReply && !selected &&
       (activeProfile.current !== profile || sourceAtOpen.current?.profile !== profile ||
