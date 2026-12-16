@@ -847,3 +847,67 @@ test("X017: time and character boundaries stop selection while a cancelled reche
     }
   } finally {store.dispose();clock.mockRestore();grant.mockRestore();}
 });
+
+test.each(connections)("X017 %s: a price comparison keeps the receipt private on denial and public search",async(provider,baseUrl,model)=>{
+  const query="Цена насоса Альфа П70 сегодня";
+  const personal="Чек 431018, владелец Полина, покупка за 8450 рублей";
+  const now="Розница 9900 рублей";
+  const prompt="За сколько я купил насос и сколько такой стоит сегодня?";
+  const row={conversationId:"shop",rowId:"u",role:"user" as const,version:"e".repeat(64),text:"У меня насос Альфа П70"};
+  for (const builtin of provider==="openai"?[true,false]:[false]) for (const approved of [false,true]) {
+    const recipient={...settings,provider,model,baseUrl,allowWeb:true,allowHistory:true,
+      searchProvider:builtin?"builtin":"deepseek",webSearchKey:"fixture"};
+    const confirmWeb=jest.fn(async()=>approved);
+    const transport=jest.fn().mockResolvedValueOnce(step(provider,builtin?"request_online_access":"search_web",{query}));
+    if (approved) transport.mockResolvedValueOnce(builtin ? answer(now) :
+      {ok:true,status:200,json:async()=>({results:[{url:offerUrl,title:"Альфа П70",summary:now}]})});
+    transport.mockResolvedValueOnce(step(provider));
+    const result=await runDirectAgent({settings:recipient,prompt,history:[],transferAvailable:()=>true,
+      lookup:async()=>[{id:"receipt",title:"Оплата",body:personal}],approvedHistory:async()=>({rows:[row]}),
+      confirmWeb,transport,maxRequests:3,propose:jest.fn()});
+    const calls=transport.mock.calls;
+    expect(calls).toHaveLength(approved?3:2);
+    expect(confirmWeb).toHaveBeenCalledTimes(1);
+    expect(confirmWeb).toHaveBeenCalledWith(builtin?{kind:"builtin",provider:"builtin",value:query,publicOnly:true}
+      :{kind:"search",provider:"deepseek",value:query});
+    for (const call of [calls[0],calls.at(-1)!]) {
+      expect(call[1].body).toContain(personal);
+      expect(call[1].body).toContain(row.text);
+      expect(call[1].body).not.toContain('"type":"web_search"');
+    }
+    expect(result.historySources).toHaveLength(1);
+    expect(result.requests).toBe(builtin && approved ? 3 : 2);
+    if (!approved) {
+      expect(calls.every(([url])=>!url.includes("/tools/search"))).toBe(true);
+      expect(calls.at(-1)![1].body).not.toContain(now);
+      continue;
+    }
+    const publicBody=JSON.parse(calls[1][1].body);
+    expect(JSON.stringify(publicBody)).not.toMatch(/431018|Полина|8450|я купил|У меня насос/);
+    if (builtin) {
+      expect(publicBody.input.slice(1)).toEqual([{role:"user",content:query}]);
+      expect(publicBody.tools.map((t:any)=>t.type)).toEqual(["web_search"]);
+    } else {
+      expect(calls[1][0]).toBe("https://api.deepseek.com/v1/tools/search");
+      expect(publicBody).toEqual({query,ori_question:query,count:6,need_content:false});
+    }
+    expect(calls.at(-1)![1].body).toContain(now);
+  }
+});
+
+test("X017: a direct web request cannot bypass private scope when only two model calls remain",async()=>{
+  const confirmWeb=jest.fn(async()=>true);
+  const transport=jest.fn().mockResolvedValueOnce(tool("request_online_access",{query:publicQuery},"forged"))
+    .mockResolvedValueOnce(answer("Есть только цена покупки."));
+  const result=await runDirectAgent({settings:{...settings,allowWeb:true,searchProvider:"builtin"},
+    prompt:"Сравни с моей покупкой, найди в интернете цену",history:[],transferAvailable:()=>true,
+    lookup:async()=>[{id:"n",title:"Велосипед",body:"Покупка за 8700"}],
+    confirmWeb,transport,maxRequests:2,propose:jest.fn()});
+  expect(result.requests).toBe(2);
+  expect(confirmWeb).not.toHaveBeenCalled();
+  for (const [,init] of transport.mock.calls) {
+    const body=JSON.parse(init.body);
+    expect(init.body).toContain("Покупка за 8700");
+    expect(body.tools.some((t:any)=>t.type==="web_search"||t.name==="request_online_access")).toBe(false);
+  }
+});

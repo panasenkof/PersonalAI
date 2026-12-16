@@ -15,9 +15,9 @@ export function builtinWebRequest({prompt, attachments}: Pick<DirectAgentOptions
 
 /** A model can propose a search, never authorize one or provide the text of
  * the consent panel. This decision exists only for this Responses loop. */
-export function builtinConsentTool(options: DirectAgentOptions): ToolSpec {
+export function builtinConsentTool(options: DirectAgentOptions, isolated=false): ToolSpec {
   let asked = false;
-  const needsQuery = Boolean(options.localPhotoCount);
+  const needsQuery = isolated || Boolean(options.localPhotoCount);
   return {
     definition: {
       name: REQUEST_BUILTIN,
@@ -76,7 +76,8 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
   const enabled = webAllowed(options);
   const provider = searchProviderOf(options.settings);
   const key = enabled && provider === "deepseek" ? searchKeyOf(options.settings, "deepseek") : "";
-  const canSearch = enabled && provider !== "builtin";
+  const canSearch = enabled && provider !== "builtin" &&
+    (!options.verifyHistory || Boolean(searchKeyOf(options.settings,provider)));
   const allowed = new Set<string>();
   const add = (raw: string) => { const url = normalizedUrl(raw); if (url) allowed.add(url); };
   const addText = (text: string) => {
@@ -131,7 +132,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
     if (name === READ_PAGE_TOOL.name && key) {
       const url = Object.keys(args).length === 1 && typeof args.url === "string" ? normalizedUrl(args.url.trim()) : null;
       if (!url) return { error: "invalid_url" };
-      if (!allowed.has(url)) return { error: "url_not_from_search_results", hint: "Ссылка должна происходить из поиска, найденной заметки или сообщения пользователя. Используй search_web по теме, затем открой полученный источник." };
+      if (!allowed.has(url) || (options.verifyHistory && !sources.includes(url))) return { error: "url_not_from_search_results", hint: "Ссылка должна происходить из поиска, найденной заметки или сообщения пользователя. Используй search_web по теме, затем открой полученный источник." };
       if (readUrls.has(url)) return { error: "duplicate_page_read", hint: "Используй полученный текст или найди другой источник." };
       if (pages >= 3) return { error: "too_many_pages" };
       if (!await approved("read", url)) return denied;
