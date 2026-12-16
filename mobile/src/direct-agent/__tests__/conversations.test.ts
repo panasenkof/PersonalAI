@@ -1,7 +1,7 @@
 import { beginTask } from "../task-state";
 import { conversationRepository, parseConversation } from "../conversations";
-import { SCHEMA_SQL, withLocalMemoryDatabase } from "../../local-memory/storage";
-jest.mock("../../local-memory/storage", () => ({ ...jest.requireActual("../../local-memory/storage"), withLocalMemoryDatabase: jest.fn() }));
+import { SCHEMA_SQL, localMemorySessionUnlocked, withLocalMemoryDatabase } from "../../local-memory/storage";
+jest.mock("../../local-memory/storage", () => ({ ...jest.requireActual("../../local-memory/storage"), withLocalMemoryDatabase: jest.fn(), localMemorySessionUnlocked:jest.fn(()=>true) }));
 const { DatabaseSync } = require("node:sqlite");
 
 test("actual SQL preserves attachments, sources and proposals across reopen, keeps profiles separate, and deletes only the chosen chat", async () => {
@@ -197,4 +197,93 @@ test("chat context is backward compatible and each turn preserves its own histor
   const malformed={...mixed,context:{topic:"",sectionSlug:"../../docs",pinned:true}};
   expect(parseConversation(JSON.stringify(malformed))?.context).toBeUndefined();
   expect(parseConversation(JSON.stringify(malformed))?.rows).toHaveLength(3);
+});
+
+test("X017: bounded read skips unapproved material, keeps an equal-date cursor through damage and never writes",async()=>{
+  const db=new DatabaseSync(":memory:"); db.exec(SCHEMA_SQL);
+  const date="2026-10-14T12:00:00Z";
+  const insert=db.prepare("INSERT INTO direct_conversations VALUES (?,?,?,?,?)");
+  const rows=(id:string)=>[{id:"u",role:"user",text:"Теплица "+id}];
+  const add=(id:string,messages:unknown[],time=date)=>insert.run(id,"скрытый заголовок",JSON.stringify({
+    id,createdAt:date,updatedAt:time,rows:messages,question:"Черновик",drafts:[{body:"Не отправлено"}],
+  }),date,time);
+  add("a",[
+    ...rows("a"),{id:"a1",role:"assistant",text:"Предлагаю 3 × 6",sources:[]},
+    {id:"blocked",role:"user",text:"Закрыто"},{id:"bad",role:"info",text:"Служебное"},
+    {id:"a2",role:"assistant",text:"Приватное",inboxTriageResult:true},
+    {id:"m",role:"assistant",text:"Из записи",memory:[{id:"note"}]},
+    {id:"old",role:"user",text:"С файлом",attachments:[{data:"старое фото"}]},
+    {id:"dup",role:"user",text:"Первый"},{id:"dup",role:"user",text:"Второй"},null,
+  ]);
+  insert.run("b","broken","{",date,date);
+  add("c",rows("c")); add("d",rows("d")); add("e",rows("e"));
+  add("earlier",rows("earlier"),"2026-10-13T00:00:00Z");
+  add("active",rows("active")); add("private",rows("private"));
+  const writes=()=>db.prepare("SELECT total_changes() n").get().n;
+  const before=writes();
+  const select=jest.fn(async(sql:string,args:any[])=>db.prepare(sql).all(...args));
+  (withLocalMemoryDatabase as jest.Mock).mockImplementation(async(profile,work)=>{
+    expect(profile).toBe("guest");
+    return work({getAllAsync:select,runAsync:async(sql:string,args:any[])=>db.prepare(sql).run(...args)});
+  });
+  const reader=conversationRepository("guest");
+  const scope={currentId:"active",conversationIds:["earlier","private","active","e","c","b","a","d","missing"],
+    signal:new AbortController().signal,
+    canRead:(profile:string,id:string,row?:string)=>profile==="guest" && id!=="private" && row!=="blocked"};
+  const pages=reader.readHistory(scope);
+  const first=(await pages.next()).value;
+  expect(first).toEqual({incomplete:true,excerpts:[
+    {conversationId:"a",rowId:"a1",role:"assistant",text:"Предлагаю 3 × 6"},
+    ...["a","c","d"].map(id=>({conversationId:id,rowId:"u",role:"user",text:"Теплица "+id})),
+  ]});
+  expect(select).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(select.mock.calls)).not.toMatch(/active|private|Черновик/);
+  const second=(await pages.next()).value;
+  expect(second.excerpts.map((x:any)=>x.conversationId)).toEqual(["e","earlier"]);
+  expect((await pages.next()).done).toBe(true);
+  expect(writes()).toBe(before);
+  expect(db.prepare("SELECT snapshot_json FROM direct_conversations WHERE id='b'").get().snapshot_json).toBe("{");
+  expect((await conversationRepository("other").readHistory(scope).next()).done).toBe(true);
+  expect(select).toHaveBeenCalledTimes(2);
+
+  const more=Array.from({length:33},(_,i)=>"r"+String(i).padStart(2,"0"));
+  for (const id of more) add(id,rows(id));
+  const long=reader.readHistory({...scope,conversationIds:more});
+  const firstPage=(await long.next()).value;
+  expect(firstPage.excerpts.map((x:any)=>x.conversationId)).toEqual(more.slice(0,4));
+  expect(firstPage.incomplete).toBe(true);
+  await reader.remove(more[4]);
+  const later=[];
+  for await (const page of long) later.push(...page.excerpts.map(x=>x.conversationId));
+  expect(later).toEqual(more.slice(5,32));
+  db.close();
+});
+
+test("X017: historical excerpts are bounded and access is rechecked after SQLite returns",async()=>{
+  const db=new DatabaseSync(":memory:"); db.exec(SCHEMA_SQL);
+  const insert=db.prepare("INSERT INTO direct_conversations VALUES (?,?,?,?,?)");
+  for (const id of ["large","many"]) insert.run(id,id,JSON.stringify({id,createdAt:"old",updatedAt:"old",
+    rows:Array.from({length:25},(_,i)=>({id:String(i),role:"user",text:"я".repeat(id==="large"?12000:481)})),
+  }),"old","old");
+  const controller=new AbortController();
+  const scope={currentId:"current",conversationIds:["large","many"],signal:controller.signal,canRead:()=>allowed};
+  let allowed=true;
+  const select=jest.fn(async(sql:string,args:any[])=>db.prepare(sql).all(...args));
+  (withLocalMemoryDatabase as jest.Mock).mockImplementation(async(_,work)=>work({getAllAsync:select}));
+  const read=()=>conversationRepository("guest").readHistory(scope).next();
+  const {value}=await read();
+  expect(value.incomplete).toBe(true);
+  expect(value.excerpts).toHaveLength(24);
+  expect(value.excerpts.every((x:any)=>x.conversationId==="many" && x.text.length===480)).toBe(true);
+  expect((await select.mock.results[0].value)[0].snapshot).toBeNull();
+  const revoked=read();
+  allowed=false;
+  expect((await revoked).done).toBe(true);
+  allowed=true;
+  (localMemorySessionUnlocked as jest.Mock).mockReturnValueOnce(false);
+  expect((await read()).done).toBe(true);
+  controller.abort();
+  expect((await read()).done).toBe(true);
+  expect(select).toHaveBeenCalledTimes(2);
+  db.close();
 });
