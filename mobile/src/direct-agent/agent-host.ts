@@ -271,26 +271,32 @@ export function prepareTurnHistory(
 /** Builds the original pre-network snapshot, including the one user bubble.
  * The caller remains the only SQLCipher conversation writer. */
 export function pendingTurnPatch(input: {
-  current: LiveConversation;
   taskState: NonNullable<AgentOptions["taskState"]>;
   prompt: string;
   intent?: AgentSendIntent;
   rerun: boolean;
   textFiles: ChatAttachment[];
   fileCount: number;
-}): Partial<LiveConversation> {
-  const { current, taskState, prompt, intent, rerun, textFiles, fileCount } = input;
-    const photoCount = fileCount - textFiles.length;
-    return {
-      taskState, turnPhotos: undefined, question: (rerun||intent?.preserveDraft) ? current.question : "",
-      attachments: rerun || intent?.preserveDraft ? current.attachments : [],
-      busy: true, progress: "Сохраняю вопрос…", updatedAt: new Date().toISOString(),
-      title: current.rows.length ? current.title : prompt.slice(0, 60) ||
-        (fileCount > 1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
-      // A retry re-runs the same question: the user bubble already exists.
-      rows: rerun ? current.rows : [...current.rows, { id: Crypto.randomUUID(), role: "user", text: prompt,
-        ...(photoCount ? {photoCount} : {}), ...(textFiles.length ? {attachments:textFiles} : {}) }],
-    };
+}) {
+  const { taskState, prompt, intent, rerun, textFiles, fileCount } = input;
+  const photoCount = fileCount - textFiles.length;
+  const updatedAt = new Date().toISOString();
+  const preserve = rerun || intent?.preserveDraft;
+  const row = rerun ? undefined : {
+    id:Crypto.randomUUID(),role:"user" as const,text:prompt,
+    ...(photoCount ? {photoCount} : {}), ...(textFiles.length ? {attachments:textFiles} : {}),
+  };
+  // Apply the same row to the durable snapshot and to the then-current UI.
+  // Concurrent edits and decisions about other drafts must survive the write.
+  return (current:LiveConversation):Partial<LiveConversation> => ({
+    taskState:mergeTaskReceipts(taskState,current.taskState), turnPhotos:undefined, accepting:undefined,
+    question:current.accepting==="edited" || preserve ? current.question : "",
+    attachments:preserve ? current.attachments : [],
+    busy:true, progress:"Готовлю ответ…", updatedAt,
+    title:current.rows.length ? current.title : prompt.slice(0,60) ||
+      (fileCount>1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
+    rows:row ? [...current.rows,row] : current.rows,
+  });
 }
 
 /** Prefer the explicit cursor pinned to the clicked article page; never
@@ -399,8 +405,8 @@ export const newConversation = (): LiveConversation => {
   return { id: Crypto.randomUUID(), title: "Новый диалог", createdAt: timestamp, updatedAt: timestamp,
     rows: [], drafts: [], question: "", busy: false, progress: "" };
 };
-export const saved = ({ busy, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, ...conversation }: LiveConversation): SavedConversation =>
-  ({ ...conversation, interrupted: busy });
+export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, ...conversation }: LiveConversation): SavedConversation =>
+  ({ ...conversation, interrupted: busy && !accepting });
 
 
 /** Preserve the 60ms streaming throttle and Stop's final partial text.

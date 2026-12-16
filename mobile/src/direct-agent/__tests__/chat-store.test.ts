@@ -50,7 +50,9 @@ test("an unreadable limit preserves the draft and spends no model call", async (
   store.setQuestion("Вопрос"); await store.send(settings);
   expect(runner).not.toHaveBeenCalled();
   expect(store.getSnapshot().conversations[0].question).toBe("Вопрос");
-  expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toContain("прочитать лимит"); store.dispose();
+  expect(store.getSnapshot().error).toContain("прочитать лимит");
+  expect(store.getSnapshot().conversations[0].rows).toEqual([]);
+  store.dispose();
 });
 
 test("retrying a failed history load clears its error and enables a new conversation and message input", async () => {
@@ -216,13 +218,27 @@ test("failure saving a submitted question spends no model request; history can b
   expect(runner).not.toHaveBeenCalled(); expect(store.getSnapshot().error).toContain("сохранить историю");
   expect(store.getSnapshot().conversations[0].question).toBe("Вопрос");
   expect(JSON.stringify(store.getSnapshot())).not.toContain("disk_full");
-  await store.checkpoint(); expect(records.get(store.getSnapshot().activeId!)?.rows[0].text).toBe("Вопрос"); expect(store.getSnapshot().error).toBe(""); store.dispose();
+  await store.checkpoint();
+  const id=store.getSnapshot().activeId!;
+  expect(records.get(id)).toMatchObject({rows:[],question:"Вопрос",interrupted:false});
+  expect(store.getSnapshot().error).toBe("");
+  runner.mockResolvedValue({text:"Ответ",sources:[],requests:1});
+  await Promise.all([store.send(settings),store.send(settings)]);
+  expect(records.get(id)?.rows.map(x=>x.text)).toEqual(["Вопрос","Ответ"]);
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
 });
 test("cold start keeps the question and offers retry without silently re-spending an interrupted request", async () => {
   const { repo, records } = repository(); records.set("old", { id: "old", title: "Вопрос", createdAt: "2026-10-13", updatedAt: "2026-10-13", rows: [{ id: "u", role: "user", text: "Вопрос" }], drafts: [], question: "", interrupted: true });
   const runner = jest.fn(); const store = new DirectChatStore("guest", repo, runner); await store.initialize();
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toContain("закрылось"); expect(runner).not.toHaveBeenCalled();
-  expect(records.get("old")?.interrupted).toBe(false); store.dispose();
+  expect(records.get("old")?.interrupted).toBe(false);
+  const retry=store.getSnapshot().conversations[0].rows.at(-1)!;
+  runner.mockResolvedValue({text:"Ответ",sources:[],requests:1});
+  await store.retry(settings,"old",retry.id);
+  expect(records.get("old")?.rows.filter(x=>x.role==="user").map(x=>x.id)).toEqual(["u"]);
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
 });
 test("profile disposal aborts pending jobs, and repositories do not mix accounts", async () => {
   const a = repository(), b = repository(); const answer = turn(); const runner = jest.fn((_options: any) => answer.promise);
@@ -368,12 +384,73 @@ test('attachment drafts survive a new store; picking does not call model or save
   expect(runner.mock.calls[1][0].history[0].attachments[0].data).toBe(file.data);
   store.dispose();reopened.dispose();
 });
-test('failure before transport restores files and question; removal affects only the draft',async()=>{
-  const {repo}=repository();const runner=jest.fn();const store=new DirectChatStore('guest',repo,runner);await store.initialize();const id=store.getSnapshot().activeId!;
-  store.setQuestion('Вопрос');store.setAttachments(id,[{id:'f',name:'x.txt',kind:'text',mime:'text/plain',data:'Text',size:4}]);
-  (loadModelCallLimit as jest.Mock).mockRejectedValueOnce(new Error('bad limit'));
-  await store.send(settings);expect(runner).not.toHaveBeenCalled();expect(store.getSnapshot().conversations[0].attachments).toHaveLength(1);
-  store.setAttachments(id,[]);expect(store.getSnapshot().conversations[0].attachments).toEqual([]);expect(store.getSnapshot().conversations[0].rows[0].attachments).toHaveLength(1);store.dispose();
+test("X016: a rejected file turn has no accepted row and keeps the original editable draft",async()=>{
+  const {repo,records}=repository();
+  const runner=jest.fn(),store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("  Вопрос  ");
+  store.setAttachments(id,[{id:"f",name:"x.txt",kind:"text",mime:"text/plain",data:"Text",size:4}]);
+  (loadModelCallLimit as jest.Mock).mockRejectedValueOnce(new Error("bad limit"));
+  await store.send(settings);
+  expect(runner).not.toHaveBeenCalled();
+  expect(records.get(id)).toMatchObject({question:"  Вопрос  ",rows:[],attachments:[{id:"f"}]});
+  store.setAttachments(id,[]);
+  expect(store.getSnapshot().conversations[0].attachments).toEqual([]);
+  store.dispose();
+});
+
+test("X016: Stop while checking the budget keeps the unsent draft and the previous conversation",async()=>{
+  const {repo,records}=repository();
+  const limit=deferred<number>();
+  const runner=jest.fn().mockResolvedValue({text:"Ответ",sources:[],requests:1});
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Первый");
+  await store.send(settings);
+  (loadModelCallLimit as jest.Mock).mockReturnValueOnce(limit.promise);
+  store.setQuestion("Второй");
+  const next=store.send(settings);
+  store.stop();
+  limit.resolve(4);
+  await next;
+  expect(records.get(id)?.rows.map(x=>x.text)).toEqual(["Первый","Ответ"]);
+  expect(records.get(id)).toMatchObject({question:"Второй",interrupted:false});
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
+});
+
+test("X016: a checkpoint and new typing during acceptance cannot erase the row or refill the composer",async()=>{
+  const {repo,records}=repository();
+  const writing=deferred<void>(),release=deferred<void>(),answer=turn();
+  const runner=jest.fn(()=>answer.promise);
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  await store.checkpoint();
+  (repo.save as jest.Mock).mockImplementationOnce(async c=>{
+    writing.resolve(); await release.promise; records.set(id,c);
+  });
+  store.setQuestion("Сумма");
+  const sending=store.send(settings);
+  await writing.promise;
+  expect(store.getSnapshot().conversations[0]).toMatchObject({rows:[],question:"Сумма"});
+  expect(runner).not.toHaveBeenCalled();
+  await store.send(settings);
+  store.setQuestion("Следующий вопрос");
+  const checkpoint=store.checkpoint();
+  release.resolve();
+  await checkpoint;
+  expect(records.get(id)).toMatchObject({question:"Следующий вопрос",rows:[{text:"Сумма"}],interrupted:true});
+  expect(records.get(id)).not.toHaveProperty("accepting");
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.setQuestion("Следующий вопрос с уточнением");
+  answer.resolve({text:"Ответ",sources:[],requests:1});
+  await sending;
+  expect(records.get(id)?.rows.map(x=>x.text)).toEqual(["Сумма","Ответ"]);
+  expect(records.get(id)?.question).toBe("Следующий вопрос с уточнением");
+  store.dispose();
 });
 
 test('external Share appends atomically to the current draft without model invocation or note save',async()=>{
