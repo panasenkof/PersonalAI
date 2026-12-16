@@ -796,7 +796,7 @@ export class DirectChatStore {
           draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))
         throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
       const noteId = withPhotos ? await this.notePhotos.save(this.profile,c.id,draft)
-        : await saveApprovedNote(this.profile, draft);
+        : await saveApprovedNote(this.profile, draft, undefined, {conversationId:c.id,draftId:id});
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (latest) this.update(c.id, {
         ...(latest.taskState ? { taskState: recordEvidence(latest.taskState, { tool: "draft_memory_fact", outcome: "saved", subject: draft.id, excerpt: "" }) } : {}),

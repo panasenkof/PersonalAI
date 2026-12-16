@@ -117,7 +117,7 @@ test("a detached screen and another conversation never abort work; full history 
   expect(reopened.getSnapshot().conversations.find(c => c.id === firstId)?.drafts).toHaveLength(1);
   expect(JSON.stringify([...records.values()])).not.toMatch(/secret-key|search-secret/);
   const note = reopened.getSnapshot().conversations.find(c => c.id === firstId)!.drafts[0];
-  await reopened.approve(note); expect(saveApprovedNote).toHaveBeenCalledWith("guest", note);
+  await reopened.approve(note); expect(saveApprovedNote).toHaveBeenCalledWith("guest", note,undefined,{conversationId:firstId,draftId:note.id});
   await reopened.checkpoint(); expect(records.get(firstId)?.drafts).toEqual([]); reopened.dispose();
 });
 test("explicit Stop aborts the transport and stores an interrupted turn without erasing messages", async () => {
@@ -334,7 +334,7 @@ test("confirmation during a model turn survives late state and stale approval", 
   await Promise.all([store.approve({...draft, section:'documents'}), store.approve(draft)]);
   await store.approve(draft);
   expect(store.getSnapshot().conversations[0].draftError).toBeUndefined();
-  expect(saveApprovedNote).toHaveBeenLastCalledWith('guest',draft);
+  expect(saveApprovedNote).toHaveBeenLastCalledWith('guest',draft,undefined,{conversationId:store.getSnapshot().activeId,draftId:draft.id});
   expect(saveApprovedNote).toHaveBeenCalledTimes(2);
   answer.resolve({ text: "Готово", sources: [], requests: 1, taskState: pending, proposalIds: [draft.id] }); await sending;
   const conversation = store.getSnapshot().conversations[0];
@@ -364,7 +364,7 @@ test("editing a proposal changes only its text and one approval links the actual
   await Promise.all([store.approve(reviewed), store.approve(reviewed)]);
   await store.checkpoint();
   expect(saveApprovedNote).toHaveBeenCalledTimes(1);
-  expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, title:"Исправлено", body:"Новый текст" });
+  expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, title:"Исправлено", body:"Новый текст" },undefined,{conversationId:c.id,draftId:original.id});
   expect(records.get(c.id)?.rows.at(-1)).toMatchObject({role:"info", memory:[{id:"note", title:"Исправлено"}]});
   expect(records.get(c.id)?.drafts).toEqual([]);
   expect(records.get(c.id)?.taskState?.evidence).toContainEqual(
@@ -720,7 +720,7 @@ test("text corrections require a new decision on the date and person, even acros
     expect(saveApprovedNote).not.toHaveBeenCalled();
     reopened.editDraft(original.id, "person", "");
     await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
-    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}));
+    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}),undefined,{conversationId:reopened.getSnapshot().activeId,draftId:original.id});
     await jest.advanceTimersByTimeAsync(300);
     expect(reopened.getSnapshot().conversations[0].drafts).toEqual([]);
   } finally { store.dispose(); reopened.dispose(); jest.useRealTimers(); }

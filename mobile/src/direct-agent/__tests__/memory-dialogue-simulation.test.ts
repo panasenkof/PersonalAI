@@ -426,3 +426,26 @@ for(const order of [transferCases,[...transferCases].reverse()]) test("Transfer 
   expect(await count()).toBe(3);
  }finally{f.sql.close();}
 },30000);
+
+test("SAVE-07: failing link rolls back the note, person, index and replay key",async()=>{
+  const f=fixture();
+  const draft={title:"Посадки",body:"Высадили баклажаны",person:"Вера"};
+  const key={conversationId:"c",draftId:"d"};
+  try{
+    await f.sql.execAsync("CREATE TRIGGER reject_link BEFORE INSERT ON memory_relations BEGIN SELECT RAISE(ABORT,'link_failure'); END;");
+    await expect(saveApprovedNote("guest",draft,f.repo,key)).rejects.toThrow("link_failure");
+    for(const table of ["memory_entities","memory_relations","memory_search_fts","memory_chunks"])
+      expect(await f.sql.getFirstAsync("SELECT count(*) n FROM "+table)).toEqual({n:0});
+    await f.sql.execAsync("DROP TRIGGER reject_link");
+    const id=await saveApprovedNote("guest",draft,f.repo,key);
+    const reopened=new SqliteMemoryRepository(f.sql as never);
+    expect(await saveApprovedNote("guest",draft,reopened,key)).toBe(id);
+    expect(await f.sql.getFirstAsync("SELECT count(*) n FROM memory_entities")).toEqual({n:2});
+    expect(await f.sql.getFirstAsync("SELECT count(*) n FROM memory_relations")).toEqual({n:1});
+    await expect(saveApprovedNote("guest",{...draft,body:"Изменено"},reopened,key)).rejects.toThrow();
+    expect(await saveApprovedNote("guest",draft,reopened,{...key,draftId:"d2"})).not.toBe(id);
+    expect(await saveApprovedNote("guest",draft,reopened,{...key,conversationId:"other"})).not.toBe(id);
+    await f.repo.reviseEntity(id,1,{body:"Изменение"},"Исправление");
+    await expect(saveApprovedNote("guest",draft,reopened,key)).rejects.toThrow();
+  }finally{f.sql.close();}
+});

@@ -84,14 +84,23 @@ export async function entities(db: SQL, options: { collection_id?: string; domai
   }
 
 export async function createEntity(db: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
+    let saved!: EntityRecord;
+    await withUnlockedTransaction(db, async tx => {
+      saved = await insertEntity(tx, item, writeAttachment, cardFields);
+    });
+    return saved;
+}
+
+/** Shared insert for owners of an existing SQLCipher transaction. */
+export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields, id = uid()): Promise<EntityRecord> {
     const card = cardFields ? prepareNoteCard(cardFields) : null;
-    const collection = await db.getFirstAsync<Row>(
+    const collection = await tx.getFirstAsync<Row>(
       "SELECT id, slug FROM memory_collections WHERE id = ?", [item.collection_id],
     );
     if (!collection) throw new MemoryAccessError("collection_not_found");
     const kind = card?.kind ?? (item.kind === undefined ? defaultKind(TEXT(collection.slug)) : checkedKind(item.kind));
     const timestamp = now();
-    const id = uid(), payload = clone(item.payload);
+    const payload = clone(item.payload);
     const record: EntityRecord = {
       id, collection_id: item.collection_id, domain: item.domain,
       schema_version: item.schema_version ?? "1", payload,
@@ -101,19 +110,17 @@ export async function createEntity(db: SQL, item: NewEntity, writeAttachment?: (
       valid_from: item.valid_from && Number.isFinite(Date.parse(item.valid_from)) ? item.valid_from : null, valid_until: null,
       created_at: timestamp, updated_at: timestamp, record_version: 1, kind,
     };
-    await withUnlockedTransaction(db, async tx => {
-      await tx.runAsync(
-        `INSERT INTO memory_entities(id, collection_id, domain, schema_version, title, payload_json,
-          record_status, sensitivity, source_kind, source_ref, valid_from, valid_until,
-          created_at, updated_at, record_version, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, record.collection_id, record.domain, record.schema_version, record.title,
-          validPayload(payload), record.record_status, record.sensitivity,
-          record.source_kind, record.source_ref, record.valid_from, null, timestamp, timestamp, 1, kind],
-      );
-      if (writeAttachment) await writeAttachment(tx, id);
-      if (card) await writeNoteCardFields(tx, id, card, timestamp);
-      await indexEntity(tx, id, timestamp);
-    });
+    await tx.runAsync(
+      `INSERT INTO memory_entities(id, collection_id, domain, schema_version, title, payload_json,
+        record_status, sensitivity, source_kind, source_ref, valid_from, valid_until,
+        created_at, updated_at, record_version, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, record.collection_id, record.domain, record.schema_version, record.title,
+        validPayload(payload), record.record_status, record.sensitivity,
+        record.source_kind, record.source_ref, record.valid_from, null, timestamp, timestamp, 1, kind],
+    );
+    if (writeAttachment) await writeAttachment(tx, id);
+    if (card) await writeNoteCardFields(tx, id, card, timestamp);
+    await indexEntity(tx, id, timestamp);
     return record;
   }
 
@@ -230,12 +237,16 @@ export async function aliases(db: SQL, entityId: string): Promise<string[]> {
 
   /** Replaces the record's names; up to 20, each up to 80 characters. */
 export async function setAliases(db: SQL, entityId: string, aliases: string[]): Promise<string[]> {
+    let saved!:string[];
+    await withUnlockedTransaction(db, async tx => { saved=await writeAliases(tx,entityId,aliases); });
+    return saved;
+}
+
+export async function writeAliases(tx:SQL,entityId:string,aliases:string[]) {
     const names = prepareAliases(aliases);
-    await withUnlockedTransaction(db, async tx => {
       if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_entities WHERE id=?", [entityId])) throw new MemoryAccessError("entity_not_found");
       await replaceAliases(tx, entityId, names);
       await indexEntity(tx, entityId);
-    });
     return [...names.values()];
   }
 
