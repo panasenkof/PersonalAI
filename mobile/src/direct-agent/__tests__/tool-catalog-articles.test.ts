@@ -100,7 +100,7 @@ test.each([true,false])("9T1: exact Show More cursor with protected context=%s",
   });
 });
 
-test("9T1: continue_local_articles keeps old topic, date mode and exact week across later model turns",async()=>{
+test.each(["Продолжи ту подборку","Покажи ещё","Ещё, пожалуйста","Следующую страницу"])("9T1: %s keeps old topic, date mode and exact week across later model turns",async prompt=>{
   const previous={
     kind:"saved_topic_links" as const,dateMode:"published" as const,
     topic:"космос",queryTerms:["космос"],
@@ -110,8 +110,14 @@ test("9T1: continue_local_articles keeps old topic, date mode and exact week acr
     nextCursor:{beforeCreatedAt:"2026-11-03T09:00:00.000Z",beforeId:"note-12"},
   };
   const selectArticles=jest.fn().mockResolvedValue(page);
+  for(const [question,continuation,allowed] of [[prompt,undefined,false],["А теперь за эту неделю",previous,true]] as const){
+    const c=createToolCatalog({settings,prompt:question,history:[],lookup:jest.fn(),propose:jest.fn(),
+      articleContinuation:continuation,selectArticles},[],[],[]);
+    expect(c.definitions.some(x=>x.name==="select_local_articles")).toBe(allowed);
+    expect(await c.run("continue_local_articles",{})).toHaveProperty("error");
+  }
   const catalog=createToolCatalog({
-    settings,prompt:"Продолжи ту подборку",history:[],
+    settings,prompt,history:[],
     lookup:jest.fn().mockResolvedValue([]),propose:jest.fn(),
     articleContinuation:previous,selectArticles,
   },[],[],[]);
