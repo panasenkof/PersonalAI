@@ -144,24 +144,54 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       r.requiresUserTap===true ? "pending_confirmation" as const : "failed" as const,
   }] : [];
 
-  const draftSpecs:ToolSpec[]=[
-    { definition: { name: FACT_TOOL_NAME, description: FACT_TOOL_DESCRIPTION +
-        (options.localPhotoCount ? " Для сохранения без просмотра моделью напомни пользователю выбрать «Сохранить вместе с фото» в первом черновике. Иначе сохранится только текст." : ""),
-      parameters: FACT_TOOL_PARAMETERS }, effect: "proposal",
-      execute: async args => {
-        const proposal = factProposal(args);
-        const key = turn.fingerprint(proposal);
-        if (turn.pending.has(key) && turn.pending.get(key)) turn.proposalIds.add(turn.pending.get(key)!);
-        if (turn.pending.has(key)) return { status: "awaiting_user_confirmation", saved: false, duplicate: true, ...(turn.pending.get(key) ? { proposalId: turn.pending.get(key) } : {}) };
-        // A protected turn can only stage a proposal for its verified reply.
+  // Photo positions refer to the current message only, never provider IDs
+  // or filenames. Claims stay inside this catalog even on protected turns.
+  const count=options.localPhotoCount || 0;
+  const all=Array.from({length:count},(_,i)=>i+1);
+  const select=count>1 || Boolean(count && options.previousPhotos);
+  const claimed=new Set<number>();
+  const textSource=options.attachments?.some(f=>f.kind==="text");
+  const parameters = select ? {
+    ...FACT_TOOL_PARAMETERS,
+    properties:{...FACT_TOOL_PARAMETERS.properties,photoNumbers:{
+      type:"array",items:{type:"integer"},maxItems:count,
+      description:"Номера фото в этой заметке от 1 до "+count+" по порядку в сообщении. Для общей подписи укажи все номера в одном черновике. При смене задачи после уточнения укажи [].",
+    }},
+    required:[...FACT_TOOL_PARAMETERS.required,"photoNumbers"],
+  } : FACT_TOOL_PARAMETERS;
+  const draft:ToolSpec={
+    definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
+      (count ? " Для сохранения без просмотра моделью напомни пользователю выбрать «Сохранить вместе с фото». Иначе сохранится только текст." : "") +
+      (count>1 ? " Один набор фото — одна заметка. Разделяй только по явной просьбе. Один снимок нельзя включать дважды." : "") +
+      (textSource ? " В заметку доступен только извлечённый текст. Исходный файл из чата не прикрепляется." : "")},
+    effect:"proposal",
+    execute: async args=>{
+      const numbers=args.photoNumbers===undefined && count<2 ? all : args.photoNumbers;
+      if ((!select && args.photoNumbers!==undefined) || !Array.isArray(numbers) ||
+          numbers.length>count || (!numbers.length && count && !options.previousPhotos) ||
+          numbers.some(n=>!Number.isInteger(n) || !all.includes(n)) || new Set(numbers).size!==numbers.length)
+        return {error:"invalid_photo_selection"};
+      const proposal=factProposal(args);
+      const subset=numbers.length!==count || numbers.some((n,i)=>n!==i+1);
+      const key=turn.fingerprint(proposal)+(subset ? JSON.stringify(numbers) : "");
+      const duplicate=turn.pending.has(key);
+      if (!duplicate) {
+        if (numbers.some(n=>claimed.has(n))) return {error:"photo_already_in_draft"};
         const propose=turn.protectedTurn() ? options.stageHistoryDraft : options.propose;
         if (!propose) return {error:"tool_not_allowed"};
-        const proposalId = propose(proposal);
-        turn.pending.set(key, proposalId || undefined);
-        if (proposalId) turn.proposalIds.add(proposalId);
-        options.diagnostic?.("memory.tool_draft", { name: FACT_TOOL_NAME });
-        return { status: "awaiting_user_confirmation", saved: false, ...(proposalId ? { proposalId } : {}) };
-      }, verify: r => r.status === "awaiting_user_confirmation" && r.saved === false ? "pending_confirmation" : "failed" },
-  ];
-  return {move,section,duplicates,draft:draftSpecs[0]};
+        const id=select ? propose(proposal,numbers) : propose(proposal);
+        turn.pending.set(key,id || undefined);
+        numbers.forEach(n=>claimed.add(n));
+        options.diagnostic?.("memory.tool_draft",{name:FACT_TOOL_NAME});
+      }
+      const proposalId=turn.pending.get(key);
+      if (proposalId && options.draftIsActive?.(proposalId)===false) return {error:"draft_closed"};
+      if (proposalId) turn.proposalIds.add(proposalId);
+      return {status:"awaiting_user_confirmation",saved:false,...(duplicate?{duplicate:true}:{}),
+        ...(proposalId?{proposalId}:{}),...(textSource?{file:"text_only"}:{}),
+        ...(numbers.length?{photos:"owner_opt_in",photoNumbers:numbers}:{})};
+    },
+    verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false ? "pending_confirmation" : "failed",
+  };
+  return {move,section,duplicates,draft};
 }

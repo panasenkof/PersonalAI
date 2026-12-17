@@ -36,6 +36,7 @@ import { replaceFileText, combinedRecognitionText, recognizeFilesSequentially, t
 import { analyzeFilesTogether } from "../media/joint-recognition";
 import { extractMedia, mediaKind, officialAudioProvider } from "../media/extract";
 import type { ImageExtractionMode } from "../media/extract";
+import { incomingName } from "../media/kinds";
 import type { ImportFile } from "../media/extract";
 import type { RootStackParams } from "../navigation";
 import { withNativeInteraction } from "../security/native-interaction";
@@ -128,6 +129,7 @@ export function MemoryImportScreen() {
   const [speechConnectionId, setSpeechConnectionId] = useState("");
   const [fileAsrMode, setFileAsrMode] = useState<FileAsrMode>("device");
   const [classification, setClassification] = useState<"sensitive" | "standard">("standard");
+  const captionTitle=(text:string)=>text.trim().split("\n",1)[0].slice(0,160);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [tagDraft, setTagDraft] = useState("");
@@ -213,7 +215,7 @@ export function MemoryImportScreen() {
           if (!Number.isFinite(size) || size < 0 || (bytes += size) > MAX_TOTAL_ORIGINAL_BYTES)
             throw new Error("Суммарный размер оригиналов превышает 80 МБ.");
           const asset: ImportFile = {
-            uri: target.uri, name: source.name || "Входящий файл", mimeType: item.mimeType,
+            uri: target.uri, name: incomingName(source.name,item.mimeType,assets.length), mimeType: item.mimeType,
           };
           mediaKind(asset);
           assets.push(asset);
@@ -262,7 +264,7 @@ export function MemoryImportScreen() {
       await FileSystem.copyAsync({ from: payload.value, to: target.uri });
       if (cancelled) { cleanup(); return; }
       ownedFiles.current.push(target.uri);
-      const asset = { uri: target.uri, name: source.name || "Входящий файл", mimeType: payload.mimeType };
+      const asset = { uri: target.uri, name: incomingName(source.name,payload.mimeType,0), mimeType: payload.mimeType };
       mediaKind(asset); setFiles([asset]); setRecognitionResults([]); setTitle(asset.name.slice(0, 160));
     })().catch(e => { cleanup(); if (!cancelled) setNotice(memoryErrorMessage(e)); }).finally(() => { if (!cancelled) setPreparing(false); });
     return () => { cancelled = true; off(); cleanup(); };
@@ -400,7 +402,7 @@ export function MemoryImportScreen() {
       const result = await withNativeInteraction(() => ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsMultipleSelection: true, selectionLimit: MAX_ORIGINALS_PER_NOTE, quality: 1 }));
       if (result.canceled) { cancelPicker(); return; }
       if (!alive.current) return;
-      const originals = result.assets.map(asset => ({ uri: asset.uri, name: asset.fileName || "photo.jpg", mimeType: asset.mimeType || "image/jpeg" }));
+      const originals = result.assets.map((asset,index) => ({ uri: asset.uri, name: incomingName(asset.fileName,asset.mimeType || "image/jpeg",index), mimeType: asset.mimeType || "image/jpeg" }));
       if (originals.length > MAX_ORIGINALS_PER_NOTE || originals.reduce((sum, asset) => sum + new File(asset.uri).size, 0) > MAX_TOTAL_ORIGINAL_BYTES) throw new Error("Выберите до 10 фото общим размером до 80 МБ.");
       const directory = new Directory(Paths.cache, "persai-incoming"); directory.create({ intermediates: true, idempotent: true });
       for (const original of originals) {
@@ -748,7 +750,14 @@ export function MemoryImportScreen() {
       </View> : null}
       {notice ? <Text accessibilityRole="alert" style={{ color: t.muted }}>{notice}</Text> : null}
       {hasMaterial ? <>
-        <TextInput accessibilityLabel="Сведения из файла" editable={!busy} multiline value={body} onChangeText={value=>{setBody(value);setModelCollectionHint(null);}} maxLength={60_000} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
+        <TextInput accessibilityLabel="Сведения из файла" editable={!busy} multiline value={body} onChangeText={value=>{
+          // Keep the editable import preview in sync with a typed caption.
+          // An individually chosen title takes precedence.
+          if (file && !sourceUrl && (!title || title===file.name.slice(0,160) || title===captionTitle(body)))
+            setTitle(captionTitle(value));
+          setBody(value);
+          setModelCollectionHint(null);
+        }} maxLength={60_000} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
         {body.trim() ? <NebulaAction icon="zap" label="Улучшить подпись с ИИ" size="compact" disabled={busy} onPress={() => setAiField("body")} /> : null}
         {manual ? <>
         {tagEditorOpen || tagDraft ? <>

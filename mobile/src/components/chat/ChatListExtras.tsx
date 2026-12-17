@@ -65,6 +65,8 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, onIncludePhot
   const photos = draft.photos;
   const available = photos ? photosFor(draft.id) : [];
   const missing = photos && available.length !== photos.count;
+  const include=photos?.include===true;
+  const photoDisabled=disabled || Boolean(missing && !include);
   const details = <>
     {draft.textSource ? <Text style={{color:t.muted}}>Из файла доступен текст. Исходный файл в заметку не войдёт.</Text> : null}
     {photos ? <>
@@ -77,11 +79,13 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, onIncludePhot
           photos.count>photos.originals ? "Копий из чата — "+(photos.count-photos.originals) : "",
         ].filter(Boolean).join(" · ")}</Text>
       </>}
-      <Pressable accessibilityRole="checkbox" accessibilityState={{checked:Boolean(photos.include)}}
-        accessibilityLabel="Сохранить вместе с фото" disabled={disabled || Boolean(missing && !photos.include)}
-        onPress={()=>onIncludePhotos(draft,!photos.include)}
+      <Pressable accessible accessibilityRole="checkbox"
+        accessibilityState={{checked:include,disabled:photoDisabled}}
+        accessibilityValue={{text:include ? "Включено" : "Выключено"}}
+        accessibilityLabel="Сохранить вместе с фото" disabled={photoDisabled}
+        onPress={()=>onIncludePhotos(draft,!include)}
         style={{minHeight:nebulaTouch.minimum,flexDirection:"row",alignItems:"center",gap:nebulaSpacing.sm}}>
-        <Feather name={photos.include?"check-square":"square"} size={22} color={t.accent}/>
+        <Feather accessible={false} name={include?"check-square":"square"} size={22} color={t.accent}/>
         <Text style={{color:t.text,flex:1}}>Сохранить вместе с фото</Text>
       </Pressable>
       {photos.include && (draft.person || draft.date || draft.kind && draft.kind!=="note") ?

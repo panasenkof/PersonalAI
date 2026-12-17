@@ -578,11 +578,13 @@ test("model tool call proposes dialogue context without extra classifier or memo
 test("context model instructions include the saved topic only, not previous history outside this chat",async()=>{
   const transport=jest.fn().mockResolvedValue(final());
   await start({},transport,{contextClassificationEnabled:true,sections:[{slug:"projects",name:"Проекты"}],
-    context:{topic:"PersAI",sectionSlug:"projects",pinned:true}});
+    context:{topic:"Лекция по геологии",sectionSlug:"projects",pinned:true}});
   const body=JSON.parse(transport.mock.calls[0][1].body);
   const system=body.input[0].content;
   expect(system).toContain("Текущая тема диалога");
-  expect(system).toContain("PersAI");
+  expect(system).not.toContain("Лекция по геологии");
+  expect(body.input.at(-1).content).toContain("Лекция по геологии");
+  expect(body.input.at(-1).content).not.toContain("projects");
   expect(system).not.toContain("закреплён пользователем");
   expect(system).toContain("set_conversation_context");
 });

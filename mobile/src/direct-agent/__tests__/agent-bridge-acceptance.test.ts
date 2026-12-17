@@ -506,6 +506,90 @@ test("X016: repairing an unbacked confirmation neither resends a granted photo n
   store.dispose();
 });
 
+test.each(connections)("X016 %s: a plain attachment question and a short answer preserve only the selected source",async(provider,baseUrl,model)=>{
+  const note={title:"Кружок",body:"для кружка",kind:"note",date:null,person:null};
+  const {store,transport,records}=fixture([
+    step(provider,undefined,{},"Что сделать с изображением?"),
+    step(provider,"draft_memory_fact",{...note,photoNumbers:[1]}),
+    step(provider,undefined,{},"Готово, я сохранил запись в память."),
+    step(provider,undefined,{},"Для чего нужен снимок?"),
+    step(provider,"draft_memory_fact",{...note,body:"встреча",photoNumbers:[]}),step(provider),
+  ]);
+  const connection={...settings,provider,baseUrl,model};
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const chat=()=>store.getSnapshot().conversations[0];
+  for(const [request,follow] of [["Вот","Оставь для кружка"],["Смотри","Запиши время встречи"]]){
+    store.setAttachments(id,[image]);
+    store.setQuestion(request);
+    await store.send(connection);
+    expect(chat().turnPhotos?.awaitingReply).toBe(true);
+    store.setQuestion(follow);
+    await store.send(connection);
+    expect(chat().turnPhotos).toBeUndefined();
+  }
+  expect(transport.mock.calls[1][1].body).toContain("photoNumbers");
+  expect(chat().drafts).toHaveLength(2);
+  expect(chat().drafts[0].photos?.count).toBe(1);
+  expect(chat().drafts[1].photos).toBeUndefined();
+  expect(JSON.stringify(chat().rows)).not.toContain("я сохранил");
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  expectPrivate(transport.mock.calls,records.get(id));
+  store.dispose();
+});
+
+test("X016: a denied action, an unrelated proposal and a working goal cannot vouch for a different action",async()=>{
+  const note={title:"На конкурс",body:"идея",kind:"note",date:null,person:null};
+  const {store,transport,records}=fixture([
+    tool("request_photo_access",{},"see"),answer("Вижу во втором абзаце срок 15 дней."),
+    tool("request_photo_access",{},"retry"),answer("Приложение ещё ждёт вашего подтверждения, сохранять ли в память запись."),
+    tool("draft_memory_fact",note,"d"),answer("Я запросил доступ к вложению — карточка сейчас ждёт вашего подтверждения."),
+    tool("search_web",{query:"тариф"},"web"),answer("Проверил в интернете, цена сегодня 1500 рублей."),
+    tool("update_task_state",{goal:"Передумал",selection:"",openQuestions:[]},"state"),answer("Запись сохранил."),
+    tool("draft_memory_fact",note,"unexpected"),answer("Не сохраняю."),
+    tool("draft_memory_fact",{...note,title:"Турнир"},"t"),answer("Файл будет прикреплён к заметке."),
+  ]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const chat=()=>store.getSnapshot().conversations[0];
+  store.subscribe(()=>store.getSnapshot().transferApproval?.decide(false));
+  for (const [q,files] of [["Прочитай второй абзац",[image]],["Опиши рисунок",[image]],["Сохрани для конкурса",[image]],
+    ["Не ищи в интернете, проверь у меня",[]],["Я передумал",[]],
+    ["Я только поделился. Не делай заметку",[image]],["Запиши идею к турниру",[receiptFile]]] as const) {
+    store.setQuestion(q);
+    if(files.length) store.setAttachments(id,[...files]);
+    await store.send(settings);
+  }
+  expect(transport).toHaveBeenCalledTimes(14);
+  expect(chat().drafts).toHaveLength(2);
+  expect(chat().drafts[1].textSource).toBe(true);
+  expect(JSON.stringify(chat().rows.filter(r=>r.role==="assistant"))).not.toMatch(/15 дней|ждёт вашего|запросил доступ|1500|сохранил|Файл будет/);
+  expect(transport.mock.calls[10][1].body).not.toContain('"name":"draft_memory_fact"');
+  expect(transport.mock.calls[13][1].body).toContain("text_only");
+  expectPrivate(transport.mock.calls,records.get(id));
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test("X016: guard text-only proposals too, while questions, quotes and third-party statuses remain ordinary answers",async()=>{
+  const foreign=["Карточка ждёт подтверждения?","Статус заказа: карточка ждёт подтверждения.","В инструкции написано «Карточка ждёт подтверждения».","Отличная работа! Как долго ты над ней трудился?"];
+  const {store,transport}=fixture([answer("Я подготовил черновик. Подтвердите его в карточке ниже."),answer("Не получилось."),...foreign.map(answer)]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Оставь заметку о встрече");await store.send(settings);
+  expect(transport).toHaveBeenCalledTimes(2);
+  for(const [i,text] of foreign.entries()){
+    store.setAttachments(id,[image]);
+    store.setQuestion("Что означает статус заказа?");
+    await store.send(settings);
+    const chat=store.getSnapshot().conversations[0];
+    expect(chat.rows.at(-1)?.text).toBe(text);
+    expect(chat.turnPhotos).toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(i+3);
+  }
+  store.dispose();
+});
+
 test("X016: a short dictated answer keeps the original photo local until a fresh grant",async()=>{
   const question="Что проверить в договоре?";
   const {store,transport,records}=fixture([...clarification(question),
@@ -1239,4 +1323,87 @@ test("a fresh read renews an inherited source without exposing the local row ID"
     expect(result.noteSources).toEqual([refresh?{id:"n",version:2}:inherited]);
     expect(JSON.stringify(transport.mock.calls)).not.toContain("private-origin-379");
   }
+});
+
+test.each(connections)("X016 %s: textual commands cannot run, persist or be replayed as provider messages",async(provider,baseUrl,model)=>{
+  const raw='<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="draft_memory_fact">private-marker</｜｜DSML｜｜ invoke>';
+  const uuid="386db6b2-b06d-4501-b758-fd04f42a8020";
+  const {store,transport,records}=fixture([
+    step(provider,undefined,{},raw),
+    step(provider,undefined,{},"Открыто до 17 часов (id "+uuid+", версия 2, 0–112). [[evidence recordId="+uuid+"]]"),
+    step(provider,undefined,{},raw),step(provider,undefined,{},raw),
+  ]);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  const connection={...settings,provider,baseUrl,model};
+  store.setQuestion("Когда закрывается мастерская?");
+  await store.send(connection);
+  expect(chat().rows.at(-1)).toMatchObject({text:"Открыто до 17 часов."});
+  store.setQuestion("А в субботу?");
+  await store.send(connection);
+  expect(chat().rows.at(-1)).toMatchObject({role:"info",error:true});
+  expect(chat().drafts).toEqual([]);
+  expect(transport).toHaveBeenCalledTimes(4);
+  expect(JSON.stringify([transport.mock.calls,records.get(chat().id)])).not.toMatch(/DSML|private-marker|386db6b2/);
+  store.dispose();
+});
+
+test.each([[[1],[2]],[[1,2]]].map(groups=>({groups})))("X016: bind exactly the selected local originals $groups",async({groups})=>{
+  const second={...image,id:"second",data:Buffer.from([255,216,255,1,1,1]).toString("base64")};
+  const files=[image,second];
+  const note={title:"Кружок",body:"Кружок",kind:"note",date:null,person:null};
+  const {store,transport}=fixture([
+    ...groups.map((photoNumbers,i)=>tool("draft_memory_fact",{...note,photoNumbers},String(i))),
+    tool("draft_memory_fact",{...note,title:"Другая запись",photoNumbers:[1]},"again"),answer("Готово"),
+  ]);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  store.setAttachments(chat().id,files);
+  store.setQuestion(groups.length===1?"Оставь вместе":"По одной заметке на снимок");
+  await store.send(settings);
+  expect(chat().drafts.map(d=>store.draftPhotos(d.id))).toEqual(groups.map(g=>g.map(n=>files[n-1])));
+  expect(transport.mock.calls.at(-1)![1].body).toContain("photo_already_in_draft");
+  expectPrivate(transport.mock.calls);
+  store.dispose();
+});
+
+test("X016: a new subject drops the previous question's photo before planning. An edit cannot become a new note",async()=>{
+  const note={title:"Встреча",body:"в 14 часов",kind:"note",date:null,person:null};
+  const {store,transport,runner}=fixture([
+    answer("Что сделать с фото?"),tool("draft_memory_fact",note,"meeting"),answer("Черновик готов."),
+    tool("draft_memory_fact",{...note,body:"зелёный ящик"},"edit"),answer("После подтверждения запись обновится."),
+  ]);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  store.setAttachments(chat().id,[image]);
+  store.setQuestion("Вот");await store.send(settings);
+  expect(chat().turnPhotos?.awaitingReply).toBe(true);
+  store.setQuestion("Новая задача. Запиши время встречи на завтра, 14 часов");await store.send(settings);
+  expect(runner.mock.calls[1][0].localPhotoCount).toBe(0);
+  expect(chat().drafts[0].photos).toBeUndefined();
+  store.setQuestion("Исправь, он в зелёном ящике");await store.send(settings);
+  expect(transport.mock.calls[3][1].body).not.toContain('"name":"draft_memory_fact"');
+  expect(chat().drafts).toHaveLength(1);
+  expect(chat().rows.at(-1)?.text).toContain("исходную запись");
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test("prefetch is not a citation, and a file follow-up doesn't pick up unrelated personal details",async()=>{
+  const target={id:"target",version:2,title:"Расчёт",body:"Баланс 8450 рублей"};
+  const extra={id:"other",version:1,title:"Ремонт",body:"Автомобиль Маркера 9876"};
+  const {store,transport}=fixture([answer("Остаток 8450."),answer("Получено"),answer("Без доставки 7200.")]);
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([target,extra]);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  store.setQuestion("Какой у меня баланс?");await store.send(settings);
+  expect(chat().rows.at(-1)?.memory?.map(m=>m.id)).toEqual(["target"]);
+  expect(chat().rows.at(-1)?.noteSources?.map(m=>m.id)).toEqual(["target","other"]);
+  store.create();
+  store.setAttachments(chat().id,[receiptFile]);
+  store.setQuestion("Рассчитай сумму");await store.send(settings);
+  store.setQuestion("А без доставки?");await store.send(settings);
+  expect(transport.mock.calls[2][1].body).not.toContain("Маркера");
+  expect(chat().rows.at(-1)?.memory).toBeUndefined();
+  store.dispose();
 });

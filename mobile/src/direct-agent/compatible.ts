@@ -1,3 +1,4 @@
+import { malformedToolText } from "./reply-policy";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
@@ -78,7 +79,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
             },
           })) } : {}),
         };
-    const data = await requestModel(options, endpoint, anthropic
+    const data = await requestModel({...options,onText:catalog.onText}, endpoint, anthropic
       ? { "Content-Type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" }
       : { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: "Bearer " + settings.apiKey } : {}),
           // Yandex AI Studio identifies the cloud folder from the model URI.
@@ -92,11 +93,12 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       const calls = blocks.filter(block => block.type === "tool_use");
       options.diagnostic?.("llm.response", { protocol: "anthropic", attempt, stopReason: data.stop_reason || null,
         contentBlocks: blocks.length, toolCalls: calls.length });
-      if (!calls.length) {
-        const answer = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
-        if (!answer) throw new Error("Модель не вернула текст ответа");
-        if (catalog.retryUnbackedConfirmation(answer)) continue;
-        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
+      const raw = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
+      if (!calls.length || malformedToolText(raw)) {
+        if (!raw) throw new Error("Модель не вернула текст ответа");
+        const answer=catalog.finalReply(raw);
+        if (answer===undefined) continue;
+        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(answer), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: blocks });
@@ -118,11 +120,12 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       options.diagnostic?.("llm.response", { protocol: "chat", attempt,
         finishReason: data.choices?.[0]?.finish_reason || null, toolCalls: calls.length,
         answerChars: typeof message.content === "string" ? message.content.length : 0 });
-      if (!calls.length) {
-        const answer = safe(message.content, 24000).trim();
-        if (!answer) throw new Error("Модель не вернула текст ответа");
-        if (catalog.retryUnbackedConfirmation(answer)) continue;
-        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
+      const raw = safe(message.content, 24000).trim();
+      if (!calls.length || malformedToolText(raw)) {
+        if (!raw) throw new Error("Модель не вернула текст ответа");
+        const answer=catalog.finalReply(raw);
+        if (answer===undefined) continue;
+        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(answer), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });

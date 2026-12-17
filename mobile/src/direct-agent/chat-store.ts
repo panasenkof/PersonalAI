@@ -1,7 +1,7 @@
 import { historyGrantActive } from "./settings";
 import { HistoryAccessError, protectHistoryTurn } from "./history-sources";
 import { historyForTurn } from "./history-search";
-import { visibleMessageText } from "./dialogue";
+import { dropsPreviousAttachment, visibleMessageText } from "./dialogue";
 import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
 import { imageCapability } from "./attachment-capabilities";
 import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachment } from "./chat-attachments";
@@ -29,7 +29,7 @@ import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessi
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt, targetsInbox } from "./proposals";
-import { type AgentSendIntent, buildAgentOptions, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
+import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
@@ -382,7 +382,8 @@ export class DirectChatStore {
     // Only the immediate answer to a current question can refer to its photos.
     // The original row remains the sole owner. Never copy them into the composer.
     const reply = !intent && !rerun && current.question.trim() &&
-      current.turnPhotos?.awaitingReply ? current.turnPhotos : undefined;
+      current.turnPhotos?.awaitingReply && !current.attachments?.length &&
+      !dropsPreviousAttachment(current.question) ? current.turnPhotos : undefined;
     if (reply) submitted = {...current, attachments:reply.files};
     if (rerun) {
       const row = [...current.rows].reverse().find(r => r.role === "user");
@@ -468,7 +469,7 @@ export class DirectChatStore {
           } : undefined,
         transferAvailable: currentTransfer, history, previousSources, taskState, localPhotos,
         pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),
-        bindPhotos:draftId=>this.notePhotos.bind(id,draftId,localPhotos),
+        bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
         articleContinuation, articleSelection, signal: aborter.signal,
         inboxTriage: {
           requestInboxTriageApproval: limit => {
@@ -504,10 +505,13 @@ export class DirectChatStore {
           attachmentCaption:localPhotos.length || textFiles.length ? prompt : undefined,
           active:currentTransfer,conversations:()=>this.snapshot.conversations,
         });
-      const staged:ChatDraft[]=[];
-      agentOptions.stageHistoryDraft=note=>{
+      const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
+      if (reply) agentOptions.previousPhotos=true;
+      agentOptions.draftIsActive=draftId=>staged.some(({draft})=>draft.id===draftId) ||
+        Boolean(this.snapshot.conversations.find(chat=>chat.id===id)?.drafts.some(d=>d.id===draftId));
+      agentOptions.stageHistoryDraft=(note,numbers)=>{
         const draft={...note,id:Crypto.randomUUID()};
-        staged.push(draft);
+        staged.push({draft,selected:selectedPhotos(localPhotos,numbers)});
         return draft.id;
       };
       const result = documentPlan ? await runDocumentSynthesis(agentOptions,documentPlan,this.runner) : await this.runner(agentOptions);
@@ -528,13 +532,15 @@ export class DirectChatStore {
       // Publish together so a cancellation cannot leave an orphaned draft.
       if (staged.length) {
         if (!protectedResult || (result.historySources?.length && !currentTransfer())) throw new Error("Доступ к беседе изменился.");
-        for (const draft of staged) {
+        for (const {draft,selected} of staged) {
           draft.historyAnswerId=answerRowId;
           if (textFiles.length) draft.textSource=true;
+          if (!selected.length) continue;
+          const photos=this.notePhotos.bind(id,draft.id,selected);
+          if (!photos) throw new Error("Фото недоступно. Прикрепите его заново.");
+          draft.photos=photos;
         }
-        const photos=this.notePhotos.bind(id,staged[0].id,localPhotos);
-        if (photos) staged[0].photos=photos;
-        result.proposalIds=staged.map(d=>d.id);
+        result.proposalIds=staged.map(({draft})=>draft.id);
       }
       // Preserve a legacy pin locally, without reading or disclosing the folder tree.
       const view = assistantRowFromResult(
@@ -544,7 +550,7 @@ export class DirectChatStore {
       const awaitingReply = Boolean(result.awaitingClarification && !result.photoAction &&
         !reply && !c.question.trim() && !c.attachments?.length);
       const patch: Partial<LiveConversation> = {
-        ...(staged.length ? {drafts:[...c.drafts,...staged]} : {}),
+        ...(staged.length ? {drafts:[...c.drafts,...staged.map(({draft})=>draft)]} : {}),
         turnPhotos: localPhotos.length && (result.photoAction || awaitingReply) && currentTransfer()
           ? {rowId:answerRowId,files:localPhotos,awaitingReply} : undefined,
         taskState: mergeTaskReceipts({ ...(result.taskState || c.taskState || taskState), turnStatus: "answered" }, c.taskState),

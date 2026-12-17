@@ -67,7 +67,10 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
   expect(responses.system).toBe(compatible.system);
   expect(compatible.system).toBe(anthropic.system);
   expect(responses.system).toContain("selected_article_read_coverage");
-  expect(responses.system).toContain("Личные заметки");
+  expect(responses.system).not.toContain("Личные заметки");
+  for (const request of [responses, compatible, anthropic]) {
+    expect(JSON.stringify(request.body.input ?? request.body.messages)).toContain("Личные заметки");
+  }
   const expectedNames = responses.body.tools.map((tool: any) => tool.name);
   // Tool count depends on article cursor / enabled host adapters. Assert
   // the actual advertised registry, not a fragile hard-coded fixture size.

@@ -5,7 +5,7 @@ import { copyAsync } from 'expo-file-system/legacy';
 import { localMemorySessionUnlocked } from '../local-memory/storage';
 import { MAX_CHAT_FILES, MAX_CHAT_FILE_BYTES, MAX_CHAT_TEXT_CHARS, MAX_CHAT_IMAGE_SOURCE_BYTES, checkedChatAttachments, type ChatAttachment } from '../direct-agent/chat-attachments';
 import { readChatAttachments, chatFileFormat, safeChatFileFailure } from './pickChatAttachments';
-import { mediaKind, type ImportFile } from './kinds';
+import { incomingName, mediaKind, type ImportFile } from './kinds';
 
 export type SharedMaterial = {text:string; names:string[]; files:ImportFile[]; memoryError:string; chatError:string};
 export type SharedChatStatus = { name:string; state:'ready'|'error'; reason?:string };
@@ -27,7 +27,7 @@ export function inspectSharedMaterial(payloads: SharePayload[]): SharedMaterial 
     }
     if (!['file','image','audio','video'].includes(p.shareType) || !/^(content|file):\/\//.test(p.value)) throw new Error('Не удалось получить локальный файл. Поделитесь им ещё раз.');
     const source = new File(p.value);
-    const file={uri:p.value, name:source.name || 'Входящий файл', mimeType:p.mimeType};
+    const file={uri:p.value, name:incomingName(source.name,p.mimeType,files.length), mimeType:p.mimeType};
     files.push(file);names.push(file.name);
     try { mediaKind(file); } catch { memoryError='Этот формат пока нельзя импортировать в память. Выберите изображение, PDF, аудио, видео или текстовый файл.'; }
     let chatKind: "image" | "text" | "pdf" | "audio" | undefined;

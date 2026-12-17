@@ -26,6 +26,10 @@ import { MAX_USER_PROMPT_CHARS } from "./limits";
 
 type AgentOptions = Parameters<typeof runDirectAgent>[0];
 
+export function selectedPhotos(photos:ChatAttachment[],numbers?:number[]) {
+  return numbers ? numbers.map(n=>photos[n-1]) : photos;
+}
+
 export type AgentHostInput = {
   profile: string;
   id: string;
@@ -41,7 +45,7 @@ export type AgentHostInput = {
   taskState: NonNullable<AgentOptions["taskState"]>;
   localPhotos: ChatAttachment[];
   pendingPhotoDraft?: string;
-  bindPhotos: (draftId:string) => ChatDraft["photos"];
+  bindPhotos: (draftId:string, photos:ChatAttachment[]) => ChatDraft["photos"];
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   articleContinuation?: ChatArticlePage;
   articleSelection?: ChatArticlePage;
@@ -73,13 +77,12 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     if(signal.aborted || disposed() || !localMemorySessionUnlocked() || !getWritableConversation())
       throw new Error("Доступ к памяти изменился.");
   };
-  let photoDraftId = input.pendingPhotoDraft;
   const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
   return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
     history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
-      d.historyAnswerId===undefined && (localPhotos.length ? d.id===photoDraftId : !d.photos)),
+      d.historyAnswerId===undefined && (localPhotos.length ? d.id===input.pendingPhotoDraft : !d.photos)),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
     ...(articleContinuation ? {articleContinuation} : {}),
     ...(articleSelection ? {articleSelection} : {}),
@@ -194,14 +197,15 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       const detail = phase === "connecting" ? "подключаюсь к " + host + "…" : phase === "waiting" ? "модель думает…" : "пишет ответ…";
       update( { progress: stage ? stage + ": " + detail : detail[0].toUpperCase() + detail.slice(1), progressSince: Date.now() });
     },
-    propose: note => {
+    propose: (note,numbers) => {
       trace("memory.proposal", { titleChars: note.title.length, bodyChars: note.body.length }, { title: note.title, body: note.body });
       const c = getConversation();
       if (c && !signal.aborted) {
         const draftId = Crypto.randomUUID();
         if (localPhotos.length && !transferAvailable()) throw new Error("photo_grant_expired");
-        const photos = !photoDraftId && localPhotos.length ? input.bindPhotos(draftId) : undefined;
-        if (photos) photoDraftId = draftId;
+        const selected=selectedPhotos(localPhotos,numbers);
+        const photos=selected.length ? input.bindPhotos(draftId,selected) : undefined;
+        if (selected.length && !photos) throw new Error("photo_already_in_draft");
         update({drafts:[...c.drafts, { ...note, id:draftId, ...(photos ? {photos} : {}),
           ...(attachments.length ? {textSource:true as const} : {}) }]}, true);
         return draftId;
