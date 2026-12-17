@@ -1,79 +1,81 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="390" height="1626" viewBox="0 0 390 1626" role="img" aria-labelledby="name details">
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="1660" viewBox="0 0 390 1660" role="img" aria-labelledby="name details">
 <title id="name">Настройки</title>
-<desc id="details">Состояния для примера. Первый вход и пятнадцать пунктов в пяти группах.</desc>
-<rect width="390" height="1626" fill="#F7F8FD"/>
+<desc id="details">Пять групп и вход в начальную настройку. Показаны примеры состояний.</desc>
+<rect width="390" height="1660" fill="#070D20"/>
 <g font-family="Arial, Liberation Sans, sans-serif">
-<path d="M5 -8l-8 8 8 8" stroke="#18213B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(28 32)"/>
-<text x="56" y="40" font-size="24" fill="#18213B" font-weight="700" text-anchor="start">Настройки</text>
-<rect x="16" y="72" width="358" height="86" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="107" font-size="18" fill="#18213B" font-weight="700" text-anchor="start">Начальная настройка</text>
-<text x="32" y="136" font-size="14" fill="#535D78" font-weight="400" text-anchor="start">Пройти настройку и проверить возможности</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 116)"/>
-<text x="20" y="198" font-size="13" fill="#535D78" font-weight="700" text-anchor="start">ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ</text>
-<rect x="16" y="214" width="358" height="228" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="245" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Модели и подключения</text>
-<text x="32" y="271" font-size="15" fill="#087456" font-weight="400" text-anchor="start">DeepSeek · Проверено сегодня</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 252)"/>
-<path d="M32 290h326" stroke="#8993AB"/>
-<text x="32" y="321" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Интернет-поиск</text>
-<text x="32" y="347" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Для DeepSeek выключен</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 328)"/>
-<path d="M32 366h326" stroke="#8993AB"/>
-<text x="32" y="397" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Лимиты и расходы</text>
-<text x="32" y="423" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">До 6 обращений на сообщение</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 404)"/>
-<text x="20" y="482" font-size="13" fill="#535D78" font-weight="700" text-anchor="start">ПАМЯТЬ И ДАННЫЕ</text>
-<rect x="16" y="498" width="358" height="252" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="529" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Управление памятью</text>
-<text x="32" y="555" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">24 записи</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 536)"/>
-<path d="M32 574h326" stroke="#8993AB"/>
-<text x="32" y="605" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Настройки работы с памятью</text>
-<text x="32" y="631" font-size="15" fill="#7E4B05" font-weight="400" text-anchor="start">Беседы выключены · Поиск готовится</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 612)"/>
-<path d="M32 650h326" stroke="#8993AB"/>
-<text x="32" y="681" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Резервное копирование</text>
-<text x="32" y="705" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">и восстановление</text>
-<text x="32" y="731" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Сохранение не подтверждено</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 700)"/>
-<text x="20" y="790" font-size="13" fill="#535D78" font-weight="700" text-anchor="start">ГОЛОС И МАТЕРИАЛЫ</text>
-<rect x="16" y="806" width="358" height="228" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="837" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Голосовой ввод</text>
-<text x="32" y="863" font-size="15" fill="#087456" font-weight="400" text-anchor="start">Whisper · Работает на телефоне</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 844)"/>
-<path d="M32 882h326" stroke="#8993AB"/>
-<text x="32" y="913" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Фотографии и поиск</text>
-<text x="32" y="939" font-size="15" fill="#7E4B05" font-weight="400" text-anchor="start">Подготовлено 128 из 350 фотографий</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 920)"/>
-<path d="M32 958h326" stroke="#8993AB"/>
-<text x="32" y="989" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Распознавание файлов</text>
-<text x="32" y="1015" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Для аудио нужна модель</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 996)"/>
-<text x="20" y="1074" font-size="13" fill="#535D78" font-weight="700" text-anchor="start">ПОДКЛЮЧЁННЫЕ СЕРВИСЫ</text>
-<rect x="16" y="1090" width="358" height="76" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="1121" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Telegram</text>
-<text x="32" y="1147" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Аккаунт недоступен в этой сборке</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1128)"/>
-<text x="20" y="1206" font-size="13" fill="#535D78" font-weight="700" text-anchor="start">ПРИЛОЖЕНИЕ</text>
-<rect x="16" y="1222" width="358" height="380" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="1253" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Оформление</text>
-<text x="32" y="1279" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Анимация отключена</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1260)"/>
-<path d="M32 1298h326" stroke="#8993AB"/>
-<text x="32" y="1329" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Конфиденциальность и безопасность</text>
-<text x="32" y="1355" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Доступ к беседам выключен</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1336)"/>
-<path d="M32 1374h326" stroke="#8993AB"/>
-<text x="32" y="1405" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Помощь и примеры</text>
-<text x="32" y="1431" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Подсказки по мере использования</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1412)"/>
-<path d="M32 1450h326" stroke="#8993AB"/>
-<text x="32" y="1481" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">Диагностика</text>
-<text x="32" y="1507" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">Отчёты на устройстве</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1488)"/>
-<path d="M32 1526h326" stroke="#8993AB"/>
-<text x="32" y="1557" font-size="16" fill="#18213B" font-weight="700" text-anchor="start">О приложении</text>
-<text x="32" y="1583" font-size="15" fill="#535D78" font-weight="400" text-anchor="start">PersAI · Сборка 848</text>
-<path d="M0 -5l5 5-5 5" stroke="#535D78" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1564)"/>
+<path d="M5 -8l-8 8 8 8" stroke="#F6F8FF" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(28 32)"/>
+<text x="56" y="40" font-size="24" fill="#F6F8FF" font-weight="700" text-anchor="start">Настройки</text>
+<rect x="16" y="72" width="358" height="116" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="107" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">Начальная настройка</text>
+<text x="32" y="140" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Пройти настройку и проверить</text>
+<text x="32" y="164" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">возможности</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 130)"/>
+<text x="20" y="227" font-size="13" fill="#ABBAD8" font-weight="700" text-anchor="start">ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ</text>
+<rect x="16" y="240" width="358" height="228" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="270" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Модели и подключения</text>
+<text x="32" y="298" font-size="16" fill="#2FD3A4" font-weight="400" text-anchor="start">DeepSeek · Проверено сегодня</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 278)"/>
+<path d="M32 316h326" stroke="#445574"/>
+<text x="32" y="346" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Интернет-поиск</text>
+<text x="32" y="374" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Для DeepSeek выключен</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 354)"/>
+<path d="M32 392h326" stroke="#445574"/>
+<text x="32" y="422" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Лимиты и расходы</text>
+<text x="32" y="450" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">До 6 обращений на сообщение</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 430)"/>
+<text x="20" y="507" font-size="13" fill="#ABBAD8" font-weight="700" text-anchor="start">ПАМЯТЬ И ДАННЫЕ</text>
+<rect x="16" y="520" width="358" height="252" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="550" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Управление памятью</text>
+<text x="32" y="578" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">24 записи</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 558)"/>
+<path d="M32 596h326" stroke="#445574"/>
+<text x="32" y="626" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Настройки работы с памятью</text>
+<text x="32" y="654" font-size="16" fill="#FFC074" font-weight="400" text-anchor="start">Беседы выключены · Поиск готовится</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 634)"/>
+<path d="M32 672h326" stroke="#445574"/>
+<text x="32" y="702" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Резервное копирование</text>
+<text x="32" y="726" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">и восстановление</text>
+<text x="32" y="754" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Сохранение не подтверждено</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 722)"/>
+<text x="20" y="811" font-size="13" fill="#ABBAD8" font-weight="700" text-anchor="start">ГОЛОС И МАТЕРИАЛЫ</text>
+<rect x="16" y="824" width="358" height="228" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="854" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Голосовой ввод</text>
+<text x="32" y="882" font-size="16" fill="#2FD3A4" font-weight="400" text-anchor="start">Whisper · Работает на телефоне</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 862)"/>
+<path d="M32 900h326" stroke="#445574"/>
+<text x="32" y="930" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Фотографии и поиск</text>
+<text x="32" y="958" font-size="16" fill="#FFC074" font-weight="400" text-anchor="start">Подготовлено 128 из 350 фотографий</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 938)"/>
+<path d="M32 976h326" stroke="#445574"/>
+<text x="32" y="1006" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Распознавание файлов</text>
+<text x="32" y="1034" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Для аудио нужна модель</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1014)"/>
+<text x="20" y="1091" font-size="13" fill="#ABBAD8" font-weight="700" text-anchor="start">ПОДКЛЮЧЁННЫЕ СЕРВИСЫ</text>
+<rect x="16" y="1104" width="358" height="76" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="1134" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Telegram</text>
+<text x="32" y="1162" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Аккаунт недоступен в этой сборке</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1142)"/>
+<text x="20" y="1219" font-size="13" fill="#ABBAD8" font-weight="700" text-anchor="start">ПРИЛОЖЕНИЕ</text>
+<rect x="16" y="1232" width="358" height="404" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="1262" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Оформление</text>
+<text x="32" y="1290" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Анимация отключена</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1270)"/>
+<path d="M32 1308h326" stroke="#445574"/>
+<text x="32" y="1338" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Конфиденциальность</text>
+<text x="32" y="1362" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">и безопасность</text>
+<text x="32" y="1390" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Доступ к беседам выключен</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1358)"/>
+<path d="M32 1408h326" stroke="#445574"/>
+<text x="32" y="1438" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Помощь и примеры</text>
+<text x="32" y="1466" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Подсказки по мере использования</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1446)"/>
+<path d="M32 1484h326" stroke="#445574"/>
+<text x="32" y="1514" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">Диагностика</text>
+<text x="32" y="1542" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Отчёты на устройстве</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1522)"/>
+<path d="M32 1560h326" stroke="#445574"/>
+<text x="32" y="1590" font-size="16" fill="#F6F8FF" font-weight="700" text-anchor="start">О приложении</text>
+<text x="32" y="1618" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">PersAI · Сборка 848</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 1598)"/>
 </g>
 </svg>

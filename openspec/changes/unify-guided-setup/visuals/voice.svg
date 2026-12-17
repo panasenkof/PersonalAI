@@ -1,30 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="390" height="756" viewBox="0 0 390 756" role="img" aria-labelledby="name details">
-<title id="name">Проверка голосового ввода</title>
-<desc id="details">Доступ запрещён. Отдельно видны установленная модель, объяснение и восстановление доступа.</desc>
-<rect width="390" height="756" fill="#F7F8FD"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="636" viewBox="0 0 390 636" role="img" aria-labelledby="name details">
+<title id="name">Голосовой ввод</title>
+<desc id="details">Модель есть, доступ к микрофону запрещён. После возврата проверку запускает владелец.</desc>
+<rect width="390" height="636" fill="#070D20"/>
 <g font-family="Arial, Liberation Sans, sans-serif">
-<path d="M5 -8l-8 8 8 8" stroke="#18213B" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(28 32)"/>
-<text x="56" y="40" font-size="24" fill="#18213B" font-weight="700" text-anchor="start">Голосовой ввод</text>
-<text x="370" y="38" font-size="16" fill="#5541CE" font-weight="700" text-anchor="end">Пропустить</text>
-<text x="16" y="95" font-size="24" fill="#18213B" font-weight="700" text-anchor="start">Проверка микрофона</text>
-<rect x="16" y="120" width="358" height="158" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="155" font-size="18" fill="#18213B" font-weight="700" text-anchor="start">Whisper на телефоне</text>
-<text x="32" y="187" font-size="16" fill="#087456" font-weight="700" text-anchor="start">Модель установлена</text>
-<text x="32" y="221" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">Пробная фраза останется на телефоне.</text>
-<text x="32" y="245" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">В чат она не попадёт.</text>
-<rect x="16" y="294" width="358" height="302" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="331" font-size="18" fill="#18213B" font-weight="700" text-anchor="start">Доступ к микрофону</text>
-<text x="32" y="364" font-size="16" fill="#A32345" font-weight="700" text-anchor="start">Доступ запрещён</text>
-<text x="32" y="397" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">Чтобы проверить диктовку, разрешите</text>
-<text x="32" y="421" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">PersAI использовать микрофон в</text>
-<text x="32" y="445" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">настройках телефона. После возврата</text>
-<text x="32" y="469" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">начните проверку сами.</text>
-<rect x="32" y="488" width="326" height="48" rx="16" fill="#5541CE" stroke="none"/>
-<text x="195" y="518" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">Открыть настройки телефона</text>
-<text x="195" y="576" font-size="16" fill="#5541CE" font-weight="700" text-anchor="middle">Вернуться без проверки</text>
-<rect x="16" y="612" width="358" height="120" rx="20" fill="#FFFFFF" stroke="#8993AB"/>
-<text x="32" y="649" font-size="18" fill="#18213B" font-weight="700" text-anchor="start">Что будет дальше</text>
-<text x="32" y="683" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">Вы увидите распознанную фразу и</text>
-<text x="32" y="707" font-size="16" fill="#535D78" font-weight="400" text-anchor="start">сможете повторить проверку.</text>
+<path d="M5 -8l-8 8 8 8" stroke="#F6F8FF" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(28 32)"/>
+<text x="56" y="40" font-size="24" fill="#F6F8FF" font-weight="700" text-anchor="start">Голосовой ввод</text>
+<text x="374" y="38" font-size="16" fill="#30CAED" font-weight="700" text-anchor="end">Пропустить</text>
+<rect x="16" y="72" width="358" height="208" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="107" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">Проверка микрофона</text>
+<text x="32" y="140" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">После проверки вы увидите, как</text>
+<text x="32" y="164" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">помощник распознал вашу фразу.</text>
+<text x="32" y="200" font-size="16" fill="#2FD3A4" font-weight="700" text-anchor="start">Whisper · Модель установлена</text>
+<text x="32" y="232" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Пробная фраза останется на телефоне.</text>
+<text x="32" y="256" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">В чат она не попадёт.</text>
+<rect x="16" y="296" width="358" height="316" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="331" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">Доступ к микрофону</text>
+<text x="32" y="364" font-size="16" fill="#FF9FAF" font-weight="700" text-anchor="start">Доступ запрещён</text>
+<text x="32" y="396" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Чтобы проверить диктовку, разрешите</text>
+<text x="32" y="420" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">PersAI использовать микрофон в</text>
+<text x="32" y="444" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">настройках телефона. После возврата</text>
+<text x="32" y="468" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">начните проверку сами.</text>
+<rect x="32" y="490" width="326" height="48" rx="16" fill="#7051DB" stroke="none"/>
+<text x="195" y="520" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">Открыть настройки телефона</text>
+<text x="195" y="576" font-size="16" fill="#30CAED" font-weight="700" text-anchor="middle">Вернуться без проверки</text>
 </g>
 </svg>

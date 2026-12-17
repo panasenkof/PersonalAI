@@ -1,33 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="390" height="812" viewBox="0 0 390 812" role="img" aria-labelledby="name details">
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="828" viewBox="0 0 390 828" role="img" aria-labelledby="name details">
 <title id="name">Давайте подключим помощника</title>
 <desc id="details">Сначала выбирается путь. Список провайдеров и поля появятся позднее.</desc>
-<rect width="390" height="812" fill="#070D20"/>
+<rect width="390" height="828" fill="#070D20"/>
 <g font-family="Arial, Liberation Sans, sans-serif">
 <path d="M5 -8l-8 8 8 8" stroke="#F6F8FF" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(28 32)"/>
 <text x="56" y="40" font-size="24" fill="#F6F8FF" font-weight="700" text-anchor="start">Помощник</text>
-<text x="370" y="38" font-size="16" fill="#72E2FA" font-weight="700" text-anchor="end">Пропустить</text>
-<text x="16" y="103" font-size="24" fill="#F6F8FF" font-weight="700" text-anchor="start">Давайте подключим</text>
-<text x="16" y="135" font-size="24" fill="#F6F8FF" font-weight="700" text-anchor="start">помощника</text>
-<text x="16" y="177" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Чтобы понимать ваши сообщения и</text>
-<text x="16" y="201" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">отвечать на вопросы, мне нужна</text>
-<text x="16" y="225" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">языковая модель.</text>
-<rect x="16" y="256" width="358" height="122" rx="20" fill="#14213D" stroke="#445574"/>
-<text x="32" y="291" font-size="17" fill="#F6F8FF" font-weight="700" text-anchor="start">У меня уже есть API-ключ</text>
-<text x="32" y="325" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Выберите сервис и введите ключ</text>
-<text x="32" y="349" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">в защищённом поле.</text>
-<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 317)"/>
-<rect x="16" y="394" width="358" height="122" rx="20" fill="#14213D" stroke="#445574"/>
-<text x="32" y="429" font-size="17" fill="#F6F8FF" font-weight="700" text-anchor="start">Помогите получить ключ</text>
-<text x="32" y="463" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Покажу, где получить ключ, что</text>
-<text x="32" y="487" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">передаётся и как платить.</text>
-<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 455)"/>
-<rect x="16" y="532" width="358" height="122" rx="20" fill="#14213D" stroke="#445574"/>
-<text x="32" y="567" font-size="17" fill="#F6F8FF" font-weight="700" text-anchor="start">У меня есть локальная модель</text>
-<text x="32" y="601" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Подключите модель на вашем</text>
-<text x="32" y="625" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">компьютере.</text>
-<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 593)"/>
-<text x="195" y="703" font-size="16" fill="#72E2FA" font-weight="700" text-anchor="middle">Пока пользоваться без ИИ</text>
-<text x="16" y="749" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Можно работать с записями на телефоне.</text>
-<text x="16" y="773" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Подключение доступно в настройках.</text>
+<text x="374" y="38" font-size="16" fill="#30CAED" font-weight="700" text-anchor="end">Пропустить</text>
+<rect x="16" y="72" width="358" height="140" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="107" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">Давайте подключим помощника</text>
+<text x="32" y="140" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Чтобы понимать ваши сообщения и</text>
+<text x="32" y="164" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">отвечать на вопросы, мне нужна</text>
+<text x="32" y="188" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">языковая модель.</text>
+<rect x="16" y="228" width="358" height="116" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="263" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">У меня уже есть API-ключ</text>
+<text x="32" y="296" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Выберите сервис и введите ключ</text>
+<text x="32" y="320" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">в защищённом поле.</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 286)"/>
+<rect x="16" y="360" width="358" height="116" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="395" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">Помогите получить ключ</text>
+<text x="32" y="428" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Покажу, где получить ключ, что</text>
+<text x="32" y="452" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">передаётся и как платить.</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 418)"/>
+<rect x="16" y="492" width="358" height="116" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="527" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">У меня есть локальная модель</text>
+<text x="32" y="560" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Подключите модель на вашем</text>
+<text x="32" y="584" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">компьютере.</text>
+<path d="M0 -5l5 5-5 5" stroke="#ABBAD8" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" fill="none" transform="translate(348 550)"/>
+<rect x="16" y="624" width="358" height="180" rx="20" fill="#14213D" stroke="#445574"/>
+<text x="32" y="659" font-size="18" fill="#F6F8FF" font-weight="700" text-anchor="start">Работа без подключения</text>
+<text x="32" y="692" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Можно работать с записями на телефоне.</text>
+<text x="32" y="716" font-size="16" fill="#ABBAD8" font-weight="400" text-anchor="start">Подключить ИИ можно позже.</text>
+<rect x="32" y="738" width="326" height="48" rx="16" fill="#14213D" stroke="#7186A8"/>
+<text x="195" y="768" font-size="16" fill="#30CAED" font-weight="700" text-anchor="middle">Пока пользоваться без ИИ</text>
 </g>
 </svg>
