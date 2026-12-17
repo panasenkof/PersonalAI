@@ -13,7 +13,7 @@ type Job = {
   targets:{id:string; index:number}[];
 };
 type Reader = typeof materializeAttachment;
-type Pending = {version:number; done:Promise<EntityRecord | undefined>};
+type Pending = {profile:string; id:string; version:number; done:Promise<EntityRecord | undefined>};
 const pending = new Map<string,Pending>();
 let tail:Promise<void> = Promise.resolve();
 const key = (profile:string,id:string)=>JSON.stringify([profile,id]);
@@ -34,7 +34,7 @@ export function scheduleAttachmentText(job:Job, open:Reader) {
       off();
       if (pending.get(k)?.done===done) pending.delete(k);
     });
-  pending.set(k,{version:job.version,done});
+  pending.set(k,{profile:job.profile,id:job.id,version:job.version,done});
   tail=done.then(()=>undefined);
 }
 

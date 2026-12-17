@@ -1,7 +1,7 @@
 import { scheduleAttachmentText } from "./saved-text";
 import { checkedRecognitions, pdfCoverageRows, unknownSegments, writeRecognition } from "./recognition-evidence";
 import { checkedNoteTags } from "../local-memory/note-tags";
-import { replaceFileText } from "./batch-recognition";
+import { attachmentSourceIndex, replaceFileText } from "./batch-recognition";
 import * as Crypto from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -515,6 +515,7 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
   note: EntityRecord; attachment: Attachment; expectedSourceVersion: string;
   text: string; producerId: string; producerRevision: string;
   segments?: ExtractionSegmentInput[];
+  pdfCoverage?: FileRecognition["pdfCoverage"];
 }): Promise<EntityRecord> {
   const { note, attachment } = input;
   if (note.domain !== "notes" || note.record_status !== "active" ||
@@ -524,10 +525,20 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
   const segments = input.segments ?? unknownSegments(input.text);
   if (segments.length > 128 || !segments.length) throw new Error("invalid_recognition_segments");
   const names = Array.isArray(note.payload.source_files) ? note.payload.source_files.map(String) : [attachment.name];
-  const index = names.indexOf(attachment.name);
-  if (index < 0 || index !== names.lastIndexOf(attachment.name))
+  const index = attachmentSourceIndex(note.payload,attachment);
+  if (index < 0)
     throw new Error("Не удалось однозначно определить файл. Текущий текст сохранён.");
-  const payload = {...note.payload, extracted_text: replaceFileText(String(note.payload.extracted_text || ""), names, index, input.text.trim())};
+  const unread = Array.isArray(note.payload.source_unread_files) ? note.payload.source_unread_files : [];
+  const payload:Record<string,unknown> = {...note.payload,
+    extracted_text: replaceFileText(String(note.payload.extracted_text || ""), names, index, input.text.trim(), unread),
+    source_unread_files: unread.filter(i=>i!==index)};
+  if (kind==="document") {
+    const verified=checkedRecognitions([{uri:"",name:attachment.name,mimeType:attachment.mime}],
+      [{index:0,name:attachment.name,status:"success",text:input.text,segments:input.segments,pdfCoverage:input.pdfCoverage}]);
+    const old=note.payload.source_pdf_coverage;
+    payload.source_pdf_coverage=[...Array.isArray(old) ? old.filter(row=>row?.index!==index) : [],
+      ...(pdfCoverageRows(verified) || []).map(row=>({...row,index}))];
+  }
   return repo.reviseEntity(note.id,note.record_version,payload,"Повторное распознавание оригинала",
     undefined,false,async (tx,entityId) => {
       const current = await tx.getFirstAsync<{id:string;record_status:string}>(
@@ -540,10 +551,10 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
         throw new MemoryConflictError("stale_memory_version");
       await appendExtractionInTransaction(tx,{
         attachmentId:attachment.id,
-        producerKind:kind === "audio"?"asr":kind==="document"?"pdf":
+        producerKind:kind === "audio" || input.producerId==="local-whisper"?"asr":kind==="document"?"pdf":
           kind==="image"?(input.producerId === "android-tesseract-5-rus"?"ocr":"vision"):kind==="text"?"text":"vision",
         producerId:input.producerId,producerRevision:input.producerRevision,
-        status:"partial",coverage:"unknown",segments,
+        status:"partial",coverage:input.pdfCoverage?"partial":"unknown",segments,
       });
     });
 }
