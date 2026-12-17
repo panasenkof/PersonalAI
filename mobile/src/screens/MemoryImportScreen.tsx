@@ -621,29 +621,19 @@ export function MemoryImportScreen() {
     const aborter = new AbortController(); controller.current = aborter;
     setBusy(true); setNotice("");
     try {
-      const content = !extractedText.trim() && files.length === 1 && file && mediaKind(file) === "text"
-        ? await extractMedia(file, selected || { ...defaultDirectPreferences, apiKey: "", webSearchKey: "" }, false, aborter.signal)
-        : extractedText;
-      // Captured per-file recognitions are immutable evidence; user edits of
-      // the combined text (or an extra joint analysis) are only note content.
-      // When a text file is opened locally at Save without prior recognition,
-      // record that successful read under its own original as well.
-      // Classification is available only as a separate manual action before Save.
+      // Saving the original is independent of reading it locally. Only an
+      // explicit preview can supply recognition evidence before this commit.
+      const content = extractedText;
       const metadata = manual ? modelCollectionHint : null;
       const aiSelectedSection = Boolean(metadata?.collectionId && collectionId === metadata.collectionId);
       const aiGeneratedTags = Boolean(metadata && tags.length && generatedTags.current);
-      const sourceRecognitions: FileRecognition[] = recognitionResults.length
-        ? recognitionResults
-        : keepOriginal && files.length === 1 && file && mediaKind(file) === "text" && content.trim()
-          ? [{ index: 0, name: file.name, status: "success", text: content }]
-          : [];
       let replay: ShareReplay | null = null;
       const savedId = await saveMediaNote(profile, {
         ...(keepOriginal && files.length > 1 ? { files } : { file: keepOriginal ? file || undefined : undefined }),
         title, body, tags, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
         ...(aiGeneratedTags ? {generatedTags:true} : {}),
         ...(aiSelectedSection ? {generatedSection:true} : {}), extractedText: content,
-        ...(keepOriginal && sourceRecognitions.length ? { recognitions: sourceRecognitions } : {}),
+        ...(keepOriginal && recognitionResults.length ? { recognitions: recognitionResults } : {}),
         sourceUrl: sourceUrl || undefined, sourceCoverage: sourceCoverage || undefined,
         ...(telegramObservation && sourceCoverage === "telegram_post_text_only" && content.trim() ? {telegramObservation} : {}),
         ...(sourceUrl && !linkOnly && publicationClaim && !keepOriginal ? {publicationClaim} : {}),

@@ -1,15 +1,20 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { createVideoPlayer } from "expo-video";
 import { ImageManipulator } from "expo-image-manipulator";
-import { extractMedia, parseProviderTimeSegments } from "../extract";
+import * as pdf from "../pdf-pages";
+import { validateNativePdfPages } from "../pdf-pages";
+import { videoAudio } from "../video-audio";
+import { loadMediaPreferences } from "../preferences";
+jest.mock("../preferences",()=>({loadMediaPreferences:jest.fn(async()=>({fileAsrMode:"device"}))}));
+import { readSavedMedia, extractMedia, parseProviderTimeSegments } from "../extract";
 import { getWhisperStatus, transcribeAudioFile } from "../whisper";
 import { recognizeRussianPhoto, recognizeRussianPdf } from "../russian-ocr";
 import { defaultDirectPreferences } from "../../direct-agent/settings";
-jest.mock("expo-file-system/legacy", () => ({ getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), deleteAsync: jest.fn(), EncodingType: { Base64: "base64" } }));
+jest.mock("expo-file-system/legacy", () => ({ getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), deleteAsync: jest.fn(async () => {}), EncodingType: { Base64: "base64" } }));
 jest.mock("expo-video", () => ({ createVideoPlayer: jest.fn() }));
 jest.mock("../video-audio", () => ({ videoAudio: jest.fn(async () => { throw new Error("Нет звуковой дорожки"); }) }));
-jest.mock("../whisper", () => ({ getWhisperStatus: jest.fn(() => ({ state: "absent" })), transcribeAudioFile: jest.fn() }));
-jest.mock("../russian-ocr", () => ({ recognizeRussianPhoto: jest.fn(), recognizeRussianPdf: jest.fn() }));
+jest.mock("../whisper", () => ({ initWhisper: jest.fn(), getWhisperStatus: jest.fn(() => ({ state: "absent" })), transcribeAudioFile: jest.fn() }));
+jest.mock("../russian-ocr", () => ({ refreshRussianOcrStatus: jest.fn(), getRussianOcrStatus: ()=>({ready:true}), recognizeRussianPhoto: jest.fn(), recognizeRussianPdf: jest.fn() }));
 jest.mock("expo-image-manipulator", () => ({ ImageManipulator: { manipulate: jest.fn() }, SaveFormat: { JPEG: "jpeg" } }));
 const mockPlayer = { muted: false, release: jest.fn(), generateThumbnailsAsync: jest.fn(), replaceAsync: jest.fn(),
   listeners: {} as Record<string, (e: any) => void>,
@@ -234,4 +239,37 @@ test("step 8 E2b: offline Russian PDF OCR passes real page evidence without prov
   expect(segments).toHaveBeenCalledWith(pages.segments);
   expect(notified).toHaveBeenCalledWith(pages);
   expect(provider).not.toHaveBeenCalled();
+});
+
+test("X013: local PDF reading falls back to actual text pages on OCR failure, never on cancellation",async()=>{
+  const file={uri:"file:///cache/booking.pdf",name:"booking.pdf"};
+  const pages=validateNativePdfPages({pageCount:2,pages:[{page:1,text:"Бронирование"}]});
+  const digital=jest.spyOn(pdf,"extractPdfPages").mockResolvedValue(pages);
+  try {
+    (recognizeRussianPdf as jest.Mock).mockRejectedValueOnce(new Error("offline"));
+    const partial=await readSavedMedia("guest",file,new AbortController().signal);
+    expect(partial.pdfCoverage?.missingPages).toEqual([2]);
+    expect(partial.segments).toEqual(pages.segments);
+    expect(partial.imageMode).toBeUndefined();
+    const aborter=new AbortController();
+    (recognizeRussianPdf as jest.Mock).mockImplementationOnce(async()=>{aborter.abort();throw Error();});
+    await expect(readSavedMedia("guest",file,aborter.signal)).rejects.toThrow("остановлен");
+    expect(digital).toHaveBeenCalledTimes(1);
+  } finally {digital.mockRestore();}
+});
+
+test("X013: saved audio and a video soundtrack use only installed, selected device ASR",async()=>{
+  const video={uri:"file:///clip.mp4",name:"clip.mp4"};
+  const read=(file=video)=>readSavedMedia("guest",file,new AbortController().signal);
+  (getWhisperStatus as jest.Mock).mockReturnValue({state:"ready",id:"base"});
+  (loadMediaPreferences as jest.Mock).mockResolvedValueOnce({fileAsrMode:"online"});
+  await expect(read()).rejects.toThrow();
+  expect(createVideoPlayer).not.toHaveBeenCalled();
+  (transcribeAudioFile as jest.Mock).mockResolvedValue("Встреча в пятницу");
+  (videoAudio as jest.Mock).mockResolvedValueOnce("file:///cache/track.wav");
+  for (const file of [video,{uri:"file:///voice.wav",name:"voice.wav"}]) {
+    expect(await read(file)).toEqual({text:"Встреча в пятницу",asrProducerId:"local-whisper"});
+  }
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith("file:///cache/track.wav",{idempotent:true});
+  expect(mockPlayer.generateThumbnailsAsync).not.toHaveBeenCalled();
 });
