@@ -124,11 +124,35 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       guidance:active.map(s=>({name:s.definition.name,...(s.guidance?{guidance:s.guidance}:{})})),
     };
   }
+  // Check only a definite UI status in the assistant's final prose. Never
+  // classify the user's request or infer a tool call from these words.
+  let hasProposal = Boolean(options.pendingNotes?.length);
+  let repair: "unused" | "queued" | "used" = "unused";
+  function retryUnbackedConfirmation(answer:string) {
+    if (hasProposal || !(options.localPhotoCount || options.attachments?.length)) return false;
+    const prose=answer.replace(/«[^»]*»|"[^"]*"|^[ \t]*>.*$/gm," ").replace(/[*_]/g,"");
+    if (!/(?:^|[.!?\n—–:;,])\s*(?:(?:уже|теперь|сейчас)\s+)?(?:карточка|черновик)\s+(?:(?:сейчас|уже|пока)\s+)?(?:жд[её]т|ожидает)\s+(?:(?:вашего|твоего)\s+)?(?:подтверждения|разрешения|согласия)(?=[\s.!?,;:]|$)/iu.test(prose)) return false;
+    options.onText?.("");
+    // A one-shot grant is consumed by takePhotos. Legacy inline images
+    // would be replayed with the next request, so never retry them.
+    const inlineImages = options.attachments?.some(f=>f.kind==="image") ||
+      options.history.some(t=>t.attachments?.some(f=>f.kind==="image"));
+    // Leave room for both a real tool call and the final reply.
+    if (inlineImages || repair!=="unused" || remaining<2 || !offered.some(s=>s.effect==="proposal") ||
+        options.transferAvailable?.()===false)
+      throw new Error("Карточка для подтверждения не создана. Повторите сообщение.");
+    repair="queued";
+    return true;
+  }
   function forRequest(budget:number,publicOnly=false) {
     remaining=budget;
     // A later tool in the same response may lose access, never gain it.
     offered=publicOnly ? [] : activeSpecs.filter(permitted);
-    return describe(offered);
+    const correction=repair==="queued" && !publicOnly
+      ? " Нет ожидающей подтверждения карточки. Заново оцени последнюю просьбу. Если нужно действие, вызови доступный инструмент. Опирайся только на доступные сейчас данные. Не выдумывай содержимое отсутствующего фото."
+      : "";
+    if (correction) repair="used";
+    return {...describe(offered),correction};
   }
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject:"", excerpt:"" });
@@ -169,6 +193,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       observe({ tool: canonical, outcome,
       subject: text(result.proposalId || args?.url || args?.query || args?.title || name),
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
+    if (spec?.effect==="proposal" && outcome==="pending_confirmation") hasProposal=true;
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
@@ -223,7 +248,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!protectedTurn && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
-  return { forRequest,
+  return { forRequest, retryUnbackedConfirmation,
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},
     run, finish, observeSources, takePhotos: photos.takePhotos,

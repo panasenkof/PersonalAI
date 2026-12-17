@@ -303,11 +303,11 @@ const connections = [
   ["openai-compatible","https://api.deepseek.com","deepseek-flash","Сравни с моими фото на телефоне. Есть ли совпадения?"],
   ["anthropic","https://api.anthropic.com/v1","claude-test","Проверь, я уже снимал такое?"],
 ];
-function step(provider:string, name?:string, args:object={}) {
-  if(provider==="openai")return name ? tool(name,args,name) : answer("Готово");
+function step(provider:string, name?:string, args:object={}, text="Готово") {
+  if(provider==="openai")return name ? tool(name,args,name) : answer(text);
   const reply=provider==="anthropic"
-    ? {content:[name ? {type:"tool_use",id:name,name,input:args} : {type:"text",text:"Готово"}]}
-    : {choices:[{message:{role:"assistant",content:name ? null : "Готово",
+    ? {content:[name ? {type:"tool_use",id:name,name,input:args} : {type:"text",text}]}
+    : {choices:[{message:{role:"assistant",content:name ? null : text,
         ...(name ? {tool_calls:[{id:name,type:"function",function:{name,arguments:JSON.stringify(args)}}]} : {})}}]};
   return {ok:true,status:200,json:async()=>reply};
 }
@@ -407,6 +407,104 @@ function clarification(question:string) {
   return [tool("update_task_state",{goal:"Уточнить цель",selection:"",openQuestions:[question]},"ask"),
     answer(question)];
 }
+
+test("X016: save a caption immediately without viewing or describing the picture",async()=>{
+  const note={title:"На выставку",body:"для стенда",kind:"note",date:null,person:null};
+  const {store,transport,records}=fixture([tool("draft_memory_fact",note,"d"),answer("Карточка ждёт подтверждения.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setAttachments(id,[image]);
+  store.setQuestion("Оставь этот снимок для стенда");
+  await store.send(settings);
+  const first=JSON.parse(transport.mock.calls[0][1].body);
+  expect(first.tools.find((t:any)=>t.name==="draft_memory_fact").description).toContain("без просмотра");
+  expect(first.input[0].content).toContain("подпись");
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(store.getSnapshot().conversations[0].drafts).toMatchObject([{body:note.body,photos:{count:1}}]);
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  expectPrivate(transport.mock.calls,records.get(id));
+  store.dispose();
+});
+
+test.each(connections)("X016 %s: recover a false confirmation after clarification with the same local photo",async(provider,baseUrl,model)=>{
+  const missing="Я запросил доступ к вложению — карточка сейчас ждёт вашего подтверждения.";
+  const note={title:"К отпуску",body:"к отпуску",kind:"note",date:null,person:null};
+  const {store,transport,records}=fixture([
+    step(provider,"update_task_state",{goal:"Уточнить цель",selection:"",openQuestions:["Что сделать?"]}),
+    step(provider,undefined,{},"Что сделать?"),step(provider,undefined,{},missing),
+    step(provider,"draft_memory_fact",note),step(provider),
+  ]);
+  const connection={...settings,provider,baseUrl,model};
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const chat=()=>store.getSnapshot().conversations[0];
+  const grants=jest.fn();
+  store.subscribe(()=>{const a=store.getSnapshot().transferApproval;if(a){grants();a.decide(false);}});
+  store.setAttachments(id,[image]);
+  store.setQuestion("Сохрани к отпуску");
+  await store.send(connection);
+  expect(chat().drafts).toHaveLength(0);
+  expect(chat().turnPhotos?.awaitingReply).toBe(true);
+  store.setQuestion("Просто хочу оставить эту заметку к отпуску");
+  await store.send(connection);
+  expect(chat().drafts).toHaveLength(1);
+  expect(chat().drafts[0]).toMatchObject({body:note.body,photos:{count:1,originals:0}});
+  expect(chat().drafts[0].photos?.include).toBeFalsy();
+  expect(store.draftPhotos(chat().drafts[0].id)).toEqual([image]);
+  expect(transport.mock.calls[3][1].body).toContain("Нет ожидающей подтверждения карточки");
+  expect(transport.mock.calls[3][1].body).not.toContain(missing);
+  expect(JSON.stringify(records.get(id))).not.toContain(missing);
+  expect(grants).not.toHaveBeenCalled();
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  expectPrivate(transport.mock.calls,records.get(id));
+  store.dispose();
+});
+
+test.each([[6,2],[2,1]])("X016: unbacked confirmation with budget %i stops safely and keeps the photo for retry",async(limit,requests)=>{
+  require("../agent-preferences").loadModelCallLimit.mockResolvedValueOnce(limit);
+  const missing="Карточка ожидает вашего подтверждения.";
+  const {store,transport,records}=fixture([answer(missing),answer(missing)]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setAttachments(id,[image]);
+  store.setQuestion("Сохрани для мастерской");
+  await store.send(settings);
+  const chat=store.getSnapshot().conversations[0];
+  expect(transport).toHaveBeenCalledTimes(requests);
+  expect(chat.rows.at(-1)).toMatchObject({role:"info",error:true});
+  expect(chat.turnPhotos?.files).toEqual([image]);
+  expect(chat.drafts).toEqual([]);
+  expect(JSON.stringify(records.get(id))).not.toContain(missing);
+  expectPrivate(transport.mock.calls,records.get(id));
+  store.dispose();
+});
+
+test("X016: a confirmation error cannot replay an inline image",async()=>{
+  const transport=jest.fn().mockResolvedValue(answer("Карточка ждёт подтверждения."));
+  await expect(runDirectAgent({settings,history:[],prompt:"Сохрани для стенда",attachments:[image],
+    transport,lookup:jest.fn().mockResolvedValue([]),propose:jest.fn(),
+  })).rejects.toThrow("Карточка для подтверждения не создана");
+  expect(transport).toHaveBeenCalledTimes(1);
+});
+
+test("X016: repairing an unbacked confirmation neither resends a granted photo nor rejects quoted content",async()=>{
+  const quote="Не могу сверить фразу «Карточка ждёт подтверждения» без изображения.";
+  const {store,transport,records}=fixture([
+    tool("request_photo_access",{},"see"),answer("Карточка ждёт подтверждения."),answer(quote),
+  ]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.subscribe(()=>store.getSnapshot().transferApproval?.decide(true));
+  store.setAttachments(id,[image]);
+  store.setQuestion("На баннере есть фраза «Карточка ждёт подтверждения»?");
+  await store.send(settings);
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(transport.mock.calls[1][1].body).toContain(image.data);
+  expectPrivate(transport.mock.calls[2],records.get(id));
+  expect(JSON.parse(transport.mock.calls[2][1].body).tools.map((t:any)=>t.name)).not.toContain("request_photo_access");
+  expect(JSON.stringify(records.get(id))).toContain(quote);
+  store.dispose();
+});
 
 test("X016: a short dictated answer keeps the original photo local until a fresh grant",async()=>{
   const question="Что проверить в договоре?";

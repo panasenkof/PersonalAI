@@ -55,7 +55,7 @@ export const FACT_TOOL_PARAMETERS = {
   type: "object",
   properties: {
       title: { type: "string", description: "Коротко, о чём запись" },
-      body: { type: "string", description: "Сам факт полным предложением" },
+      body: { type: "string", description: "Содержание записи или короткая подпись пользователя" },
       kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
       person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
       date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },

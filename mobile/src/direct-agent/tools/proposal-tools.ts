@@ -145,7 +145,9 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   }] : [];
 
   const draftSpecs:ToolSpec[]=[
-    { definition: { name: FACT_TOOL_NAME, description: FACT_TOOL_DESCRIPTION, parameters: FACT_TOOL_PARAMETERS }, effect: "proposal",
+    { definition: { name: FACT_TOOL_NAME, description: FACT_TOOL_DESCRIPTION +
+        (options.localPhotoCount ? " Для сохранения без просмотра моделью напомни пользователю выбрать «Сохранить вместе с фото» в первом черновике. Иначе сохранится только текст." : ""),
+      parameters: FACT_TOOL_PARAMETERS }, effect: "proposal",
       execute: async args => {
         const proposal = factProposal(args);
         const key = turn.fingerprint(proposal);

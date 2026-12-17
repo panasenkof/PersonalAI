@@ -253,7 +253,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (signal?.aborted) throw new Error("Запрос остановлен");
     if (options.transferAvailable?.() === false) publicQuery=undefined;
     const photos = catalog.takePhotos();
-    const {guidance,definitions}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
+    const {guidance,definitions,correction}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
     const tools: object[] = definitions.map(t => ({ type:"function", ...t, strict:true }));
     if (publicQuery) {
       guidance.push({ name:"web_search" });
@@ -264,7 +264,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
       context:publicQuery ? undefined : options.context,
       contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
-    });
+    }) + correction;
     options.diagnostic?.("agent.prompt", { chars: systemText.length });
     options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name) });
     status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
@@ -294,30 +294,30 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       publicQuery=undefined;
       continue;
     }
+    const calls = data.output.filter(i => i.type === "function_call");
+    const text = !calls.length || data.status === "incomplete" ? extractText(data) : "";
+    if (text && !publicQuery && catalog.retryUnbackedConfirmation(text)) continue;
     catalog.observeSources(collectSources(data.output.filter(item => item.type === "web_search_call")));
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
-      const partial = extractText(data);
-      if (partial) return { text: partial + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
+      if (text) return { text: text + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
       throw new Error(data.incomplete_details?.reason === "max_output_tokens"
         ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
         : "Модель не закончила ответ. Повторите запрос.");
     }
     for (const url of [...collectSources(data.output), ...toolSources]) collected.add(url);
-    // With store:false the entire output (including encrypted reasoning state)
-    // must be replayed to continue the tool loop.
-    // Reasoning items without encrypted content cannot be replayed.
-    input.push(...(reasoning ? data.output : data.output.filter(item => item.type !== "reasoning")));
-    const calls = data.output.filter(i => i.type === "function_call");
     options.diagnostic?.("llm.response", { protocol: "responses", attempt, status: data.status || "unknown",
       outputItems: data.output.length, toolCalls: calls.length, sources: collected.size,
       incompleteReason: data.incomplete_details?.reason || null });
     if (!calls.length) {
-      const text = extractText(data);
       if (!text) throw new Error("Модель не вернула текст ответа");
       return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
     }
     if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
+    // With store:false the entire output (including encrypted reasoning state)
+    // must be replayed to continue the tool loop.
+    // Reasoning items without encrypted content cannot be replayed.
+    input.push(...(reasoning ? data.output : data.output.filter(item => item.type !== "reasoning")));
     checkToolBatch(calls.length,attempt,maxRequests);
     for (const call of calls) {
       if (signal?.aborted) throw new Error("Запрос остановлен");

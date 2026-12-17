@@ -53,13 +53,13 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     const photos = catalog.takePhotos();
-    const {definitions:tools,guidance}=catalog.forRequest(maxRequests-attempt);
+    const {definitions:tools,guidance,correction}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
       hasHistoryEvidence:Boolean(search.historySources?.length),
       protocol:"compatible", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
       context:options.context, contextEnabled:options.contextClassificationEnabled,
       tools:guidance,
-    });
+    }) + correction;
     options.diagnostic?.("agent.prompt", {chars:systemText.length});
     options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
     const payload = anthropic
@@ -95,6 +95,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       if (!calls.length) {
         const answer = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
         if (!answer) throw new Error("Модель не вернула текст ответа");
+        if (catalog.retryUnbackedConfirmation(answer)) continue;
         return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
@@ -120,6 +121,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       if (!calls.length) {
         const answer = safe(message.content, 24000).trim();
         if (!answer) throw new Error("Модель не вернула текст ответа");
+        if (catalog.retryUnbackedConfirmation(answer)) continue;
         return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
