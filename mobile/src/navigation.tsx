@@ -29,13 +29,13 @@ export type RootStackParams = {
   Settings: undefined;
   LocalMemory: undefined;
   /** `presetId` adds and selects a ready-made provider (first-run setup). */
-  ModelConnections: { presetId?: string; historyOnly?:boolean } | undefined;
+  ModelConnections: { presetId?: string } | undefined;
   MemoryNote: { eventSource?:import("./local-memory/types").NoteSource; fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
   PhotoSearchSettings: undefined;
   SettingsDetail: { topic: SettingsTopic };
   MemoryBackup: undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { chatDraftId?:string; manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { chatDraftId?:string; originalIds?:string[]; manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;
@@ -65,7 +65,7 @@ function ThemedRootNavigator() {
         <Stack.Screen name="MemoryNote" component={MemoryNoteScreen} options={{ title: "Запись" }} />
         <Stack.Screen name="PhotoSearchSettings" component={PhotoSearchSettingsScreen} options={{title:"Поиск фотографий"}} />
         <Stack.Screen name="SettingsDetail" component={SettingsDetailScreen}
-          options={({ route }) => ({ title: ({ appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Умный поиск",
+          options={({ route }) => ({ title: ({ appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Настройки работы с памятью",
             limits: "Работа ИИ", photos: "Фото и поиск", media: "Распознавание файлов" } as Record<SettingsTopic, string>)[route.params.topic] })} />
         <Stack.Screen name="MemoryBackup" component={MemoryBackupScreen} options={{ title: "Резервные копии" }} />
         <Stack.Screen name="MemoryTemporalReview" component={MemoryTemporalReviewScreen} options={{ title: "На проверке" }} />

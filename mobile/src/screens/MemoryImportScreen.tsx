@@ -62,9 +62,16 @@ export function MemoryImportScreen() {
   const route = useRoute<RouteProp<RootStackParams, "MemoryImport">>();
   const chat=useOptionalChatStore();
   const draftId=route.params?.chatDraftId;
-  const fromChat=useMemo(()=>draftId ? chat?.originalForImport(draftId) : undefined,[chat,draftId]);
+  const originalIds=route.params?.originalIds;
+  const fromChat=useMemo(()=>draftId ? chat?.originalForImport(draftId,originalIds) : undefined,[chat,draftId,originalIds]);
+  function originalsCurrent(){
+    if(!fromChat)return false;
+    const live=chat?.originalForImport(fromChat.draft.id,originalIds);
+    return live?.draft===fromChat.draft && live.files.length===fromChat.files.length &&
+      live.files.every((file,i)=>file===fromChat.files[i]);
+  }
   // Use the ordinary local Share reader and import preview. Navigation gets
-  // only the draft ID. No file handles or chat contents enter route history.
+  // only the draft and selected file IDs. No file handles or chat contents enter route history.
   const incoming = useMemo(()=>fromChat ? fromChat.files.map(f=>({
     shareType:"file" as const,value:f.uri,mimeType:f.mimeType || "",
   })) : route.params?.incoming,[fromChat,route.params?.incoming]);
@@ -199,7 +206,7 @@ export function MemoryImportScreen() {
     void (async () => {
       if (incoming!.length > 30) throw new Error("Отправляйте не более 30 материалов за один раз.");
       if (groupedIncoming || fromChat) {
-        if(fromChat && chat?.originalForImport(fromChat.draft.id)?.draft!==fromChat.draft)
+        if(fromChat && !originalsCurrent())
           throw new Error("Срок доступа к оригиналу истёк. Выберите его заново.");
         // MSG-2.A: the existing canonical saveMediaNote(files) handles every
         // original in ONE note. No per-file note writes, no external fetch.
@@ -231,7 +238,7 @@ export function MemoryImportScreen() {
           if (original && (size!==original.size || target.md5!==original.md5))
             throw new Error("Файл изменился после отправки в чат. Выберите его заново.");
           const asset: ImportFile = {
-            uri: target.uri, name: original?.name || incomingName(source.name,item.mimeType,assets.length), mimeType: item.mimeType,
+            uri: target.uri, name: original?.name || incomingName(source.name,item.mimeType,assets.length,"uri"), mimeType: item.mimeType,
           };
           mediaKind(asset);
           assets.push(asset);
@@ -280,7 +287,7 @@ export function MemoryImportScreen() {
       await FileSystem.copyAsync({ from: payload.value, to: target.uri });
       if (cancelled) { cleanup(); return; }
       ownedFiles.current.push(target.uri);
-      const asset = { uri: target.uri, name: incomingName(source.name,payload.mimeType,0), mimeType: payload.mimeType };
+      const asset = { uri: target.uri, name: incomingName(source.name,payload.mimeType,0,"uri"), mimeType: payload.mimeType };
       mediaKind(asset); setFiles([asset]); setRecognitionResults([]); setTitle(asset.name.slice(0, 160));
     })().catch(e => { cleanup(); if (!cancelled) setNotice(memoryErrorMessage(e)); }).finally(() => { if (!cancelled) setPreparing(false); });
     return () => { cancelled = true; off(); cleanup(); };
@@ -522,7 +529,7 @@ export function MemoryImportScreen() {
       if (!alive.current) return;
       const chosen = result.assets.map((asset,index) => ({
         uri:asset.uri, mimeType:asset.mimeType, size:asset.size,
-        name:asset.mimeType?.startsWith("image/") ? incomingName(asset.name,asset.mimeType,index) : asset.name,
+        name:incomingName(asset.name,asset.mimeType,index),
       }));
       if (chosen.length > MAX_ORIGINALS_PER_NOTE) throw new Error("Не более 10 вложений в одной заметке.");
       chosen.forEach(mediaKind);
@@ -550,7 +557,7 @@ export function MemoryImportScreen() {
     if (!source || !canExtract || busy || controller.current) return;
     const sourceKind = mediaKind(source);
     const targets = index === undefined ? files : [source];
-    if (missingWhisper && targets.some(item=>["audio","video"].includes(mediaKind(item)))) {
+    if ((targets.length===1 || recognitionMode==="joint") && missingWhisper && targets.some(item=>["audio","video"].includes(mediaKind(item)))) {
       setNotice("Скачайте Whisper или выберите онлайн-распознавание.");return;
     }
     if (fileAsrMode === "online" && targets.some(item => ["audio", "video"].includes(mediaKind(item))) && !onlineConsent) {
@@ -591,9 +598,16 @@ export function MemoryImportScreen() {
         const segmentsByFile = new Map<number, NonNullable<FileRecognition["segments"]>>();
         const pdfByFile = new Map<number, PdfPageCoverage>();
         const rawResults = await recognizeFilesSequentially(files,
-          async (item, index) => extractMedia(item, vision, providerApproved,
+          async (item, index) => {
+            if(!canExtractFile(item)){
+              if(missingWhisper && ["audio","video"].includes(mediaKind(item)))
+                throw new Error("Пропущено. Установите Whisper для распознавания речи.");
+              throw new Error("Пропущено. Проверьте доступ и настройки распознавания.");
+            }
+            return extractMedia(item, vision, providerApproved,
             aborter.signal, undefined, speech, segments => { segmentsByFile.set(index, segments); },
-            coverage => { pdfByFile.set(index, coverage); }, imageExtractionMode),
+            coverage => { pdfByFile.set(index, coverage); }, imageExtractionMode);
+          },
           aborter.signal, (done, current) => {
             if (alive.current) {
               setRecognitionResults(done);
@@ -641,7 +655,7 @@ export function MemoryImportScreen() {
   }
   const missingOriginal=Boolean(draftId && (!fromChat || !keepOriginal || files.length!==fromChat.files.length));
   async function save(allowSeparateCopy = false) {
-    if (missingOriginal) { setNotice("Вернитесь в чат и выберите исходный документ заново."); return; }
+    if (missingOriginal) { setNotice("Вернитесь в чат. Выбор нового документа создаст отдельную запись."); return; }
     if (!keepOriginal && !body.trim() && !extractedText.trim() && !linkOnly) { setNotice("Добавьте текст или распознайте материал перед сохранением без оригинала."); return; }
     if (!profile || (!file && !body.trim() && !extractedText.trim() && !(linkOnly && sourceUrl)) || busy || preparing || controller.current) return;
     let tags: string[];
@@ -657,7 +671,11 @@ export function MemoryImportScreen() {
       const aiSelectedSection = Boolean(metadata?.collectionId && collectionId === metadata.collectionId);
       const aiGeneratedTags = Boolean(metadata && tags.length && generatedTags.current);
       let replay: ShareReplay | null = null;
-      if (draftId && (!fromChat || chat?.originalForImport(draftId)?.draft!==fromChat.draft))
+      if (draftId && (!fromChat || !originalsCurrent() || files.some((item,index)=>{
+        const local=new File(item.uri);
+        const expected=fromChat.files[index];
+        return item.name!==expected.name || local.size!==expected.size || local.md5!==expected.md5;
+      })))
         throw new Error("Черновик изменился или больше недоступен. Вернитесь в чат.");
       const savedId = await saveMediaNote(profile, {
         ...(keepOriginal && files.length > 1 ? { files } : { file: keepOriginal ? file || undefined : undefined }),
@@ -716,12 +734,22 @@ export function MemoryImportScreen() {
     publicationEvidence:publicationClaim?.evidence,
     publicationAttribute:publicationClaim?.sourceAttribute,
   });
+  if(draftId && !fromChat)return <View style={{padding:18,gap:12}}>
+    <Text accessibilityRole="alert" style={{color:t.err}}>Оригиналы недоступны. Вернитесь к черновику в чате. Выбор нового файла создаст отдельную запись.</Text>
+    <NebulaAction label="Вернуться в чат" onPress={()=>navigation.goBack()}/>
+  </View>;
   const hasMaterial = Boolean(file || extractedText || linkOnly || (incoming && !preparing));
   const saveDisabled = missingOriginal || busy || preparing || (!body.trim() && !extractedText.trim() && !(file && keepOriginal) && !(linkOnly && sourceUrl));
   return <View style={{ flex: 1, backgroundColor: t.bg, paddingBottom: keyboardOpen ? 0 : insets.bottom }}>
   <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? header : 0}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: 18, gap: 15, paddingBottom: 24 }}>
       <Text accessibilityRole="header" style={{ color: t.text, fontSize: 25, fontWeight: "800" }}>{fromChat ? "Новая заметка из чата" : incoming ? (groupedIncoming ? "Новая заметка · альбом" : `Новая заметка · ${position + 1}/${incoming.length}`) : file || extractedText ? "Проверьте и сохраните" : sourceChoice === "link" ? "Добавить ссылку" : sourceChoice === "file" ? "Файл" : sourceChoice === "camera" ? "Камера" : sourceChoice === "gallery" ? "Галерея" : "Выберите материал"}</Text>
+      {fromChat && originalIds && file ? <Text style={{color:t.secondary}}>
+        {"Оригиналы из сообщения\n"+fromChat.files.map(f=>{
+          const position=chat?.originalCandidates(fromChat.draft.id)?.files.indexOf(f);
+          return (position!==undefined && position>=0 ? (position+1)+" · " : "")+f.name;
+        }).join("\n")}
+      </Text> : null}
       {!hasMaterial && !sourceChoice ? <Text style={{ color: t.muted, lineHeight: 21 }}>Фото, документы и ссылки сохраняются в заметку. Распознавание — по вашему выбору.</Text> : null}
 
       {incoming && !fromChat ? <Text style={{ color: t.muted }}>Получено через «Поделиться». Сохранение — только после подтверждения.</Text> : null}
@@ -917,13 +945,15 @@ export function MemoryImportScreen() {
             </Pressable>)}
             {!speechSelected || !officialAudioProvider(speechSelected) ? <Text style={{ color: t.err }}>Выберите подключение OpenAI с поддержкой аудиофайлов. Произвольный LLM/DeepSeek не подходит.</Text> : null}
           </> : missingWhisper ? <>
+            {files.map((item,i)=>["audio","video"].includes(mediaKind(item)) ?
+              <Text key={i} style={{color:t.secondary}}>{i+1}. {item.name} — речь будет пропущена</Text> : null)}
             <Text accessibilityRole="alert" style={{color:t.muted,lineHeight:20}}>Распознавание речи недоступно. Установите Whisper или выберите «Онлайн · OpenAI». Оригинал можно сохранить без распознавания.</Text>
             <NebulaAction icon="download" label="Настроить Whisper" disabled={busy}
               onPress={()=>navigation.navigate("SettingsDetail",{topic:"voice"})}/>
           </> : null}
         </View> : null}
-        {!extractedText && !missingWhisper && <Pressable disabled={busy || !canExtract} accessibilityRole="button" accessibilityLabel="Извлечь сведения из файла" style={[button, { opacity: canExtract ? 1 : .5 }]} onPress={() => void extract()}>
-          <Text style={{ color: "#fff", fontWeight: "700" }}>{files.length > 1 ? recognitionMode === "joint" ? "Распознать и сопоставить" : "Распознать все по очереди" : kind === "text" ? "Прочитать текст на телефоне" : kind === "image" && imageExtractionMode === "offline-ocr" ? "Прочитать фото без интернета" : kind === "image" && imageExtractionMode === "document-text" ? "Отправить фото модели и прочитать текст" : kind === "document" && imageExtractionMode === "offline-ocr" ? "Распознать сканы PDF на телефоне" : kind === "document" ? "Прочитать страницы PDF на телефоне" : localAudio ? "Распознать речь на телефоне" : kind==="video" && fileAsrMode==="device" ? "Распознать речь на телефоне и разобрать кадры" : "Передать файл провайдеру и разобрать"}</Text>
+        {!extractedText && (!missingWhisper || (recognitionMode==="sequential" && canExtract)) && <Pressable disabled={busy || !canExtract} accessibilityRole="button" accessibilityLabel="Извлечь сведения из файла" style={[button, { opacity: canExtract ? 1 : .5 }]} onPress={() => void extract()}>
+          <Text style={{ color: "#fff", fontWeight: "700" }}>{files.length > 1 ? recognitionMode === "joint" ? "Распознать и сопоставить" : missingWhisper ? "Прочитать доступные файлы без речи" : "Распознать все по очереди" : kind === "text" ? "Прочитать текст на телефоне" : kind === "image" && imageExtractionMode === "offline-ocr" ? "Прочитать фото без интернета" : kind === "image" && imageExtractionMode === "document-text" ? "Отправить фото модели и прочитать текст" : kind === "document" && imageExtractionMode === "offline-ocr" ? "Распознать сканы PDF на телефоне" : kind === "document" ? "Прочитать страницы PDF на телефоне" : localAudio ? "Распознать речь на телефоне" : kind==="video" && fileAsrMode==="device" ? "Распознать речь на телефоне и разобрать кадры" : "Передать файл провайдеру и разобрать"}</Text>
         </Pressable>}
         {jointAnalyzing ? <Text accessibilityLiveRegion="polite" style={{ color: t.secondary }}>Сопоставляю результаты всех файлов…</Text> : null}
         {recognizingIndex >= 0 ? <Text accessibilityLiveRegion="polite" style={{ color: t.secondary }}>

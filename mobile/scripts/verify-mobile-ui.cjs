@@ -40,6 +40,56 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
   browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ['--no-sandbox'] });
     if (process.env.SCREENSHOT_DIR) fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
     for (const width of process.env.UI_WIDTHS ? process.env.UI_WIDTHS.split(",").map(Number) : [320, 360, 390, 430, 768]) {
+      if(width===320){
+        const doc=await browser.newPage({viewport:{width,height:800}});
+        currentPage=doc;
+        doc.setDefaultTimeout(7500);
+        const click=label=>doc.getByLabel(label,{exact:true}).click();
+        const calls=[];
+        await doc.route("https://**/*",async route=>{
+          calls.push(route.request().postDataJSON());
+          if(calls.length===1)return route.fulfill({status:400,json:{error:{message:"test interruption"}}});
+          await route.fulfill({json:{status:"completed",output:[{type:"message",
+            content:[{type:"output_text",text:"Сверка завершена"}]}]}});
+        });
+        await doc.goto("http://127.0.0.1:"+server.address().port);
+        await click("Открыть настройки");await click("Модели и подключения");
+        await doc.getByLabel("API-ключ LLM",{exact:true}).fill("qa-doc-key");
+        await doc.getByLabel("Название модели",{exact:true}).fill("gpt-4.1");
+        await doc.getByText("Сохранить настройки",{exact:true}).click();
+        await doc.getByLabel(/Чат, back/i).click();
+        await doc.evaluate(()=>{window.__reviewDocument=true;window.__longDocument="Д".repeat(25000);});
+        const question=doc.getByLabel("Сообщение ассистенту",{exact:true});
+        await question.fill("Сравни пункты договора");
+        await click("Прикрепить файл к сообщению");await click("Документ");
+        await doc.getByLabel("Убрать вложение note.txt",{exact:true}).waitFor();
+        async function decide(index){
+          await doc.waitForFunction(()=>window.__pendingAlert);
+          const message=await doc.evaluate(()=>window.__pendingAlert.message);
+          assert.match(message,/gpt-4.1.*api\.openai\.com/);
+          assert.match(message,/25\s?000/);
+          assert.doesNotMatch(message,/qa-doc-key/);
+          await doc.evaluate(i=>{
+            const choice=window.__pendingAlert.buttons[i];delete window.__pendingAlert;choice.onPress();
+          },index);
+          return message;
+        }
+        await click("Отправить запрос");
+        const plan=await decide(1);
+        await doc.getByLabel("Повторить последний запрос",{exact:true}).waitFor();
+        assert.equal(calls.length,1);
+        const unsent="План на следующие выходные";
+        await question.fill(unsent);
+        await click("Повторить последний запрос");assert.equal(await decide(0),plan);
+        assert.equal(calls.length,1);
+        await click("Повторить последний запрос");assert.equal(await decide(1),plan);
+        await doc.getByText("Сверка завершена",{exact:true}).waitFor();
+        assert.equal(calls.length,1+Number(plan.match(/до (\d+) вызовов/)[1]));
+        assert(!JSON.stringify(calls).includes(unsent));
+        assert.equal(await question.inputValue(),unsent);
+        console.log("PASS 320px: original document reviewed again after failure, free cancellation, one retry, next draft retained");
+        await doc.close();
+      }
       const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: width === 390 ? "dark" : "light" });
       currentPage = page;
       const errors = []; page.on('pageerror', error => { errors.push(error.message); console.error('UI runtime:', error.message); if (process.env.GITHUB_ACTIONS) console.log('::warning title=UI runtime::' + String(error.message).slice(0, 500).replace(/\n/g, '%0A')); });
@@ -167,12 +217,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Название модели', { exact: true }).waitFor();
       await page.clock.runFor(500);
       await page.getByLabel('API-ключ LLM', { exact: true }).fill('qa-key');
-      const historyGrant=page.getByLabel('Учитывать прошлые беседы', {exact:true});
-      assert.equal(await historyGrant.isChecked(),false);
-      await historyGrant.click();
-      assert.equal(await historyGrant.isChecked(),true);
+      assert.equal(await page.getByLabel(/Учитывать прошлые беседы/).count(),0);
       await page.getByLabel('Название модели', { exact: true }).fill('gpt-4.1');
-      assert.equal(await historyGrant.isChecked(),false,'Changing the recipient must reset the grant');
       await page.getByLabel('Подключение Anthropic', { exact: true }).click();
       await page.getByLabel('Адрес API LLM', { exact: true }).fill('https://gateway.example/v1');
       await page.getByLabel('API-ключ LLM', { exact: true }).fill('qa-anthropic');
@@ -196,6 +242,18 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Название модели', { exact: true }).inputValue(), 'gpt-4.1',
         'Cancel connection removal keeps the edited model');
       await page.getByText('Сохранить настройки', { exact: true }).click();
+      await page.getByLabel("Настройки работы с памятью",{exact:true}).click();
+      await page.getByText("Слова для поиска",{exact:true}).waitFor();
+      await page.getByText("Поиск по смыслу",{exact:true}).waitFor();
+      await captureAction("memory-access","Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com");
+      const historyGrant=page.getByLabel(/Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com/);
+      await historyGrant.waitFor();
+      assert.equal(await historyGrant.isChecked(),false);
+      await historyGrant.click();
+      await page.waitForFunction(()=>document.querySelector('[aria-label^="Учитывать прошлые беседы · OpenAI"]').checked);
+      await historyGrant.click();
+      await page.waitForFunction(()=>!document.querySelector('[aria-label^="Учитывать прошлые беседы · OpenAI"]').checked);
+      await page.getByLabel(/Настройки, back/i).click();
       await returnToChat();
       await page.getByTestId('nebula-home-empty-state').waitFor();
       assert.equal(await page.getByLabel('Управление памятью',{exact:true}).count(),0);
@@ -206,13 +264,20 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // A photo description is a normal LLM message. No extra hidden
       // local-search shortcut or paid request occurs until the user taps Send.
       await prompt.fill('фото красного велосипеда');
-      await page.getByLabel('Контекст', {exact:true}).click();
-      await page.getByLabel('Только в этом чате', {exact:true}).click();
-      await page.getByLabel('Только здесь', {exact:true}).waitFor();
-      assert.equal(await prompt.inputValue(),'Только в этом чате. фото красного велосипеда');
-      await page.getByLabel('Только здесь', {exact:true}).click();
-      await page.getByLabel('Убрать ограничение', {exact:true}).click();
-      await page.getByLabel('Контекст', {exact:true}).waitFor();
+      for(const label of ["Контекст","Только здесь","Прикрепить документ PDF или текст"])
+        assert.equal(await page.getByLabel(label,{exact:true}).count(),0);
+      await page.getByLabel("Прикрепить файл к сообщению",{exact:true}).click();
+      await page.clock.runFor(450);
+      await page.getByLabel("Закрыть панель Прикрепить",{exact:true}).click({trial:true});
+      let bottom=0;
+      for(const option of ["Фото","Аудио","Документ","Другое"]){
+        const box=await page.getByLabel(option,{exact:true}).boundingBox();
+        assert(box && box.y>=bottom-1 && box.width>=48 && box.height>=48 && box.x>=0 && box.x+box.width<=width+1,option);
+        bottom=box.y+box.height;
+      }
+      await captureAction("chat-attachment-menu","Закрыть панель Прикрепить");
+      await page.getByLabel("Закрыть панель Прикрепить",{exact:true}).click();
+      await page.clock.runFor(450);
       assert.equal(await prompt.inputValue(),'фото красного велосипеда');
       assert.equal(await page.getByLabel('Поискать в моих фото', {exact:true}).count(),0,
         'There must be no duplicate direct local photo-search button');
@@ -324,7 +389,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByTestId('composer-actions').getByLabel('Голосовой ввод', { exact: true }).click();
       await page.waitForFunction(() => document.querySelector('[aria-label="Сообщение ассистенту"]').value.includes('Купить молоко'));
       assert.equal(replyNumber, 0, 'Dictation never autosends');
-      await page.getByLabel('Прикрепить файл к сообщению', { exact: true }).click();
+      await page.getByLabel('Прикрепить файл к сообщению', { exact:true }).click();
+      await page.getByLabel('Документ',{exact:true}).click();
       await page.clock.runFor(100);
       await page.getByLabel('Убрать вложение note.txt', { exact: true }).waitFor();
       const typedBeforePreview = await prompt.inputValue();
@@ -345,7 +411,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await prompt.inputValue(),typedBeforePreview,'Returning from preview keeps the edited caption');
       assert.equal(replyNumber, 0, 'Picking and previewing never send to the model');
       await page.getByLabel('Убрать вложение note.txt', { exact: true }).click();
-      await page.getByLabel('Прикрепить файл к сообщению', { exact: true }).click();
+      await page.getByLabel('Прикрепить файл к сообщению', { exact:true }).click();
+      await page.getByLabel('Другое',{exact:true}).click();
       await page.clock.runFor(100);
       await page.getByLabel('Убрать вложение note.txt', { exact: true }).waitFor();
       const removeButton = page.getByLabel('Убрать вложение note.txt', { exact: true });
@@ -1036,7 +1103,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         await route.fulfill({json:{status:'completed',output:[output]}});
       });
       await entry.goto(`http://127.0.0.1:${server.address().port}`);
-      const unsent = 'Я ещё пишу…';
+      const unsent = 'Только в этом чате. Я ещё пишу…';
       await composer.fill(unsent);
       if (width === 320) {
         await entry.waitForFunction(text => Object.entries(localStorage).some(([key, json]) =>

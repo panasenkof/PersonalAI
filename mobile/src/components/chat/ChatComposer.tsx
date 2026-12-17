@@ -19,7 +19,7 @@ export function ChatComposer({
   ready, busy, dictating, cameraBusy, attachments,
   question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
-  folderFor, onCancelAttachmentPreparation, onPickAttachment, onDismissFailure, onDismissPhotoReply,
+  folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
   onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
@@ -47,6 +47,7 @@ export function ChatComposer({
   onCancelAttachmentPreparation: () => void;
   folderFor?:(id:string)=>string|undefined;
   onPickAttachment: () => void;
+  onImportFile?: () => void;
   onDismissFailure: (index: number) => void;
   onPreview: (id: string) => void;
   onRemoveAttachment: (id: string) => void;
@@ -77,8 +78,8 @@ export function ChatComposer({
           : "Фото останутся на телефоне, пока вы не разрешите передачу модели."}
       </Text> : null}
       {failedFiles.length ? <ChatAttachmentIssues issues={failedFiles}
-        disabled={!ready || busy || pickingAttachment || dictating}
-        onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
+        disabled={!ready || busy || cameraBusy || pickingAttachment || dictating}
+        onImportFile={onImportFile} onVoiceSetup={onVoiceSetup} onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
       {attachments?.length ? <>
         <ChatAttachmentList folderFor={folderFor} files={attachments} disabled={busy || cameraBusy || pickingAttachment}
           onPreview={onPreview}
@@ -90,12 +91,12 @@ export function ChatComposer({
       </> : null}
       <PromptInput value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
       <View testID="composer-actions" style={{ zIndex: 1, flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный Whisper. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || pickingAttachment || dictating} onPress={onPickAttachment} />
+        <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный Whisper. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || cameraBusy || pickingAttachment || dictating} onPress={onPickAttachment} />
 <IconAction compact icon="camera" label={cameraBusy?"Съёмка…":"Камера"} accessibilityLabel="Сделать снимок"
           hint="Снимок добавится к сообщению. Нажмите на него для просмотра. Отправьте с подписью или без неё."
           hintAbove disabled={!ready || cameraBusy || busy || pickingAttachment || dictating}
           onPress={onCaptureCamera} />
-        <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy} onError={onVoiceError} onSetupRequired={onVoiceSetup} onBegin={onVoiceBegin} onPhaseChange={onVoicePhaseChange} />
+        <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy || pickingAttachment || cameraBusy} onError={onVoiceError} onSetupRequired={onVoiceSetup} onBegin={onVoiceBegin} onPhaseChange={onVoicePhaseChange} />
         {showWhisperImprove ? <IconAction compact icon={normalizationBusy ? "x" : normalizationNormalized ? "rotate-ccw" : "edit-3"}
           label={normalizationBusy ? "Отмена" : normalizationNormalized ? "Исходный" : "Улучшить"}
           accessibilityLabel={normalizationBusy ? "Отменить улучшение текста" : normalizationNormalized ? "Вернуть исходный текст" : "Улучшить текст"}

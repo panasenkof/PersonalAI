@@ -118,7 +118,7 @@ test("X016: review prepared copy and extracted text, opt in and block a lost pho
 test("X016: the import action distinguishes a bound document from a separate file before tapping",()=>{
   const draft={id:"invoice",title:"Смета",body:"70 ₽",textSource:true as const};
   const onImport=jest.fn(),onApprove=jest.fn();
-  const card=(linked:boolean)=><ChatDraftFooter t={t} drafts={[draft]} hasOriginal={()=>linked}
+  const card=(linked:boolean)=><ChatDraftFooter t={t} drafts={[draft]} originals={()=>linked?[{id:"f",name:"file.txt"}]:[]}
     onImport={onImport} photosFor={()=>[]} onApprove={onApprove} onDismiss={noop} onChange={noop} onEdit={noop}/>;
   const ui=render(card(true));
   fireEvent.press(ui.getByText("Импортировать с оригиналом"));
@@ -128,6 +128,21 @@ test("X016: the import action distinguishes a bound document from a separate fil
   fireEvent.press(ui.getByText("Выбрать файл для отдельной записи"));
   expect(onImport).toHaveBeenLastCalledWith(undefined);
   expect(onApprove).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByText("Сохранить текст"));
+  expect(onApprove).toHaveBeenCalledWith(draft);
+});
+
+test("the owner selects positions independently of text-only save",()=>{
+  const draft={id:"d",title:"Отчёт",body:"Новая версия",textSource:true as const};
+  const onImport=jest.fn(),onApprove=jest.fn();
+  const ui=render(<ChatDraftFooter t={t} drafts={[draft]} originals={()=>["a","b"].map(id=>({id,name:"01.txt"}))}
+    onImport={onImport} photosFor={()=>[]} onApprove={onApprove} onDismiss={noop} onChange={noop} onEdit={noop}/>);
+  const review=()=>fireEvent.press(ui.getByText("Проверить выбранные оригиналы"));
+  review();expect(onImport).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByLabelText("2 · 01.txt"));review();
+  expect(onImport).toHaveBeenLastCalledWith(draft,["b"]);
+  fireEvent.press(ui.getByLabelText("1 · 01.txt"));review();
+  expect(onImport).toHaveBeenLastCalledWith(draft,["a","b"]);
   fireEvent.press(ui.getByText("Сохранить текст"));
   expect(onApprove).toHaveBeenCalledWith(draft);
 });

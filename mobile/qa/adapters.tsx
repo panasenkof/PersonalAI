@@ -28,7 +28,7 @@ export const cacheDirectory = "file:///qa-cache/";
 export const getFreeDiskStorageAsync = async () => 1024 ** 3;
 export const EncodingType = { Base64: "base64", UTF8: "utf8" };
 export const getInfoAsync = async () => ({ exists: true, isDirectory: false, size: 100 });
-export const readAsStringAsync = async (_uri: string, options?: any) => options?.encoding === "base64" ? "dGVzdA==" : "Рецепт: индейка, чеснок, паприка. Запекать до готовности.";
+export const readAsStringAsync = async (_uri: string, options?: any) => options?.encoding === "base64" ? "dGVzdA==" : (window as any).__longDocument || "Рецепт: индейка, чеснок, паприка. Запекать до готовности.";
 export const deleteAsync = async (uri: string) => { stats.deletes.push(uri); };
 export const getDocumentAsync = async () => {
   (window as any).__state("background"); await new Promise(resolve => setTimeout(resolve, 20)); (window as any).__state("active");

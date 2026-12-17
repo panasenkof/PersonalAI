@@ -57,8 +57,7 @@ export function hasConversationContent(chat: SavedConversation): boolean {
 export function canRetryTurn(conversation: LiveConversation, rowId: string): boolean {
   const last = conversation.rows.at(-1);
   return last?.id === rowId && ((last.role === "info" && last.error === true) ||
-    (last.role === "assistant" && Boolean(last.photoAction) &&
-      Boolean([...conversation.rows].reverse().find(row=>row.role==="user")?.photoCount)));
+    (last.role === "assistant" && Boolean(last.photoAction) && conversation.rows.some(row=>row.role==="user")));
 }
 
 /** Owns work independently of the navigation tree. Only an explicit Stop or
@@ -151,7 +150,7 @@ export class DirectChatStore {
   }
   // Session-only picker grants follow composer and draft ownership, like
   // photo handles. The SQLCipher chat snapshot contains only extracted text.
-  private readonly documents=new Map<string, {chatId:string; file:PickedOriginal; draftId?:string}>();
+  private readonly documents=new Map<string, {chatId:string; file:PickedOriginal; draftId?:string; position?:number}>();
   private readonly notePhotos = new ChatNotePhotos();
   private disposed = false;
   private initializing = false;
@@ -579,7 +578,7 @@ export class DirectChatStore {
         const handles=textFiles.map(f=>this.documents.get(f.id));
         if(!submitted.drafts.some(d=>d.id===draftId) && c.drafts.some(d=>d.id===draftId && d.textSource) &&
           handles.every(h=>h && h.chatId===id && !h.draftId))
-          for(const handle of handles) handle!.draftId=draftId;
+          handles.forEach((handle,position)=>{handle!.draftId=draftId;handle!.position=position;});
       }
       // Preserve a legacy pin locally, without reading or disclosing the folder tree.
       const view = assistantRowFromResult(
@@ -639,11 +638,11 @@ export class DirectChatStore {
     }
   }
   /** Re-run the last submitted turn without borrowing the draft slot. */
-  async retry(settings: DirectAgentSettings, conversationId: string, errorRowId: string) {
+  async retry(settings: DirectAgentSettings, conversationId: string, errorRowId: string, approval?:Parameters<DirectChatStore["send"]>[1]) {
     if (this.snapshot.activeId !== conversationId) return;
     const current = this.snapshot.conversations.find(c => c.id === conversationId);
     if (!current || !canRetryTurn(current, errorRowId)) return;
-    await this.send(settings, undefined, true);
+    await this.send(settings, approval, true);
   }
   /** H-SAVE1b still uses the same encrypted conversation writer and owner. */
   async summarizeForNote(
@@ -829,7 +828,7 @@ export class DirectChatStore {
     } catch { /* Opaque document provider. Fall back to the position. */ }
   }
 
-  originalForImport(draftId:string) {
+  originalCandidates(draftId:string) {
     if(this.disposed || !localMemorySessionUnlocked()) return;
     const chat=this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
     const draft=chat?.drafts.find(d=>d.id===draftId);
@@ -837,8 +836,18 @@ export class DirectChatStore {
     // A media note cannot silently replace a dated event, person or
     // requested placement. Keep those drafts on their original writer.
     if((draft.kind && draft.kind!=="note") || draft.person || draft.date || draft.section || draft.newSection) return;
-    const files=[...this.documents.values()].filter(h=>h.chatId===chat.id && h.draftId===draftId).map(h=>h.file);
+    const files=[...this.documents.values()].filter(h=>h.chatId===chat.id && h.draftId===draftId)
+      .sort((a,b)=>a.position!-b.position!).map(h=>h.file);
     if(files.length) return {draft,files,chatId:chat.id};
+  }
+
+  originalForImport(draftId:string,selected?:readonly string[]) {
+    const source=this.originalCandidates(draftId);
+    if(!source)return;
+    if(!selected)return source.files.length===1 ? source : undefined;
+    const files=source.files.filter(file=>selected.includes(file.id));
+    if(!files.length || files.length!==selected.length)return;
+    return {...source,files};
   }
 
   finishOriginalImport(chatId:string,draft:ChatDraft,noteId:string,title:string) {

@@ -877,3 +877,54 @@ test("every additional public query has a distinct numbered decision within that
   expect(decisions).toEqual([1,2,1,2]);
   store.dispose();
 });
+
+test.each([1,2])("retry after failed document part %i requires fresh approval and never borrows the next draft",async failAt=>{
+  const {repo,records}=repository();
+  let requests=0;
+  const runner=jest.fn(async(args:any)=>{
+    if(++requests===failAt)throw new Error("offline");
+    return {text:"Готовый результат",sources:[],requests:1};
+  });
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const input={id:"old",name:"contract.txt",kind:"text" as const,mime:"text/plain",data:"A".repeat(25000),size:25000};
+  const next={...input,id:"next",name:"other.txt",data:"другая заявка",size:39};
+  const plan=planDocumentSynthesis([input],settings.model)!;
+  store.setQuestion("Условия аренды");store.setAttachments(id,[input]);
+  await store.send(settings,plan.approvalKey);
+  const failed=records.get(id)!.rows.at(-1)!;
+  expect(failed.error).toBe(true);
+  store.setQuestion("Новая тема");store.setAttachments(id,[next]);
+  await store.retry(settings,id,failed.id);
+  expect(requests).toBe(failAt);
+  await Promise.all([store.retry(settings,id,failed.id,plan.approvalKey),store.retry(settings,id,failed.id,plan.approvalKey)]);
+  expect(requests).toBe(failAt+plan.calls);
+  expect(JSON.stringify(runner.mock.calls.map(([arg])=>arg.prompt))).not.toContain(next.data);
+  expect(records.get(id)).toMatchObject({question:"Новая тема",attachments:[next]});
+  expect(records.get(id)!.rows).toMatchObject([
+    {role:"user",text:"Условия аренды"},{role:"info",text:expect.stringContaining("Обработано")},
+    {role:"assistant",text:"Готовый результат"},
+  ]);
+  expect(records.get(id)!.rows.some(r=>r.error)).toBe(false);
+  store.dispose();
+});
+
+test.each([0,1])("photo recovery reuses the accepted user input only, image count %i",async count=>{
+  const {repo}=repository();
+  const runner=jest.fn().mockResolvedValueOnce({text:"Подготовьте фото",sources:[],requests:1,photoAction:"prepare"})
+    .mockResolvedValueOnce({text:"Совпадение",sources:[],requests:1});
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Найди похожие фото");
+  if(count)store.setAttachments(id,[tinyImage]);
+  await store.send(settings);
+  const recovery=store.getSnapshot().conversations[0].rows.at(-1)!;
+  expect(recovery.photoAction).toBe("prepare");
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.setQuestion("Не отправлять");
+  await store.retry(settings,id,recovery.id);
+  expect(runner).toHaveBeenCalledTimes(2);
+  expect(runner.mock.calls[1][0]).toMatchObject({prompt:"Найди похожие фото",localPhotoCount:count});
+  expect(store.getSnapshot().conversations[0].question).toBe("Не отправлять");
+  store.dispose();
+});

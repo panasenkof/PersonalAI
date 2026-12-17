@@ -27,7 +27,7 @@ export function inspectSharedMaterial(payloads: SharePayload[]): SharedMaterial 
     }
     if (!['file','image','audio','video'].includes(p.shareType) || !/^(content|file):\/\//.test(p.value)) throw new Error('Не удалось получить локальный файл. Поделитесь им ещё раз.');
     const source = new File(p.value);
-    const file={uri:p.value, name:incomingName(source.name,p.mimeType,files.length), mimeType:p.mimeType};
+    const file={uri:p.value, name:incomingName(source.name,p.mimeType,files.length,"uri"), mimeType:p.mimeType};
     files.push(file);names.push(file.name);
     try { mediaKind(file); } catch { memoryError='Этот формат пока нельзя импортировать в память. Выберите изображение, PDF, аудио, видео или текстовый файл.'; }
     let chatKind: "image" | "text" | "pdf" | "audio" | undefined;
