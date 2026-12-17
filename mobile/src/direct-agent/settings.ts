@@ -269,7 +269,7 @@ function serializeWrite<T>(write:()=>Promise<T>):Promise<T> {
   writes=result.then(()=>{},()=>{});
   return result;
 }
-const revoking=new Set<string>();
+const revoking=new Map<string,number>();
 const changed=()=>new Error("Настройки изменились. Проверьте подключение и повторите действие.");
 
 /** Restored data is never proof of current permission to send conversation excerpts. */
@@ -367,13 +367,14 @@ export async function loadHistoryRecipients(profile:string) {
   const {connections,activeId,generation}=await loadDirectConnections(profile);
   return {profile,generation,activeId,recipients:connections
     .filter(c=>c.apiKey || anonymousLocalAllowed(c) || c.allowHistory)
+    .sort((a,b)=>Number(b.id===activeId)-Number(a.id===activeId))
     .map(c=>({id:c.id,name:c.name,model:c.model,host:new URL(c.baseUrl).host,allowed:c.allowHistory===true}))};
 }
 export type HistoryRecipients=Awaited<ReturnType<typeof loadHistoryRecipients>>;
 
 export async function saveHistoryGrant(profile:string,view:HistoryRecipients,id:string,allowed:boolean,current:()=>boolean) {
   const token=manifestKey(profile)+"."+id;
-  if(!allowed)revoking.add(token);
+  if(!allowed)revoking.set(token,(revoking.get(token) || 0)+1);
   try {
     return await serializeWrite(async()=>{
       if(!current() || view.profile!==profile || !view.recipients.some(c=>c.id===id)) throw changed();
@@ -403,7 +404,13 @@ export async function saveHistoryGrant(profile:string,view:HistoryRecipients,id:
       if(!current() || (result.recipients.find(c=>c.id===id)?.allowed ?? false)!==allowed)throw changed();
       return result;
     });
-  } finally { if(!allowed)revoking.delete(token); }
+  } finally {
+    if(!allowed){
+      const remaining=(revoking.get(token) || 1)-1;
+      if(remaining)revoking.set(token,remaining);
+      else revoking.delete(token);
+    }
+  }
 }
 
 /** Compare locally, without logging or persisting a second copy of credentials. */

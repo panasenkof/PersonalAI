@@ -65,7 +65,9 @@ function ThemedRootNavigator() {
         <Stack.Screen name="MemoryNote" component={MemoryNoteScreen} options={{ title: "Запись" }} />
         <Stack.Screen name="PhotoSearchSettings" component={PhotoSearchSettingsScreen} options={{title:"Поиск фотографий"}} />
         <Stack.Screen name="SettingsDetail" component={SettingsDetailScreen}
-          options={({ route }) => ({ title: ({ appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Настройки работы с памятью",
+          options={({ route }) => ({
+            ...(route.params.topic==="smart-search" ? {headerTitleStyle:{fontSize:16}} : {}),
+            title: ({ appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Настройки работы с памятью",
             limits: "Работа ИИ", photos: "Фото и поиск", media: "Распознавание файлов" } as Record<SettingsTopic, string>)[route.params.topic] })} />
         <Stack.Screen name="MemoryBackup" component={MemoryBackupScreen} options={{ title: "Резервные копии" }} />
         <Stack.Screen name="MemoryTemporalReview" component={MemoryTemporalReviewScreen} options={{ title: "На проверке" }} />

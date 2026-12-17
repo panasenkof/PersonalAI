@@ -131,8 +131,8 @@ function HistoryAccess({profile,onConnect}:{profile:string;onConnect:()=>void}) 
     } finally {saving.current=false;if(current())setBusy(false);}
   }
   return <NebulaSection title="Прошлые беседы">
-    <Text style={{color:t.secondary,lineHeight:21}}>Разрешённая модель может получить до пяти подходящих фрагментов других чатов. Исключить отдельный чат можно в «Моих диалогах». Изменения сохраняются сразу.</Text>
-    {view?.recipients.slice().sort((a,b)=>Number(b.id===view.activeId)-Number(a.id===view.activeId)).map(c=>{
+    <Text style={{color:t.muted,lineHeight:21}}>Разрешённая модель может получить до пяти подходящих фрагментов других чатов. Исключить отдельный чат можно в «Моих диалогах». Изменения сохраняются сразу.</Text>
+    {view?.recipients.map(c=>{
       const recipient=c.name+" · "+c.model+" · "+c.host;
       return <View key={c.id} style={{gap:6,paddingVertical:8}}>
         <Text style={{color:t.text,fontWeight:"700"}}>{recipient}{view.activeId===c.id ? " · активно" : ""}</Text>
@@ -150,6 +150,6 @@ function HistoryAccess({profile,onConnect}:{profile:string;onConnect:()=>void}) 
       <Text style={{color:t.secondary}}>Нет подключённой модели. Поиск на телефоне доступен и без неё.</Text>
       <NebulaAction label="Настроить подключение модели" onPress={onConnect}/>
     </> : null}
-    <Text style={{color:t.secondary,lineHeight:21}}>Для одного вопроса скажите или напишите «Ответь только по этому чату». Тогда другие чаты, записи памяти и интернет использоваться не будут.</Text>
+    <Text style={{color:t.muted,lineHeight:21}}>Для одного вопроса скажите или напишите «Ответь только по этому чату». Тогда другие чаты, записи памяти и интернет использоваться не будут.</Text>
   </NebulaSection>;
 }

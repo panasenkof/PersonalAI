@@ -928,3 +928,15 @@ test.each([0,1])("photo recovery reuses the accepted user input only, image coun
   expect(store.getSnapshot().conversations[0].question).toBe("Не отправлять");
   store.dispose();
 });
+
+test("a user-entered current-chat prefix is ordinary persisted draft text, even before a first send",async()=>{
+  const {repo,records}=repository();
+  const store=new DirectChatStore("guest",repo,jest.fn());await store.initialize();
+  const question="Только в этом чате. Проверь условия аренды";
+  store.setQuestion(question);await store.checkpoint();
+  expect(records.get(store.getSnapshot().activeId!)?.question).toBe(question);
+  store.dispose();
+  const restored=new DirectChatStore("guest",repo,jest.fn());await restored.initialize();
+  expect(restored.getSnapshot().conversations[0]).toMatchObject({question,rows:[]});
+  restored.dispose();
+});
