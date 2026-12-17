@@ -26,7 +26,7 @@ describe("Nebula motion stability regression", () => {
     const footer = home.slice(home.indexOf("ListFooterComponent="), home.indexOf("    />", home.indexOf("ListFooterComponent=")));
     expect(home).toContain("showOrb={ready}");
     expect(home).toContain("statusText={statusText}");
-    expect(header).toContain("<NebulaHomeArtwork size={44} phase={orbPhase} />");
+    expect(header).toContain("<NebulaHomeArtwork size={44} phase={orbPhase} backdrop={t.panel} />");
     expect(header).toContain("height: 72");
     expect(header).toContain("{statusText}");
     expect(footer).not.toContain("NebulaHomeArtwork");

@@ -5,6 +5,36 @@ const http = require('node:http');
 const assert = require('node:assert/strict');
 const esbuild = require('esbuild');
 const { chromium } = require('playwright');
+const { PNG } = require('pngjs');
+
+// Inspect the rendered REF-ORB-B and its actual parent, never a hard-coded
+// screenshot colour. 36% is outside the rim but inside the setup viewport.
+async function checkOrbEdges(container, count) {
+  const art = container.getByTestId('nebula-home-approved-art');
+  await art.first().waitFor();
+  assert.equal(await art.count(), count);
+  for (const orb of await art.all()) {
+    const surface = await orb.evaluate(async el => {
+      await el.querySelector('img')?.decode();
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        const color = getComputedStyle(node).backgroundColor;
+        if (color.startsWith('rgb(')) return color.match(/\d+/g).map(Number);
+      }
+    });
+    assert.ok(surface, 'The orb must have an opaque host surface');
+    const { width, height, data } = PNG.sync.read(await orb.screenshot({ scale: 'css', animations: 'disabled' }));
+    const distance = (x, y) => {
+      const offset = (Math.floor(y * height) * width + Math.floor(x * width)) * 4;
+      return Math.max(...surface.map((channel, i) => Math.abs(channel - data[offset + i])));
+    };
+    assert.ok(distance(.5, .5) > 30, 'The approved orb must remain visible');
+    for (let n = 0; n < 8; n++) {
+      const a = n * Math.PI / 4;
+      assert.ok(distance(.5 + .36 * Math.cos(a), .5 + .36 * Math.sin(a)) <= 2,
+        `Visible poster edge at ${width}px, sample ${n}, expected ${surface}`);
+    }
+  }
+}
 const root = path.resolve(__dirname, '..');
 const qa = path.join(root, 'qa');
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
@@ -56,6 +86,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         });
         await fresh.goto("http://127.0.0.1:"+server.address().port+"/?fresh"+(width===360?"&light":""));
         await first("Начать настройку").waitFor();
+        await checkOrbEdges(fresh.getByTestId('setup-welcome'), 2);
         await capture("welcome");
         await first("Пример с документом").click();
         await fresh.getByText(/До 15 мая/).waitFor();
@@ -324,6 +355,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel(/Настройки, back/i).click();
       await returnToChat();
       await page.getByTestId('nebula-home-empty-state').waitFor();
+      if (width === 360) {
+        await checkOrbEdges(page.getByTestId('nebula-home-header'), 1);
+        await checkOrbEdges(page.getByTestId('nebula-home-empty-state'), 1);
+      }
       assert.equal(await page.getByLabel('Управление памятью',{exact:true}).count(),0);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR, `chat-start-${width}.png`)});
       await page.getByLabel('Сообщение ассистенту', { exact: true }).waitFor();
@@ -529,6 +564,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByText('Безопасность', { exact: true }).count(), 0);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-overview-${width}.png`) });
       const settingsCanvas = await page.getByTestId('settings-overview').evaluate(el => getComputedStyle(el).backgroundColor);
+      if (width === 360) await checkOrbEdges(page.getByTestId('settings-overview'), 1);
       assert.equal(settingsCanvas, 'rgb(7, 13, 32)', 'Working screens use the approved dark theme regardless of OS appearance');
       assert(await page.getByLabel('Модели и подключения', { exact: true }).count());
       const appearance = page.getByLabel('Оформление', { exact: true });

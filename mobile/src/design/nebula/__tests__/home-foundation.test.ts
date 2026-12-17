@@ -27,7 +27,7 @@ describe("Nebula Home native B+C screen contracts", () => {
   });
   it("retains selected B+C original in idle, never a generic flat orb or a welcome billboard", () => {
     expect(home).toContain('testID="nebula-home-empty-state"');
-    expect(home).toContain("<NebulaHomeArtwork size={artworkSize} phase={orbPhase} />");
+    expect(home).toContain("<NebulaHomeArtwork size={artworkSize} phase={orbPhase} backdrop={t.bg} />");
     expect(liveOrb).toContain("<NebulaOrb");
     expect(liveOrb).not.toContain("borderRadius: size / 2");
     expect(home).toContain("<NebulaHomeThemeProvider>");

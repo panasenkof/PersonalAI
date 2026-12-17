@@ -211,7 +211,7 @@ export function DirectAgentSettingsScreen() {
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={headerHeight}>
     <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ width:"100%",maxWidth:720,alignSelf:"center",padding:16, paddingBottom: insets.bottom + 24, gap:16 }}>
       {savedName?<View style={{gap:14}}>
-        <View style={{alignSelf:"center"}}><SetupOrb size={206}/></View>
+        <View style={{alignSelf:"center"}}><SetupOrb size={206} backdrop={t.bg}/></View>
         <Text accessibilityRole="header" style={{textAlign:"center",fontSize:23,fontWeight:"700",color:t.text}}>Подключение сохранено</Text>
         <Text style={{textAlign:"center",color:check?.ok?t.ok:t.muted}}>{savedName} · {check?.ok?"Проверено":"Подключение ещё не проверено"}</Text>
         {navigation.getState().routes.some(r=>r.name==="SettingsDetail" || (r.name==="ModelConnections" && r.key!==route.key))?
@@ -252,7 +252,7 @@ export function DirectAgentSettingsScreen() {
           </Pressable>}
         </View>}
         {web?null:check?.ok?<View style={{gap:14}}>
-          <View style={{alignSelf:"center"}}><SetupOrb size={206}/></View>
+          <View style={{alignSelf:"center"}}><SetupOrb size={206} backdrop={t.bg}/></View>
           <Text accessibilityRole="header" style={{color:t.text,fontSize:23,fontWeight:"700",textAlign:"center"}}>Модель ответила</Text>
           <Text style={{textAlign:"center",fontWeight:"600",color:t.ok}}>{selected.name} · Проверка прошла</Text>
           <Card hero title="Ответ на проверку"><Copy prominent>{check.reply}</Copy><Copy>Отправили только тестовый запрос, без ваших записей и диалогов.</Copy></Card>

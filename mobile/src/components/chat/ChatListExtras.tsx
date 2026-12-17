@@ -27,7 +27,7 @@ export function ChatEmptyState({
   if (!ready || busy) return null;
   if (!needsSetup) return <View testID="nebula-home-empty-state"
     style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 12 }}>
-    {artworkSize > 0 ? <NebulaHomeArtwork size={artworkSize} phase={orbPhase} /> : null}
+    {artworkSize > 0 ? <NebulaHomeArtwork size={artworkSize} phase={orbPhase} backdrop={t.bg} /> : null}
   </View>;
 
   return <View style={{ flexGrow: 1, alignItems: "center", justifyContent: "center", gap: nebulaSpacing.sm }}>

@@ -5,6 +5,9 @@ import { useMotionEnvironment } from "./useMotionEnvironment";
 import { resolveNebulaScene, type NebulaPhase } from "./motion";
 import { appliesOrb } from "./dialogueLightEffects";
 
+/** The owner of the opaque surface supplies its current theme token. */
+export type ArtworkProps = { size?: number; phase?: NebulaPhase; backdrop: string };
+
 export const ArtworkVisibility = createContext({ visible: false, animate: false, status: null as string | null });
 
 export function useHomeVisuals(phase: NebulaPhase, focused: boolean, reading: boolean, hasMessages: boolean) {

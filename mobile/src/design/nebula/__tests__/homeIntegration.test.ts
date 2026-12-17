@@ -88,7 +88,7 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(home).toContain('testID="nebula-home-empty-state"');
     expect(home).toContain("showOrb={ready}");
     expect(header).toContain('testID="nebula-home-header"');
-    expect(header).toContain("<NebulaHomeArtwork size={44} phase={orbPhase} />");
+    expect(header).toContain("<NebulaHomeArtwork size={44} phase={orbPhase} backdrop={t.panel} />");
     expect(header).toContain("{statusText}");
     expect(header).not.toContain("connectionName");
     expect(header).not.toContain("model: string");
