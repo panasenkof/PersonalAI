@@ -28,6 +28,8 @@ export function safeChatFileFailure(error:unknown):string {
   const message=error instanceof Error ? error.message : "";
   // Only fixed human-readable phrases reach the UI. Never leak a provider URI,
   // a local cache path or an arbitrary native exception.
+  // The format list itself mentions Whisper, PDF and UTF-8.
+  if (message.startsWith("В чат можно прикрепить")) return "Формат файла не поддерживается в чате.";
   if (message.includes("Whisper") || message.includes("Модель распознавания")) return "Для аудио скачайте локальную модель Whisper в настройках голосового ввода.";
   if (message.includes("20 МБ")) return "Аудиофайл превышает 20 МБ.";
   if (message.includes("Нет распознанной речи")) return "В аудио не удалось распознать речь.";
@@ -37,12 +39,10 @@ export function safeChatFileFailure(error:unknown):string {
   if (message.includes("не является PDF")) return "Файл не является настоящим PDF.";
   if (message.includes("текстовый слой")) return "В PDF нет читаемого текстового слоя.";
   if (message.includes("защищён паролем")) return "PDF защищён паролем.";
-  if (message.includes("6 МБ")) return "PDF превышает 6 МБ.";
+  if (message.includes("6 МБ")) return message.includes("PDF") ? "PDF превышает 6 МБ." : "Файл превышает 6 МБ.";
   if (message.includes("240 000") || message.includes("doc_text_memory_bound")) return "Документ превышает ресурсный предел защищённого черновика — 240 000 символов. Это не предел выбранной модели. Файл не прикреплён.";
   if (message.includes("80 МБ")) return "Фотография превышает 80 МБ.";
-  // The unsupported-format diagnostic mentions UTF-8 as an allowed format;
-  // classify the full error before looking for a true text decoding failure.
-  if (message.includes("В чат можно прикрепить") || message.includes("не поддерживается"))
+  if (message.includes("не поддерживается"))
     return "Формат файла не поддерживается в чате.";
   if (message.includes("UTF-8")) return "Не удалось прочитать текстовый файл UTF-8.";
   if (message.includes("Чтение страниц PDF") || message.includes("системным средством") ||
@@ -51,21 +51,11 @@ export function safeChatFileFailure(error:unknown):string {
   return "Не удалось подготовить файл. Проверьте формат и доступ.";
 }
 
-/** Strict legacy picker: unchanged contract for existing callers and tests. */
-export async function pickChatAttachments(signal: AbortSignal): Promise<ChatAttachment[]> {
-  return (await pickChatAttachmentsInternal(signal, false)).files;
-}
-
-/** H2: tolerate an invalid item without losing other selected files.
- * Nothing is sent to an LLM until the normal chat Send action.
- */
+/** A bad file must not discard the other selections. Lock and abort cancel
+ * the entire pick. No file is sent until the user sends the message. */
 export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudioPreparing?:()=>void,documentsOnly=false):Promise<ChatFilePickResult> {
-  return pickChatAttachmentsInternal(signal,true,onAudioPreparing,documentsOnly);
-}
-
-async function pickChatAttachmentsInternal(signal:AbortSignal, isolated:boolean,onAudioPreparing?:()=>void,documentsOnly=false):Promise<ChatFilePickResult> {
   let assets: DocumentPicker.DocumentPickerAsset[] = [];
-  const keepGrant=isolated && Platform.OS==="android" && Boolean(FileSystem.cacheDirectory);
+  const keepGrant=Platform.OS==="android" && Boolean(FileSystem.cacheDirectory);
   const originals:PickedOriginal[]=[];
   const check = () => { if (signal.aborted || !localMemorySessionUnlocked()) throw new Error('Выбор файлов прерван.'); };
   try {
@@ -76,7 +66,6 @@ async function pickChatAttachmentsInternal(signal:AbortSignal, isolated:boolean,
         asset.mimeType?.startsWith("image/") ? {...asset,name:incomingName(asset.name,asset.mimeType,index)} : asset);
     });
     check();
-    if(!isolated) return {files:await readChatAttachments(assets,signal,true),failures:[]};
     const files:ChatAttachment[] = [], failures:ChatFileFailure[] = [];
     for(const asset of assets){
       check();

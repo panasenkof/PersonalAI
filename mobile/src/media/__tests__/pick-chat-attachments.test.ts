@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { pickChatAttachments, pickChatAttachmentsWithResults, safeChatFileFailure } from '../pickChatAttachments';
+import { pickChatAttachmentsWithResults, safeChatFileFailure } from '../pickChatAttachments';
 import { chatContent } from "../../direct-agent/chat-attachments";
 import { extractPdfPages } from "../pdf-pages";
 import { getWhisperStatus, initWhisper, transcribeAudioFile } from "../whisper";
@@ -45,13 +45,15 @@ beforeEach(()=>{jest.resetAllMocks();mockUnlocked=true;mockSize=100;
   (extractPdfPages as jest.Mock).mockResolvedValue({text:"Страница 1:\\nДоговор",totalPageCount:1,
     extractedPageCount:1,missingPages:[],coverage:"partial",segments:[]});
 });
-test('stages actual text and removes only picker cache copies',async()=>{const files=await pickChatAttachments(new AbortController().signal);expect(files[0]).toMatchObject({data:'Text',kind:'text',name:'a.txt'});expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
-test('cancellation and oversized files never read content',async()=>{(getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:true});expect(await pickChatAttachments(new AbortController().signal)).toEqual([]);mockSize=7*1024*1024;await expect(pickChatAttachments(new AbortController().signal)).rejects.toThrow('6 МБ');expect(readAsStringAsync).not.toHaveBeenCalled();expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
-test('lock during reading rejects late result and clears the plaintext cache',async()=>{(readAsStringAsync as jest.Mock).mockImplementation(async()=>{mockUnlocked=false;return 'Text';});await expect(pickChatAttachments(new AbortController().signal)).rejects.toThrow('прерван');expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
-test('abort while picker open discards its result before reading',async()=>{const controller=new AbortController();(getDocumentAsync as jest.Mock).mockImplementation(async()=>{controller.abort();return {canceled:false,assets:[asset]};});await expect(pickChatAttachments(controller.signal)).rejects.toThrow('прерван');expect(readAsStringAsync).not.toHaveBeenCalled();expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
+test('stages actual text and removes only picker cache copies',async()=>{const {files}=await pickChatAttachmentsWithResults(new AbortController().signal);expect(files[0]).toMatchObject({data:'Text',kind:'text',name:'a.txt'});expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
+test('cancellation and oversized files never read content',async()=>{(getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:true});expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toEqual({files:[],failures:[]});mockSize=7*1024*1024;expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toMatchObject({files:[],failures:[{name:"a.txt",reason:"Файл превышает 6 МБ."}]});expect(readAsStringAsync).not.toHaveBeenCalled();expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
+test('lock during reading rejects late result and clears the plaintext cache',async()=>{(readAsStringAsync as jest.Mock).mockImplementation(async()=>{mockUnlocked=false;return 'Text';});await expect(pickChatAttachmentsWithResults(new AbortController().signal)).rejects.toThrow('прерван');expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
+test('abort while picker open discards its result before reading',async()=>{const controller=new AbortController();(getDocumentAsync as jest.Mock).mockImplementation(async()=>{controller.abort();return {canceled:false,assets:[asset]};});await expect(pickChatAttachmentsWithResults(controller.signal)).rejects.toThrow('прерван');expect(readAsStringAsync).not.toHaveBeenCalled();expect(mockDelete).toHaveBeenCalledWith(asset.uri);});
 test('unsupported binary is rejected; non-cache source is not deleted',async()=>{
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[{uri:'content://provider/document',name:'x.zip',mimeType:'application/zip'}]});
-  await expect(pickChatAttachments(new AbortController().signal)).rejects.toThrow('PDF');
+  expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toMatchObject({
+    files:[],failures:[{name:"x.zip",reason:"Формат файла не поддерживается в чате."}],
+  });
   expect(mockDelete).not.toHaveBeenCalled();
 });
 
@@ -60,7 +62,7 @@ test('oversized photo is resized locally before any base64 read; both copies are
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[{uri:'file:///cache/pic.jpg',name:'1000042476.jpg',mimeType:'image/jpeg'}]});
   (manipulateAsync as jest.Mock).mockImplementation(async()=>{mockSize=1024;return {uri:'file:///cache/resized.jpg'};});
   (readAsStringAsync as jest.Mock).mockResolvedValue('/9j/2Q==');
-  const files=await pickChatAttachments(new AbortController().signal);
+  const {files}=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(manipulateAsync).toHaveBeenCalledTimes(1);
   expect(files[0]).toMatchObject({mime:'image/jpeg',kind:'image',size:4,name:'Фото 1.jpg'});
   expect(mockDelete).toHaveBeenCalledWith('file:///cache/resized.jpg');
@@ -70,7 +72,7 @@ test('oversized photo is resized locally before any base64 read; both copies are
 test("H1: a digital PDF becomes explicitly labeled, untrusted text; original PDF bytes are not sent", async()=>{
   const pdf={uri:"file:///cache/invoice.pdf",name:"invoice.pdf",mimeType:"application/pdf"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[pdf,asset]});
-  const files=await pickChatAttachments(new AbortController().signal);
+  const {files}=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(files).toHaveLength(2);
   expect(files[0]).toMatchObject({kind:"text",mime:"text/plain",name:"Текст PDF: invoice.pdf"});
   expect(files[0].data).toContain("Исходный файл в модель не отправляется");
@@ -87,7 +89,9 @@ test("H1: forged PDF extension or magic header never reads as UTF-8 or enters ch
   const pdf={uri:"file:///cache/forged.pdf",name:"forged.pdf",mimeType:"text/plain"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[pdf]});
   mockPdfHeader=new Uint8Array([60,104,116,109,108]);
-  await expect(pickChatAttachments(new AbortController().signal)).rejects.toThrow("не является PDF");
+  expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toMatchObject({
+    files:[],failures:[{name:pdf.name,reason:expect.stringContaining("не является настоящим PDF")}],
+  });
   expect(extractPdfPages).not.toHaveBeenCalled();
   expect(readAsStringAsync).not.toHaveBeenCalled();
   expect(mockDelete).toHaveBeenCalledWith(pdf.uri);
@@ -97,14 +101,18 @@ test("H1: empty/scanned or overlong PDF refuses upload and cleans cache, never t
   const pdf={uri:"file:///cache/scan.pdf",name:"scan.pdf",mimeType:"application/pdf"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[pdf]});
   (extractPdfPages as jest.Mock).mockRejectedValueOnce(new Error("В PDF не найден текстовый слой"));
-  await expect(pickChatAttachments(new AbortController().signal)).rejects.toThrow("текстовый слой");
+  expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toMatchObject({
+    files:[],failures:[{name:pdf.name,reason:expect.stringContaining("текстового слоя")}],
+  });
   expect(mockDelete).toHaveBeenCalledWith(pdf.uri);
   (extractPdfPages as jest.Mock).mockResolvedValueOnce({text:"Л".repeat(24_000),totalPageCount:1,
     extractedPageCount:1,missingPages:[],coverage:"partial",segments:[]});
-  const long=await pickChatAttachments(new AbortController().signal);
+  const {files:long}=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(long[0].data).toContain("Л".repeat(24_000));
   mockSize=6*1024*1024+1;
-  await expect(pickChatAttachments(new AbortController().signal)).rejects.toThrow("6 МБ");
+  expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toMatchObject({
+    files:[],failures:[{name:pdf.name,reason:expect.stringContaining("PDF превышает 6 МБ")}],
+  });
 });
 
 test("H1: cancelled native PDF read cannot commit a late attachment",async()=>{
@@ -113,7 +121,7 @@ test("H1: cancelled native PDF read cannot commit a late attachment",async()=>{
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[pdf]});
   (extractPdfPages as jest.Mock).mockImplementationOnce(async()=>{controller.abort();return {text:"Договор",totalPageCount:1,
     extractedPageCount:1,missingPages:[],coverage:"partial",segments:[]};});
-  await expect(pickChatAttachments(controller.signal)).rejects.toThrow("прерван");
+  await expect(pickChatAttachmentsWithResults(controller.signal)).rejects.toThrow("прерван");
   expect(readAsStringAsync).not.toHaveBeenCalled();
   expect(mockDelete).toHaveBeenCalledWith(pdf.uri);
 });
@@ -165,9 +173,7 @@ test("H2: native reader errors cannot leak provider paths into per-file messages
   expect(JSON.stringify(result.failures)).not.toContain("content://");
 });
 
-test('H3a: unsupported MIME diagnostic mentioning UTF-8 is never mislabeled a text decoding failure',()=>{
-  const unsupported=new Error('В чат можно прикрепить фото JPEG/PNG/WebP, текст UTF-8 или PDF с текстовым слоем. Аудио и видео пока доступны в памяти.');
-  expect(safeChatFileFailure(unsupported)).toBe('Формат файла не поддерживается в чате.');
+test("UTF-8 decoding errors identify the text file",()=>{
   expect(safeChatFileFailure(new Error('Ошибка текстового файла UTF-8'))).toContain('UTF-8');
 });
 
