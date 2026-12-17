@@ -1321,6 +1321,15 @@ test("X013: append uses committed IDs, survives an unread sibling and keeps prio
     WHERE s.page IS NOT NULL ORDER BY bytes`).all()).toEqual([
       {bytes:"2550444600",page:2,text:"Бронь AB928"},{bytes:"2550444602",page:2,text:"Билет XY581"}]);
   expect((await new SqliteMemoryRepository(mockDb).searchNotes("XY581")).map(n=>n.id)).toEqual([id]);
+  const attachment=sqlite.prepare("SELECT * FROM memory_attachments WHERE id=?").get((note?.payload.source_attachment_ids as string[])[2]);
+  const retried=await applyRecognitionCandidate(new SqliteMemoryRepository(mockDb),{
+    note:note!,attachment,expectedSourceVersion:await savedOriginalRevision("guest",attachment),
+    text:"Маршрут",producerId:"local-document-text",producerRevision:"user-repeat-v1",
+    segments:[{text:"Маршрут",location:{kind:"page",page:1}}],
+    pdfCoverage:{coverage:"partial",totalPageCount:1,extractedPageCount:1,missingPages:[]}});
+  expect(retried.payload.source_unread_files).toEqual([]);
+  expect(retried.payload.extracted_text).toMatch(/^Моя правка[\s\S]*Бронь AB928[\s\S]*Файл 3: document.pdf\nМаршрут[\s\S]*Билет XY581$/);
+  expect(retried.payload.source_pdf_coverage).toContainEqual({index:2,total_page_count:1,extracted_page_count:1,missing_pages:[]});
 });
 
 test.each(["edit","lock","replace"])("X013: %s during reading discards a late result and cleans up",async action=>{

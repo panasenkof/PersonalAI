@@ -185,19 +185,35 @@ async function readDeviceContent(file:ImportFile, kind:Exclude<MediaKind,"video"
   throw new Error("unsupported_local_media");
 }
 
-/** After a confirmed save, use only installed device capabilities. A failed
- * PDF OCR attempt may still leave a readable, independently verified layer. */
-export async function readSavedMedia(profile:string,file:ImportFile,signal:AbortSignal):Promise<LocalReading> {
+/** Same selection for an automatic read and a user-initiated retry. Absence
+ * of a device reader never grants permission to contact another service. */
+export async function savedReadingMode(profile:string,kind:MediaKind,signal?:AbortSignal) {
   check(signal);
-  const kind=mediaKind(file);
   if (kind==="audio" || kind==="video") {
     const prefs=await loadMediaPreferences(profile);
     check(signal);
-    if (prefs.fileAsrMode!=="device") throw new Error("device_asr_not_selected");
+    if (prefs.fileAsrMode!=="device") return null;
     await initWhisper();
     check(signal);
-    if (getWhisperStatus().state!=="ready") throw new Error("device_asr_unavailable");
+    if (getWhisperStatus().state!=="ready") throw new Error("Для чтения речи на телефоне установите Whisper в настройках голоса.");
+    return "speech";
   }
+  if (kind==="image" || kind==="document") {
+    await refreshRussianOcrStatus();
+    check(signal);
+    if (getRussianOcrStatus().ready) return "offline-ocr";
+    if (kind==="image") return null;
+  }
+  return "text";
+}
+
+/** After a confirmed save, use only installed device capabilities. A failed
+ * PDF OCR attempt may still leave a readable, independently verified layer. */
+export async function readSavedMedia(profile:string,file:ImportFile,signal:AbortSignal):Promise<LocalReading> {
+  const kind=mediaKind(file);
+  const mode=await savedReadingMode(profile,kind,signal);
+  check(signal);
+  if (!mode) throw new Error("Чтение на телефоне недоступно. Проверьте настройки распознавания.");
   if (kind==="video") {
     await checkVideo(file,signal);
     return withAudioTrack(file,signal,async track=>{
@@ -207,13 +223,9 @@ export async function readSavedMedia(profile:string,file:ImportFile,signal:Abort
   }
   await checkFileSize(file,kind);
   check(signal);
-  if (kind==="image" || kind==="document") {
-    await refreshRussianOcrStatus();
-    check(signal);
-    if (getRussianOcrStatus().ready) {
-      try { return await readDeviceContent(file,kind,signal,true); }
-      catch (error) { check(signal); if (kind!=="document") throw error; }
-    } else if (kind==="image") throw new Error("device_ocr_unavailable");
+  if (mode==="offline-ocr") {
+    try { return await readDeviceContent(file,kind,signal,true); }
+    catch (error) { check(signal); if (kind!=="document") throw error; }
   }
   return readDeviceContent(file,kind,signal,false);
 }

@@ -555,7 +555,7 @@ export function MemoryImportScreen() {
           } else {
             setRecognitionResults([result]); setExtractedText(text);
           }
-          setNotice(pdfCoverage ? (imageExtractionMode === "offline-ocr" ? pdfCoverageMessage(pdfCoverage).replace("OCR пока не выполнялся.", "Остались страницы без прочитанного текста.") : pdfCoverageMessage(pdfCoverage)) :
+          setNotice(pdfCoverage ? pdfCoverageMessage(pdfCoverage,imageExtractionMode==="offline-ocr" ? "result" : "text-layer") :
             kind === "image" && imageExtractionMode === "document-text"
               ? "ИИ предложил текст фотографии, но не подтвердил точность. Проверьте все числа и исправьте ошибки перед сохранением."
               : "Проверьте и отредактируйте текст. В памяти он появится после сохранения.");
@@ -661,7 +661,7 @@ export function MemoryImportScreen() {
       scheduleIndexTerms(profile); scheduleVectors(profile);
       // Derived visual vectors are written only after the note commits.
       // A failed model must never imply the original note was not saved.
-      if (keepOriginal && files.length) {
+      if (keepOriginal && files.some(item=>mediaKind(item)==="image")) {
         try {
           const indexed = await autoIndexNotePhotos83(profile, savedId, aborter.signal);
           if (indexed.pending || indexed.failed) {
@@ -800,7 +800,7 @@ export function MemoryImportScreen() {
           {!collectionAllowsProvider
             ? <Text style={{ color: t.muted }}>Текст останется на телефоне независимо от настройки записи.</Text> : null}
         </View>
-        {file ? <NoteEditorSection title="Распознавание" summary={extractedText ? "Текст получен · можно повторить" : "Необязательно · для поиска по содержимому"} expanded={recognitionOpen} onToggle={() => setRecognitionOpen(v => !v)}>
+        {file ? <NoteEditorSection title="Распознавание" summary={extractedText ? "Текст получен · можно повторить" : keepOriginal ? "После сохранения попробуем прочитать на телефоне" : "Можно прочитать до сохранения"} expanded={recognitionOpen} onToggle={() => setRecognitionOpen(v => !v)}>
         <Text style={{ color: t.muted, fontSize: 12 }}>{kind === "video" ? "Речь и пять выборочных кадров обрабатываются отдельно. Максимум 10 минут; частичные результаты явно отмечены." : kind === "audio" ? (fileAsrMode === "device" ? "На телефоне · Whisper. Без сети и без автоматического переключения. Если модель не скачана, установите её в настройках голоса." : "Онлайн · только официальный OpenAI. Оригинал звука уйдёт провайдеру после подтверждения, возможна оплата.") : kind === "text" ? "Текстовый файл читается на телефоне, без отправки в интернет." : kind === "document" ? "PDF читается локально: Android 15+ или Android 12–14 с расширением S v13+. У сканов без текстового слоя страницы останутся непрочитанными; оригинал сохранится." : "Выбранная модель должна поддерживать изображения."}</Text>
         {files.some(item => mediaKind(item) === "image") ? <View style={{ gap: 6 }}>
           <Text style={{ color: t.text, fontWeight: "700" }}>Что сделать с фотографией</Text>
@@ -887,7 +887,7 @@ export function MemoryImportScreen() {
         {recognitionResults.length > 0 && files.length > 1 ? recognitionResults.map(item =>
           <Text key={item.index} style={{ color: item.status === "error" ? t.err : t.muted }}>
             {item.index + 1}. {item.name}: {item.status === "success"
-              ? item.pdfCoverage ? pdfCoverageMessage(item.pdfCoverage) : "Распознано" : "Не распознано — " + item.error}
+              ? item.pdfCoverage ? pdfCoverageMessage(item.pdfCoverage,item.imageMode==="offline-ocr" ? "result" : "text-layer") : "Распознано" : "Не распознано — " + item.error}
           </Text>) : null}
         </NoteEditorSection> : null}
         {extractedText ? <>

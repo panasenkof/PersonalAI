@@ -385,3 +385,23 @@ test("photo notes hide duplicate JPG metadata until requested, without decryptin
  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("file:///preview/photo"));
  expect(screen.queryByText("снимок.jpg")).toBeNull();
 });
+
+test("X013: reading, gaps and retry follow the actual original even when names and list order differ",async()=>{
+  const unread={...items[0],name:"билет.pdf",mime:"application/pdf"};
+  const partial={...unread,id:"partial"};
+  (attachmentsForEntity as jest.Mock).mockResolvedValue([partial,unread]);
+  const payload={source_files:[unread.name,partial.name],source_attachment_ids:[unread.id,partial.id],
+    source_unread_files:[0],source_pdf_coverage:[{index:1,total_page_count:3,extracted_page_count:2,missing_pages:[2]}]};
+  const onRecognize=jest.fn();
+  const props={profile:"guest",entityId:"note",payload};
+  const screen=render(<AttachmentView {...props} reading />);
+  expect(await screen.findByText(/Читаю вложения на телефоне/)).toBeTruthy();
+  expect(screen.queryByText(/нет текста для поиска/)).toBeNull();
+  screen.rerender(<AttachmentView {...props} onRecognize={onRecognize} />);
+  expect(await screen.findByText(/нет текста для поиска/)).toBeTruthy();
+  expect(screen.getByText(/Без извлечённого текста: стр. 2/)).toBeTruthy();
+  expect(screen.queryByText(/OCR пока не выполнялся/)).toBeNull();
+  fireEvent.press(screen.getByLabelText("Распознать заново файл 1 билет.pdf"));
+  expect(onRecognize).toHaveBeenCalledWith(unread);
+  expect(materializeAttachment).not.toHaveBeenCalled();
+});
