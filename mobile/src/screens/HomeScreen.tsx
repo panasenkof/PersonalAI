@@ -1,3 +1,4 @@
+import { MAX_MODEL_CALL_LIMIT, MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
 import { BottomSheet } from "../components/BottomSheet";
 import Feather from "@expo/vector-icons/Feather";
 import { useChatAttachments } from "../media/useChatAttachments";
@@ -82,6 +83,9 @@ function NebulaHomeContent() {
     return onLocalMemorySessionChange(unlocked => { if (!unlocked) setSummaryId(null); });
   }, [profile]);
   const [editingIds, setEditingIds] = useState<string[]>([]);
+  const [contextOpen,setContextOpen]=useState(false);
+  const scopePrefix="Только в этом чате. ";
+  const limited=Boolean(active?.question.startsWith(scopePrefix));
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyChats=useMemo(()=>historyOpen ? conversations.filter(hasConversationContent) : [],[conversations,historyOpen]);
   const newChatEnabled=ready && !!active && !active.deleting && hasConversationContent(active);
@@ -115,6 +119,7 @@ function NebulaHomeContent() {
     if (!isFocused) {
       store.flushDraft();
       store.dismissPrivateOverlays();
+      setContextOpen(false);
       setKeyboardOpen(false);
       setComposerFocused(false);
       return;
@@ -159,7 +164,7 @@ function NebulaHomeContent() {
   const drafts = active?.drafts || [];
   const editing = drafts.filter(d => editingIds.includes(d.id));
   const visuals = useHomeVisuals(orbPhase,
-    isFocused && ready && !historyOpen && !summaryId && !preview && !editing.length && !transferApproval,
+    isFocused && ready && !historyOpen && !contextOpen && !summaryId && !preview && !editing.length && !transferApproval,
     viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
 
   async function captureToDraft() {
@@ -210,21 +215,27 @@ function NebulaHomeContent() {
       const approvedPlan=plan;
       void loadModelCallLimit(profile).then(limit=>{
         if(store.getSnapshot().activeId!==conversationId)return;
-        if(approvedPlan.calls>limit){
-          setNotice("Для анализа всех частей потребуется "+approvedPlan.calls+
-            " обращений к модели; сейчас разрешено "+limit+". Измените лимит в Настройки → Работа ИИ. Файлы остались в черновике.");
+        if(approvedPlan.calls>MAX_MODEL_CALL_LIMIT){
+          setNotice("Для анализа потребуется "+approvedPlan.calls+" обращений. Максимум за раз — "+MAX_MODEL_CALL_LIMIT+". Разделите документы. Файлы остались в черновике.");
           return;
         }
-        Alert.alert("Обработка больших документов",
+        const extra=approvedPlan.calls>limit;
+        Alert.alert(extra ? "Разово увеличить лимит?" : "Обработка больших документов",
+          (extra ? "Обычный лимит — "+limit+". Для этого сообщения нужно "+approvedPlan.calls+". Настройки не изменятся.\n" : "")+
           "Модель: "+selectedSettings.model+" · "+selectedSettings.provider+".\n"+
           "Файлов: "+approvedPlan.files+", символов: "+approvedPlan.textChars.toLocaleString("ru-RU")+".\n"+
           "План: "+approvedPlan.parts.length+" частей + итог, до "+approvedPlan.calls+
           " вызовов ИИ. Текст каждой части отправится выбранному провайдеру через сеть; "+
           "услуга может быть платной, точная стоимость зависит от его тарифов. "+
           "Оригинальные PDF/аудиофайлы не отправляются. Без согласия сеть не используется.",
-          [{text:"Отмена",style:"cancel"},{text:"Разрешить и обработать",onPress:()=>{
-            if(store.getSnapshot().activeId===conversationId)
-              void store.send(selectedSettings,approvedPlan.approvalKey);
+          [{text:"Отмена",style:"cancel"},{text:extra ? "Увеличить и обработать" : "Разрешить и обработать",onPress:()=>{
+            const snapshot=store.getSnapshot();
+            if(snapshot.activeId!==conversationId) return;
+            const reviewed=snapshot.conversations.find(c=>c.id===conversationId);
+            if(!reviewed || reviewed.question!==active.question || reviewed.attachments!==active.attachments){
+              setNotice("Вопрос или файлы изменились. Проверьте их и отправьте снова.");return;
+            }
+            void store.send(selectedSettings,extra ? {approvalKey:approvedPlan.approvalKey,calls:approvedPlan.calls} : approvedPlan.approvalKey);
           }}]);
       }).catch(()=>setNotice("Не удалось проверить лимит обращений к ИИ; документы не отправлены."));
     }
@@ -265,11 +276,28 @@ function NebulaHomeContent() {
   // A short list can show just the bottom of a card. Keep the decision
   // together with its text in one keyboard-aware sheet in that case.
   const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
+  // A receipt or a neighbouring draft can occupy precisely the old Save
+  // target on the next frame. Ignore a second tap through that transition.
+  const [saveGuard,setSaveGuard]=useState<{chatId:string;draftId:string;previous:Set<string>}>();
+  useEffect(()=>{
+    if(!saveGuard)return;
+    const timeout=setTimeout(()=>setSaveGuard(undefined),500);
+    return ()=>clearTimeout(timeout);
+  },[saveGuard]);
+  const guarding=saveGuard && saveGuard.chatId===active?.id ? saveGuard : undefined;
   const draftActions = {
-    t, savingDraft: active?.savingDraft, draftError: active?.draftError,
+    t, savingDraft: active?.savingDraft || guarding?.draftId, draftError: active?.draftError,
     photosFor: (id:string) => store.draftPhotos(id),
-    onIncludePhotos: (draft:ChatDraft, include:boolean) => store.includeDraftPhotos(draft,include),
-    onApprove: (draft: ChatDraft) => { void store.approve(draft); },
+    hasOriginal: (draft:ChatDraft) => store.originalForImport(draft.id)?.draft===draft,
+    onImport: (draft?:ChatDraft) => {
+      setEditingIds([]);
+      navigation.navigate("MemoryImport", draft ? {chatDraftId:draft.id} : {source:"file"});
+    },
+    onApprove: (draft: ChatDraft, includePhotos?:boolean) => {
+      if(!active || guarding)return;
+      setSaveGuard({chatId:active.id,draftId:draft.id,previous:new Set(active.rows.map(row=>row.id))});
+      void store.approve(draft,includePhotos);
+    },
     onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
     onDismiss: (draft: ChatDraft) => store.dismiss(draft),
   };
@@ -284,12 +312,36 @@ function NebulaHomeContent() {
       onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
       showOrb={ready} orbPhase={orbPhase}
       newChatEnabled={newChatEnabled} onNewChat={() => store.create()} />
-    {active?.context ? <View testID="chat-current-context" style={{paddingHorizontal:14,paddingVertical:5,
-      borderBottomWidth:1,borderColor:t.line,flexDirection:"row",alignItems:"center",gap:8}}>
-      <Text numberOfLines={2} style={{flex:1,color:t.secondary,fontSize:12}}>
-        {active.context.topic}
-      </Text>
+    {active && ready && !keyboardOpen ? <View style={{paddingHorizontal:10,flexDirection:"row",
+      alignItems:"center",gap:6,flexWrap:"wrap",borderBottomWidth:1,borderColor:t.line}}>
+      <NebulaAction icon="sliders" label={limited?"Только здесь":"Контекст"}
+        disabled={busy || dictating || pickingAttachment} onPress={()=>setContextOpen(true)} />
+      <NebulaAction icon="file-text" label="Документы"
+        accessibilityLabel="Прикрепить документ PDF или текст"
+        disabled={busy || dictating || cameraBusy || pickingAttachment}
+        onPress={()=>{void pickAttachment(true);}}/>
+      {active.context ? <Text testID="chat-current-context" numberOfLines={2}
+        style={{color:t.secondary,fontSize:12,flexGrow:1,flexShrink:1}}>{active.context.topic}</Text> : null}
     </View> : null}
+    <BottomSheet visible={contextOpen && Boolean(active)} title="Контекст диалога" onClose={()=>setContextOpen(false)}>
+      {active ? <>
+        <Text style={{color:t.text,lineHeight:21}}>Для одного сообщения можно ограничиться этой перепиской. Ограничение появится в поле ввода. Удалите его, чтобы отменить.</Text>
+        <NebulaAction label={limited?"Убрать ограничение":"Только в этом чате"} disabled={busy}
+          onPress={()=>{
+            const question=limited ? active.question.slice(scopePrefix.length) : scopePrefix+active.question;
+            if(question.length<=MAX_USER_PROMPT_CHARS) store.setQuestion(question);
+            else setNotice("Сократите сообщение, чтобы добавить ограничение.");
+            setContextOpen(false);
+          }}/>
+        <Text style={{color:t.muted,lineHeight:20}}>Прошлые беседы для текущей модели {settings?.allowHistory?"разрешены":"отключены"}.</Text>
+        <NebulaAction label="Использование прошлых бесед" icon="settings" onPress={()=>{
+          setContextOpen(false); navigation.navigate("ModelConnections",{historyOnly:true});
+        }}/>
+        <NebulaAction label={active.excludeFromHistory?"Снова учитывать этот диалог":"Исключить этот диалог из других бесед"}
+          disabled={busy || !hasConversationContent(active)}
+          onPress={()=>{void store.toggleHistoryExclusion(active.id);setContextOpen(false);}}/>
+      </> : null}
+    </BottomSheet>
     {!ready ? <View style={{ padding: 20, gap: 12 }}>{!error ? <ActivityIndicator accessibilityLabel="Загрузка диалогов" /> : null}
       {error ? <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact" onPress={() => void store.initialize()} /> : null}</View> : null}
     <View style={{ flex: 1 }}>
@@ -321,6 +373,7 @@ function NebulaHomeContent() {
         ready={ready} busy={busy} canSend={canSend} settings={settings}
         movingRowId={active?.movingRowId}
         onSaveReply={saveReplyToNotes}
+        receiptDisabled={Boolean(guarding && !guarding.previous.has(item.id))}
         onOpenNote={(noteId, photoAttachmentId,eventSource) => navigation.navigate("MemoryNote",
           {entityId:noteId, fromChat:true, ...(eventSource?{eventSource}:{}), ...(photoAttachmentId ? {photoAttachmentId} : {})})}
         onRetryRequest={active && settings && (item.error || item.photoAction) && canRetryTurn(active, item.id)
@@ -355,6 +408,9 @@ function NebulaHomeContent() {
       <Text selectable style={{color:t.text,fontSize:16,lineHeight:23}}>{sourcePreview.text ?? "Проверяю источник…"}</Text>
     </BottomSheet> : null}
     {transferApproval ? <BottomSheet visible={isFocused} title={transferApproval.kind === "photos" ? "Показать фото модели?" : "Поиск в интернете"} onClose={() => transferApproval.decide(false)}>
+      {(transferApproval.searchNumber ?? 0)>1 ? <Text style={{color:t.secondary}}>
+        Поисковый запрос №{transferApproval.searchNumber} по этому сообщению. Для новой формулировки нужно отдельное разрешение.
+      </Text> : null}
       <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
         {transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
@@ -403,6 +459,7 @@ function NebulaHomeContent() {
       onDismissPhotoReply={active && photoReply
         ? () => store.dismissPhotoReply(active.id,photoReply.rowId) : undefined}
       onCancelAttachmentPreparation={cancelAttachmentPreparation}
+      folderFor={id=>store.documentFolder(id)}
       onPickAttachment={() => { void pickAttachment(); }}
       onDismissFailure={dismissFailure}
       onPreview={setPreviewId}

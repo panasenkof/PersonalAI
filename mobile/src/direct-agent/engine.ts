@@ -91,6 +91,7 @@ export type DirectAgentOptions = {
    * search. No image bytes, vectors or duplicate search index reach the LLM. */
   /** The model sees only that a selected local photo exists, never its bytes. */
   localPhotoCount?: number;
+  replacedPhotoCount?:number;
   previousPhotos?: boolean;
   draftIsActive?: (id:string)=>boolean;
   /** A one-request capability, rechecked immediately before serialization.
@@ -113,6 +114,7 @@ export type DirectAgentOptions = {
   list?: (options: { collectionId?: string; query?: string; limit?: number; beforeUpdatedAt?: string; beforeId?: string }) => Promise<Record<string, unknown>>;
   count?: (options: { collectionId?: string; query?: string }) => Promise<Record<string, unknown>>;
   /** Persisted authorized article cursor from this conversation, not model text. */
+  keepArticleScope?:boolean;
   articleContinuation?: ChatArticlePage;
   /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
   articleSelection?: ChatArticlePage;

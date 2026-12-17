@@ -1,3 +1,4 @@
+import { preservesSelection } from "../dialogue";
 import { limited } from "./helpers";
 import type { DirectAgentOptions } from "../engine";
 import { savedArticleToolIntent, savedAiArticlePageIntent } from "../article-selection";
@@ -8,7 +9,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
   const pages=limited(()=>turn.articleRequests.size>=3,"article_page_budget_exhausted",
     "Попроси пользователя «Показать ещё». Исходные тема, даты и курсор сохранятся в диалоге.");
   return [
-    ...(options.selectArticles ? [{...pages,
+    ...(options.selectArticles && !options.keepArticleScope && !preservesSelection(options.prompt) ? [{...pages,
       definition: { name: "select_local_articles",
         description: "Постранично выбрать СОХРАНЁННЫЕ ссылки на статьи по теме и календарной неделе из разрешённых стандартных заметок. Дата по умолчанию — сохранение; published = только дата, указанная самим сайтом, не независимо проверенная. Результат — МЕТАДАННЫЕ, не прочитанный текст. Для выжимки дочитай read_local_note по id/version. Не путай count с числом прочитанных материалов. Максимум 3 страницы за сообщение.",
         parameters: { type: "object", properties: {

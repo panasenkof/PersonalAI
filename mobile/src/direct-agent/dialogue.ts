@@ -65,6 +65,12 @@ export function dropsPreviousAttachment(text:string) {
   return /^(?:(?:теперь|давай)[ ,]+)?(?:новая (?:задача|тема)|другая (?:задача|тема)|сменим тему|без (?:фото|вложения)|new (?:topic|task)|change (?:the )?subject)(?:[\s.,!:—]|$)/iu.test(text.trim());
 }
 
+/** Bare continuations cannot authorize a different calendar window. This
+ * restriction never dispatches a search. The model still chooses a tool. */
+export function preservesSelection(text:string) {
+  return /^(?:(?:а |давай |теперь )?(?:(?:покажи|найди|дай|выведи) )?ещ[её](?: немного| варианты| из (?:этой|той) подборки)?|продолж(?:и|ай)(?: (?:ту |эту )?подборку)?|(?:show )?more|continue)[.!?… ]*$/iu.test(text.trim());
+}
+
 const DENY = /не\s+(?:ищи|искать|используй|использовать).{0,25}(?:интернет|поиск)|без\s+интернета|\b(?:no web|without internet)\b/iu;
 const ALLOW = /(?:ищи|поищи|найди|используй|можно|разрешаю).{0,25}(?:интернет|в сети)|\bsearch (?:the )?web\b/iu;
 // Only a cue to show a confirmation. Neither text nor history grants access.

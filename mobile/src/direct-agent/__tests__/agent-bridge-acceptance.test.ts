@@ -20,7 +20,7 @@ import type { ChatAttachment } from "../chat-attachments";
 
 jest.mock("../../local-memory/storage",()=>({
   waitForApplicationSession:jest.fn(async()=>{}),withLocalMemoryDatabase:jest.fn(),
-  localMemorySessionUnlocked:jest.fn(()=>true),
+  localMemorySessionUnlocked:jest.fn(()=>true),onLocalMemorySessionChange:jest.fn(()=>()=>{}),
 }));
 jest.mock("../memory",()=>({
   proposableMemorySections:jest.fn().mockResolvedValue([{slug:"notes",name:"Заметки"},
@@ -449,7 +449,7 @@ test.each(connections)("X016 %s: recover a false confirmation after clarificatio
   await store.send(connection);
   expect(chat().drafts).toHaveLength(1);
   expect(chat().drafts[0]).toMatchObject({body:note.body,photos:{count:1,originals:0}});
-  expect(chat().drafts[0].photos?.include).toBeFalsy();
+  expect(chat().drafts[0].photos).not.toHaveProperty("include");
   expect(store.draftPhotos(chat().drafts[0].id)).toEqual([image]);
   expect(transport.mock.calls[3][1].body).toContain("Нет ожидающей подтверждения карточки");
   expect(transport.mock.calls[3][1].body).not.toContain(missing);
@@ -1405,5 +1405,47 @@ test("prefetch is not a citation, and a file follow-up doesn't pick up unrelated
   store.setQuestion("А без доставки?");await store.send(settings);
   expect(transport.mock.calls[2][1].body).not.toContain("Маркера");
   expect(chat().rows.at(-1)?.memory).toBeUndefined();
+  store.dispose();
+});
+
+test("one document can be handed to Import only for its own draft and unlocked session",async()=>{
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([]);
+  const note={title:"Заказ",body:"две рамы",kind:"note",date:null,person:null};
+  const {store,transport,records}=fixture([tool("draft_memory_fact",note,"n"),answer("Черновик готов.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const original={id:receiptFile.id,name:receiptFile.name,uri:"content://com.android.externalstorage.documents/document/primary%3AprivateFolder%2Freceipt.txt",md5:"private-checksum",size:36};
+  store.setAttachments(id,[receiptFile],undefined,[original]);
+  expect(store.documentFolder(receiptFile.id)).toBe("privateFolder");
+  store.setQuestion("Оставь заметку о заказе");
+  await store.send(settings);
+  const draft=store.getSnapshot().conversations[0].drafts[0];
+  expect(store.originalForImport(draft.id)).toEqual({draft,files:[original],chatId:id});
+  expect(store.originalForImport("other")).toBeUndefined();
+  expect(JSON.stringify([transport.mock.calls,records.get(id)])).not.toMatch(/private-checksum|privateFolder|content:\/\/com.android/);
+  expect(store.documentFolder(receiptFile.id)).toBeUndefined();
+  const watch=require("../../local-memory/storage").onLocalMemorySessionChange;
+  watch.mock.calls[0][0](false);
+  expect(store.originalForImport(draft.id)).toBeUndefined();
+  store.dispose();
+});
+
+test("a replacement photo carries only the earlier count, and never its content",async()=>{
+  const question="Что сделать с фото?";
+  const {store,transport}=fixture([answer(question),tool("draft_memory_fact",{
+    title:"Новая обложка",body:"Обложка",kind:"note",date:null,person:null},"new"),answer("Черновик готов.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const chat=()=>store.getSnapshot().conversations[0];
+  store.setAttachments(id,[image]);
+  await store.send(settings);
+  store.dismissPhotoReply(id,chat().turnPhotos!.rowId);
+  const next={...image,id:"new-photo",data:Buffer.from([255,216,255,1,1,1]).toString("base64")};
+  store.setAttachments(id,[next]);
+  store.setQuestion("В заметку нужен только второй");
+  await store.send(settings);
+  expect(transport.mock.calls[1][1].body).toContain("Предыдущее сообщение содержало фото (1)");
+  expectPrivate(transport.mock.calls);
+  expect(store.draftPhotos(chat().drafts[0].id)).toEqual([next]);
   store.dispose();
 });

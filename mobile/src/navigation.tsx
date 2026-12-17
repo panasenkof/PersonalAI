@@ -29,13 +29,13 @@ export type RootStackParams = {
   Settings: undefined;
   LocalMemory: undefined;
   /** `presetId` adds and selects a ready-made provider (first-run setup). */
-  ModelConnections: { presetId?: string } | undefined;
+  ModelConnections: { presetId?: string; historyOnly?:boolean } | undefined;
   MemoryNote: { eventSource?:import("./local-memory/types").NoteSource; fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
   PhotoSearchSettings: undefined;
   SettingsDetail: { topic: SettingsTopic };
   MemoryBackup: undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { chatDraftId?:string; manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;

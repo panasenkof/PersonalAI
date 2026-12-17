@@ -61,7 +61,7 @@ export class ChatNotePhotos {
 
   async save(profile:string,chatId:string,draft:ChatDraft):Promise<string> {
     const sources = [...this.sources.values()].filter(s=>s.chatId===chatId && s.draftId===draft.id);
-    if (!draft.photos?.include || draft.photos.count !== sources.length ||
+    if (!draft.photos || !sources.length || draft.photos.count !== sources.length ||
         draft.photos.originals !== sources.filter(s=>s.originalUri).length || draft.section || draft.newSection)
       throw new Error("Фото недоступно. Прикрепите его заново или сохраните без фото.");
     const {stageChatImageForNote83,discardCameraPhotoDraft83}:typeof import("./vision-chat-camera") = require("./vision-chat-camera");

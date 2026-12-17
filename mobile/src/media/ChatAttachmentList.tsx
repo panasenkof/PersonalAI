@@ -40,7 +40,8 @@ export function chatAttachmentRailHeight(
  * an explicit height can stretch to the FlatList viewport on Android and leave
  * huge empty coloured rectangles as the user scrolls.
  */
-export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}: {
+export function ChatAttachmentList({files, folderFor, onRemove, onPreview, disabled=false}: {
+  folderFor?:(id:string)=>string|undefined;
   files: ChatAttachment[]; onRemove?: (id:string)=>void;
   onPreview?: (id:string)=>void; disabled?:boolean;
 }) {
@@ -54,7 +55,9 @@ export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}:
     contentContainerStyle={{gap:nebulaSpacing.sm,alignItems:"flex-start"}}
     accessibilityLabel="Вложения сообщения" showsHorizontalScrollIndicator={files.length>1}>
     {files.map((file,index) => {
-      const label=attachmentLabel(files,index);
+      const name=attachmentLabel(files,index);
+      const folder=name!==file.name ? folderFor?.(file.id) : undefined;
+      const label=folder ? name+" · "+folder : name;
       return <View key={file.id}
       style={{width:160,padding:nebulaSpacing.xs,borderRadius:nebulaRadii.field,
         backgroundColor:t.soft,gap:nebulaSpacing.xs}}>

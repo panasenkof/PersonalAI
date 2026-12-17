@@ -19,7 +19,7 @@ export function ChatComposer({
   ready, busy, dictating, cameraBusy, attachments,
   question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
-  onCancelAttachmentPreparation, onPickAttachment, onDismissFailure, onDismissPhotoReply,
+  folderFor, onCancelAttachmentPreparation, onPickAttachment, onDismissFailure, onDismissPhotoReply,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
   onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
@@ -45,6 +45,7 @@ export function ChatComposer({
   settings: DirectAgentSettings | null;
   onDismissPhotoReply?: () => void;
   onCancelAttachmentPreparation: () => void;
+  folderFor?:(id:string)=>string|undefined;
   onPickAttachment: () => void;
   onDismissFailure: (index: number) => void;
   onPreview: (id: string) => void;
@@ -79,7 +80,7 @@ export function ChatComposer({
         disabled={!ready || busy || pickingAttachment || dictating}
         onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
       {attachments?.length ? <>
-        <ChatAttachmentList files={attachments} disabled={busy || cameraBusy || pickingAttachment}
+        <ChatAttachmentList folderFor={folderFor} files={attachments} disabled={busy || cameraBusy || pickingAttachment}
           onPreview={onPreview}
           onRemove={onRemoveAttachment}/>
         {!busy && canSend && settings && !question.trim() && attachments.some(file=>file.kind==="text") ?

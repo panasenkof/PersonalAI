@@ -85,7 +85,8 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
             photoAttachmentId:item.photoAttachmentId})),
           notice:found.text.slice(0,400),
           imageBytesIncluded:false,originalImagesInspectedByLLM:false,
-          ...(found.photoAction?{photoAction:found.photoAction}:{})};
+          ...(found.photoAction?{photoAction:found.photoAction,
+            guidance:"Приложение уже покажет действие под ответом. Не направляй в настройки и не повторяй инструкцию."}:{})};
       },
       verify:(r:Record<string,unknown>)=>r.scope==="standard_active_local_photos" &&
         typeof r.status==="string" &&

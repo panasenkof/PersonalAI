@@ -116,6 +116,9 @@ test("9T1: continue_local_articles keeps old topic, date mode and exact week acr
     articleContinuation:previous,selectArticles,
   },[],[],[]);
   expect(catalog.definitions.some(x=>x.name==="continue_local_articles")).toBe(true);
+  expect(catalog.definitions.some(x=>x.name==="select_local_articles")).toBe(false);
+  expect(await catalog.run("select_local_articles",request)).toEqual({error:"tool_not_allowed"});
+  expect(selectArticles).not.toHaveBeenCalled();
   expect(await catalog.run("continue_local_articles",{topic:"другое"}))
     .toMatchObject({error:"invalid_article_tool_arguments"});
   const result=await catalog.run("continue_local_articles",{});
