@@ -92,14 +92,13 @@ test("X002/X011/X013: the reviewed camera draft writes one original, rolls back 
   const first=chat().drafts[0];
   expect(first.photos).toEqual({count:1,originals:1});
   expect(mockFiles.has(originalUri)).toBe(true);
-  store.includeDraftPhotos(first,true);
   store.editDraft(first.id,"body","Итого 430 ₽");
-  await store.approve(first);
+  await store.approve(first,true);
   expect(chat().draftError?.message).toContain("изменился");
   expect(count("memory_entities")).toBe(0);
   const reviewed=chat().drafts[0];
   mockFailure=true;
-  await store.approve(reviewed);
+  await store.approve(reviewed,true);
   expect(chat().draftError).toBeDefined();
   expect(count("memory_attachments")).toBe(0);
   expect(count("memory_entities")).toBe(0);
@@ -107,10 +106,14 @@ test("X002/X011/X013: the reviewed camera draft writes one original, rolls back 
   await store.checkpoint();
   expect(snapshot).not.toContain(originalUri);
   expect(snapshot).not.toContain(photo.data);
-  const restored=parseConversation(snapshot)!;
-  expect(restored.drafts[0].photos).toEqual({count:1,originals:1,include:true});
+  expect(JSON.parse(snapshot).drafts[0].photos).toEqual({count:1,originals:1});
+  // Existing APKs persisted the old checkbox. Restoring it cannot authorize a save.
+  const legacy=JSON.parse(snapshot);
+  legacy.drafts[0].photos.include=true;
+  const restored=parseConversation(JSON.stringify(legacy))!;
+  expect(restored.drafts[0].photos).toEqual({count:1,originals:1});
   mockFailure=false;
-  await Promise.all([store.approve(reviewed),store.approve(reviewed)]);
+  await Promise.all([store.approve(reviewed,true),store.approve(reviewed,true)]);
   expect(chat().drafts).toEqual([]);
   expect(count("memory_entities")).toBe(1);
   expect(count("memory_attachments")).toBe(1);
@@ -123,7 +126,10 @@ test("X002/X011/X013: the reviewed camera draft writes one original, rolls back 
 
   const reopened=new DirectChatStore("guest",{...repo,load:async()=>[restored]},runner);
   await reopened.initialize();
-  await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
+  const previous=reopened.getSnapshot().conversations[0].drafts[0];
+  await reopened.approve(previous);
+  expect(reopened.getSnapshot().conversations[0].draftError?.message).toContain("Выберите");
+  await reopened.approve(previous,true);
   expect(reopened.getSnapshot().conversations[0].draftError).toBeDefined();
   expect(count("memory_entities")).toBe(1);
   expect(runner).toHaveBeenCalledTimes(1);

@@ -288,13 +288,10 @@ function NebulaHomeContent() {
   const draftActions = {
     t, savingDraft: active?.savingDraft || guarding?.draftId, draftError: active?.draftError,
     photosFor: (id:string) => store.draftPhotos(id),
-    onImport: (draft:ChatDraft) => {
+    hasOriginal: (draft:ChatDraft) => store.originalForImport(draft.id)?.draft===draft,
+    onImport: (draft?:ChatDraft) => {
       setEditingIds([]);
-      const available=store.originalForImport(draft.id);
-      if(available?.draft===draft) navigation.navigate("MemoryImport",{chatDraftId:draft.id});
-      else Alert.alert("Выберите оригинал","Файл недоступен или для этой записи нужен отдельный импорт. Откроется импорт отдельной записи. Черновик останется в чате.",[
-        {text:"Отмена",style:"cancel"},{text:"Выбрать файл",onPress:()=>navigation.navigate("MemoryImport",{source:"file"})},
-      ]);
+      navigation.navigate("MemoryImport", draft ? {chatDraftId:draft.id} : {source:"file"});
     },
     onApprove: (draft: ChatDraft, includePhotos?:boolean) => {
       if(!active || guarding)return;

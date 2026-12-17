@@ -105,13 +105,29 @@ test("X016: review prepared copy and extracted text, opt in and block a lost pho
   expect(ui.getByText("Новая запись")).toBeTruthy();
   fireEvent.press(savePhoto());
   expect(onApprove).toHaveBeenCalledWith(draft,true);
-  const included={...draft,photos:{...draft.photos,include:true as const}};
-  ui.rerender(<ChatDraftFooter {...actions} drafts={[included]} photosFor={()=>[]}/>);
+  ui.rerender(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[]}/>);
   expect(ui.getByText(/Фото недоступно/)).toBeTruthy();
   fireEvent.press(savePhoto());
   expect(onApprove).toHaveBeenCalledTimes(1);
   fireEvent.press(saveText());
-  expect(onApprove).toHaveBeenLastCalledWith(included,false);
+  expect(onApprove).toHaveBeenLastCalledWith(draft,false);
   fireEvent.press(ui.getByLabelText("Отменить сохранение"));
-  expect(onDismiss).toHaveBeenCalledWith(included);
+  expect(onDismiss).toHaveBeenCalledWith(draft);
+});
+
+test("X016: the import action distinguishes a bound document from a separate file before tapping",()=>{
+  const draft={id:"invoice",title:"Смета",body:"70 ₽",textSource:true as const};
+  const onImport=jest.fn(),onApprove=jest.fn();
+  const card=(linked:boolean)=><ChatDraftFooter t={t} drafts={[draft]} hasOriginal={()=>linked}
+    onImport={onImport} photosFor={()=>[]} onApprove={onApprove} onDismiss={noop} onChange={noop} onEdit={noop}/>;
+  const ui=render(card(true));
+  fireEvent.press(ui.getByText("Импортировать с оригиналом"));
+  expect(onImport).toHaveBeenLastCalledWith(draft);
+  ui.rerender(card(false));
+  expect(ui.queryByText("Импортировать с оригиналом")).toBeNull();
+  fireEvent.press(ui.getByText("Выбрать файл для отдельной записи"));
+  expect(onImport).toHaveBeenLastCalledWith(undefined);
+  expect(onApprove).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByText("Сохранить текст"));
+  expect(onApprove).toHaveBeenCalledWith(draft);
 });

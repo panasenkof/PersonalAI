@@ -816,14 +816,6 @@ export class DirectChatStore {
   draftPhotos(draftId:string) {
     return this.notePhotos.files(this.snapshot.activeId || "", draftId);
   }
-  includeDraftPhotos(draft:ChatDraft, include:boolean) {
-    const c = this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
-    const photos = draft.photos;
-    if (!c || c.deleting || c.savingDraft || !photos || !c.drafts.includes(draft) ||
-        (include && this.draftPhotos(draft.id).length !== photos.count)) return;
-    this.update(c.id, {draftError:undefined, drafts:c.drafts.map(d=>d===draft
-      ? {...d,photos:{...photos,include:include ? true : undefined}} : d)},true);
-  }
   /** Only a real Android filesystem document exposes a meaningful folder.
    * Neither the URI nor directory label is added to the attachment payload. */
   documentFolder(id:string) {
@@ -866,7 +858,7 @@ export class DirectChatStore {
   async approve(approved: ChatDraft, includePhotos?:boolean) {
     const {id} = approved;
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
-    let draft = c?.drafts.find(d => d.id === id);
+    const draft = c?.drafts.find(d => d.id === id);
     if (!c || !draft || c.savingDraft || c.deleting || this.disposed) return;
     if (approved !== draft) {
       this.update(c.id, { draftError:{id,message:"Черновик изменился. Проверьте его и подтвердите ещё раз."} });
@@ -876,15 +868,11 @@ export class DirectChatStore {
       this.update(c.id, { draftError:{id, message:"Проверьте данные после правки текста."} });
       return;
     }
-    if (includePhotos!==undefined) {
-      if (!draft.photos || (includePhotos && this.draftPhotos(id).length!==draft.photos.count)) {
-        this.update(c.id,{draftError:{id,message:"Фото недоступно. Прикрепите его заново."}});
-        return;
-      }
-      this.includeDraftPhotos(draft,includePhotos);
-      const reviewed=this.snapshot.conversations.find(chat=>chat.id===c.id)?.drafts.find(d=>d.id===id);
-      if (!reviewed || Boolean(reviewed.photos?.include)!==includePhotos) return;
-      draft=reviewed;
+    // A photo decision belongs to this tap only. A stale caller cannot
+    // silently downgrade a photo draft to text or reuse an old opt-in.
+    if (draft.photos && includePhotos===undefined) {
+      this.update(c.id,{draftError:{id,message:"Выберите сохранение с фото или только текста."}});
+      return;
     }
     this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
@@ -894,11 +882,10 @@ export class DirectChatStore {
             this.snapshot.activeId!==c.id || !localMemorySessionUnlocked() || this.disposed)
           throw new Error("Черновик изменился или недоступен.");
       }
-      const withPhotos = draft.photos?.include;
-      if (withPhotos && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
+      if (includePhotos && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
           draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))
         throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
-      const noteId = withPhotos ? await this.notePhotos.save(this.profile,c.id,draft)
+      const noteId = includePhotos ? await this.notePhotos.save(this.profile,c.id,draft)
         : await saveApprovedNote(this.profile, draft, undefined, {conversationId:c.id,draftId:id});
       this.recordSavedDraft(c.id,draft,noteId,draft.title);
       this.afterSave?.();

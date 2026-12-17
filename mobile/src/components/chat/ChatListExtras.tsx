@@ -49,14 +49,15 @@ type DraftActions = {
   draftError?: {id: string; message: string};
   t: ReturnType<typeof useTheme>;
   photosFor: (draftId:string) => ChatAttachment[];
-  onImport?: (draft:ChatDraft)=>void;
+  hasOriginal?: (draft:ChatDraft)=>boolean;
+  onImport?: (draft?:ChatDraft)=>void;
   onApprove: (draft: ChatDraft, includePhotos?:boolean) => void;
   onDismiss: (draft: ChatDraft) => void;
   onChange: (id: string, field: DraftField, value: string) => void;
   onEdit?: (id: string) => void;
 };
 
-function DraftCard({ draft, savingDraft, draftError, t, photosFor, onImport, onApprove, onDismiss, onChange, onEdit }: DraftActions & {draft: ChatDraft}) {
+function DraftCard({ draft, savingDraft, draftError, t, photosFor, hasOriginal, onImport, onApprove, onDismiss, onChange, onEdit }: DraftActions & {draft: ChatDraft}) {
   const field = { color: t.text, fontSize: 16, minHeight: nebulaTouch.minimum, padding: 12,
     backgroundColor: t.soft, borderRadius: 12 };
   const disabled = Boolean(savingDraft);
@@ -65,8 +66,11 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, onImport, onA
   const photos = draft.photos;
   const available = photos ? photosFor(draft.id) : [];
   const missing = photos && available.length !== photos.count;
+  const linked=draft.textSource && hasOriginal?.(draft);
   const details = <>
-    {draft.textSource ? <Text style={{color:t.muted}}>Из файла доступен текст. Исходный файл в заметку не войдёт.</Text> : null}
+    {draft.textSource ? <Text style={{color:t.muted}}>{linked
+      ? "Исходный файл можно добавить при импорте. Проверьте заметку перед сохранением."
+      : "Исходный файл не прикреплён. При выборе файла для отдельной записи этот черновик останется в чате."}</Text> : null}
     {photos ? <>
       {missing ? <Text accessibilityRole="alert" style={{color:t.err}}>
         Фото недоступно. Чтобы сохранить с фото, прикрепите его заново.
@@ -98,7 +102,7 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, onImport, onA
         disabled={cannotSave || Boolean(missing)} onPress={()=>onApprove(draft,true)} />
       <NebulaAction label="Только текст" accessibilityLabel="Сохранить только текст без фото"
         disabled={cannotSave} onPress={()=>onApprove(draft,false)} />
-    </> : <NebulaAction variant="primary" label="Сохранить" disabled={cannotSave} onPress={()=>onApprove(draft)} />;
+    </> : <NebulaAction variant="primary" label={draft.textSource?"Сохранить текст":"Сохранить"} disabled={cannotSave} onPress={()=>onApprove(draft)} />;
   return <View testID="chat-draft-card" style={onEdit ? { backgroundColor: t.panel, borderWidth: 1, borderColor: t.accent,
     borderRadius: 20, paddingHorizontal: nebulaSpacing.sm, paddingBottom: nebulaSpacing.sm, gap: 6 } : { gap: nebulaSpacing.sm }}>
     {onEdit ? <>
@@ -136,8 +140,8 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, onImport, onA
     {draftError?.id === draft.id ? <Text accessibilityRole="alert" style={{ color: t.err }}>{draftError.message}</Text> : null}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: nebulaSpacing.xs }}>
       {save}
-      {draft.textSource && onImport ? <NebulaAction label="Импортировать с оригиналом" icon="file-plus"
-        disabled={disabled || review || invalidDate} onPress={()=>onImport(draft)} /> : null}
+      {draft.textSource && onImport ? <NebulaAction label={linked?"Импортировать с оригиналом":"Выбрать файл для отдельной записи"} icon="file-plus"
+        disabled={disabled || review || invalidDate} onPress={()=>onImport(linked ? draft : undefined)} /> : null}
       <NebulaAction label="Отмена" accessibilityLabel="Отменить сохранение" disabled={disabled} onPress={() => onDismiss(draft)} />
     </View>
   </View>;

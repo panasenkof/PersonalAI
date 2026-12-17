@@ -692,7 +692,7 @@ test('online audio original is never uploaded before an exact one-time Nebula co
   fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
   expect(ui.getByText("Настроить Whisper")).toBeTruthy();
   expect(ui.queryByText("Передать файл провайдеру и разобрать")).toBeNull();
-  fireEvent.press(ui.getByLabelText("Для распознавания требуется Whisper"));
+  expect(ui.queryByLabelText("Извлечь сведения из файла")).toBeNull();
   expect(extractMedia).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'));
   await waitFor(() => expect(ui.getByLabelText('Извлечь сведения из файла').props.disabled ?? ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled).toBeFalsy());

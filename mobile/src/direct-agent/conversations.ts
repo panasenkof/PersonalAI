@@ -88,7 +88,7 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
 export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string; reviewDate?: boolean; reviewPerson?: boolean;
-  textSource?:true; photos?:{count:number; originals:number; include?:true} };
+  textSource?:true; photos?:{count:number; originals:number} };
 export type SavedConversation = {
   excludeFromHistory?: true;
   id: string; title: string; createdAt: string; updatedAt: string;
@@ -277,7 +277,7 @@ export function parseConversation(json: string): SavedConversation | null {
         ...(d.textSource===true ? {textSource:true as const} : {}),
         ...(Number.isInteger(photos?.count) && photos.count>0 && photos.count<=MAX_CHAT_FILES &&
           Number.isInteger(photos.originals) && photos.originals>=0 && photos.originals<=photos.count
-          ? {photos:{count:photos.count,originals:photos.originals,...(photos.include===true ? {include:true as const} : {})}} : {}),
+          ? {photos:{count:photos.count,originals:photos.originals}} : {}),
         ...(typeof d.date === "string" && d.date && d.date.length <= 10 ? { date:d.date } : {}),
         ...(d.reviewDate === true && typeof d.date === "string" && d.date && d.date.length <= 10 ? { reviewDate:true } : {}),
         ...(d.reviewPerson === true && proposal.person ? { reviewPerson:true } : {}) };

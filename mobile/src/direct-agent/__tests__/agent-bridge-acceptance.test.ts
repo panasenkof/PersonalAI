@@ -449,7 +449,7 @@ test.each(connections)("X016 %s: recover a false confirmation after clarificatio
   await store.send(connection);
   expect(chat().drafts).toHaveLength(1);
   expect(chat().drafts[0]).toMatchObject({body:note.body,photos:{count:1,originals:0}});
-  expect(chat().drafts[0].photos?.include).toBeFalsy();
+  expect(chat().drafts[0].photos).not.toHaveProperty("include");
   expect(store.draftPhotos(chat().drafts[0].id)).toEqual([image]);
   expect(transport.mock.calls[3][1].body).toContain("Нет ожидающей подтверждения карточки");
   expect(transport.mock.calls[3][1].body).not.toContain(missing);
