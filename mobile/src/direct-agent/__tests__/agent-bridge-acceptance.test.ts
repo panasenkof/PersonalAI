@@ -1449,3 +1449,55 @@ test("a replacement photo carries only the earlier count, and never its content"
   expect(store.draftPhotos(chat().drafts[0].id)).toEqual([next]);
   store.dispose();
 });
+
+test("one proposed note for two identically named documents has no implicit original",async()=>{
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([]);
+  const note={title:"Гарантия",body:"до мая",kind:"note",date:null,person:null};
+  const {store,transport,records}=fixture([tool("draft_memory_fact",note,"n"),answer("Черновик готов.")]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const files=[receiptFile,{...receiptFile,id:"other",data:"Другой заказ"}];
+  const handles=files.map(f=>({id:f.id,name:f.name,uri:"content://private/"+f.id,md5:"private-checksum",size:36}));
+  store.setAttachments(id,files,undefined,[...handles].reverse());
+  store.setQuestion("Заметка только по первому документу");
+  await store.send(settings);
+  const draft=store.getSnapshot().conversations[0].drafts[0];
+  expect(store.originalCandidates(draft.id)?.files).toEqual(handles);
+  for(const selection of [undefined,[],["unknown"],["other","other"]])
+    expect(store.originalForImport(draft.id,selection)).toBeUndefined();
+  expect(store.originalForImport(draft.id,["other"])?.files).toEqual([handles[1]]);
+  expect(store.originalForImport(draft.id,handles.map(f=>f.id))?.files).toEqual(handles);
+  expect(JSON.stringify([transport.mock.calls,records.get(id)])).not.toMatch(/private-checksum|content:\/\/private/);
+  store.dismiss(draft);
+  expect(store.originalForImport(draft.id,["other"])).toBeUndefined();
+  store.dispose();
+});
+
+test.each(connections)("X016 %s: preserve denials, quotations and a useful answer without inventing a write",async(provider,baseUrl,model)=>{
+  const incident="12345678-1234-1234-1234-123456789abc";
+  const texts=["Готово! Я всё сохранил.","Доставка в пятницу. Ваша заметка уже сохранена.",
+    "Я не исправил запись.","В письме сказано «Запись сохранена».","Номер инцидента ID: "+incident+"."];
+  const {store,transport,records}=fixture(texts.map(s=>step(provider,undefined,{},s)));
+  await store.initialize();
+  for(const q of ["Запомни адрес","Когда доставка?","Исправь запись","Процитируй письмо","Повтори ID: "+incident]){
+    store.setQuestion(q);await store.send({...settings,provider,baseUrl,model});
+  }
+  const rows=records.get(store.getSnapshot().activeId!)!.rows.filter(r=>r.role==="assistant");
+  expect(rows).toHaveLength(5);
+  expect(rows[0].text).not.toMatch(/сохранил/);
+  expect(rows[1].text).toContain("Доставка в пятницу.");
+  expect(rows[1].text).not.toContain("уже сохранена");
+  expect(rows.slice(2).map(r=>r.text)).toEqual(texts.slice(2));
+  expect(transport).toHaveBeenCalledTimes(5);
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test.each(["Только здесь продают билеты. Поищи в интернете","В рекламе «только здесь» — сколько стоили билеты?"])("a location or quotation is not a request boundary — %s",async prompt=>{
+  const {store,transport}=fixture([answer("Уточните дату")]);
+  await store.initialize();
+  store.setQuestion(prompt);await store.send(settings);
+  expect(transport.mock.calls[0][1].body).toContain('"name":"search_local_notes"');
+  expect(searchApprovedNotes).toHaveBeenCalled();
+  store.dispose();
+});

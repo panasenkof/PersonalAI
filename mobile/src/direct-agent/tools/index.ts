@@ -141,10 +141,13 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       webRead,edit:creationLimit==="edit",
     };
   }
+  function proseForOwner(raw:string,partial=false) {
+    return visibleProse(raw,partial,new Set([...used.keys(),...readNotes,...notes.map(n=>n.id),...proposalIds]));
+  }
   function finalReply(raw:string):string | undefined {
     const state=facts();
     const malformed=malformedToolText(raw);
-    const answer=visibleProse(raw).trim();
+    const answer=proseForOwner(raw).trim();
     if (!answer) return "Не удалось получить читаемый ответ. Повторите сообщение.";
     if (!malformed && (options.skipLocalMemory || options.contextOnly)) return answer;
     const issue=malformed ? "protocol" : unsupportedClaim(answer,state);
@@ -156,7 +159,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.onText?.("");
     if (issue!=="protocol" && (state.draft || state.otherPreview || operationFailed || draftAttempted ||
         issue!=="draft" && issue!=="confirmation" && issue!=="access"))
-      return verifiedReply(issue,state);
+      return verifiedReply(issue,state,answer);
     // Never replay a malformed message or any inline image. Keep the
     // original budget and require space for a typed call + answer.
     const inlineImages = options.attachments?.some(f=>f.kind==="image") ||
@@ -292,7 +295,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   return { forRequest, finalReply,
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
-      const prose=visibleProse(text,true);
+      const prose=proseForOwner(text,true);
       options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},

@@ -42,7 +42,7 @@ describe("Nebula Home native B+C screen contracts", () => {
     expect(home).toContain("<PromptInput");
     expect(home).toContain("<VoiceInput");
     expect(home).toContain("normalization.toggle(settings)");
-    expect(home).toContain("void store.send(settings)");
+    expect(home).toContain("store.send(settings,approval)");
     expect(home).toContain('accessibilityLabel="Прикрепить файл к сообщению"');
     // Found media still opens the corresponding memory entry, including after results UI extraction.
     expect(home).toContain('onOpenNote(result.id, original ? result.photoAttachmentId : undefined)');

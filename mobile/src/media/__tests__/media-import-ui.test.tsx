@@ -1130,3 +1130,22 @@ test.each([true,false])("review chat document with its original only if unchange
     title:draft.title,body:draft.body,file:expect.objectContaining({name:file.name}),
   }),expect.anything());
 });
+
+test.each([true,false])("a local PDF remains readable without Whisper, audio first %s",async first=>{
+  const assets=[{uri:"file:///cache/lecture.mp3",name:"lecture.mp3",mimeType:"audio/mpeg"},
+    {uri:"file:///cache/outline.pdf",name:"outline.pdf",mimeType:"application/pdf"}];
+  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:first?assets:assets.reverse()});
+  (extractMedia as jest.Mock).mockResolvedValueOnce("Конспект занятия");
+  const ui=render(<MemoryImportScreen/>);
+  fireEvent.press(ui.getByLabelText("Выбрать файл для памяти"));
+  await waitFor(()=>expect(ui.getByText(/outline.pdf/)).toBeTruthy());
+  if(!ui.queryByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"))
+    fireEvent.press(ui.getByLabelText("Распознавание"));
+  fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
+  fireEvent.press(ui.getByLabelText("Извлечь сведения из файла"));
+  await waitFor(()=>expect(ui.getByText(/Пропущено. Установите Whisper/)).toBeTruthy());
+  expect(ui.getByLabelText("Распознанное содержимое файла").props.value).toContain("Конспект занятия");
+  expect(extractMedia).toHaveBeenCalledTimes(1);
+  expect((extractMedia as jest.Mock).mock.calls[0][0].name).toBe("outline.pdf");
+  expect(saveMediaNote).not.toHaveBeenCalled();
+});

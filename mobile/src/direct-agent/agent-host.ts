@@ -319,7 +319,7 @@ export function pendingTurnPatch(input: {
     title:current.rows.length ? current.title : prompt.slice(0,60) ||
       (fileCount>1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
     // Supersede only the retried error, after the new request is durable.
-    rows:row ? [...current.rows,row] : current.rows.at(-1)?.error ? current.rows.slice(0,-1) : current.rows,
+    rows:row ? [...current.rows,row] : (current.rows.at(-1)?.error || current.rows.at(-1)?.photoAction) ? current.rows.slice(0,-1) : current.rows,
   });
 }
 

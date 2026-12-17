@@ -6,10 +6,14 @@ import type { ToolSpec, TurnState } from "./types";
 
 /** The same bounded/cursor-checked article reader, now in one source module. */
 export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec[]{
+  const continuing=options.keepArticleScope || preservesSelection(options.prompt);
+  // Keep the semantic continuation tool for ordinary follow-ups. An explicit
+  // new window cannot be answered by replaying the old cursor.
+  const changedScope=!continuing && /(?:^|\s)(?:за (?:эт|текущ|прошл|последн|предыдущ)|на (?:эт|прошл)|новая тема|сменим тему|вместо этого|с \d)/iu.test(options.prompt);
   const pages=limited(()=>turn.articleRequests.size>=3,"article_page_budget_exhausted",
     "Попроси пользователя «Показать ещё». Исходные тема, даты и курсор сохранятся в диалоге.");
   return [
-    ...(options.selectArticles && !options.keepArticleScope && !preservesSelection(options.prompt) ? [{...pages,
+    ...(options.selectArticles && !continuing ? [{...pages,
       definition: { name: "select_local_articles",
         description: "Постранично выбрать СОХРАНЁННЫЕ ссылки на статьи по теме и календарной неделе из разрешённых стандартных заметок. Дата по умолчанию — сохранение; published = только дата, указанная самим сайтом, не независимо проверенная. Результат — МЕТАДАННЫЕ, не прочитанный текст. Для выжимки дочитай read_local_note по id/version. Не путай count с числом прочитанных материалов. Максимум 3 страницы за сообщение.",
         parameters: { type: "object", properties: {
@@ -40,7 +44,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
         Number.isSafeInteger(r.count) && Array.isArray(r.records) && typeof r.hasMore === "boolean"
         ? (r.records as unknown[]).length ? "found" as const : "empty" as const : "failed" as const,
     }] : []),
-    ...(options.selectArticles && options.articleContinuation?.nextCursor ? [{...pages,
+    ...(options.selectArticles && !changedScope && options.articleContinuation?.nextCursor ? [{...pages,
       definition: {name:"continue_local_articles",
         description:"Продолжить прежнюю сохранённую подборку статей: ИСХОДНАЯ тема, режим дат и зафиксированное календарное окно из зашифрованного диалога. Не пересчитывать неделю и не начинать с первой страницы. Только метаданные, полный текст дочитывать отдельно.",
         parameters:{type:"object",properties:{},required:[],additionalProperties:false},

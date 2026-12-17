@@ -13,9 +13,9 @@ export function mediaKind(file: ImportFile): MediaKind {
 
 /** Picker/share providers sometimes expose a MediaStore row number in place of
  * the original name. Keep a supplied name and never resolve a URL to find one. */
-export function incomingName(name:string | null | undefined,mime:string | null | undefined,index:number) {
+export function incomingName(name:string | null | undefined,mime:string | null | undefined,index:number,origin:"display"|"uri"="display") {
   const given=name?.trim();
-  if (given && !/^\d{10,}(?:\.[a-z0-9]{1,8})?$/i.test(given)) return given;
+  if (given && !(origin==="uri" && /^\d{10,}(?:\.[a-z0-9]{1,8})?$/i.test(given)) && !/[\\/\x00-\x1f]|^(?:file|content):/i.test(given)) return given;
   const type=mime?.split("/")[0];
   const label=type==="image" ? "Фото" : type==="audio" ? "Аудио" : type==="video" ? "Видео" : "Файл";
   const suffix=given?.match(/\.[a-z0-9]{1,8}$/i)?.[0] ?? "";

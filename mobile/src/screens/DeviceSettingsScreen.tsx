@@ -68,8 +68,8 @@ export function DeviceSettingsScreen() {
       <NebulaSettingRow icon="database" title="Управление памятью"
         summary="Поиск, добавление, архив и корзина"
         onPress={() => navigation.navigate("LocalMemory")} />
-      <NebulaSettingRow icon="search" title="Умный поиск по памяти"
-        summary="Поиск по смыслу и дополнительные слова" onPress={() => open("smart-search")} />
+      <NebulaSettingRow icon="search" title="Настройки работы с памятью"
+        summary="Прошлые беседы, поиск по смыслу и дополнительные слова" onPress={() => open("smart-search")} />
       <NebulaSettingRow icon="archive" title="Резервные копии"
         summary="Записи и диалоги · перенос на другой телефон"
         onPress={() => navigation.navigate("MemoryBackup")} />

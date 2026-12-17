@@ -81,3 +81,35 @@ test("QA-29: neither prose alone nor a failed proposal can issue a receipt",asyn
     }
   }
 });
+
+test.each([
+  ["Исправь ошибку в тексте и создай заметку",true],
+  ["Исправь, пожалуйста, опечатки и создай новую заметку",true],
+  ["Вычитай фразу «создай заметку»",false],
+  ["Исправь опечатку в прежней записи",false],
+  ["Исправь, пожалуйста, опечатки и не создавай новую заметку",false],
+  ["Обнови запись о велосипеде",false],
+  ["Новая тема. Создай запись о велосипеде",true],
+])("creation availability follows the requested object — %s",async(prompt,available)=>{
+  const propose=jest.fn().mockReturnValue("real-draft");
+  const catalog=createToolCatalog({settings:{provider:"openai",model:"gpt-4.1",baseUrl:"https://api.openai.com/v1",
+    apiKey:"key",webSearchKey:"",allowWeb:false},prompt,history:[],lookup:jest.fn(),propose},[],[],[]);
+  expect(catalog.definitions.some(t=>t.name==="draft_memory_fact")).toBe(available);
+  await catalog.run("draft_memory_fact",{title:"Объявление",body:"В субботу",kind:"note",date:null,person:null});
+  expect(propose).toHaveBeenCalledTimes(available?1:0);
+});
+
+test("a streamed ticket number survives cancellation while a verified internal id stays local",()=>{
+  const customer="12345678-1234-1234-1234-123456789abc";
+  const service="12345678-abcd-4321-1234-123456789def";
+  const emit=jest.fn();
+  const catalog=createToolCatalog({settings:{provider:"openai",model:"gpt-4.1",baseUrl:"https://api.openai.com/v1",
+    apiKey:"key",webSearchKey:"",allowWeb:false},prompt:"Повтори номер "+customer,history:[],
+    lookup:jest.fn(),propose:jest.fn(),onText:emit},[],[],[{id:service,title:"Талон",via:"assistant"}]);
+  const answer="Номер заявки ID: "+customer;
+  catalog.onText!(answer);
+  expect(emit).toHaveBeenLastCalledWith(answer);
+  for(let i=1;i<=service.length;i++)catalog.onText!(answer+". ID: "+service.slice(0,i));
+  expect(JSON.stringify(emit.mock.calls)).not.toContain("12345678-abcd");
+  expect(catalog.finalReply(answer+". ID: "+service)).toBe(answer+".");
+});

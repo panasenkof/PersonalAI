@@ -10,6 +10,8 @@ const mockLargeUtf8Slices=jest.fn();
 const mockPdfWindows=jest.fn();
 jest.mock('../document-chunks',()=>({readUtf8SourceSlices:(...args:any[])=>mockLargeUtf8Slices(...args)}));
 jest.mock('../pdf-window-reader',()=>({readPdfTextWindows:(...args:any[])=>mockPdfWindows(...args)}));
+const mockRead=jest.fn();
+const mockOpen=jest.fn();
 let mockUnlocked=true;let mockSize=100;const mockDelete=jest.fn();
 let mockPdfHeader = new Uint8Array([37,80,68,70,45]);
 jest.mock('expo-image-manipulator',()=>({manipulateAsync:jest.fn(),SaveFormat:{JPEG:'jpeg'}}));
@@ -24,7 +26,11 @@ jest.mock('expo-file-system',()=>({
     get size(){return mockSize;}
     get md5(){return "file-digest";}
     delete(){mockDelete(this.uri);}
-    open(){return {readBytes:()=>mockPdfHeader,close:jest.fn()};}
+    create(){}
+    open(){mockOpen(this.uri);let read=false;return {readBytes:()=>{
+      if(this.uri.startsWith("content:")){if(mockRead.getMockImplementation())return mockRead();if(read)return new Uint8Array();read=true;}
+      return mockPdfHeader;
+    },writeBytes:jest.fn(),close:jest.fn()};}
   }
 }));
 jest.mock('../../local-memory/storage',()=>({localMemorySessionUnlocked:()=>mockUnlocked}));
@@ -64,7 +70,7 @@ test('oversized photo is resized locally before any base64 read; both copies are
   (readAsStringAsync as jest.Mock).mockResolvedValue('/9j/2Q==');
   const {files}=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(manipulateAsync).toHaveBeenCalledTimes(1);
-  expect(files[0]).toMatchObject({mime:'image/jpeg',kind:'image',size:4,name:'Фото 1.jpg'});
+  expect(files[0]).toMatchObject({mime:'image/jpeg',kind:'image',size:4,name:'1000042476.jpg'});
   expect(mockDelete).toHaveBeenCalledWith('file:///cache/resized.jpg');
   expect(mockDelete).toHaveBeenCalledWith('file:///cache/pic.jpg');
 });
@@ -303,7 +309,7 @@ test('Android documents filter and ephemeral original do not leak paths or retai
   try {
     const uri="content://provider/document/volume%3AFolderA%2F08.txt";
     (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:[{uri,name:"08.txt",mimeType:"text/plain"}]});
-    const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,true);
+    const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"document");
     expect(getDocumentAsync).toHaveBeenCalledWith(expect.objectContaining({
       type:["application/pdf","text/*","application/json"],copyToCacheDirectory:false,
     }));
@@ -312,4 +318,85 @@ test('Android documents filter and ephemeral original do not leak paths or retai
     expect(mockDelete).toHaveBeenCalledWith("file:///cache/chat-file-id.txt");
     expect(mockDelete).not.toHaveBeenCalledWith(uri);
   } finally {platform.restore();}
+});
+
+test("the four transient filters share one supported union and a wrong category does not read",async()=>{
+  const filters:string[][]=[];
+  for(const category of ["photo","audio","document","all"] as const){
+    const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,category);
+    filters.push((getDocumentAsync as jest.Mock).mock.calls.at(-1)![0].type);
+    expect(result.files).toHaveLength(category==="document" || category==="all" ? 1 : 0);
+  }
+  expect(filters[0].every(t=>t.startsWith("image/"))).toBe(true);
+  expect(filters[1].every(t=>t.startsWith("audio/"))).toBe(true);
+  expect(new Set(filters[3])).toEqual(new Set(filters.slice(0,3).flat()));
+  expect(readAsStringAsync).toHaveBeenCalledTimes(2);
+});
+
+test.each([true,false])("a rejected third file frees a slot, accepted %s does not trigger fourth-file ASR",async accepted=>{
+  const existing=["1","2"].map(id=>({id,name:id+".txt",kind:"text" as const,mime:"text/plain",data:"A",size:3}));
+  const audio={uri:"file:///cache/voice.mp3",name:"lecture.mp3",mimeType:"audio/mpeg"};
+  (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:[
+    accepted?asset:{...asset,name:"photo.bmp",mimeType:"image/bmp"},audio]});
+  (transcribeAudioFile as jest.Mock).mockResolvedValueOnce("лекция");
+  const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"all",existing);
+  expect(result.files).toHaveLength(1);
+  expect(result.failures).toHaveLength(1);
+  expect(initWhisper).toHaveBeenCalledTimes(accepted?0:1);
+  expect(transcribeAudioFile).toHaveBeenCalledTimes(accepted?0:1);
+});
+
+test("known oversize audio from Android is rejected before caching or recognition",async()=>{
+  const platform=jest.replaceProperty(Platform,"OS","android");
+  try{
+    (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:[
+      {uri:"content://private/777",name:"123456789012.mp3",mimeType:"audio/mpeg",size:21*1024*1024}]});
+    const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"audio");
+    expect(result.failures[0]).toMatchObject({name:"123456789012.mp3",reason:expect.stringContaining("20 МБ")});
+    expect(mockOpen).not.toHaveBeenCalled();
+    expect(initWhisper).not.toHaveBeenCalled();
+  }finally{platform.restore();}
+});
+
+test.each([["photo",true],["photo",false],["audio",true],["audio",false]] as const)(
+  "a mixed %s selection keeps file order, first %s, with or without a caption",async(kind,first)=>{
+    const image={uri:"file:///cache/camera.png",name:"camera.png",mimeType:"image/png"};
+    const voice={uri:"file:///cache/talk.mp3",name:"talk.mp3",mimeType:"audio/mpeg"};
+    const note={...asset,name:kind==="photo"?"estimate.txt":"outline.txt"};
+    const assets=[kind==="photo"?image:voice,note];
+    if(!first)assets.reverse();
+    (readAsStringAsync as jest.Mock).mockImplementation(async uri=>uri===image.uri?"iVBORw0KGgo=":"План поездки");
+    (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets});
+    const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"all");
+    expect(result.failures).toEqual([]);
+    expect(result.files.map(f=>f.name.replace("Транскрипт аудио: ",""))).toEqual(assets.map(f=>f.name));
+    for(const caption of ["","Сравни материалы"]){
+      const parts=JSON.stringify(chatContent(caption,result.files,"responses"));
+      expect(parts.indexOf(assets[0].name)).toBeLessThan(parts.indexOf(assets[1].name));
+      expect(parts).not.toContain("file://");
+      if(caption)expect(parts.indexOf(caption)).toBeGreaterThan(parts.indexOf(assets[1].name));
+    }
+  });
+
+test.each(["size","locked","denied"])("Android staging bounds and cleans a provider with unknown size — %s",async cause=>{
+  const platform=jest.replaceProperty(Platform,"OS","android");
+  try{
+    (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:[
+      {uri:"content://private/untrusted",name:"secret.txt",mimeType:"text/plain"}]});
+    mockRead.mockImplementation(()=>{
+      if(cause==="denied")throw new Error("content://private/untrusted");
+      if(cause==="locked")mockUnlocked=false;
+      return new Uint8Array(128*1024);
+    });
+    const selection=pickChatAttachmentsWithResults(new AbortController().signal);
+    if(cause==="locked")await expect(selection).rejects.toThrow("прерван");
+    else {
+      const result=await selection;
+      expect(result.files).toHaveLength(0);
+      expect(JSON.stringify(result.failures)).not.toContain("private");
+      expect(mockRead).toHaveBeenCalledTimes(cause==="size"?49:1);
+    }
+    expect(readAsStringAsync).not.toHaveBeenCalled();
+    expect(mockDelete).toHaveBeenCalledWith("file:///cache/chat-file-id.txt");
+  }finally{platform.restore();}
 });

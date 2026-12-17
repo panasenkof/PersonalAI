@@ -34,7 +34,7 @@ function sourceParts(url: string) {
 /** One existing bubble; layout and all callbacks remain owned by HomeScreen. */
 export function ChatRowView({
   receiptDisabled, translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, movingRowId,
-  onSaveReply, onOpenNote, onRetryRequest, onPhotoAction,
+  onSaveReply, onOpenNote, onRetryRequest, onPhotoAction, photoRecovery,
   onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource, onOpenHistory,
 }: {
   receiptDisabled?:boolean;
@@ -51,6 +51,7 @@ export function ChatRowView({
   onSaveReply: (rowId: string) => void;
   onOpenNote: (noteId: string, photoAttachmentId?: string, eventSource?:import("../../local-memory/types").NoteSource) => void;
   onRetryRequest?: () => void;
+  photoRecovery?: "model"|"import"|"prepare"|"retry"|"missing"|"checking";
   onPhotoAction: (action: NonNullable<PresentedChatRow["photoAction"]>) => void;
   onConfirmProposal: (rowId: string, target:object, selectedInboxIds?:readonly string[]) => void;
   onDismissProposal: (rowId: string, target:object) => void;
@@ -118,13 +119,13 @@ export function ChatRowView({
         </View> : null}
         {item.role === "user" && item.photoCount ?
           <Text style={{color:t.userText,lineHeight:22}}>Фото в сообщении: {item.photoCount}</Text> : null}
-        {item.photoAction && onRetryRequest ?
-          <NebulaAction icon="refresh-cw" label="Повторить поиск по фото" size="compact"
-            disabled={busy || !canSend} onPress={onRetryRequest} /> : null}
-        {item.photoAction ? <NebulaAction
-          icon={item.photoAction === "import" ? "plus-circle" : "settings"}
-          label={item.photoAction === "model" ? "Выбрать модель" : item.photoAction === "import" ? "Добавить фото в память" : "Подготовить фото"}
-          onPress={() => onPhotoAction(item.photoAction!)} /> : null}
+        {photoRecovery==="missing" ? <Text style={{color:t.muted}}>Фото больше недоступно. Прикрепите его заново.</Text>
+          : photoRecovery==="checking" ? <Text style={{color:t.muted}}>Проверяю готовность поиска…</Text>
+          : photoRecovery==="retry" ? <NebulaAction icon="refresh-cw" label="Повторить поиск по фото" size="compact"
+              disabled={busy || !canSend || !onRetryRequest} onPress={()=>onRetryRequest?.()} />
+          : photoRecovery ? <NebulaAction icon={photoRecovery==="import" ? "plus-circle" : "settings"}
+              label={photoRecovery==="model" ? "Выбрать модель" : photoRecovery==="import" ? "Добавить фото в память" : "Подготовить фото"}
+              onPress={()=>onPhotoAction(photoRecovery)}/> : null}
         {item.role === "assistant" && !item.streaming ?
           <ChatProposalCards row={item}
             busy={busy || Boolean(movingRowId)}

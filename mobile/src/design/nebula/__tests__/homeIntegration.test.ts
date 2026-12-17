@@ -57,7 +57,7 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(home).toContain("resolveNebulaHomePhase");
     expect(home).toContain("onVoicePhaseChange={setVoicePhase}");
     expect(home).toContain("onPhaseChange={onVoicePhaseChange}");
-    expect(home).toContain('store.send(settings)');
+    expect(home).toContain('store.send(settings,approval)');
     expect(home).toContain('store.stop()');
     expect(home).toContain('store.select(c.id)');
     expect(home).toContain('VoiceInput key=');
@@ -73,7 +73,7 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(home).toContain("onPreview={setPreviewId}");
     expect(home).toContain("<ChatAttachmentPreview file={preview}");
     expect(home).toContain("filter(f => f.id !== id)");
-    expect(home).toContain("void store.send(settings)");
+    expect(home).toContain("store.send(settings,approval)");
     const importer = readFileSync(join(base, "..", "..", "screens", "MemoryImportScreen.tsx"), "utf8");
     expect(importer.split("async function camera()")[1].split("useEffect")[0]).toContain("setKeepOriginal(true)");
   });

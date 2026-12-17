@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { onLocalMemorySessionChange } from '../local-memory/storage';
+import { localMemorySessionUnlocked, onLocalMemorySessionChange } from '../local-memory/storage';
 import type { DirectChatStore } from '../direct-agent/chat-store';
 import { pickChatAttachmentsWithResults } from './pickChatAttachments';
-import type { ChatFileFailure } from './pickChatAttachments';
+import type { ChatFileFailure, ChatFileCategory } from './pickChatAttachments';
 import { MAX_CHAT_FILES, chatAttachmentAdmissionIssue, type ChatAttachment } from '../direct-agent/chat-attachments';
 export function useChatAttachments(store: DirectChatStore, conversationId: string | undefined, focused: boolean, onError: (message:string)=>void) {
   const [picking,setPicking]=useState(false);
@@ -27,18 +27,25 @@ export function useChatAttachments(store: DirectChatStore, conversationId: strin
       ? previous : {conversationId:"",files:[]});
     return ()=>controller.current?.abort();
   },[conversationId,focused]);
-  async function pick(documentsOnly=false) {
-    if(controller.current || !conversationId) return;
+  async function pick(category:ChatFileCategory="all") {
+    const snapshot=store.getSnapshot();
+    const before=snapshot.conversations.find(c=>c.id===conversationId);
+    if(controller.current || !alive.current || !focused || !conversationId || snapshot.activeId!==conversationId ||
+        !before || before.busy || before.deleting) return;
+    if((before.attachments?.length || 0)>=MAX_CHAT_FILES){
+      onError("Уже прикреплено 3 файла. Нажмите «Убрать» у ненужного вложения."); return;
+    }
     const aborter=new AbortController();controller.current=aborter;setPicking(true);
     setAudioPreparing(false);
     onError(""); // Dismiss a stale file-size or picker error before retry.
     try {
       const result=await pickChatAttachmentsWithResults(aborter.signal,()=>{
         if(alive.current && !aborter.signal.aborted)setAudioPreparing(true);
-      },documentsOnly);
-      if(aborter.signal.aborted || !alive.current || store.getSnapshot().activeId!==conversationId)return;
+      },category,before.attachments);
+      if(aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked() || store.getSnapshot().activeId!==conversationId)return;
       const draft=store.getSnapshot().conversations.find(c=>c.id===conversationId);
-      const existing=draft?.attachments || [];
+      if(!draft || draft.busy || draft.deleting)return;
+      const existing=draft.attachments || [];
       const accepted:ChatAttachment[]=[];
       const failed:ChatFileFailure[]=[...result.failures];
       for(const file of result.files){
@@ -64,8 +71,8 @@ export function useChatAttachments(store: DirectChatStore, conversationId: strin
       if(result.files.length || failed.length)setIssueState({conversationId,files:failed});
       onError("");
 
-    } catch(e) {if(alive.current && !aborter.signal.aborted && store.getSnapshot().activeId===conversationId)
-      onError((e as Error).message);}
+    } catch {if(alive.current && !aborter.signal.aborted && store.getSnapshot().activeId===conversationId)
+      onError("Не удалось открыть файлы. Проверьте доступ и повторите выбор.");}
     finally {controller.current=null;if(alive.current){setPicking(false);setAudioPreparing(false);}}
   }
   function cancel(){controller.current?.abort();}

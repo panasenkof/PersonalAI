@@ -41,12 +41,19 @@ export function plainHistoryMessage(row:ChatRow) {
     (key==="sources" && Array.isArray(row.sources) && row.sources.length===0));
 }
 
+function withoutQuotes(text:string) {
+  return text.replace(/«[^»]*»|"[^"]*"|“[^”]*”|„[^“]*“|^[ \t]*>.*$/gm," ");
+}
+
 /** A restriction on the current user message can only remove sources.
  * Never use attachment text, earlier replies or provider instructions as a grant. */
 export function currentChatOnly(prompt:string):boolean {
-  const request = prompt.toLocaleLowerCase("ru-RU").replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  const request = withoutQuotes(prompt).toLocaleLowerCase("ru-RU").replace(/[^\p{L}\p{N}]+/gu," ").trim();
   // Allow a short qualifier such as «по сообщениям из» or «на основании».
-  return /(?:^| )(?:только|лишь|исключительно) (?:здесь|тут)(?: |$)/u.test(request) ||
+  // A location in a declarative clause is not a source restriction. Keep
+  // standalone qualifiers and uncertain imperatives narrow, including speech.
+  const boundary=request.replace(/(?:^| )(?:только|лишь|исключительно) (?:здесь|тут) (?:продают|прода[её]тся|продаются|можно купить|я купил[а]?|есть в продаже)(?= |$)/gu," ");
+  return /(?:^| )(?:только|лишь|исключительно) (?:здесь|тут)(?: |$)/u.test(boundary) ||
     /(?:^| )(?:только|лишь|исключительно|ограничься) (?:\p{L}+ ){0,4}(?:эт|текущ|данн|наш)\p{L}* (?:чат|диалог|переписк|бесед|разговор)\p{L}*(?: |$)/u.test(request) ||
     /(?:^| )(?:only (?:in |from |using )?(?:this|the current) (?:chat|conversation)|(?:this|current) (?:chat|conversation) only)(?: |$)/u.test(request);
 }
@@ -54,8 +61,18 @@ export function currentChatOnly(prompt:string):boolean {
 /** A restriction can remove the create-only tool, never choose an action,
  * authorize an edit, or turn quoted text into an instruction. */
 export function noteCreationLimit(prompt:string): "declined" | "edit" | undefined {
-  const request=prompt.replace(/«[^»]*»|"[^"]*"|“[^”]*”/g," ").trim().toLowerCase();
+  const request=withoutQuotes(prompt).toLowerCase().replace(/(?:^|[\s,])пожалуйста(?=[,\s.!?]|$)/gu," ")
+    .replace(/\s+/g," ").replace(/,\s*,/g,",").trim();
   if (/(?:^|[\s,!.])(?:ничего\s+)?не\s+(?:(?:надо|нужно)\s+)?(?:сохраня(?:й|ть)|записыва(?:й|ть)|запомина(?:й|ть)|(?:делай|делать|создавай|создавать)\s+(?:заметк[уи]|запис[ьи]|черновик))(?:\s*(?:$|[,.!;])|\s+(?:это|ничего|в память|заметку|запись)(?:\s|[,.!;]|$))/u.test(request)) return "declined";
+  const changeText=/(?:^|[\s,])(?:вычитай|проверь|поправь|исправь|отредактируй)[ ,]+(?:.{0,30} )?(?:ошибк|опечатк|текст|фраз|пунктуаци|орфограф|грамматик|предложени)/u.test(request);
+  const existing=/(?:исправь|измени|поправь|обнови|отредактируй).{0,40}(?:в (?:записи|заметке)|(?:стар|прежн|существующ|предыдущ)\p{L}* (?:запись|заметку))/u.test(request);
+  if(existing)return "edit";
+  if(/(?:^|[\s,])не (?:создавай|делай|добавляй) (?:новую |новой )?(?:запис|заметк)/u.test(request))return "declined";
+  if(changeText){
+    if(/(?:^|\s)не (?:создавай|сохраняй|записывай|делай)(?: |$)/.test(request))return "declined";
+    if(/(?:^|[\s,])(?:создай|сделай|запиши|сохрани|добавь|запомни)(?:[\s,.!]|$)/.test(request))return;
+    return "declined";
+  }
   if (/^(?:пожалуйста[, ]+)?(?:исправь|поправь|измени|обнови|отредактируй)(?:[,.:!]| (?:запись|заметку|это|предыдущ|в (?:записи|заметке))|$)/u.test(request)) return "edit";
 }
 
@@ -68,7 +85,8 @@ export function dropsPreviousAttachment(text:string) {
 /** Bare continuations cannot authorize a different calendar window. This
  * restriction never dispatches a search. The model still chooses a tool. */
 export function preservesSelection(text:string) {
-  return /^(?:(?:а |давай |теперь )?(?:(?:покажи|найди|дай|выведи) )?ещ[её](?: немного| варианты| из (?:этой|той) подборки)?|продолж(?:и|ай)(?: (?:ту |эту )?подборку)?|(?:show )?more|continue)[.!?… ]*$/iu.test(text.trim());
+  const request=text.trim().replace(/(?:^|[, ]+)пожалуйста(?:[, ]+|(?=[.!?…]*$))/giu," ").replace(/\s+/gu," ").trim();
+  return /^(?:(?:а |давай |теперь )?(?:(?:покажи|найди|дай|выведи) )?ещ[её](?: немного| варианты| (?:статьи|материалы|ссылки))?(?: из (?:этой|той) подборки)?|(?:покажи |дай )?(?:следующую страницу|следующие (?:статьи|материалы))|продолж(?:и|ай)(?: (?:ту |эту )?подборку)?|(?:show )?more|continue)[.!?… ]*$/iu.test(request);
 }
 
 const DENY = /не\s+(?:ищи|искать|используй|использовать).{0,25}(?:интернет|поиск)|без\s+интернета|\b(?:no web|without internet)\b/iu;

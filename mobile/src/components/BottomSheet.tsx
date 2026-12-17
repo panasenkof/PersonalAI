@@ -36,7 +36,7 @@ function SheetContent({ title, close, children }: { title: string; close: () => 
       <View accessibilityViewIsModal style={{ maxHeight: "85%", backgroundColor: t.panel, borderTopLeftRadius: 26, borderTopRightRadius: 26, paddingTop: 10, paddingBottom: insets.bottom }}>
         <View style={{ width: 40, height: 4, borderRadius: 2, alignSelf: "center", backgroundColor: t.line, marginBottom: 6 }} />
         <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 20, gap: 12 }}>
-          <Text style={{ flex: 1, color: t.text, fontSize: 22, fontWeight: "800" }}>{title}</Text>
+          <Text accessibilityRole="header" style={{ flex: 1, color: t.text, fontSize: 22, fontWeight: "800" }}>{title}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={"Закрыть панель " + title} style={{ minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center" }} onPress={close}>
             <Feather name="x" size={22} color={t.muted} />
           </Pressable>

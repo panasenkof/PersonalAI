@@ -23,8 +23,8 @@ beforeEach(() => {
   mockParams.current = undefined;
   mockGuard.enabled = false; mockGuard.callback = null;
   (loadDirectConnections as jest.Mock).mockResolvedValue({ activeId: "one", connections: [
-    { ...newDirectConnection("openai", "one"), name: "OpenAI", apiKey: "key-a" },
-    { ...newDirectConnection("anthropic", "two"), name: "Anthropic", baseUrl: "https://my.example/v1", apiKey: "key-b", model: "my-claude" },
+    { ...newDirectConnection("openai", "one"), name: "OpenAI", apiKey: "key-a", allowHistory:true },
+    { ...newDirectConnection("anthropic", "two"), name: "Anthropic", allowHistory:true, baseUrl: "https://my.example/v1", apiKey: "key-b", model: "my-claude" },
   ] });
   (saveDirectConnections as jest.Mock).mockResolvedValue(undefined);
 });
@@ -32,7 +32,7 @@ test("edits survive switching profiles; save selects the current profile and lea
   const v = render(<DirectAgentSettingsScreen />);
   await waitFor(() => v.getByLabelText("Адрес API LLM"));
   fireEvent.changeText(v.getByLabelText("Название модели"), "gpt-4.1");
-  fireEvent(v.getByLabelText("Учитывать прошлые беседы"), "valueChange", true);
+  expect(v.queryByLabelText("Учитывать прошлые беседы")).toBeNull();
   fireEvent.press(v.getByLabelText("Подключение Anthropic"));
   expect(v.getByLabelText("Адрес API LLM").props.value).toBe("https://my.example/v1");
   expect(v.getByLabelText("API-ключ LLM").props.value).toBe("key-b");
@@ -41,7 +41,7 @@ test("edits survive switching profiles; save selects the current profile and lea
   fireEvent.press(v.getByText("Сохранить настройки"));
   await waitFor(() => expect(mockBack).toHaveBeenCalledTimes(1));
   expect(saveDirectConnections).toHaveBeenCalledWith("guest", expect.objectContaining({ activeId: "one", connections: expect.arrayContaining([
-    expect.objectContaining({ id: "one", model: "gpt-4.1", apiKey: "key-a", allowHistory:true }), expect.objectContaining({ id: "two", apiKey: "key-b" }),
+    expect.objectContaining({ id: "one", model: "gpt-4.1", apiKey: "key-a", allowHistory:undefined }), expect.objectContaining({ id: "two", apiKey: "key-b",allowHistory:true }),
   ]) }), "owner");
 });
 test("editing an endpoint clears only that connection's key, and a failed save keeps the editor open", async () => {
