@@ -45,7 +45,7 @@ export function NebulaHomeHeader({
       <NebulaAction label="Запись" icon="edit-2" accessibilityLabel="Проверить запись" onPress={onReview} />
     </View> : <>
     <View style={{ width: 44, height: 44, justifyContent: "center", alignItems: "center" }}>
-      {showOrb ? <NebulaHomeArtwork size={44} phase={orbPhase} /> : null}
+      {showOrb ? <NebulaHomeArtwork size={44} phase={orbPhase} backdrop={t.panel} /> : null}
     </View>
     <View testID="nebula-home-status" accessible accessibilityRole="text"
       accessibilityLabel={"Статус помощника: " + statusText}

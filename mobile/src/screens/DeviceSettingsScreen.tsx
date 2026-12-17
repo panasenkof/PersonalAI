@@ -19,7 +19,7 @@ export function DeviceSettingsScreen(){
     <Pressable key={title} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={summary}
       onPress={onPress} style={({pressed})=>({flexDirection:"row",alignItems:"center",minHeight:70,gap:12,
         paddingVertical:14,opacity:pressed?0.65:1})}>
-      {entry?<SetupOrb size={44}/>:<Badge icon={icon}/>}
+      {entry?<SetupOrb size={44} backdrop={t.soft}/>:<Badge icon={icon}/>}
       <View style={{flex:1,gap:5}}>
         <Text style={{color:t.text,fontWeight:"700",fontSize:16}}>{title}</Text>
         <Text style={{color:t.muted,fontSize:14,lineHeight:20}}>{summary}</Text>

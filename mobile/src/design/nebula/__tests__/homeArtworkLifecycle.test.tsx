@@ -28,7 +28,7 @@ function Scene({ phase = "thinking", focused = true, reading = false, empty = fa
 }) {
   const value = useHomeVisuals(phase, focused, reading, !empty);
   return <ArtworkVisibility.Provider value={value}>
-    <NebulaHomeArtwork size={44} phase={phase} />
+    <NebulaHomeArtwork size={44} phase={phase} backdrop="#191C39" />
     {value.light ? <Text testID="effects">{value.light.variant}</Text> : null}
   </ArtworkVisibility.Provider>;
 }

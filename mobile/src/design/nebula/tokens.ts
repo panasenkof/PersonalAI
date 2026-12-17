@@ -74,13 +74,19 @@ export const nebulaLayout = {
   maxContentWidth: 720,
 } as const;
 
+/** REF-ORB-B's illuminated rim ends at ~62% of the poster's half-width. */
+export const posterFade = { start: 0.59, end: 0.62 } as const;
+
+/** Opaque sRGB surface tokens. Skia uniforms and the phase matrix use [0,1]. */
+export function srgbChannels(hex: string) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) throw new Error("Expected #RRGGBB");
+  return [1, 3, 5].map(index => Number.parseInt(hex.slice(index, index + 2), 16) / 255);
+}
+
 /** Relative luminance per WCAG. Deterministic pure functions for token tests. */
 export function relativeLuminance(hex: string): number {
-  if (!/^#[0-9a-f]{6}$/i.test(hex)) throw new Error("Expected #RRGGBB");
-  const rgb = [1, 3, 5].map(index => {
-    const channel = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
+  const rgb = srgbChannels(hex).map(channel =>
+    channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
   return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
 }
 export function contrastRatio(foreground: string, background: string): number {

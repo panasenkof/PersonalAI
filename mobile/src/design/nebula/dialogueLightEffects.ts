@@ -1,6 +1,7 @@
 import type { NebulaPhase } from "./motion";
 import { NEBULA_ENERGY } from "./hybridShader";
 import { NEBULA_FILAMENT } from "./phaseFilament";
+import { nebulaHomeColors, srgbChannels } from "./tokens";
 import type { Variant, ChatAppearance } from "./visualMode";
 
 export type LightProps = {
@@ -44,6 +45,7 @@ export const stillUniforms = {
   uEnergy: NEBULA_ENERGY.idle,
   uOffline: 0,
   uHomeCanvas: 1,
+  uBackdrop: srgbChannels(nebulaHomeColors.bg),
   uLineR: 0,
   uLineG: 0,
   uLineB: 0,
@@ -62,13 +64,12 @@ export function lineTint(phase: NebulaPhase, glow: number) {
 }
 // A 4x5 Skia color matrix for the existing orb draw. Keep the exact panel
 // background, preserve texture detail and pull highlights toward the phase.
-export function phaseGrade(phase: NebulaPhase, header = false) {
+export function phaseGrade(phase: NebulaPhase, base = stillUniforms.uBackdrop, compact = false) {
   const { uLineR, uLineG, uLineB, uLineIntensity } = lineTint(phase, 1);
   if (!uLineIntensity) return null;
-  const base = (header ? [25, 28, 57] : [14, 16, 36]).map((c) => c / 255);
   const weights = [0.28, 0.39, 0.33];
   const baseY = weights.reduce((sum, n, i) => sum + n * base[i], 0);
-  const ratio = header ? 0.51 : 0.62;
+  const ratio = compact ? 0.51 : 0.62;
   const m: number[] = [];
   [uLineR, uLineG, uLineB].forEach((channel, i) => {
     const a = ratio * (0.13 + 1.6 * channel * channel);

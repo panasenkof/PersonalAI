@@ -122,7 +122,7 @@ export function SetupScreen(){
     {failed && <NebulaAction label="Повторить проверку" onPress={refresh}/>}
     {isWelcome && <>
       <View style={{alignItems:"center",gap:compact?6:10}}>
-        <Orb size={Math.min(width*0.61,height*(compact?0.2:0.28),240)/Math.max(1,fontScale)}/>
+        <Orb size={Math.min(width*0.61,height*(compact?0.2:0.28),240)/Math.max(1,fontScale)} backdrop={t.bg}/>
         {title("Здравствуйте! Я — PersAI",true)}
         {["Помогу запоминать важное, находить информацию, разбираться в документах и решать повседневные задачи.",
           "Просто рассказывайте мне о своих делах. Организацию информации я возьму на себя."].map(s=>
@@ -134,7 +134,7 @@ export function SetupScreen(){
           <Copy prominent>{document?"Когда внести платёж по договору?":"Где лежат запасные ключи?"}</Copy>
         </View>
         <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
-          <Orb size={28}/><View style={{flex:1}}><Copy prominent>{document?"До 15 мая. Срок указан в пункте 4.2 договора.":"Вы оставили их в прихожей, в верхнем ящике комода."}</Copy></View>
+          <Orb size={28} backdrop={t.panel}/><View style={{flex:1}}><Copy prominent>{document?"До 15 мая. Срок указан в пункте 4.2 договора.":"Вы оставили их в прихожей, в верхнем ящике комода."}</Copy></View>
         </View>
         <Link label={document?"Пример с ключами":"Пример с документом"} onPress={()=>show(!document)}/>
       </NebulaSurface>
