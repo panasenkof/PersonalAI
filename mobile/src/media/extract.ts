@@ -1,13 +1,13 @@
 import { videoAudio } from "./video-audio";
 import { extractPdfPages } from "./pdf-pages";
-import { recognizeRussianPhoto, recognizeRussianPdf } from "./russian-ocr";
+import { recognizeRussianPhoto, recognizeRussianPdf, refreshRussianOcrStatus, getRussianOcrStatus } from "./russian-ocr";
 import type { PdfPageCoverage } from "./pdf-pages";
 import * as FileSystem from "expo-file-system/legacy";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { createVideoPlayer } from "expo-video";
 import type { VideoPlayer } from "expo-video";
 import type { DirectAgentSettings } from "../direct-agent/settings";
-import type { FileAsrMode } from "./preferences";
+import { loadMediaPreferences, type FileAsrMode } from "./preferences";
 export type SpeechExtractionSettings = DirectAgentSettings & { fileAsrMode?: FileAsrMode };
 /** File transcription is supported only by the official, tested API endpoint. */
 export function officialAudioProvider(settings: DirectAgentSettings): boolean {
@@ -25,7 +25,7 @@ export function officialAudioModel(settings: DirectAgentSettings): string {
 import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "../direct-agent/settings";
 import { MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_TOKENS, isReasoningModel } from "../direct-agent/limits";
 import { fetchWithTimeout } from "../direct-agent/net";
-import { getWhisperStatus, transcribeAudioFile } from "./whisper";
+import { initWhisper, getWhisperStatus, transcribeAudioFile } from "./whisper";
 import type { Timeouts } from "../direct-agent/net";
 /** Uploading audio or images and reading them can take a few minutes. */
 const LONG_TIMEOUTS: Timeouts = { connectMs: 30_000, idleMs: 180_000, totalMs: 180_000 };
@@ -127,6 +127,97 @@ export function parseProviderTimeSegments(value: unknown, duration?: number): Ex
   return segments;
 }
 
+type LocalReading = {
+  text: string;
+  segments?: ExtractionSegmentInput[];
+  pdfCoverage?: PdfPageCoverage;
+  imageMode?: "offline-ocr";
+  asrProducerId?: "local-whisper";
+};
+
+async function checkFileSize(file:ImportFile,kind:MediaKind) {
+  await fileSize(file, (kind === "video" || kind === "document" ? 80 : kind === "text" ? 1 : kind === "image" ? 8 : 20) * 1024 * 1024);
+}
+
+async function checkVideo(file:ImportFile, signal?:AbortSignal) {
+  await checkFileSize(file,"video");
+  check(signal);
+  const player = createVideoPlayer(null);
+  try { if (await openVideo(player, file.uri, signal) > 600) throw new Error("Разбор видео со звуком: максимум 10 минут. Оригинал можно сохранить без разбора."); }
+  finally { player.release(); }
+}
+
+async function withAudioTrack<T>(file:ImportFile, signal:AbortSignal|undefined, read:(file:ImportFile)=>Promise<T>) {
+  check(signal);
+  const uri=await videoAudio(file.uri,signal);
+  try {
+    check(signal);
+    return await read({uri,name:"audio.wav",mimeType:"audio/wav"});
+  } finally { await FileSystem.deleteAsync(uri,{idempotent:true}).catch(()=>{}); }
+}
+
+// Local readers have no transport, model credentials or permission to upload.
+async function readDeviceContent(file:ImportFile, kind:Exclude<MediaKind,"video">,
+  signal:AbortSignal|undefined, ocr:boolean):Promise<LocalReading> {
+  check(signal);
+  if (kind === "document") {
+    // The native OCR reader preserves the text layer and rasterizes only empty pages.
+    const pdfCoverage=ocr ? await recognizeRussianPdf(file,signal) : await extractPdfPages(file,signal);
+    check(signal);
+    return {text:pdfCoverage.text,segments:pdfCoverage.segments,pdfCoverage,...(ocr ? {imageMode:"offline-ocr" as const} : {})};
+  }
+  if (kind === "image") return {text:await recognizeRussianPhoto(file,signal),imageMode:"offline-ocr"};
+  if (kind === "text") {
+    const text = await FileSystem.readAsStringAsync(file.uri);
+    check(signal);
+    if (!text.trim()) throw new Error("Текстовый файл пуст.");
+    if (text.length > 60_000) throw new Error("Текст длиннее 60 000 символов. Разделите его на части.");
+    return {text};
+  }
+  if (kind === "audio") {
+    if (getWhisperStatus().state !== "ready") throw new Error("Локальный Whisper не установлен. Скачайте модель или явно выберите онлайн-распознавание в настройках медиа.");
+    const text = await transcribeAudioFile(file.uri, signal);
+    check(signal);
+    if (!text) throw new Error("В аудио не удалось распознать речь.");
+    if (text.length > 60_000) throw new Error("Расшифровка слишком длинная. Разделите аудио на части.");
+    return {text,asrProducerId:"local-whisper"};
+  }
+  throw new Error("unsupported_local_media");
+}
+
+/** After a confirmed save, use only installed device capabilities. A failed
+ * PDF OCR attempt may still leave a readable, independently verified layer. */
+export async function readSavedMedia(profile:string,file:ImportFile,signal:AbortSignal):Promise<LocalReading> {
+  check(signal);
+  const kind=mediaKind(file);
+  if (kind==="audio" || kind==="video") {
+    const prefs=await loadMediaPreferences(profile);
+    check(signal);
+    if (prefs.fileAsrMode!=="device") throw new Error("device_asr_not_selected");
+    await initWhisper();
+    check(signal);
+    if (getWhisperStatus().state!=="ready") throw new Error("device_asr_unavailable");
+  }
+  if (kind==="video") {
+    await checkVideo(file,signal);
+    return withAudioTrack(file,signal,async track=>{
+      await checkFileSize(track,"audio");
+      return readDeviceContent(track,"audio",signal,false);
+    });
+  }
+  await checkFileSize(file,kind);
+  check(signal);
+  if (kind==="image" || kind==="document") {
+    await refreshRussianOcrStatus();
+    check(signal);
+    if (getRussianOcrStatus().ready) {
+      try { return await readDeviceContent(file,kind,signal,true); }
+      catch (error) { check(signal); if (kind!=="document") throw error; }
+    } else if (kind==="image") throw new Error("device_ocr_unavailable");
+  }
+  return readDeviceContent(file,kind,signal,false);
+}
+
 /** External extraction is a separate per-file explicit action, independent of
  * the chat's permission to read stored notes. It does not save anything itself.
  */
@@ -137,32 +228,14 @@ async function extractMediaCore(file: ImportFile, settings: SpeechExtractionSett
   imageMode: ImageExtractionMode = "describe"): Promise<string> {
   const kind = mediaKind(file);
   check(signal);
-  await fileSize(file, (kind === "video" || kind === "document" ? 80 : kind === "text" ? 1 : kind === "image" ? 8 : 20) * 1024 * 1024);
-  if (kind === "document") {
-    const pages= imageMode === "offline-ocr" ? await recognizeRussianPdf(file,signal) : await extractPdfPages(file,signal);
-    check(signal);
-    if(onTimedSegments)onTimedSegments(pages.segments);
-    onPdfCoverage?.(pages);
-    return pages.text;
-  }
-  if (kind === "image" && imageMode === "offline-ocr") {
-    return recognizeRussianPhoto(file,signal);
-  }
-  if (kind === "text") {
-    const text = await FileSystem.readAsStringAsync(file.uri);
-    check(signal);
-    if (!text.trim()) throw new Error("Текстовый файл пуст.");
-    if (text.length > 60_000) throw new Error("Текст длиннее 60 000 символов. Разделите его на части.");
-    return text;
-  }
-  // Explicit method wins even when Whisper is already installed. No fallback.
-  if (kind === "audio" && (settings.fileAsrMode || "device") === "device") {
-    if (getWhisperStatus().state !== "ready") throw new Error("Локальный Whisper не установлен. Скачайте модель или явно выберите онлайн-распознавание в настройках медиа.");
-    const text = await transcribeAudioFile(file.uri, signal);
-    check(signal);
-    if (!text) throw new Error("В аудио не удалось распознать речь.");
-    if (text.length > 60_000) throw new Error("Расшифровка слишком длинная. Разделите аудио на части.");
-    return text;
+  await checkFileSize(file,kind);
+  check(signal);
+  if (kind === "document" || kind === "text" || (kind === "image" && imageMode === "offline-ocr") ||
+      (kind === "audio" && (settings.fileAsrMode || "device") === "device")) {
+    const result = await readDeviceContent(file,kind,signal,imageMode === "offline-ocr");
+    if (result.segments) onTimedSegments?.(result.segments);
+    if (result.pdfCoverage) onPdfCoverage?.(result.pdfCoverage);
+    return result.text;
   }
   if (!approved) throw new Error("Разрешите передачу этого файла выбранному провайдеру для разбора.");
   if (!settings.apiKey && !anonymousLocalAllowed(settings)) throw new Error("Настройте ключ подключения для разбора файлов.");
@@ -246,18 +319,13 @@ export async function extractMedia(file: ImportFile, settings: DirectAgentSettin
   if (mediaKind(file) !== "video") return extractMediaCore(file, mediaKind(file) === "audio" ? speechSettings : settings, approved, signal, transport, onTimedSegments, onPdfCoverage, imageMode);
   check(signal);
   if (!approved && ((speechSettings.fileAsrMode || "device") === "online" || getWhisperStatus().state !== "ready")) throw new Error("Разрешите передачу этого файла выбранному провайдеру для разбора.");
-  await fileSize(file, 80 * 1024 * 1024);
-  const player = createVideoPlayer(null);
-  try { if (await openVideo(player, file.uri, signal) > 600) throw new Error("Разбор видео со звуком: максимум 10 минут. Оригинал можно сохранить без разбора."); }
-  finally { player.release(); }
+  await checkVideo(file,signal);
   const parts: string[] = []; let successes = 0;
-  let audioUri = "";
   try {
-    if (!approved && ((speechSettings.fileAsrMode || "device") === "online" || getWhisperStatus().state !== "ready")) throw new Error("Облачное распознавание речи не разрешено.");
-    audioUri = await videoAudio(file.uri, signal);
-    parts.push("Речь из видео:\n" + await extractMediaCore({ uri: audioUri, name: "audio.wav", mimeType: "audio/wav" }, speechSettings, approved, signal, transport)); successes++;
+    const speech = await withAudioTrack(file,signal,track =>
+      extractMediaCore(track,speechSettings,approved,signal,transport));
+    parts.push("Речь из видео:\n" + speech); successes++;
   } catch (e) { check(signal); parts.push("Речь не распознана: " + String((e as Error).message)); }
-  finally { if (audioUri) await FileSystem.deleteAsync(audioUri, { idempotent: true }).catch(() => {}); }
   try { parts.push("Визуальное содержание:\n" + await extractMediaCore(file, settings, approved, signal, transport)); successes++; }
   catch (e) { check(signal); parts.push("Кадры не распознаны: " + String((e as Error).message)); }
   check(signal); if (!successes) throw new Error(parts.join("\n\n")); return parts.join("\n\n");

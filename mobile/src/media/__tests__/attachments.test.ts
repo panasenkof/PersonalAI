@@ -231,7 +231,7 @@ test('append preserves text, classification and provenance; PDF bytes survive re
   const after = await appendNoteAttachments('guest', before.id, before.record_version, [pdf]);
   expect(after.record_version).toBe(before.record_version + 1);
   for (const key of ['title', 'sensitivity', 'collection_id', 'record_status'] as const) expect(after[key]).toEqual(before[key]);
-  for (const [key, value] of Object.entries(before.payload)) expect(after.payload[key]).toEqual(value);
+  expect(after.payload).toMatchObject({...before.payload,source_unread_files:[0,1]});
   expect(after.payload.source_files).toEqual(['photo.png', 'doc.pdf']);
   const row = sqlite.prepare("SELECT * FROM memory_attachments WHERE name='doc.pdf'").get();
   const uri = await materializeAttachment('guest', row);
@@ -656,7 +656,7 @@ test("step 8 E2b real local OCR photo is versioned as partial source extraction 
   const entity=sqlite.prepare("SELECT payload_json FROM memory_entities WHERE id=?").get(id);
   expect(JSON.parse(entity.payload_json).body).toBe("Комментарий пользователя");
   const run=sqlite.prepare("SELECT producer_kind,producer_id,producer_revision,status,coverage FROM memory_extractions").get();
-  expect(run).toEqual({producer_kind:"vision",producer_id:"android-tesseract-5-rus",
+  expect(run).toEqual({producer_kind:"ocr",producer_id:"android-tesseract-5-rus",
     producer_revision:"local-tesseract-rus-v1",status:"partial",coverage:"unknown"});
   expect(sqlite.prepare("SELECT COUNT(*) AS n FROM memory_extraction_fts WHERE memory_extraction_fts MATCH ?").get('"200"').n).toBe(1);
 });
@@ -1261,4 +1261,101 @@ test("Saved preflight fingerprint exactly matches writer for single and album",a
   .toBe(await telegramSavedReceiptFingerprint(album));
  mockUnlocked=false;
  await expect(telegramSavedAlreadyImported("guest","12345","91")).rejects.toThrow("application_locked");
+});
+
+// Exercise the actual post-commit reader only in tests which own its lifetime.
+// The remaining storage tests intentionally inspect the first transaction.
+import {pendingAttachmentText,scheduleAttachmentText} from "../saved-text";
+import {readSavedMedia} from "../extract";
+jest.mock("../extract",()=>({readSavedMedia:jest.fn()}));
+jest.mock("../saved-text",()=>({...jest.requireActual("../saved-text"),scheduleAttachmentText:jest.fn()}));
+function enableSavedReading() {
+  (scheduleAttachmentText as jest.Mock).mockClear().mockImplementationOnce(
+    jest.requireActual("../saved-text").scheduleAttachmentText);
+  return (readSavedMedia as jest.Mock).mockReset();
+}
+
+test("X013: a saved receipt is searchable by its content after reindex, scoped and linked to its original",async()=>{
+  const text="12 мая · Садовый центр · семена · 1 240 ₽";
+  const read=enableSavedReading().mockResolvedValue({text,imageMode:"offline-ocr"});
+  const repo=new SqliteMemoryRepository(mockDb);
+  const item={...input,body:"к отпуску",receipt:"incoming-receipt"};
+  const id=await saveMediaNote("guest",item);
+  const updated=await pendingAttachmentText("guest",id)?.done;
+  expect(updated).toMatchObject({id,record_version:2,sensitivity:"sensitive",
+    payload:{body:item.body,extracted_text:text.replace("1 240","1240")}});
+  expect(mockFiles.has(read.mock.calls[0][1].uri)).toBe(false);
+  expect(mockFiles.has(input.file.uri)).toBe(true);
+  expect(sqlite.prepare(`SELECT a.entity_id,r.producer_kind,s.text FROM memory_attachments a
+    JOIN memory_extractions r ON r.attachment_id=a.id JOIN memory_extraction_segments s ON s.extraction_id=r.id`).all())
+    .toEqual([{entity_id:id,producer_kind:"ocr",text}]);
+  await reindexAll(mockDb);
+  for(const query of ["Садовый центр","семена","1240","отпуску"])
+    expect((await repo.searchNotes(query)).map(n=>n.id)).toEqual([id]);
+  expect(await repo.noteSourcesCurrent([{id,version:2}])).toBe(false);
+  expect(await saveMediaNote("guest",item)).toBe(id);
+  expect(scheduleAttachmentText).toHaveBeenCalledTimes(1);
+});
+
+test("X013: append uses committed IDs, survives an unread sibling and keeps prior owner edits",async()=>{
+  const id=await saveMediaNote("guest",{...input,extractedText:"Моя правка"});
+  const files=["one","two","three"].map(x=>({uri:"file:///"+x,name:"document.pdf",mimeType:"application/pdf"}));
+  files.forEach((f,i)=>mockFiles.set(f.uri,new Uint8Array([37,80,68,70,i])));
+  const read=enableSavedReading().mockImplementation(async(_profile,{uri})=>{
+    const seq=mockFiles.get(uri)![4];
+    if(seq===1)throw Error("PRIVATE FAILURE");
+    const text=seq===0?"Бронь AB928":"Билет XY581";
+    return {text,segments:[{text,location:{kind:"page",page:2}}],
+      pdfCoverage:{totalPageCount:2,extractedPageCount:1,missingPages:[1],coverage:"partial"}};
+  });
+  await appendNoteAttachments("guest",id,1,files);
+  const note=await pendingAttachmentText("guest",id)?.done;
+  expect(note?.record_version).toBe(3);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(note?.payload.extracted_text).toMatch(/^Моя правка[\s\S]*Бронь AB928[\s\S]*Билет XY581$/);
+  expect(note?.payload.extracted_text).not.toContain("PRIVATE");
+  expect(note?.payload.source_pdf_coverage).toEqual([1,3].map(index=>({
+    index,total_page_count:2,extracted_page_count:1,missing_pages:[1]})));
+  expect(sqlite.prepare(`SELECT hex(p.bytes) AS bytes,s.page,s.text FROM memory_attachment_parts p
+    JOIN memory_extractions r ON p.attachment_id=r.attachment_id JOIN memory_extraction_segments s ON s.extraction_id=r.id
+    WHERE s.page IS NOT NULL ORDER BY bytes`).all()).toEqual([
+      {bytes:"2550444600",page:2,text:"Бронь AB928"},{bytes:"2550444602",page:2,text:"Билет XY581"}]);
+  expect((await new SqliteMemoryRepository(mockDb).searchNotes("XY581")).map(n=>n.id)).toEqual([id]);
+});
+
+test.each(["edit","lock","replace"])("X013: %s during reading discards a late result and cleans up",async action=>{
+  const repo=new SqliteMemoryRepository(mockDb);
+  const read=enableSavedReading().mockImplementation(async()=>{
+    const row=sqlite.prepare("SELECT entity_id,id FROM memory_attachments").get();
+    if(action==="edit"){
+      const note=(await repo.entity(row.entity_id))!;
+      await repo.reviseEntity(note.id,note.record_version,{...note.payload,extracted_text:"Правка"},"Ручная правка");
+    } else if(action==="lock")mockUnlocked=false;
+    else sqlite.prepare("UPDATE memory_attachment_parts SET sha256=? WHERE attachment_id=?").run("a".repeat(64),row.id);
+    return {text:"Запоздалый результат",imageMode:"offline-ocr"};
+  });
+  const id=await saveMediaNote("guest",input);
+  expect(await pendingAttachmentText("guest",id)?.done).toBeUndefined();
+  mockUnlocked=true;
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(mockFiles.has(read.mock.calls[0][1].uri)).toBe(false);
+  expect((await repo.entity(id))?.payload.extracted_text).toBe(action==="edit"?"Правка":undefined);
+  expect(sqlite.prepare("SELECT count(*) n FROM memory_extractions").get().n).toBe(0);
+  expect(await repo.searchNotes("Запоздалый")).toEqual([]);
+});
+
+test("X013: reviewed text survives, only missing files run and invalid evidence is isolated",async()=>{
+  for (const f of multi.slice(1)) mockFiles.set(f.uri,new Uint8Array([1,2,3]));
+  const read=enableSavedReading().mockResolvedValueOnce({text:"Недопустимый",imageMode:"offline-ocr"})
+    .mockResolvedValueOnce({text:"Список ингредиентов"});
+  const id=await saveMediaNote("guest",{files:multi,title:"Пакет",body:"Подпись",sensitivity:"standard",
+    extractedText:"Исправлено вручную",recognitions:[
+      {index:0,name:multi[0].name,status:"success",text:"Из фото"},
+      {index:1,name:multi[1].name,status:"error"}]});
+  const note=await pendingAttachmentText("guest",id)?.done;
+  expect(read.mock.calls.map(call=>call[1].name)).toEqual(["voice.mp3","recipe.txt"]);
+  expect(note?.payload).toMatchObject({body:"Подпись",source_unread_files:[1],
+    extracted_text:"Исправлено вручную\n\nФайл 3: recipe.txt\nСписок ингредиентов"});
+  expect(sqlite.prepare("SELECT text FROM memory_extraction_segments ORDER BY text").all())
+    .toEqual([{text:"Из фото"},{text:"Список ингредиентов"}]);
 });
