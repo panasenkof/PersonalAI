@@ -99,6 +99,7 @@ export function SetupScreen(){
   const canRestore=useLocalRead(useCallback((p:string)=>isWelcome||page==="overview"?emptyForRestore(p):Promise.resolve(false),[page]));
   const [document,show]=useState(false);
   const {width,height,fontScale}=useWindowDimensions(),insets=useSafeAreaInsets();
+  const compact=isWelcome && height<780;
   const first=inFirstRun(n),connected=!!data?.recipients?.some(c=>c.active);
   useFocusEffect(useCallback(()=>{
     if(!isWelcome)return;
@@ -117,15 +118,15 @@ export function SetupScreen(){
     if(n.isFocused()){if(first)n.popToTop();n.navigate("LocalMemory");}
   }}/>;
   return <ScrollView testID={"setup-"+page} style={{flex:1,backgroundColor:t.bg}} keyboardShouldPersistTaps="handled"
-    contentContainerStyle={{flexGrow:1,width:"100%",maxWidth:720,alignSelf:"center",paddingHorizontal:16,paddingTop:isWelcome?0:20,paddingBottom:16+insets.bottom,gap:14}}>
+    contentContainerStyle={{flexGrow:1,width:"100%",maxWidth:720,alignSelf:"center",paddingHorizontal:16,paddingTop:isWelcome?0:20,paddingBottom:16+insets.bottom,gap:compact?9:14}}>
     {failed && <NebulaAction label="Повторить проверку" onPress={refresh}/>}
     {isWelcome && <>
-      <View style={{alignItems:"center",gap:10}}>
-        <Orb size={Math.min(width*0.61,height*0.28,240)/Math.max(1,fontScale)}/>
+      <View style={{alignItems:"center",gap:compact?6:10}}>
+        <Orb size={Math.min(width*0.61,height*(compact?0.2:0.28),240)/Math.max(1,fontScale)}/>
         {title("Здравствуйте! Я — PersAI",true)}
         {["Помогу запоминать важное, находить информацию, разбираться в документах и решать повседневные задачи.",
           "Просто рассказывайте мне о своих делах. Организацию информации я возьму на себя."].map(s=>
-          <Text key={s} style={{color:t.muted,textAlign:"center",fontSize:16,lineHeight:22}}>{s}</Text>)}
+          <Text key={s} style={{color:t.muted,textAlign:"center",fontSize:compact?15:16,lineHeight:compact?20:22}}>{s}</Text>)}
       </View>
       <NebulaSurface style={{gap:10}}>
         <Text style={{color:t.muted,fontWeight:"700",letterSpacing:1,fontSize:12}}>ПРИМЕР ДИАЛОГА</Text>
