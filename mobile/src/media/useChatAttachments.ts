@@ -27,7 +27,7 @@ export function useChatAttachments(store: DirectChatStore, conversationId: strin
       ? previous : {conversationId:"",files:[]});
     return ()=>controller.current?.abort();
   },[conversationId,focused]);
-  async function pick() {
+  async function pick(documentsOnly=false) {
     if(controller.current || !conversationId) return;
     const aborter=new AbortController();controller.current=aborter;setPicking(true);
     setAudioPreparing(false);
@@ -35,7 +35,7 @@ export function useChatAttachments(store: DirectChatStore, conversationId: strin
     try {
       const result=await pickChatAttachmentsWithResults(aborter.signal,()=>{
         if(alive.current && !aborter.signal.aborted)setAudioPreparing(true);
-      });
+      },documentsOnly);
       if(aborter.signal.aborted || !alive.current || store.getSnapshot().activeId!==conversationId)return;
       const draft=store.getSnapshot().conversations.find(c=>c.id===conversationId);
       const existing=draft?.attachments || [];
@@ -54,7 +54,9 @@ export function useChatAttachments(store: DirectChatStore, conversationId: strin
         else accepted.push(file);
       }
       if(accepted.length) {
-        store.setAttachments(conversationId,[...existing,...accepted]);
+        if(result.originals?.length)
+          store.setAttachments(conversationId,[...existing,...accepted],undefined,result.originals);
+        else store.setAttachments(conversationId,[...existing,...accepted]);
       }
       // Accepted files remain available for Send even when another fails.
       // Dismissible per-file issues are shown alongside the composer, not as

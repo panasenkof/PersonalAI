@@ -10,3 +10,14 @@ export function mediaKind(file: ImportFile): MediaKind {
   if (mime.startsWith("text/") || ["txt", "md", "csv", "json", "log", "srt", "vtt"].includes(ext || "")) return "text";
   throw new Error("Выберите изображение, PDF, аудио, видео или текстовый файл.");
 }
+
+/** Picker/share providers sometimes expose a MediaStore row number in place of
+ * the original name. Keep a supplied name and never resolve a URL to find one. */
+export function incomingName(name:string | null | undefined,mime:string | null | undefined,index:number) {
+  const given=name?.trim();
+  if (given && !/^\d{10,}(?:\.[a-z0-9]{1,8})?$/i.test(given)) return given;
+  const type=mime?.split("/")[0];
+  const label=type==="image" ? "Фото" : type==="audio" ? "Аудио" : type==="video" ? "Видео" : "Файл";
+  const suffix=given?.match(/\.[a-z0-9]{1,8}$/i)?.[0] ?? "";
+  return label+" "+(index+1)+suffix;
+}

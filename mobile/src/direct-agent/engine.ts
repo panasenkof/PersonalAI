@@ -1,3 +1,4 @@
+import { malformedToolText } from "./reply-policy";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentSettings } from "./settings";
@@ -90,6 +91,9 @@ export type DirectAgentOptions = {
    * search. No image bytes, vectors or duplicate search index reach the LLM. */
   /** The model sees only that a selected local photo exists, never its bytes. */
   localPhotoCount?: number;
+  replacedPhotoCount?:number;
+  previousPhotos?: boolean;
+  draftIsActive?: (id:string)=>boolean;
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
   requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
@@ -110,14 +114,15 @@ export type DirectAgentOptions = {
   list?: (options: { collectionId?: string; query?: string; limit?: number; beforeUpdatedAt?: string; beforeId?: string }) => Promise<Record<string, unknown>>;
   count?: (options: { collectionId?: string; query?: string }) => Promise<Record<string, unknown>>;
   /** Persisted authorized article cursor from this conversation, not model text. */
+  keepArticleScope?:boolean;
   articleContinuation?: ChatArticlePage;
   /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
   articleSelection?: ChatArticlePage;
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
   selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string }) => Promise<SavedArticleShortlist>;
-  propose: (note: NoteProposal) => string | void;
+  propose: (note: NoteProposal, photoNumbers?: number[]) => string | void;
   /** Stage locally until a source-checked reply, without publishing or writing. */
-  stageHistoryDraft?: (note:NoteProposal)=>string;
+  stageHistoryDraft?: (note:NoteProposal, photoNumbers?:number[])=>string;
   /** Permitted destinations for the separately authorized import only. */
   sections?: MemorySection[];
   /** One encrypted dialogue label; never a memory-record ACL or an instruction to move notes. */
@@ -148,6 +153,7 @@ export type DirectAgentOptions = {
 
 type OutputItem = {
   type: string;
+  status?: string;
   name?: string;
   call_id?: string;
   arguments?: string;
@@ -271,7 +277,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     // A public query is the complete, displayed scope of this one web call.
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
     const scope = publicQuery ? [{role:"user", content:publicQuery}] : input;
-    const data = await requestModel(publicQuery && !initial.builtinWeb ? {...options,onText:undefined} : options, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
+    const data = await requestModel({...options,onText:publicQuery && !initial.builtinWeb ? undefined : catalog.onText}, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
         model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...scope], tools, store: false,
@@ -281,10 +287,12 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
+    if (publicQuery && data.output.some(item=>item.type==="web_search_call" && item.status==="completed"))
+      catalog.markWebRead();
     if (publicQuery && !initial.builtinWeb) {
       // Only public results return to the private turn. Native web, tool state
       // and provider reasoning cannot follow them into the final request.
-      if (data.output.some(item=>item.type==="function_call"))
+      if (data.output.some(item=>item.type==="function_call") || malformedToolText(extractText(data)))
         throw new Error("Поиск не вернул публичные сведения.");
       const urls=collectSources(data.output);
       urls.forEach(url=>collected.add(url));
@@ -295,12 +303,14 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       continue;
     }
     const calls = data.output.filter(i => i.type === "function_call");
-    const text = !calls.length || data.status === "incomplete" ? extractText(data) : "";
-    if (text && !publicQuery && catalog.retryUnbackedConfirmation(text)) continue;
+    const prose=extractText(data);
+    const raw = !calls.length || data.status === "incomplete" || malformedToolText(prose) ? prose : "";
+    const text = raw ? catalog.finalReply(raw) : raw;
+    if (text===undefined) continue;
     catalog.observeSources(collectSources(data.output.filter(item => item.type === "web_search_call")));
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
-      if (text) return { text: text + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
+      if (text) return { text: text + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(text), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
       throw new Error(data.incomplete_details?.reason === "max_output_tokens"
         ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
         : "Модель не закончила ответ. Повторите запрос.");
@@ -311,7 +321,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       incompleteReason: data.incomplete_details?.reason || null });
     if (!calls.length) {
       if (!text) throw new Error("Модель не вернула текст ответа");
-      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
+      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(text), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
     }
     if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
     // With store:false the entire output (including encrypted reasoning state)

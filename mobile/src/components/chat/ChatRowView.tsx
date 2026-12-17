@@ -33,10 +33,11 @@ function sourceParts(url: string) {
 
 /** One existing bubble; layout and all callbacks remain owned by HomeScreen. */
 export function ChatRowView({
-  translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, movingRowId,
+  receiptDisabled, translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, movingRowId,
   onSaveReply, onOpenNote, onRetryRequest, onPhotoAction,
   onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource, onOpenHistory,
 }: {
+  receiptDisabled?:boolean;
   translucent?: boolean;
   item: PresentedChatRow;
   t: ReturnType<typeof useTheme>;
@@ -58,8 +59,11 @@ export function ChatRowView({
   onOpenSource: (url: string) => void;
   onOpenHistory: (source:HistorySource) => void;
 }) {
+  const [expanded,setExpanded]=React.useState(false);
+  const links=(item.memory || []).filter(m=>!m.photo && !item.articleReadReport?.entries.some(e=>e.id===m.id));
   const saved = item.role === "info" && !item.error && item.memory?.length === 1 ? item.memory[0] : undefined;
-  if (saved) return <Pressable accessibilityRole="link" accessibilityLabel={"Открыть запись " + saved.title}
+  if (saved) return <Pressable disabled={receiptDisabled} accessibilityState={{disabled:receiptDisabled}}
+    accessibilityRole={receiptDisabled?"text":"link"} accessibilityLabel={receiptDisabled?item.text+" "+saved.title:"Открыть запись " + saved.title}
     accessibilityLiveRegion="polite" accessibilityHint={item.text} onPress={() => onOpenNote(saved.id)}
     style={{ flexDirection:"row", minHeight:48, alignItems:"center", paddingHorizontal:14, paddingVertical:10,
       gap:10, borderRadius:18, backgroundColor:t.panel }}>
@@ -134,13 +138,20 @@ export function ChatRowView({
           <View style={{ gap: 4 }}>{item.role === "assistant" ? <Text style={{ color: t.muted, fontSize: 12 }}>Из памяти</Text> : null}
           {item.memory.some(m => m.photo) ? <PhotoSearchResults key={item.id} profile={profile} results={item.memory.filter(m=>m.photo)} limit={photoResultCount}
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
-          {item.memory.filter(m=>!m.photo && !item.articleReadReport?.entries.some(e=>e.id===m.id)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
+          {(expanded ? links : links.slice(0,2)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
               onPress={() => onOpenNote(m.id,undefined,m.event && m.version ? {id:m.id,version:m.version,event:m.event} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
               <Text style={{color:t.accent,flex:1}}>{m.title}</Text>
               <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}
-        </View> : null}
+          {links.length>2 ? <NebulaAction icon={expanded?"chevron-up":"chevron-down"}
+            label={expanded?"Свернуть источники":"Ещё источники ("+(links.length-2)+")"}
+            onPress={()=>setExpanded(value=>!value)} /> : null}
+          </View> : null}
+        {item.role === "assistant" && item.articlePage ?
+          <Text style={{color:t.muted,fontSize:13,lineHeight:19}}>
+            {item.articlePage.topic || "ИИ"} · {item.articlePage.dateMode==="published"?"опубликовано":"сохранено"} {item.articlePage.startLocal} — {item.articlePage.endLocal}
+          </Text> : null}
         {item.role === "assistant" && !item.streaming && item.articleReadReport ?
           <ArticleReadSources report={item.articleReadReport} answerText={item.text}
             onOpen={noteId=>onOpenNote(noteId)} /> : null}

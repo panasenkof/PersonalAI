@@ -1,5 +1,7 @@
+import { replyMentions } from "../history-search";
+import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, verifiedReply, type ReplyFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
-import { currentChatOnly } from "../dialogue";
+import { currentChatOnly, noteCreationLimit } from "../dialogue";
 import { diagnosticToolArguments } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
 import type { UsedNote } from "../context";
@@ -41,6 +43,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const {web,used,articleCoverage,readNotes,photoMatches,emit,observe,proposalIds,
     selectedArticleHandles} = turn;
   const photos = photoTools(options,turn);
+  const creationLimit=noteCreationLimit(options.prompt);
   const memory = memoryTools(options,turn);
   const proposals = proposalTools(options,turn);
   const conversations = conversationTools(options,turn);
@@ -71,7 +74,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // The model never executes a section write: it only stages a card for a user tap.
     ...proposals.section,
     ...inbox.specs,
-    proposals.draft,
+    ...(creationLimit ? [] : [proposals.draft]),
     conversations.taskTool,
     ...conversations.workspace,
     ...(offerBuiltin ? [builtinConsentTool(options)] : []),
@@ -124,34 +127,69 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       guidance:active.map(s=>({name:s.definition.name,...(s.guidance?{guidance:s.guidance}:{})})),
     };
   }
-  // Check only a definite UI status in the assistant's final prose. Never
-  // classify the user's request or infer a tool call from these words.
-  let hasProposal = Boolean(options.pendingNotes?.length);
-  let repair: "unused" | "queued" | "used" = "unused";
-  function retryUnbackedConfirmation(answer:string) {
-    if (hasProposal || !(options.localPhotoCount || options.attachments?.length)) return false;
-    const prose=answer.replace(/«[^»]*»|"[^"]*"|^[ \t]*>.*$/gm," ").replace(/[*_]/g,"");
-    if (!/(?:^|[.!?\n—–:;,])\s*(?:(?:уже|теперь|сейчас)\s+)?(?:карточка|черновик)\s+(?:(?:сейчас|уже|пока)\s+)?(?:жд[её]т|ожидает)\s+(?:(?:вашего|твоего)\s+)?(?:подтверждения|разрешения|согласия)(?=[\s.!?,;:]|$)/iu.test(prose)) return false;
+  let repair: "protocol" | "confirmation" | "used" | undefined;
+  let draftAttempted=false;
+  let webRead = false;
+  let operationFailed = false;
+  function facts(): ReplyFacts {
+    return {
+      draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
+      otherPreview: Boolean(turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
+        inbox.approval() || inbox.proposal()),
+      photo: photos.state(),
+      textFile: Boolean(options.attachments?.some(f=>f.kind==="text")),
+      webRead,edit:creationLimit==="edit",
+    };
+  }
+  function finalReply(raw:string):string | undefined {
+    const state=facts();
+    const malformed=malformedToolText(raw);
+    const answer=visibleProse(raw).trim();
+    if (!answer) return "Не удалось получить читаемый ответ. Повторите сообщение.";
+    if (!malformed && (options.skipLocalMemory || options.contextOnly)) return answer;
+    const issue=malformed ? "protocol" : unsupportedClaim(answer,state);
+    if (!issue) {
+      if (state.photo==="available" && !state.draft && !state.otherPreview && asksAboutAttachment(answer))
+        turn.askedForClarification=true;
+      return answer;
+    }
     options.onText?.("");
-    // A one-shot grant is consumed by takePhotos. Legacy inline images
-    // would be replayed with the next request, so never retry them.
+    if (issue!=="protocol" && (state.draft || state.otherPreview || operationFailed || draftAttempted ||
+        issue!=="draft" && issue!=="confirmation" && issue!=="access"))
+      return verifiedReply(issue,state);
+    // Never replay a malformed message or any inline image. Keep the
+    // original budget and require space for a typed call + answer.
     const inlineImages = options.attachments?.some(f=>f.kind==="image") ||
       options.history.some(t=>t.attachments?.some(f=>f.kind==="image"));
-    // Leave room for both a real tool call and the final reply.
-    if (inlineImages || repair!=="unused" || remaining<2 || !offered.some(s=>s.effect==="proposal") ||
-        options.transferAvailable?.()===false)
-      throw new Error("Карточка для подтверждения не создана. Повторите сообщение.");
-    repair="queued";
-    return true;
+    const canRepair=!repair && !inlineImages && remaining>=2 && !operationFailed && !draftAttempted &&
+      !state.draft && !state.otherPreview && options.transferAvailable?.()!==false &&
+      (issue==="protocol" ? offered.length>0 : offered.includes(proposals.draft));
+    if (canRepair) {
+      repair=issue==="protocol" ? "protocol" : "confirmation";
+      return undefined;
+    }
+    if (issue==="protocol") {
+      if (state.draft) return verifiedReply("saved",state);
+      if (state.otherPreview) return "Проверьте предложенное действие в карточке.";
+      throw new Error("Модель вернула служебную команду вместо ответа. Повторите сообщение.");
+    }
+    throw new Error("Карточка для подтверждения не создана. Повторите сообщение.");
   }
   function forRequest(budget:number,publicOnly=false) {
     remaining=budget;
     // A later tool in the same response may lose access, never gain it.
     offered=publicOnly ? [] : activeSpecs.filter(permitted);
-    const correction=repair==="queued" && !publicOnly
-      ? " Нет ожидающей подтверждения карточки. Заново оцени последнюю просьбу. Если нужно действие, вызови доступный инструмент. Опирайся только на доступные сейчас данные. Не выдумывай содержимое отсутствующего фото."
-      : "";
-    if (correction) repair="used";
+    let correction="";
+    if (!publicOnly && !options.contextOnly && !options.skipLocalMemory) {
+      if (creationLimit==="edit") correction+=" Это правка существующего материала. Не создавай замену и не обещай обновление. Для изменения заметки предложи открыть исходную запись и отредактировать её.";
+      if (creationLimit==="declined") correction+=" Пользователь запретил запись. Не предлагай черновик.";
+    }
+    if (repair && repair!=="used" && !publicOnly) {
+      correction+=repair==="protocol"
+        ? " Предыдущий текст не принят. Вызовы разрешены только через штатный API инструментов. Не пиши команды или служебную разметку в тексте. Если вызов не нужен, дай обычный ответ."
+        : " Нет ожидающей подтверждения карточки. Заново оцени последнюю просьбу. Если нужно действие, вызови доступный инструмент. Опирайся только на доступные сейчас данные. Не выдумывай содержимое отсутствующего фото.";
+      repair="used";
+    }
     return {...describe(offered),correction};
   }
   emit();
@@ -193,13 +231,16 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       observe({ tool: canonical, outcome,
       subject: text(result.proposalId || args?.url || args?.query || args?.title || name),
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
-    if (spec?.effect==="proposal" && outcome==="pending_confirmation") hasProposal=true;
+    if (canonical===FACT_TOOL_NAME) draftAttempted=true;
+    if (outcome==="failed" || result.approved===false) operationFailed=true;
+    if ((canonical==="search_web" && (outcome==="found" || outcome==="empty")) ||
+        (canonical==="read_web_page" && outcome==="read")) webRead=true;
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
   function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
     const attachmentState={
-      ...(turn.askedForClarification && photos.canClarify() && !proposalIds.size
+      ...(turn.askedForClarification && photos.state()==="available" && !proposalIds.size && !facts().otherPreview
         ? {awaitingClarification:true} : {}),
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
@@ -248,17 +289,28 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!protectedTurn && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
-  return { forRequest, retryUnbackedConfirmation,
+  return { forRequest, finalReply,
+    markWebRead() { webRead=true; },
+    onText: options.onText && ((text:string)=>{
+      const prose=visibleProse(text,true);
+      options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
+    }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},
     run, finish, observeSources, takePhotos: photos.takePhotos,
-    memory: () => {
+    memory: (answer?:string) => {
+      const mentions=answer && replyMentions(answer);
+      const visible=(item:UsedNote)=>{
+        if (!mentions || item.via==="assistant") return true;
+        const note=notes.find(n=>n.id===item.id);
+        return mentions(item.title+" "+(note?.body || "")+" "+(note?.eventText || ""));
+      };
       const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);
       // Photo originals are per attachment, not per note. Do not deduplicate
       // photos sharing a note ID, and let existing PhotoSearchResults render
       // the top match + collapsible alternatives without a second photo UI.
       const ordinary=[...read,
-        ...[...used.values()].filter(item=>!readNotes.has(item.id))].slice(0,8);
+        ...[...used.values()].filter(item=>!readNotes.has(item.id) && visible(item))].slice(0,8);
       return [...photoMatches,...ordinary];
     } };
 }

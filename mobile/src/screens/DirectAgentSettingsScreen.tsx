@@ -34,7 +34,8 @@ export function DirectAgentSettingsScreen() {
   const profile = useProfile();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const route = useRoute<RouteProp<RootStackParams, "ModelConnections">>();
-  const presetId = route.params?.presetId;
+  const historyOnly=route.params?.historyOnly===true;
+  const presetId = historyOnly ? undefined : route.params?.presetId;
   const appliedPreset = useRef<string | undefined>(undefined);
   const t = useTheme();
   const headerHeight = useHeaderHeight(); const insets = useSafeAreaInsets();
@@ -140,7 +141,7 @@ export function DirectAgentSettingsScreen() {
   }
   // Tavily credits left this month: loaded when Tavily is chosen and a key is entered,
   // refreshed after «Проверить поиск». The /usage request does not spend a search.
-  const tavilyKey = selected?.allowWeb && search === "tavily" ? (keys.tavily || "").trim() : "";
+  const tavilyKey = !historyOnly && selected?.allowWeb && search === "tavily" ? (keys.tavily || "").trim() : "";
   useEffect(() => {
     setUsage(null);
     if (!/^tvly-\S{8,}$/.test(tavilyKey)) return;
@@ -190,10 +191,11 @@ export function DirectAgentSettingsScreen() {
     <>
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={headerHeight}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: 18, paddingBottom: insets.bottom + 24, gap: 12 }}>
-      <Text style={{ color: t.text, fontSize: 28, fontWeight: "800" }}>Ваши модели</Text>
+      <Text style={{ color: t.text, fontSize: 28, fontWeight: "800" }}>{historyOnly ? "Прошлые беседы" : "Ваши модели"}</Text>
       {dirty ? <Text accessibilityLiveRegion="polite" accessibilityLabel="Несохранённые настройки подключения" style={{ color: t.secondary, fontSize: 13 }}>Изменения не сохранены. Нажмите «Сохранить настройки», чтобы применить их.</Text> : null}
       {!value && !notice ? <ActivityIndicator accessibilityLabel="Загрузка подключений" /> : null}
       {value && selected ? <>
+        {historyOnly ? <Text style={{color:t.text,lineHeight:22}}>{selected.name} · {selected.model} · {host(selected.baseUrl)}</Text> : <>
         <View style={{ gap: 8 }}>
           {value.connections.map(c => {
             const on = c.id === selectedId;
@@ -254,6 +256,7 @@ export function DirectAgentSettingsScreen() {
         </View>
         </Collapsible>
 
+        </>}
         <View style={card}>
           <View style={{flexDirection:"row",alignItems:"center",gap:12,minHeight:48}}>
             <Text style={{color:t.text,flex:1}}>Учитывать прошлые беседы</Text>
@@ -264,7 +267,7 @@ export function DirectAgentSettingsScreen() {
           <Text style={{color:t.muted,lineHeight:21}}>После сохранения это подключение сможет получать до пяти коротких фрагментов из других чатов для ответа. Исключить отдельный чат можно в «Моих диалогах». Чтобы отозвать доступ, выключите и сохраните настройки.</Text>
         </View>
 
-        <Collapsible id="connection.search" card={false} title="Интернет-поиск" summary={selected.allowWeb ? "Включён · " + SEARCH_OPTIONS.find(o => o.id === search)!.name : "Выключен"}>
+        {!historyOnly ? <Collapsible id="connection.search" card={false} title="Интернет-поиск" summary={selected.allowWeb ? "Включён · " + SEARCH_OPTIONS.find(o => o.id === search)!.name : "Выключен"}>
         <View style={card}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Text style={{ color: t.text, flex: 1 }}>Разрешить модели предлагать поиск в интернете</Text>
@@ -300,15 +303,15 @@ export function DirectAgentSettingsScreen() {
             {searchCheck ? <Text selectable accessibilityRole="alert" style={{ color: searchCheck.ok ? t.ok : t.err }}>{searchCheck.ok ? "Поиск работает: найдено ссылок — " + searchCheck.count + (searchCheck.first ? ", первая: " + searchCheck.first : "") + "." : searchCheck.message}</Text> : null}
           </> : <Text style={small}>Модель сможет запросить внешние сведения. Пустая память сама по себе не запускает поиск.</Text>}
         </View>
-        </Collapsible>
+        </Collapsible> : null}
 
         {notice ? <Text accessibilityRole="alert" style={{ color: t.err }}>{notice}</Text> : null}
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => void save()}
           style={{ minHeight: 52, justifyContent: "center", alignItems: "center", backgroundColor: t.accent, borderRadius: 18 }}>
           <Text style={{ color: "#fff", fontWeight: "700" }}>{busy ? "Сохранение…" : "Сохранить настройки"}</Text>
         </Pressable>
-        <Text style={small}>Сохранение делает выбранное подключение активным. Число обращений к модели на сообщение задаётся в Настройки → Работа ИИ. До 4000 выходных токенов на обращение (8000 для моделей с рассуждением); денежный бюджет задаётся у провайдера.</Text>
-        {value.connections.length > 1 ? <NebulaAction icon="trash-2" label="Удалить это подключение"
+        {!historyOnly ? <Text style={small}>Сохранение делает выбранное подключение активным. Число обращений к модели на сообщение задаётся в Настройки → Работа ИИ. До 4000 выходных токенов на обращение (8000 для моделей с рассуждением); денежный бюджет задаётся у провайдера.</Text> : null}
+        {!historyOnly && value.connections.length > 1 ? <NebulaAction icon="trash-2" label="Удалить это подключение"
           accessibilityLabel="Удалить подключение" variant="danger" disabled={busy}
           onPress={() => { if (profile) setConfirmation({ kind: "remove", profile, id: selectedId, name: selected.name }); }} /> : null}
       </> : null}

@@ -1,5 +1,5 @@
 import { isolatedAnalysis } from "./dialogue";
-import type { ChatAttachment } from "./chat-attachments";
+import { attachmentLabel, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import { splitDocumentText } from "../media/document-chunks";
 import { TRUNCATED_NOTE } from "./limits";
@@ -30,9 +30,9 @@ export function planDocumentSynthesis(
   if(files.some(f=>f.kind!=="text"))throw new Error(
     "Большие документы и фотографии пока обрабатывайте отдельными сообщениями: фото не будет пропущено незаметно.");
   const parts:DocumentSynthesisPart[]=[];
-  for(const file of texts){
+  for(const [position,file] of texts.entries()){
     const chunks=splitDocumentText(file.data,DOCUMENT_SYNTHESIS_CHARS_PER_CALL);
-    chunks.forEach(p=>parts.push({file:file.name,index:p.index+1,count:chunks.length,
+    chunks.forEach(p=>parts.push({file:attachmentLabel(texts,position),index:p.index+1,count:chunks.length,
       startChar:p.startChar,endChar:p.endChar,text:p.text}));
   }
   // An explicit, modest source size is checked by the wire validator.

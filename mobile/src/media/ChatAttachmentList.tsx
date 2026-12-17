@@ -1,6 +1,6 @@
 import React from "react";
 import { Image, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
-import type { ChatAttachment } from "../direct-agent/chat-attachments";
+import { attachmentLabel, type ChatAttachment } from "../direct-agent/chat-attachments";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing } from "../design/nebula/tokens";
 import { BottomSheet } from "../components/BottomSheet";
@@ -40,7 +40,8 @@ export function chatAttachmentRailHeight(
  * an explicit height can stretch to the FlatList viewport on Android and leave
  * huge empty coloured rectangles as the user scrolls.
  */
-export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}: {
+export function ChatAttachmentList({files, folderFor, onRemove, onPreview, disabled=false}: {
+  folderFor?:(id:string)=>string|undefined;
   files: ChatAttachment[]; onRemove?: (id:string)=>void;
   onPreview?: (id:string)=>void; disabled?:boolean;
 }) {
@@ -53,20 +54,24 @@ export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}:
     style={{height,flexGrow:0,flexShrink:0,alignSelf:"flex-start",maxWidth:"100%"}}
     contentContainerStyle={{gap:nebulaSpacing.sm,alignItems:"flex-start"}}
     accessibilityLabel="Вложения сообщения" showsHorizontalScrollIndicator={files.length>1}>
-    {files.map((file,index) => <View key={file.id}
+    {files.map((file,index) => {
+      const name=attachmentLabel(files,index);
+      const folder=name!==file.name ? folderFor?.(file.id) : undefined;
+      const label=folder ? name+" · "+folder : name;
+      return <View key={file.id}
       style={{width:160,padding:nebulaSpacing.xs,borderRadius:nebulaRadii.field,
         backgroundColor:t.soft,gap:nebulaSpacing.xs}}>
       <Pressable accessible={Boolean(onPreview)} accessibilityRole={onPreview ? "button" : undefined}
         disabled={disabled || !onPreview} onPress={()=>onPreview?.(file.id)}
-        accessibilityLabel={onPreview ? "Открыть "+file.name : undefined}
+        accessibilityLabel={onPreview ? "Открыть "+label : undefined}
         style={{minHeight:onPreview?48:undefined,justifyContent:"center",gap:nebulaSpacing.xs,
           borderRadius:nebulaRadii.field,overflow:"hidden"}}>
         {file.kind === "image" ? <Image source={{uri:`data:${file.mime};base64,${file.data}`}}
-          accessibilityLabel={"Изображение "+file.name}
+          accessibilityLabel={"Изображение "+label}
           style={{width:"100%",height:110,backgroundColor:t.panel}}
           resizeMode="contain"/> : null}
         <Text numberOfLines={1} ellipsizeMode="middle" style={{color:t.text,fontSize:12}}>
-          {interactive ? file.name : file.kind==="image" ? `Фотография ${index+1}` : file.name}
+          {!interactive && file.kind==="image" ? `Фотография ${index+1}` : label}
         </Text>
       </Pressable>
       {file.kind === "text" && file.name.startsWith("Текст PDF: ") ? <Text style={{color:t.muted,fontSize:12,lineHeight:17}}>
@@ -76,9 +81,9 @@ export function ChatAttachmentList({files, onRemove, onPreview, disabled=false}:
         Текст Whisper · аудио не отправится
       </Text> : null}
       {onRemove ? <NebulaAction icon="x" label="Убрать" size="compact"
-        accessibilityLabel={"Убрать вложение "+file.name} disabled={disabled}
+        accessibilityLabel={"Убрать вложение "+label} disabled={disabled}
         onPress={()=>onRemove(file.id)} /> : null}
-    </View>)}
+    </View>;})}
   </ScrollView>;
 }
 

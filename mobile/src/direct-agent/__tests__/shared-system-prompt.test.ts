@@ -68,7 +68,8 @@ test("ARCH-3c: context classification respects pinned state", () => {
   const opts = { ...full(),
     context: { topic: "Тест", sectionSlug: "notes", pinned: true } };
   const prompt = promptFor(opts);
-  expect(prompt).toContain("Текущая тема диалога: «Тест»");
+  expect(prompt).toContain("Текущая тема диалога");
+  expect(prompt).not.toContain("«Тест»");
   expect(prompt).not.toContain("раздел закреплён пользователем");
   expect(prompt).toContain("set_conversation_context");
 });

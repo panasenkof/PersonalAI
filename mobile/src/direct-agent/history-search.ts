@@ -8,6 +8,17 @@ export const HISTORY_SCAN_MS = 750;
 const terms = (input:string) => new Set((foldText(input.toLowerCase()).match(/[\p{L}\p{N}]{3,}/gu) || [])
   .filter(word=>!STOP_WORDS.has(word)).map(wordStem));
 
+/** Provisional hits are not citations. Keep the independent ACL/version
+ * dependencies of every payload, including hits not shown below the answer. */
+export function replyMentions(answer:string) {
+  const anchors=terms(answer);
+  return (candidate:string)=>{
+    const words=terms(candidate);
+    for(const word of anchors) if(words.has(word)) return true;
+    return false;
+  };
+}
+
 /** One word shared with a caption cannot identify a previous item.
  * Explicit tool searches remain available for short names and follow-ups. */
 export function attachmentMatch(caption:string) {

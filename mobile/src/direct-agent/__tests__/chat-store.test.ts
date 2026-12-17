@@ -147,12 +147,19 @@ test("retry re-runs the same question without duplicating the user bubble", asyn
   const runner: jest.Mock = jest.fn((_options: any) => Promise.reject(new Error("Нет связи с сервером")));
   const store = new DirectChatStore("guest", repo, runner); await store.initialize();
   store.setQuestion("Вопрос"); await store.send(settings);
+  for(let i=0;i<2;i++){
+    const chat=store.getSnapshot().conversations[0];
+    const error=chat.rows.at(-1)!;
+    await store.retry(settings,chat.id,error.id);
+    expect(store.getSnapshot().conversations[0].rows.map(r=>r.role)).toEqual(["user","info"]);
+    expect(store.getSnapshot().conversations[0].rows.at(-1)!.id).not.toBe(error.id);
+  }
   runner.mockImplementationOnce(() => Promise.resolve({ text: "Ответ после повтора", sources: [], requests: 1 }));
   const failed=store.getSnapshot().conversations[0];
   expect(failed.rows.at(-1)).toMatchObject({role:"info",error:true});
   await store.retry(settings,failed.id,failed.rows.at(-1)!.id);
   const current = store.getSnapshot().conversations[0];
-  expect(current.rows.filter(r => r.role === "user")).toHaveLength(1);
+  expect(current.rows.map(r=>r.role)).toEqual(["user","assistant"]);
   expect(current.rows.at(-1)).toMatchObject({ role: "assistant", text: "Ответ после повтора" });
   store.dispose();
 });
@@ -539,13 +546,24 @@ test("H-DOC1b2: long documents require an explicit approval key before store/mod
   expect(store.getSnapshot().conversations[0].attachments).toEqual(sources);
   expect(store.getSnapshot().conversations[0].rows).toHaveLength(0);
   const plan=planDocumentSynthesis(sources,settings.model)!;
-  (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(5);
-  await store.send(settings,plan.approvalKey);
+  for(const approval of [plan.approvalKey,{approvalKey:"stale",calls:5},{approvalKey:plan.approvalKey,calls:6}]) {
+    (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
+    await store.send(settings,approval);
+    expect(runner).not.toHaveBeenCalled();
+    expect(store.getSnapshot().conversations[0].attachments).toEqual(sources);
+    (loadModelCallLimit as jest.Mock).mockReset();
+  }
+  (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
+  await store.send(settings,{approvalKey:plan.approvalKey,calls:5});
   expect(runner).toHaveBeenCalledTimes(5);
   expect(store.getSnapshot().conversations[0].rows.at(-1)).toMatchObject({role:"assistant",text:"Общий вывод"});
   expect(records.get(id)?.rows[0].attachments).toEqual(sources);
   expect(runner.mock.calls[0][0].settings.apiKey).toBe(settings.apiKey);
   expect(runner.mock.calls[0][0].settings.allowWeb).toBe(false);
+  (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
+  store.setQuestion("Следующий вопрос");
+  await store.send(settings);
+  expect(runner.mock.calls.at(-1)![0].maxRequests).toBe(2);
   store.dispose();
 });
 
@@ -838,5 +856,24 @@ test("X017: owner opens the original locally, returns to the same draft and igno
   expect(store.getSnapshot().conversations[0].question).toBe(chat.question);
   expect(repo.save).not.toHaveBeenCalled();
   expect(runner).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test("every additional public query has a distinct numbered decision within that message",async()=>{
+  const {repo}=repository();
+  const runner=jest.fn(async(o:any)=>{
+    for (const value of ["стоимость красок","цена красок"]) {
+      await o.confirmWeb({kind:"search",provider:"tavily",value});
+    }
+    return {text:"Готово",sources:[],requests:3};
+  });
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const decisions:number[]=[];
+  store.subscribe(()=>{
+    const request=store.getSnapshot().transferApproval;
+    if(request){decisions.push(request.searchNumber!);request.decide(request.searchNumber===1);}
+  });
+  for (const q of ["Акрил","Гуашь"]){store.setQuestion(q);await store.send(settings);}
+  expect(decisions).toEqual([1,2,1,2]);
   store.dispose();
 });

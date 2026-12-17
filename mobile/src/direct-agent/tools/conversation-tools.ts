@@ -31,7 +31,7 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
       turn.contextCandidate=checked.candidate;
       return {status:"pending_conversation_commit",saved:false,topic:checked.candidate.topic,
         ...(importOnly ? {sectionSlug:checked.candidate.sectionSlug} : {}),memoryRecordChanged:false};
-    },verify:r=>r.status==="pending_conversation_commit"&&r.saved===false?"pending_confirmation":"failed" };
+    },verify:r=>r.status==="pending_conversation_commit"&&r.saved===false?"state_updated":"failed" };
   // The restricted import-only proposal reuses THIS agent/catalog and the
   // canonical note-tags validator. No metadata writer or second classifier.
   const importMetadataTool:ToolSpec = { definition:{

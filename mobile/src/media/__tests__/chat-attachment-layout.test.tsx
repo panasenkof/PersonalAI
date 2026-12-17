@@ -92,3 +92,16 @@ test("PDF transcript and mixed cards reserve the tallest actual content height",
   expect(chatAttachmentRailHeight([transcript,file],true,1)).toBe(photoHeight);
   expect(chatAttachmentRailHeight([transcript],true,1.5)).toBeGreaterThan(textHeight);
 });
+test("two same-named files have distinct visible names, content and actions in the same order",()=>{
+  const files=["Первый","Второй"].map((data,i)=>({...file,id:String(i),kind:"text",mime:"text/plain",name:"08.txt",data,size:12}));
+  const open=jest.fn();
+  const ui=render(<ChatAttachmentList files={files} onPreview={open}/>);
+  const content=require("../../direct-agent/chat-attachments").chatContent("",files,"chat");
+  files.forEach((f,i)=>{
+    const label=(i+1)+" · 08.txt";
+    expect(ui.getByText(label)).toBeTruthy();
+    fireEvent.press(ui.getByLabelText("Открыть "+label));
+    expect(open).toHaveBeenLastCalledWith(f.id);
+    expect(content[2*i+1].text).toContain(JSON.stringify({name:label,content:f.data}));
+  });
+});
