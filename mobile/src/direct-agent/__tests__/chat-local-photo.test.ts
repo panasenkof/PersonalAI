@@ -182,8 +182,7 @@ test("X016: cancel frees camera ownership, the next gallery draft saves just its
   store.setAttachments(chat().id,[gallery]);
   await store.send(settings);
   expect(chat().drafts[0].photos).toEqual({count:1,originals:0});
-  store.includeDraftPhotos(chat().drafts[0],true);
-  await store.approve(chat().drafts[0]);
+  await store.approve(chat().drafts[0],true);
   expect(stage).toHaveBeenCalledWith(gallery);
   expect(saveMediaNote).toHaveBeenCalledTimes(1);
   expect(saveMediaNote.mock.calls[0][1].files).toEqual([{name:image.name,uri:"file:///staged",mimeType:image.mime}]);

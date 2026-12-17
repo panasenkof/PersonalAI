@@ -206,6 +206,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       // A photo description is a normal LLM message. No extra hidden
       // local-search shortcut or paid request occurs until the user taps Send.
       await prompt.fill('фото красного велосипеда');
+      await page.getByLabel('Контекст', {exact:true}).click();
+      await page.getByLabel('Только в этом чате', {exact:true}).click();
+      await page.getByLabel('Только здесь', {exact:true}).waitFor();
+      assert.equal(await prompt.inputValue(),'Только в этом чате. фото красного велосипеда');
+      await page.getByLabel('Только здесь', {exact:true}).click();
+      await page.getByLabel('Убрать ограничение', {exact:true}).click();
+      await page.getByLabel('Контекст', {exact:true}).waitFor();
+      assert.equal(await prompt.inputValue(),'фото красного велосипеда');
       assert.equal(await page.getByLabel('Поискать в моих фото', {exact:true}).count(),0,
         'There must be no duplicate direct local photo-search button');
       const agentSend=page.getByLabel('Отправить запрос', {exact:true});

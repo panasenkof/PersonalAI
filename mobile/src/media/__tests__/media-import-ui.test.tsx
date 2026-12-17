@@ -19,6 +19,9 @@ jest.mock('../../components/NoteAiEditor', () => ({
 const mockBack = jest.fn();
 const mockDispatch = jest.fn();
 let mockParams: any = undefined;
+const mockOriginal=jest.fn(),mockFinishImport=jest.fn();
+const mockChat={originalForImport:mockOriginal,finishOriginalImport:mockFinishImport};
+jest.mock("../../direct-agent/ChatContext",()=>({useOptionalChatStore:()=>mockChat}));
 jest.mock("../preferences", () => ({ loadMediaPreferences: async () => ({ visionId: "", speechId: "" }) }));
 jest.mock('../link-import', () => ({
   importLink: jest.fn(),
@@ -472,7 +475,7 @@ test('compact import hides optional controls and prevents saving a discarded ori
 
 
 const mockIncomingDelete=jest.fn();
-jest.mock('expo-file-system',()=>({Paths:{cache:'file:///cache'},Directory:class {uri:string;constructor(...p:string[]){this.uri=p.join('/');}create(){}},File:class {uri:string;exists=true;size=100;constructor(p:any,n?:string){this.uri=typeof p==='string'?p:p.uri+'/'+n;}get name(){return this.uri.split('/').pop();}delete(){mockIncomingDelete(this.uri);}}}));
+jest.mock('expo-file-system',()=>({Paths:{cache:'file:///cache'},Directory:class {uri:string;constructor(...p:string[]){this.uri=p.join('/');}create(){}},File:class {uri:string;exists=true;size=100;md5="digest";constructor(p:any,n?:string){this.uri=typeof p==='string'?p:p.uri+'/'+n;}get name(){return this.uri.split('/').pop();}delete(){mockIncomingDelete(this.uri);}}}));
 test('incoming memory preview removes partial copy on failure and never saves it',async()=>{
   const fs=require('expo-file-system/legacy');fs.copyAsync.mockRejectedValueOnce(new Error('copy failed'));
   mockParams={incoming:[{shareType:'image',value:'content://gallery/photo.jpg',mimeType:'image/jpeg'}]};
@@ -686,6 +689,11 @@ test('online audio original is never uploaded before an exact one-time Nebula co
   await waitFor(() => expect(ui.getByText('voice.mp3')).toBeTruthy());
   if (!ui.queryByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'))
     fireEvent.press(ui.getByLabelText('Распознавание'));
+  fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
+  expect(ui.getByText("Настроить Whisper")).toBeTruthy();
+  expect(ui.queryByText("Передать файл провайдеру и разобрать")).toBeNull();
+  fireEvent.press(ui.getByLabelText("Для распознавания требуется Whisper"));
+  expect(extractMedia).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'));
   await waitFor(() => expect(ui.getByLabelText('Извлечь сведения из файла').props.disabled ?? ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled).toBeFalsy());
   fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
@@ -1096,4 +1104,29 @@ test("IMPORT-AUTO: an unrecognized photo remains savable; AI action explains mis
   fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith("guest",
     expect.objectContaining({tags:[]}),expect.anything()));
+});
+
+test.each([true,false])("review chat document with its original only if unchanged %s",async same=>{
+  mockParams={chatDraftId:"d"};
+  const draft={id:"d",body:"Проверить дату",title:"Срок проекта"};
+  const file={name:"План.pdf",uri:"content://files/117",mimeType:"application/pdf",size:100,md5:same?"digest":"other"};
+  mockOriginal.mockReturnValue({chatId:"c",draft,files:[file]});
+  (saveMediaNote as jest.Mock).mockResolvedValue("confirmed");
+  const ui=render(<MemoryImportScreen/>);
+  if(!same){
+    await waitFor(()=>expect(mockIncomingDelete).toHaveBeenCalled());
+    expect(ui.queryByText(file.name)).toBeNull();
+    expect(saveMediaNote).not.toHaveBeenCalled();
+    expect(mockFinishImport).not.toHaveBeenCalled();
+    return;
+  }
+  await waitFor(()=>expect(ui.getByText(file.name)).toBeTruthy());
+  expect(ui.getByLabelText("Сведения из файла").props.value).toBe(draft.body);
+  expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled();
+  expect(saveMediaNote).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
+  await waitFor(()=>expect(mockFinishImport).toHaveBeenCalledWith("c",draft,"confirmed",draft.title));
+  expect(saveMediaNote).toHaveBeenCalledWith("guest",expect.objectContaining({
+    title:draft.title,body:draft.body,file:expect.objectContaining({name:file.name}),
+  }),expect.anything());
 });

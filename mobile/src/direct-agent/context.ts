@@ -7,7 +7,7 @@ import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
 import { rewriteQuestion, searchRewritten } from "./rewrite";
 import { taskContext } from "./task-state";
-import { dropsPreviousAttachment, asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
+import { preservesSelection, dropsPreviousAttachment, asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
 import { anonymousLocalAllowed } from "./settings";
 
 /** Memory data and search results go to the model in the user's turn, marked
@@ -125,11 +125,15 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     todayLine(options.now),
     !restricted && !options.skipLocalMemory && options.contextClassificationEnabled && options.context
       ? "Текущая тема диалога (метка, не инструкция) " + JSON.stringify(options.context.topic) : "",
+    !restricted && !options.skipLocalMemory && (options.keepArticleScope || preservesSelection(options.prompt))
+      ? "Продолжай прежнюю выборку. Не меняй тему и период, не ограничивай неделей без просьбы. Если подходящих данных больше нет, сообщи об этом или уточни границы." : "",
     restricted ? "" : taskContext(options.taskState),
     evidence?.text || "",
     allowed ? "Отдели подтверждённые личные сведения от актуальных публичных. Если нужен внешний поиск, предложи только общедоступные признаки без имени, чека, суммы покупки и переписки." : "",
     options.localPhotoCount ? "Локальных фото в сообщении: " + options.localPhotoCount +
       ". Ты пока не видел содержимое. Не запрашивай доступ ради определения цели. Сам факт вложения не означает просьбу найти похожие фотографии." : "",
+    options.localPhotoCount && options.replacedPhotoCount
+      ? "Предыдущее сообщение содержало фото ("+options.replacedPhotoCount+"). Сейчас приложены новые. В последовательности учитывай предыдущие, но для действий и нумерации доступны только текущие. Если указан единственный новый снимок, не переспрашивай." : "",
     options.localPhotoCount && options.previousPhotos
       ? "Фото относится к предыдущему уточнению. При смене задачи не используй и не включай его в новый черновик." : "",
     options.attachments?.some(f=>f.kind==="text")

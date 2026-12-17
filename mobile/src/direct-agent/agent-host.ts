@@ -318,7 +318,8 @@ export function pendingTurnPatch(input: {
     busy:true, progress:"Готовлю ответ…", updatedAt,
     title:current.rows.length ? current.title : prompt.slice(0,60) ||
       (fileCount>1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
-    rows:row ? [...current.rows,row] : current.rows,
+    // Supersede only the retried error, after the new request is durable.
+    rows:row ? [...current.rows,row] : current.rows.at(-1)?.error ? current.rows.slice(0,-1) : current.rows,
   });
 }
 

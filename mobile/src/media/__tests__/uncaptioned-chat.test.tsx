@@ -92,29 +92,26 @@ test("X016: Android Back and Close only dismiss the attachment preview",()=>{
 
 test("X016: review prepared copy and extracted text, opt in and block a lost photo without silently saving text",()=>{
   const draft={id:"d",title:"Цена",body:"70 ₽",photos:{count:1,originals:0},textSource:true as const};
-  const onIncludePhotos=jest.fn(),onApprove=jest.fn(),onDismiss=jest.fn();
-  const actions={t,onApprove,onDismiss,onIncludePhotos,onChange:noop,onEdit:noop};
+  const onApprove=jest.fn(),onDismiss=jest.fn();
+  const actions={t,onApprove,onDismiss,onChange:noop,onEdit:noop};
   const ui=render(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[
     {id:"p",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}
   ]}/>);
   expect(ui.getByText(/Копий из чата/)).toBeTruthy();
   expect(ui.getByText(/Исходный файл/)).toBeTruthy();
-  const toggle=()=>ui.getByRole("checkbox",{name:"Сохранить вместе с фото"});
-  expect(toggle().props.accessibilityState.checked).toBe(false);
-  fireEvent.press(toggle());
-  expect(onIncludePhotos).toHaveBeenCalledWith(draft,true);
+  const savePhoto=()=>ui.getByRole("button",{name:"Сохранить с фото"});
+  const saveText=()=>ui.getByRole("button",{name:"Сохранить только текст без фото"});
+  expect(ui.queryByRole("checkbox")).toBeNull();
+  expect(ui.getByText("Новая запись")).toBeTruthy();
+  fireEvent.press(savePhoto());
+  expect(onApprove).toHaveBeenCalledWith(draft,true);
   const included={...draft,photos:{...draft.photos,include:true as const}};
   ui.rerender(<ChatDraftFooter {...actions} drafts={[included]} photosFor={()=>[]}/>);
-  expect(toggle().props.accessibilityState.checked).toBe(true);
-  fireEvent.press(toggle());
-  expect(onIncludePhotos).toHaveBeenLastCalledWith(included,false);
-  ui.rerender(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[]}/>);
-  expect(toggle().props.accessibilityState).toMatchObject({checked:false,disabled:true});
-  expect(toggle().props.accessibilityValue.text).toBe("Выключено");
-  ui.rerender(<ChatDraftFooter {...actions} drafts={[included]} photosFor={()=>[]}/>);
   expect(ui.getByText(/Фото недоступно/)).toBeTruthy();
-  fireEvent.press(ui.getByText("Сохранить"));
-  expect(onApprove).not.toHaveBeenCalled();
+  fireEvent.press(savePhoto());
+  expect(onApprove).toHaveBeenCalledTimes(1);
+  fireEvent.press(saveText());
+  expect(onApprove).toHaveBeenLastCalledWith(included,false);
   fireEvent.press(ui.getByLabelText("Отменить сохранение"));
   expect(onDismiss).toHaveBeenCalledWith(included);
 });

@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { pickChatAttachments, pickChatAttachmentsWithResults, safeChatFileFailure } from '../pickChatAttachments';
 import { chatContent } from "../../direct-agent/chat-attachments";
 import { extractPdfPages } from "../pdf-pages";
@@ -14,13 +15,14 @@ let mockPdfHeader = new Uint8Array([37,80,68,70,45]);
 jest.mock('expo-image-manipulator',()=>({manipulateAsync:jest.fn(),SaveFormat:{JPEG:'jpeg'}}));
 jest.mock('expo-crypto',()=>({randomUUID:()=> 'file-id'}));
 jest.mock('expo-document-picker',()=>({getDocumentAsync:jest.fn()}));
-jest.mock('expo-file-system/legacy',()=>({cacheDirectory:'file:///cache/',EncodingType:{Base64:'base64',UTF8:'utf8'},readAsStringAsync:jest.fn()}));
+jest.mock('expo-file-system/legacy',()=>({cacheDirectory:'file:///cache/',copyAsync:jest.fn(),EncodingType:{Base64:'base64',UTF8:'utf8'},readAsStringAsync:jest.fn()}));
 jest.mock('expo-file-system',()=>({
   FileMode:{ReadOnly:'r'},
   File:class {
     uri:string;exists=true;
     constructor(uri:string){this.uri=uri;}
     get size(){return mockSize;}
+    get md5(){return "file-digest";}
     delete(){mockDelete(this.uri);}
     open(){return {readBytes:()=>mockPdfHeader,close:jest.fn()};}
   }
@@ -55,12 +57,12 @@ test('unsupported binary is rejected; non-cache source is not deleted',async()=>
 
 test('oversized photo is resized locally before any base64 read; both copies are cleaned',async()=>{
   mockSize=7*1024*1024;
-  (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[{uri:'file:///cache/pic.jpg',name:'pic.jpg',mimeType:'image/jpeg'}]});
+  (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[{uri:'file:///cache/pic.jpg',name:'1000042476.jpg',mimeType:'image/jpeg'}]});
   (manipulateAsync as jest.Mock).mockImplementation(async()=>{mockSize=1024;return {uri:'file:///cache/resized.jpg'};});
   (readAsStringAsync as jest.Mock).mockResolvedValue('/9j/2Q==');
   const files=await pickChatAttachments(new AbortController().signal);
   expect(manipulateAsync).toHaveBeenCalledTimes(1);
-  expect(files[0]).toMatchObject({mime:'image/jpeg',kind:'image',size:4});
+  expect(files[0]).toMatchObject({mime:'image/jpeg',kind:'image',size:4,name:'Фото 1.jpg'});
   expect(mockDelete).toHaveBeenCalledWith('file:///cache/resized.jpg');
   expect(mockDelete).toHaveBeenCalledWith('file:///cache/pic.jpg');
 });
@@ -288,4 +290,20 @@ test("H-DOC1b2: source > memory safety budget is rejected without a partial atta
   expect(result.failures).toHaveLength(1);
   expect(result.failures[0].reason).toContain("240 000");
   expect(mockDelete).toHaveBeenCalledWith(asset.uri);
+});
+
+test('Android documents filter and ephemeral original do not leak paths or retain the private read copy',async()=>{
+  const platform=jest.replaceProperty(Platform,"OS","android");
+  try {
+    const uri="content://provider/document/volume%3AFolderA%2F08.txt";
+    (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:[{uri,name:"08.txt",mimeType:"text/plain"}]});
+    const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,true);
+    expect(getDocumentAsync).toHaveBeenCalledWith(expect.objectContaining({
+      type:["application/pdf","text/*","application/json"],copyToCacheDirectory:false,
+    }));
+    expect(result.originals).toMatchObject([{uri,md5:"file-digest",name:"08.txt",id:result.files[0].id}]);
+    expect(JSON.stringify(result.files)).not.toMatch(/FolderA|provider|file-digest/);
+    expect(mockDelete).toHaveBeenCalledWith("file:///cache/chat-file-id.txt");
+    expect(mockDelete).not.toHaveBeenCalledWith(uri);
+  } finally {platform.restore();}
 });

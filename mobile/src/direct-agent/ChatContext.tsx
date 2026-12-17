@@ -21,6 +21,7 @@ export function DirectChatProvider({ children }: { children: React.ReactNode }) 
   }, [store]);
   return <ChatContext.Provider value={store}>{children}</ChatContext.Provider>;
 }
+export const useOptionalChatStore=()=>useContext(ChatContext);
 export function useDirectChat() {
   const store = useContext(ChatContext);
   if (!store) throw new Error("DirectChatProvider missing");

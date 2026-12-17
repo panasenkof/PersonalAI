@@ -1,3 +1,5 @@
+import { incomingName } from './kinds';
+import { Platform } from "react-native";
 import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
@@ -17,7 +19,9 @@ import { chatAttachmentAdmissionIssue, checkedChatAttachments, MAX_CHAT_FILE_BYT
  * can display failures per material (H3).
  */
 export type ChatFileFailure = {name:string; reason:string};
-export type ChatFilePickResult = {files:ChatAttachment[]; failures:ChatFileFailure[]};
+/** Local handle only. Never put this in ChatAttachment, navigation or model data. */
+export type PickedOriginal = {id:string; uri:string; name:string; mimeType?:string|null; size:number; md5:string};
+export type ChatFilePickResult = {files:ChatAttachment[]; failures:ChatFileFailure[]; originals?:PickedOriginal[]};
 
 /** Stable, privacy-safe diagnostics for picker and Android Share. */
 export function safeChatFileFailure(error:unknown):string {
@@ -55,18 +59,21 @@ export async function pickChatAttachments(signal: AbortSignal): Promise<ChatAtta
 /** H2: tolerate an invalid item without losing other selected files.
  * Nothing is sent to an LLM until the normal chat Send action.
  */
-export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudioPreparing?:()=>void):Promise<ChatFilePickResult> {
-  return pickChatAttachmentsInternal(signal,true,onAudioPreparing);
+export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudioPreparing?:()=>void,documentsOnly=false):Promise<ChatFilePickResult> {
+  return pickChatAttachmentsInternal(signal,true,onAudioPreparing,documentsOnly);
 }
 
-async function pickChatAttachmentsInternal(signal:AbortSignal, isolated:boolean,onAudioPreparing?:()=>void):Promise<ChatFilePickResult> {
+async function pickChatAttachmentsInternal(signal:AbortSignal, isolated:boolean,onAudioPreparing?:()=>void,documentsOnly=false):Promise<ChatFilePickResult> {
   let assets: DocumentPicker.DocumentPickerAsset[] = [];
+  const keepGrant=isolated && Platform.OS==="android" && Boolean(FileSystem.cacheDirectory);
+  const originals:PickedOriginal[]=[];
   const check = () => { if (signal.aborted || !localMemorySessionUnlocked()) throw new Error('Выбор файлов прерван.'); };
   try {
     check();
     await withNativeInteraction(async () => {
-      const result = await DocumentPicker.getDocumentAsync({ type:['image/jpeg','image/png','image/webp','text/*','application/json','application/pdf','audio/mpeg','audio/mp4','audio/wav','audio/ogg','audio/flac','audio/aac'], multiple:true, copyToCacheDirectory:true });
-      if (!result.canceled) assets = result.assets;
+      const result = await DocumentPicker.getDocumentAsync({ type:documentsOnly ? ['application/pdf','text/*','application/json'] : ['image/jpeg','image/png','image/webp','text/*','application/json','application/pdf','audio/mpeg','audio/mp4','audio/wav','audio/ogg','audio/flac','audio/aac'], multiple:true, copyToCacheDirectory:!keepGrant });
+      if (!result.canceled) assets = result.assets.map((asset,index) =>
+        asset.mimeType?.startsWith("image/") ? {...asset,name:incomingName(asset.name,asset.mimeType,index)} : asset);
     });
     check();
     if(!isolated) return {files:await readChatAttachments(assets,signal,true),failures:[]};
@@ -78,24 +85,43 @@ async function pickChatAttachmentsInternal(signal:AbortSignal, isolated:boolean,
           reason:'К одному сообщению можно прикрепить до 3 файлов. Этот файл не был прочитан и отправлен.'});
         continue;
       }
+      let copy:File|undefined;
       try {
         // Use the SAME validation, format reader, and transport budget as the
         // strict path. Checking the aggregate here prevents a later invalid
         // item from discarding earlier valid selections.
         if(chatFileFormat(asset).kind==='audio')onAudioPreparing?.();
-        const [file]=await readChatAttachments([asset],signal,true);
+        // The native PDF and audio readers require file://. Stage only
+        // for the read. Keep at most a revocable Android content handle.
+        const content=keepGrant && asset.uri.startsWith("content://");
+        if(content) {
+          const suffix=asset.name.match(/\.[a-z0-9]{1,8}$/i)?.[0] || "";
+          copy=new File(FileSystem.cacheDirectory!+"chat-"+Crypto.randomUUID()+suffix);
+          await FileSystem.copyAsync({from:asset.uri,to:copy.uri});
+          check();
+        }
+        const [file]=await readChatAttachments([copy ? {...asset,uri:copy.uri} : asset],signal,true);
         check();
         const reason=chatAttachmentAdmissionIssue(files,file);
         if(reason) { failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),reason}); continue; }
         files.push(file);
+        if(copy && file.kind==="text") {
+          // A missing fingerprint must not block sending extracted text.
+          try {
+            const md5=copy.md5;
+            if(md5) originals.push({id:file.id,uri:asset.uri,name:asset.name,mimeType:asset.mimeType,size:copy.size,md5});
+          } catch {}
+        }
       } catch(error) {
         check(); // Lock/abort is global; never report it as an item error.
         failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),reason:safeChatFileFailure(error)});
+      } finally {
+        try { if(copy?.exists) copy.delete(); } catch {}
       }
     }
-    return {files,failures};
+    return {files,failures,...(originals.length?{originals}:{})};
   } finally {
-    for (const asset of assets) if (FileSystem.cacheDirectory && asset.uri.startsWith(FileSystem.cacheDirectory)) {
+    if(!keepGrant) for (const asset of assets) if (FileSystem.cacheDirectory && asset.uri.startsWith(FileSystem.cacheDirectory)) {
       try { const file = new File(asset.uri); if (file.exists) file.delete(); } catch { /* Picker copy only. */ }
     }
   }

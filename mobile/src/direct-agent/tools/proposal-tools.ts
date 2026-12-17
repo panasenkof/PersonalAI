@@ -161,7 +161,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   } : FACT_TOOL_PARAMETERS;
   const draft:ToolSpec={
     definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
-      (count ? " Для сохранения без просмотра моделью напомни пользователю выбрать «Сохранить вместе с фото». Иначе сохранится только текст." : "") +
+      (count ? " Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»." : "") +
       (count>1 ? " Один набор фото — одна заметка. Разделяй только по явной просьбе. Один снимок нельзя включать дважды." : "") +
       (textSource ? " В заметку доступен только извлечённый текст. Исходный файл из чата не прикрепляется." : "")},
     effect:"proposal",
