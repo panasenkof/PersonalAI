@@ -37,6 +37,7 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 /** `streamText` is the answer as it arrives; it is never persisted. */
 /** `progressSince` is when the current stage began, for the elapsed timer. */
 export type LiveConversation = SavedConversation & {
+  setup?:{rowId:string;feature:import("./tools/setup").SetupDestination};
   turnPhotos?: {rowId:string; files:ChatAttachment[]; awaitingReply?:boolean};
   /** Composer ownership ends only after the user row is durably saved. */
   accepting?: "original" | "edited";
@@ -163,7 +164,9 @@ export class DirectChatStore {
   private readonly activeInboxTurns = new Set<string>();
   private readonly stopInboxSessionWatch: () => void;
   /** `afterSave` runs after an approved record is saved (index words in the background). */
-  constructor(private profile: string, repository?: ConversationRepository, private runner = runDirectAgent, private afterSave?: () => void) {
+  constructor(private profile: string, repository?: ConversationRepository, private runner = runDirectAgent, private afterSave?: () => void,
+    private setupStatus?:(profile:string,settings:DirectAgentSettings,feature:import("./tools/setup").SetupDestination)=>
+      Promise<readonly {feature:string;state:string}[]>) {
     this.repository = repository || conversationRepository(profile, count => { this.skipped = count; });
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
@@ -244,6 +247,7 @@ export class DirectChatStore {
     }
   }
   async initialize() {
+    this.example=undefined;
     if (this.initializing || this.disposed || this.requests.size) return;
     this.initializing = true;
     try {
@@ -279,6 +283,7 @@ export class DirectChatStore {
     this.publish({ conversations: [conversation, ...this.snapshot.conversations], activeId: conversation.id, error: "" });
   }
   select(id: string) {
+    this.example=undefined;
     if (this.snapshot.conversations.some(c => c.id === id)) {
       if (id !== this.snapshot.activeId) {
         this.flushDraft();
@@ -306,7 +311,23 @@ export class DirectChatStore {
     this.clearDraftTimer();
     if (chat && !this.disposed) void this.persist(chat).catch(() => {});
   }
+  // An untouched example is view state. It is intentionally absent from both
+  // ChatSnapshot and the persistable conversation (including draft timers).
+  private example?:{id:string;original:string;text:string};
+  exampleText(){
+    const chat=this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
+    return chat && this.example?.id===chat.id && this.example.original===chat.question?this.example.text:undefined;
+  }
+  previewExample(id:string,original:string,text:string){
+    const chat=this.snapshot.conversations.find(c=>c.id===id);
+    if(this.disposed || !localMemorySessionUnlocked() || this.snapshot.activeId!==id || !chat ||
+      chat.question!==original || chat.deleting || chat.busy || text.length>MAX_USER_PROMPT_CHARS)return false;
+    this.example={id,original,text};
+    this.publish({});
+    return true;
+  }
   setQuestion(question: string) {
+    this.example=undefined;
     const chat = this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
     if (chat) this.updateDraft(chat.id, {question,...(chat.accepting ? {accepting:"edited" as const} : {})});
   }
@@ -543,6 +564,20 @@ export class DirectChatStore {
         staged.push({draft,selected:selectedPhotos(localPhotos,numbers)});
         return draft.id;
       };
+      let destination:import("./tools/setup").SetupDestination|undefined;
+      const inspect=this.setupStatus;
+      if(inspect && !documentPlan && !localPhotos.length && !textFiles.length && !intent?.inboxApprovalRowId){
+        agentOptions.readSetup=async feature=>{
+          if(!currentTransfer() || !localMemorySessionUnlocked())throw Error("locked");
+          const states=await inspect(this.profile,settings,feature);
+          if(!currentTransfer() || !localMemorySessionUnlocked())throw Error("locked");
+          if(feature==="history" && (settings.allowHistory || !this.snapshot.conversations.some(c=>
+            c.id!==id && !c.excludeFromHistory && c.rows.length && !c.deleting)))return [{feature:"Прошлые беседы",state:"unknown"}];
+          if(feature==="web" && taskState.webPreference==="deny")return [{feature:"Интернет-поиск",state:"off"}];
+          destination=feature;
+          return states;
+        };
+      }
       const result = documentPlan ? await runDocumentSynthesis(agentOptions,documentPlan,this.runner) : await this.runner(agentOptions);
       const protectedResult=Boolean(result.historySources?.length || result.noteSources?.length);
       if(result.noteSources?.length) await agentOptions.verifyNotes!(result.noteSources);
@@ -588,6 +623,7 @@ export class DirectChatStore {
       const awaitingReply = Boolean(result.awaitingClarification && !result.photoAction &&
         !reply && !c.question.trim() && !c.attachments?.length);
       const patch: Partial<LiveConversation> = {
+        setup:destination && !protectedResult && currentTransfer() ? {feature:destination,rowId:answerRowId}:undefined,
         ...(staged.length ? {drafts:[...c.drafts,...staged.map(({draft})=>draft)]} : {}),
         turnPhotos: localPhotos.length && (result.photoAction || awaitingReply) && currentTransfer()
           ? {rowId:answerRowId,files:localPhotos,awaitingReply} : undefined,

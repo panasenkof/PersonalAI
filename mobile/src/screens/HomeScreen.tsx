@@ -1,4 +1,8 @@
 import { MAX_MODEL_CALL_LIMIT, MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
+import {asksForWeb,currentChatOnly} from "../direct-agent/dialogue";
+import { Hint,SetupSuggestion } from "../setup/Hint";
+import { useBeforeWrite } from "../setup/FirstWrite";
+import { openSetup } from "../setup/features";
 import { BottomSheet } from "../components/BottomSheet";
 import Feather from "@expo/vector-icons/Feather";
 import { useChatAttachments } from "../media/useChatAttachments";
@@ -13,7 +17,7 @@ import { ChatAttachmentPreview } from "../media/ChatAttachmentList";
 import { loadPhotoResultCount, DEFAULT_PHOTO_RESULT_COUNT } from "../media/photo-result-preferences";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
-import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useIsFocused, useNavigation, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
@@ -89,6 +93,10 @@ function NebulaHomeContent() {
   const [attachmentMenu,setAttachmentMenu]=useState(false);
   useEffect(()=>setAttachmentMenu(false),[active?.id,profile]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const homeRoute=useRoute<import("@react-navigation/native").RouteProp<RootStackParams,"Home">>();
+  useEffect(()=>{
+    if(homeRoute.params?.history){setHistoryOpen(true);navigation.setParams({history:undefined});}
+  },[homeRoute.params?.history,navigation]);
   const historyChats=useMemo(()=>historyOpen ? conversations.filter(hasConversationContent) : [],[conversations,historyOpen]);
   const newChatEnabled=ready && !!active && !active.deleting && hasConversationContent(active);
   const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; rowId: string } | null>(null);
@@ -151,7 +159,8 @@ function NebulaHomeContent() {
   const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
   const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && !needsSetup);
   const draftImageSupport = settings ? imageCapability(settings,active?.attachments || []) : "no-images";
-  const question = active?.question || "";
+  const example=store.exampleText?.();
+  const question = example ?? active?.question ?? "";
   const photoReply = active?.turnPhotos?.awaitingReply ? active.turnPhotos : undefined;
   const busy = active?.busy || false;
   const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
@@ -228,8 +237,14 @@ function NebulaHomeContent() {
     {
       const original=retryId ? active.rows.slice().reverse().find(row=>row.role==="user") : undefined;
       if(retryId && (!original || !canRetryTurn(active,retryId)))return;
-      const submit=(approval?:Parameters<typeof store.send>[1])=>retryId
-        ? store.retry(settings,active.id,retryId,approval) : store.send(settings,approval);
+      const submit=(approval?:Parameters<typeof store.send>[1])=>{
+        if(retryId)return store.retry(settings,active.id,retryId,approval);
+        if(example!==undefined){
+          if(store.getSnapshot().activeId!==active.id || store.exampleText()!==example)return;
+          store.setQuestion(example);
+        }
+        return store.send(settings,approval);
+      };
       let plan;
       try {plan=planDocumentSynthesis((original ? original.attachments : active.attachments)||[],settings.model);}
       catch(e){setNotice((e as Error).message);return;}
@@ -313,7 +328,7 @@ function NebulaHomeContent() {
       navigation.navigate("MemoryNote",{chatReply:locator});
     } catch(e) { setNotice((e as Error).message); }
   };
-  const openConnections = (presetId?: string) => navigation.navigate("ModelConnections", presetId ? { presetId } : undefined);
+  const openConnections = () => openSetup(navigation,"connect");
   // A short list can show just the bottom of a card. Keep the decision
   // together with its text in one keyboard-aware sheet in that case.
   const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
@@ -328,6 +343,7 @@ function NebulaHomeContent() {
   const guarding=saveGuard && saveGuard.chatId===active?.id ? saveGuard : undefined;
   const importing=useRef(false);
   useEffect(()=>{if(isFocused) importing.current=false;},[isFocused]);
+  const firstWrite=useBeforeWrite();
   const draftActions = {
     t, savingDraft: active?.savingDraft || guarding?.draftId, draftError: active?.draftError,
     photosFor: (id:string) => store.draftPhotos(id),
@@ -346,8 +362,11 @@ function NebulaHomeContent() {
     },
     onApprove: (draft: ChatDraft, includePhotos?:boolean) => {
       if(!active || guarding)return;
+      void firstWrite.guard(()=>{
+      if(store.getSnapshot().activeId!==active.id)return;
       setSaveGuard({chatId:active.id,draftId:draft.id,previous:new Set(active.rows.map(row=>row.id))});
       void store.approve(draft,includePhotos);
+      });
     },
     onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
     onDismiss: (draft: ChatDraft) => store.dismiss(draft),
@@ -484,12 +503,28 @@ function NebulaHomeContent() {
       <NebulaAction icon="settings" label="Настроить подключение модели"
         accessibilityLabel="Добавьте модель в настройках подключений" onPress={() => openConnections()} />
     </View> : null}
+    {isFocused && !busy && !error && !notice && !historyNotice && !transferApproval && !sourcePreview &&
+      !preview && !historyOpen && !attachmentMenu && !firstWrite.sheet && !editing.length && active && !active.draftError && <>
+      {active.setup && last?.id===active.setup.rowId?
+        <SetupSuggestion destination={active.setup.feature} current={()=>{
+          const live=store.getSnapshot();
+          return live.activeId===active.id && live.conversations.find(c=>c.id===active.id)?.rows.at(-1)?.id===last.id;
+        }}/>:
+        active.attachments?.some(f=>f.kind==="image")?<Hint key="photo" id="photo"/>:
+        last?.role==="info" && last.memory?.some(m=>m.via==="assistant")?<Hint key="saved" id="saved" local={needsSetup}/>:
+        recovery && (photoState?.action==="model" || photoState?.action==="prepare")?<Hint key="photos" id="photos"
+          action={()=>navigation.push("SettingsDetail",{topic:"photos"})}/>:
+        last?.role==="assistant" && !last.error && settings && !settings.allowWeb && active.taskState?.webPreference!=="deny" &&
+          active.rows.at(-2)?.role==="user" && !active.rows.at(-2)?.attachments?.length && asksForWeb(active.rows.at(-2)!.text) &&
+          !currentChatOnly(active.rows.at(-2)!.text)?<Hint key="web" id="web" action={()=>navigation.push("ModelConnections",{web:true})}/>:null}
+    </>}
+    {firstWrite.sheet}
     <ChatComposer t={t}
       pickingAttachment={pickingAttachment} audioPreparing={audioPreparing}
       draftImageSupport={draftImageSupport} failedFiles={failedFiles}
       ready={ready} busy={busy} dictating={dictating} cameraBusy={cameraBusy}
       attachments={active?.attachments}
-      question={question} activeId={active?.id} voiceReset={voiceReset}
+      question={question} example={isFocused && !!example} activeId={active?.id} voiceReset={voiceReset}
       showWhisperImprove={showWhisperImprove} normalizationBusy={normalization.busy}
       normalizationNormalized={Boolean(normalization.normalized)}
       normalizationAlternate={Boolean(normalization.alternate)}

@@ -7,6 +7,8 @@ import { biometricPromptActive } from "../local-memory/authentication";
 import { APP_SESSION_TIMEOUT_MS, sessionExpired, sessionNow } from "./session";
 import type { SessionTimestamp } from "./session";
 import { nativeInteractionActive, onNativeInteractionEnd } from "./native-interaction";
+import { updateFlags } from "../setup/preferences";
+import { pristineGuestStorage } from "../local-memory/storage";
 import { savedMemoryProfile } from "./active-profile";
 import { authenticateExistingMemory, authorizeLocalMemorySession, revokeLocalMemorySession, closeLocalMemory } from "../local-memory/storage";
 import { useTheme } from "../theme";
@@ -49,7 +51,9 @@ export function AppLock({ children }: { children: React.ReactNode }) {
       if (await LocalAuthentication.getEnrolledLevelAsync() === LocalAuthentication.SecurityLevel.NONE) {
         setNotice("Включите блокировку экрана телефона — PIN-код, пароль, графический ключ или биометрию, затем повторите вход."); return;
       }
-      const migratedUnlock = await authenticateExistingMemory(await savedMemoryProfile());
+      const migratedUnlock = await authenticateExistingMemory(await savedMemoryProfile(async profile=>{
+        if(await pristineGuestStorage(profile))await updateFlags(profile,()=>({intro:"new",beforeWrite:true}));
+      }));
       const result = migratedUnlock ? { success: true } : await withBiometricPrompt(() => LocalAuthentication.authenticateAsync({
         promptMessage: "Войти в PersAI", cancelLabel: "Отмена", disableDeviceFallback: false,
         biometricsSecurityLevel: "weak", fallbackLabel: "Ввести код телефона",

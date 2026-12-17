@@ -17,7 +17,7 @@ import { NebulaAction } from "../../design/nebula/components";
 export function ChatComposer({
   t, pickingAttachment, audioPreparing, draftImageSupport, failedFiles,
   ready, busy, dictating, cameraBusy, attachments,
-  question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
+  example,question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
   folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
@@ -34,7 +34,7 @@ export function ChatComposer({
   dictating: boolean;
   cameraBusy: boolean;
   attachments?: ChatAttachment[];
-  question: string;
+  example?:boolean;question: string;
   activeId?: string;
   voiceReset: number;
   showWhisperImprove: boolean;
@@ -89,7 +89,7 @@ export function ChatComposer({
             Подпись необязательна. По кнопке «Отправить» текст файлов получит модель «{settings.model}».
           </Text> : null}
       </> : null}
-      <PromptInput value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
+      <PromptInput example={example} value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
       <View testID="composer-actions" style={{ zIndex: 1, flexDirection: "row", alignItems: "center", gap: 4 }}>
         <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный Whisper. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || cameraBusy || pickingAttachment || dictating} onPress={onPickAttachment} />
 <IconAction compact icon="camera" label={cameraBusy?"Съёмка…":"Камера"} accessibilityLabel="Сделать снимок"

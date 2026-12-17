@@ -49,7 +49,7 @@ describe("Nebula Home native B+C screen contracts", () => {
     expect(home).toContain('onOpenNote(m.id,undefined,m.event && m.version ? {id:m.id,version:m.version,event:m.event} : undefined)');
     expect(home).toContain('navigation.navigate("MemoryNote",');
     expect(home).toContain("needsSetup");
-    expect(home).toContain("PROVIDER_PRESETS.slice(0, 4)");
+    expect(home).not.toContain("PROVIDER_PRESETS");
     expect(home).toContain("active?.streamText");
     expect(header).not.toContain("keyboard");
   });

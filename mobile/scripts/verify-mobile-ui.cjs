@@ -40,6 +40,73 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
   browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), args: ['--no-sandbox'] });
     if (process.env.SCREENSHOT_DIR) fs.mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true });
     for (const width of process.env.UI_WIDTHS ? process.env.UI_WIDTHS.split(",").map(Number) : [320, 360, 390, 430, 768]) {
+      // The first-run path uses exactly one external POST, to a fake provider.
+      if(width!==768){
+        const fresh=await browser.newPage({viewport:{width,height:844},reducedMotion:"reduce"});
+        currentPage=fresh;
+        fresh.setDefaultTimeout(7500);
+        const first=label=>fresh.getByLabel(label,{exact:true});
+        const capture=async name=>{
+          if(process.env.SCREENSHOT_DIR)await fresh.screenshot({animations:"disabled",path:path.join(process.env.SCREENSHOT_DIR,"setup-"+name+"-"+width+".png")});
+        };
+        const probes=[];
+        await fresh.route("https://**/*",route=>{
+          probes.push(route.request().postDataJSON());
+          return route.fulfill({json:{choices:[{message:{role:"assistant",content:"Здравствуйте! Чем могу помочь?"}}]}});
+        });
+        await fresh.goto("http://127.0.0.1:"+server.address().port+"/?fresh"+(width===360?"&light":""));
+        await first("Начать настройку").waitFor();
+        await capture("welcome");
+        await first("Пример с документом").click();
+        await fresh.getByText(/До 15 мая/).waitFor();
+        await first("Пример с ключами").click();
+        if(width===360){
+          await first("Восстановить из резервной копии").click();
+          await first("Код восстановления для импорта").waitFor();
+          await first("Вернуться без восстановления").click();
+          await first("Начать настройку").click();
+          await first("Пока пользоваться без ИИ").click();
+          await first("Открыть память").waitFor();
+          await fresh.getByRole("button",{name:"Пропустить",exact:true}).last().click();await first("Открыть настройки").waitFor();
+          await fresh.reload();await first("Открыть настройки").waitFor();
+          assert.deepEqual(probes,[]);
+        }else{
+          await first("Начать настройку").click();
+          await first("У меня уже есть API-ключ").waitFor();await capture("assistant");
+          await first("У меня уже есть API-ключ").click();
+          await first("DeepSeek").click();
+          await first("API-ключ LLM").fill("demo-qa");
+          await capture("connect");
+          await first("Проверить подключение").click();
+          await first("Отмена").click();
+          assert.deepEqual(probes,[]);
+          await first("Проверить подключение").click();await first("Отправить тест").click();
+          await first("Сохранить и использовать").waitFor();await capture("connected");
+          assert.equal(probes.length,1);assert.equal(probes[0].messages.length,1);assert(!probes[0].tools);
+          await first("Сохранить и использовать").click();
+          await first("Попробовать в чате").waitFor();await capture("saved");
+          if(width===320){
+            await first("Продолжить настройку").click();
+            await first("Все настройки памяти").waitFor();await capture("quickmemory");
+            await first("Продолжить").click();
+            await first("Общаться голосом").waitFor();await capture("options");
+            await first("Искать фотографии").click();
+            await first("Попробовать поиск в чате").waitFor();
+            await first("Готово").click();
+            await fresh.getByTestId("setup-options").getByLabel("Позже",{exact:true}).click();
+          }else await first("Попробовать в чате").click();
+          const phrase="Запомни, что запасные ключи лежат в верхнем ящике.";
+          await first(phrase).waitFor();await capture("examples");
+          await first(phrase).click();
+          const draft=first("Сообщение ассистенту");
+          await draft.waitFor();assert.equal(await draft.inputValue(),phrase);
+          await capture("example");
+          await fresh.reload();await draft.waitFor();assert.equal(await draft.inputValue(),"");
+          assert.equal(probes.length,1);
+        }
+        await fresh.close();
+        console.log("PASS guided setup "+width);
+      }
       if(width===320){
         const doc=await browser.newPage({viewport:{width,height:800}});
         currentPage=doc;
@@ -243,13 +310,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         'Cancel connection removal keeps the edited model');
       await page.getByText('Сохранить настройки', { exact: true }).click();
       await page.getByLabel("Настройки работы с памятью",{exact:true}).click();
-      await page.getByText("Слова для поиска",{exact:true}).waitFor();
+      await page.getByText("Дополнительные слова для поиска",{exact:true}).waitFor();
       await page.getByText("Поиск по смыслу",{exact:true}).waitFor();
       await captureAction("memory-access","Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com");
       const historyGrant=page.getByLabel(/Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com/);
       await historyGrant.waitFor();
       assert.equal(await historyGrant.isChecked(),false);
       await historyGrant.click();
+      await page.getByLabel("Разрешить",{exact:true}).click();
       await page.waitForFunction(()=>document.querySelector('[aria-label^="Учитывать прошлые беседы · OpenAI"]').checked);
       await historyGrant.click();
       await page.waitForFunction(()=>!document.querySelector('[aria-label^="Учитывать прошлые беседы · OpenAI"]').checked);
@@ -463,7 +531,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       const settingsCanvas = await page.getByTestId('settings-overview').evaluate(el => getComputedStyle(el).backgroundColor);
       assert.equal(settingsCanvas, 'rgb(7, 13, 32)', 'Working screens use the approved dark theme regardless of OS appearance');
       assert(await page.getByLabel('Модели и подключения', { exact: true }).count());
-      const appearance = page.getByLabel('Оформление чата', { exact: true });
+      const appearance = page.getByLabel('Оформление', { exact: true });
       const motion = page.getByRole('switch', { name: 'Анимация чата', exact: true });
       const background = page.getByRole('switch', { name: 'Движение фона', exact: true });
       assert.equal(await appearance.count(), 1);
@@ -510,7 +578,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
 
-      await page.getByLabel('Работа ИИ', { exact: true }).click();
+      await page.getByLabel('Лимиты и расходы', { exact: true }).click();
       const limitInput = page.getByLabel('Лимит обращений к LLM на сообщение', { exact: true });
       await limitInput.waitFor();
       assert.equal(await limitInput.inputValue(), '5', 'New profiles start with the five-call default');
@@ -569,7 +637,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         'Media selection persists after app reload');
       await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
-      await page.getByLabel('Работа ИИ', { exact: true }).click();
+      await page.getByLabel('Лимиты и расходы', { exact: true }).click();
       assert.equal(await page.getByLabel('Лимит обращений к LLM на сообщение', { exact: true }).inputValue(), '6',
         'The chosen limit survives a full app reload');
       await page.getByLabel('Увеличить лимит обращений к LLM', { exact: true }).click();
@@ -806,7 +874,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       // Backup has one canonical entry in Settings → Data.
       await leaveLibrary();
-      await page.getByRole('button', { name: 'Резервные копии', exact: true }).click();
+      await page.getByRole('button', { name: 'Резервное копирование и восстановление', exact: true }).click();
       await page.getByLabel('Создать новый код восстановления', { exact: true }).waitFor();
       await page.getByLabel('Код восстановления для импорта', { exact: true }).fill('Z'.repeat(64));
       assert.equal(await page.getByLabel('Восстановить зашифрованную копию', { exact: true }).isDisabled(), true, 'A non-hex code cannot open restore');
@@ -1116,7 +1184,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('Статус помощника: Без модели').waitFor();
       assert(await action('Отправить запрос').isDisabled());
       await action('Подключить модель').click();
-      await action('Закрыть панель Модель для чата').click();
+      await entry.getByLabel(/Чат, back/i).click();
       // Start without online consent. This page uses synthetic speech events only.
       const mic = entry.getByRole('button',{name:'Голосовой ввод',exact:true});
       const consent = () => entry.evaluate(()=>localStorage.getItem('pia.voice.system-online-consent.v1'));
@@ -1190,7 +1258,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('API-ключ LLM').fill('qa-key');
       await action('Название модели').fill('gpt-4.1');
       if (width === 320 || width === 390) {
-        await action('Развернуть: Интернет-поиск').click();
+        await entry.getByText('Сохранить настройки',{exact:true}).click();
+        await action('Интернет-поиск').click();
         await action('Разрешить веб-поиск').click();
         await action('Поиск Tavily').click();
         await action('Ключ Tavily').fill('tvly-qa-only');
@@ -1362,8 +1431,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       }
       if (width === 390) {
         await action('Открыть настройки').click();
-        await action('Модели и подключения').click();
-        if (await action('Развернуть: Интернет-поиск').count()) await action('Развернуть: Интернет-поиск').click();
+        await action('Интернет-поиск').click();
         await action('Поиск Встроенный OpenAI').click();
         await entry.getByText('Сохранить настройки',{exact:true}).click();
         await entry.getByLabel(/Чат, back/i).click();

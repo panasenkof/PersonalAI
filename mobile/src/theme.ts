@@ -1,4 +1,5 @@
 import { useColorScheme } from "react-native";
+import {useAppScheme} from "./design/nebula/scheme";
 import React, { createContext, useContext } from "react";
 import { nebulaColors, nebulaHomeColors, legacyLightColors, type NebulaThemeName } from "./design/nebula/tokens";
 export { nebulaHomeColors } from "./design/nebula/tokens";
@@ -19,9 +20,9 @@ export function NebulaHomeThemeProvider({ children }: { children: React.ReactNod
   return React.createElement(ThemeOverride.Provider, { value: nebulaHomeColors }, children);
 }
 /** Approved dark brand default; Home retains its exact pre-migration scene colors. */
-const appTheme = themeFor("dark");
+const appThemes={dark:themeFor("dark"),light:themeFor("light")};
 export function NebulaAppThemeProvider({ children }: { children: React.ReactNode }) {
-  return React.createElement(ThemeOverride.Provider, { value: appTheme }, children);
+  return React.createElement(ThemeOverride.Provider, { value: appThemes[useAppScheme()] }, children);
 }
 export function useTheme(): Theme {
   const override = useContext(ThemeOverride);

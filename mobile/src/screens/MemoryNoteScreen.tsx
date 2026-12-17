@@ -1,4 +1,5 @@
 ﻿import { AppendNoteAttachments } from "../media/AppendNoteAttachments";
+import { Hint } from "../setup/Hint";
 import { useNavigation, usePreventRemove, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -521,6 +522,7 @@ const [termsOpen, setTermsOpen] = useState(false);
 
       {!loading && repository.current ? <>
         {!editing ? <>
+          {selected && route.params?.fromChat && <Hint id="source"/>}
           {selected && route.params?.eventSource ? <Text selectable style={{color:t.text}}>
             {linkedEvent ? "Событие из ответа ИИ · "+linkedEvent : "Событие изменилось или больше недоступно."}
           </Text> : null}
