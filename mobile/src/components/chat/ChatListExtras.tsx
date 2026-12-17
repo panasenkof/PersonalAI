@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { useTheme } from "../../theme";
-import { PROVIDER_PRESETS } from "../../direct-agent/settings";
+
 import { MAX_NOTE_BODY_CHARS, validDate } from "../../direct-agent/fact-tool";
 import { ChatAttachmentList } from "../../media/ChatAttachmentList";
 import type { ChatAttachment } from "../../direct-agent/chat-attachments";
@@ -10,7 +10,7 @@ import type { ChatDraft, DraftField } from "../../direct-agent/conversations";
 import { NebulaAction } from "../../design/nebula/components";
 import { NebulaHomeArtwork } from "../../design/nebula/NebulaHomeArtwork";
 import { nebulaSpacing, nebulaTouch } from "../../design/nebula/tokens";
-import { BottomSheet } from "../BottomSheet";
+
 
 export function ChatEmptyState({
   ready, needsSetup, busy, orbPhase, artworkSize, t, onOpenConnections,
@@ -23,24 +23,19 @@ export function ChatEmptyState({
   t: ReturnType<typeof useTheme>;
   onOpenConnections: (presetId?: string) => void;
 }) {
-  const [choosing, setChoosing] = useState(false);
+
   if (!ready || busy) return null;
   if (!needsSetup) return <View testID="nebula-home-empty-state"
     style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 12 }}>
     {artworkSize > 0 ? <NebulaHomeArtwork size={artworkSize} phase={orbPhase} /> : null}
   </View>;
-  const connect = (id?: string) => { setChoosing(false); onOpenConnections(id); };
+
   return <View style={{ flexGrow: 1, alignItems: "center", justifyContent: "center", gap: nebulaSpacing.sm }}>
-    <NebulaAction variant="primary" icon="message-circle" label="Подключить модель" onPress={() => setChoosing(true)} />
+    <NebulaAction variant="primary" icon="message-circle" label="Подключить модель" onPress={()=>onOpenConnections()} />
     <Text style={{ color: t.muted, fontSize: 15, lineHeight: 21, textAlign: "center", maxWidth: 315 }}>
       Без модели можно добавлять и искать записи в настройках.
     </Text>
-    <BottomSheet visible={choosing} title="Модель для чата" onClose={() => setChoosing(false)}>
-      <Text style={{ color: t.text, lineHeight: 21 }}>Модель может получать сообщения и разрешённые записи. Выберите сервис, укажите ключ и проверьте связь.</Text>
-      {PROVIDER_PRESETS.slice(0, 4).map(p => <NebulaAction key={p.id} label={p.name}
-        accessibilityLabel={"Начать с " + p.name} onPress={() => connect(p.id)} />)}
-      <NebulaAction icon="settings" label="Другие варианты подключения" onPress={() => connect()} />
-    </BottomSheet>
+
   </View>;
 }
 

@@ -3,6 +3,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Crypto from "expo-crypto";
+import {Hint} from "../setup/Hint";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, FlatList, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { memoryScrollReloadCount, memoryScrollRowIndex, memoryScrollScope, type MemoryScrollAnchor } from "../design/nebula/memoryScrollAnchor";
@@ -42,6 +43,7 @@ export function LocalMemoryScreen() {
   const [actionsOpen, setActionsOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<"trash" | "purge" | null>(null);
   const [contextNote, setContextNote] = useState<EntityRecord | null>(null);
+  const [searchHelp,showHelp]=useState(false);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [trashCount, setTrashCount] = useState(0);
   const [trashPreview, setTrashPreview] = useState<TrashPurgeSnapshot | null>(null);
@@ -668,6 +670,8 @@ export function LocalMemoryScreen() {
       ListEmptyComponent={!loading && !error ? <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 }}><Feather name={term || tagFilter ? "search" : "book-open"} size={40} color={t.secondary} />
         <Text style={{ color: t.text, fontSize: 20, fontWeight: "700", textAlign: "center" }}>{term || tagFilter ? "Ничего не найдено" : status === "archived" ? "Архив пуст" : status === "trashed" ? "Корзина пуста" : "Начните с важного"}</Text>
         <Text style={{ color: t.muted, textAlign: "center", lineHeight: 21 }}>{term || tagFilter ? (tagFilter ? "Проверьте тег или снимите фильтр." : "Попробуйте другой поисковый запрос.") : status === "trashed" ? "Здесь будут удалённые заметки, пока вы их не восстановите." : status === "archived" ? "Здесь хранятся записи, которые вы отправили в архив. Их можно вернуть в обычную память." : "Создайте запись или добавьте сведения из файла."}</Text>
+        {!!term && status==="active" && !tagFilter && !searchHelp && <NebulaAction label="Помощь с поиском" onPress={()=>showHelp(true)}/>}
+        {term && searchHelp && <SearchHelp/>}
         {!term && status !== "active" ? <NebulaAction icon="arrow-left" label="Вернуться в память" onPress={openAll} /> : null}
       </View> : null}
       renderItem={({ item }) => <View style={{ flex: 1, maxWidth: columns === 2 ? "50%" : "100%" }}><MemoryNoteCard note={item} grid={columns === 2}
@@ -1048,3 +1052,28 @@ export function LocalMemoryScreen() {
 
 
 
+
+function SearchHelp(){
+  const n=useNavigation<NativeStackNavigationProp<RootStackParams>>();
+  const t=useTheme();
+  const profile=useProfile();
+  const [offer,set]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    void (async()=>{
+      const {loadDirectConnections}=await import("../direct-agent/settings");
+      const {canEnrich,MODEL_TERMS_SOURCE}=await import("../direct-agent/enrich");
+      const {termsAccess}=await import("../direct-agent/enrich-runner");
+      const saved=await loadDirectConnections(profile,true);
+      const c=saved.connections.find(item=>item.id===saved.activeId);
+      if(!c||!canEnrich(c)||await termsAccess(profile,c))return;
+      const count=await (await localMemoryRepository(profile)).indexTermsStatus(MODEL_TERMS_SOURCE);
+      if(active && count.pending>0)set(true);
+    })().catch(()=>{});
+    return ()=>{active=false;};
+  },[profile]);
+  return <View style={{gap:8}}>
+    <Text style={{color:t.muted}}>Попробуйте одно ключевое слово или настройте поиск по смыслу.</Text>
+    {offer && <Hint id="terms" action={()=>n.push("SettingsDetail",{topic:"smart-search",step:"terms",single:true})}/>}
+  </View>;
+}

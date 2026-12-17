@@ -940,3 +940,23 @@ test("a user-entered current-chat prefix is ordinary persisted draft text, even 
   expect(restored.getSnapshot().conversations[0]).toMatchObject({question,rows:[]});
   restored.dispose();
 });
+
+test("example preview never owns the saved draft and cannot cross a chat switch",async()=>{
+  const {repo,records}=repository();
+  const store=new DirectChatStore("guest",repo);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  expect(store.previewExample(id,"","Напомни, где ключи")).toBe(true);
+  await store.checkpoint();
+  expect(records.size).toBe(0);
+  store.setQuestion("Мой текст");
+  expect(store.exampleText()).toBeUndefined();
+  expect(store.previewExample(id,"","устарело")).toBe(false);
+  expect(store.previewExample(id,"Мой текст","заменить")).toBe(true);
+  await store.checkpoint();
+  expect(records.get(id)?.question).toBe("Мой текст");
+  store.create();
+  expect(store.exampleText()).toBeUndefined();
+  expect(store.previewExample(id,"Мой текст","устарело")).toBe(false);
+  store.dispose();
+});

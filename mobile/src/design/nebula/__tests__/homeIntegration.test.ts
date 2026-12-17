@@ -81,7 +81,7 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(theme).toContain("NebulaHomeThemeProvider");
     expect(home).toContain("<NebulaHomeThemeProvider>");
     expect(navigation).toContain('<Stack.Screen name="Home" component={HomeScreen}');
-    expect(navigation).toContain('<Stack.Screen name="LocalMemory" component={LocalMemoryScreen}');
+    expect(navigation).toContain('<Stack.Screen name="LocalMemory" component={MemoryHome}');
     expect(navigation).not.toContain('createBottomTabNavigator');
     expect(header).toContain('accessibilityLabel="Открыть настройки"');
     expect(home).toContain('onSettings={() => navigation.navigate("Settings")}');

@@ -9,15 +9,16 @@ import { launchAndroidVoiceActivity } from "../media/android-voice-activity";
 import type { DictationSession } from "../media/whisper";
 import { hasOnlineSpeechConsent, resolveVoiceEngine, useVoiceEngine } from "../media/voice-engine";
 import { MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
+import {NebulaAction} from "../design/nebula/components";
 import { IconAction } from "./IconAction";
 
 const FINAL_RESULT_TIMEOUT_MS = 12_000;
 const PHRASE_TOO_LONG = "Фраза не поместилась. Разделите её на части и повторите диктовку.";
 /** Each mounted input owns one draft. Unmounting (including clearing the draft
  * or changing conversations) invalidates permission requests and late results. */
-export function VoiceInput({ value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: {
+export function VoiceInput({ trial,value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: {
   maxLength?: number;
-  value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void;
+  trial?:boolean;value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void;
   onSetupRequired?: () => void;
   onBegin?: () => void; onActiveChange?: (active: boolean) => void;
   /** Real native recognizer stage for the decorative Home orb. */
@@ -226,6 +227,7 @@ export function VoiceInput({ value, onChange, disabled = false, onError, onSetup
     : active ? "Завершить диктовку до паузы в речи."
     : selectedEngine === "whisper" ? "Распознать речь на телефоне. Текст останется в поле."
     : "Системная служба может передать речь через интернет. Текст останется в поле.";
+  if(trial)return <NebulaAction label={active||waiting?accessibilityLabel:"Начать пробу"} variant="primary" disabled={disabled||voice.saving} onPress={press}/>;
   return <IconAction compact explainOnTap={false} icon={active ? "square" : "mic"} label={accessibilityLabel}
     accessibilityLabel={accessibilityLabel} hint={hint} hintAbove hintAlign="center"
     disabled={disabled || !voice.loaded || voice.saving} emphasized={active} onPress={press} />;

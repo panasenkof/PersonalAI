@@ -270,11 +270,24 @@ function serializeWrite<T>(write:()=>Promise<T>):Promise<T> {
   return result;
 }
 const revoking=new Map<string,number>();
+export const termsGrantKey=(profile:string)=>manifestKey(profile)+".terms";
+export async function writeTermsGrant(profile:string,target:DirectConnection|undefined,grant:string|null,current:()=>boolean){
+  await serializeWrite(async()=>{
+    if(!grant){await SecureStore.deleteItemAsync(termsGrantKey(profile));return;}
+    const saved=await loadDirectConnections(profile,true);
+    const c=saved.connections.find(item=>item.id===saved.activeId);
+    if(!target||!c||c.id!==target.id||c.baseUrl!==target.baseUrl||c.provider!==target.provider||
+      c.apiKey!==target.apiKey||c.model!==target.model||!current())throw changed();
+    await SecureStore.setItemAsync(termsGrantKey(profile),grant,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  });
+}
 const changed=()=>new Error("Настройки изменились. Проверьте подключение и повторите действие.");
 
 /** Restored data is never proof of current permission to send conversation excerpts. */
 export async function saveDirectConnections(profile: string, value: DirectConnections, source?:"owner"): Promise<void> {
-  return serializeWrite(()=>writeConnections(profile,value,source));
+  return serializeWrite(async()=>{
+    await writeConnections(profile,value,source);
+  });
 }
 
 async function writeConnections(profile:string,value:DirectConnections,source?:"owner",current=()=>true) {
@@ -317,6 +330,14 @@ async function writeConnections(profile:string,value:DirectConnections,source?:"
   const previous = await SecureStore.getItemAsync(manifestKey(profile));
   if(source==="owner" && value.generation!==undefined &&
       (previous ? JSON.parse(previous).generation : null)!==value.generation) throw changed();
+    // A portable preference never transfers permission to this device.
+    if(await SecureStore.getItemAsync(termsGrantKey(profile))){
+      const before=source==="owner" ? await loadDirectConnections(profile) : null;
+      const from=before?.connections.find(c=>c.id===before.activeId);
+      const to=value.connections.find(c=>c.id===value.activeId);
+      if(!from || !to || from.id!==to.id || from.apiKey!==to.apiKey || from.provider!==to.provider ||
+          from.baseUrl!==to.baseUrl || from.model!==to.model)await SecureStore.deleteItemAsync(termsGrantKey(profile));
+    }
   const records=validated.map(({apiKey,webSearchKey,searchKeys,searchSecret,...metadata})=>
     ({id:metadata.id,metadata:JSON.stringify(metadata),apiKey,searchSecret}));
   await publishConnections(profile,previous,value.activeId,records,current);

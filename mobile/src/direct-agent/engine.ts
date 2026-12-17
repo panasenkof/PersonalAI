@@ -44,6 +44,7 @@ export type WebRequest =
   | { provider:"builtin"; kind:"builtin"; publicOnly:true; value:string }
   | { provider:import("./settings").SearchProvider; kind:"search"|"read"; value:string };
 export type DirectAgentOptions = {
+  readSetup?:(feature:import("./tools/setup").SetupDestination)=>Promise<readonly {feature:string;state:string}[]>;
   /** Recheck a pending transfer against the same active, unlocked turn. */
   transferAvailable?: () => boolean;
   /** One local decision for the exact external operation, never model arguments. */
@@ -170,7 +171,7 @@ type Response = {
 export const MAX_DIRECT_REQUESTS = DEFAULT_MODEL_CALL_LIMIT;
 export { MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_TOKENS, TRUNCATED_NOTE, isReasoningModel };
 
-function collectSources(output: OutputItem[]): string[] {
+export function collectSources(output: OutputItem[]): string[] {
   const sources = new Set<string>();
   for (const item of output) {
     for (const source of item.action?.sources || []) {

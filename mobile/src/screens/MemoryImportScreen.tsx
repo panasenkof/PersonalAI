@@ -1,9 +1,10 @@
+import { useBeforeWrite } from "../setup/FirstWrite";
 import { useOptionalChatStore } from "../direct-agent/ChatContext";
 import { useNavigation, useRoute, usePreventRemove } from "@react-navigation/native";
 import type { NavigationAction } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { localMemoryRepository } from "../local-memory/repository";
-import { ensureSections } from "../local-memory/sections";
+import { ensureSections, orderCollections } from "../local-memory/sections";
 import type { CollectionRecord } from "../local-memory/types";
 import { loadMediaPreferences, type FileAsrMode } from "../media/preferences";
 import { onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
@@ -131,6 +132,7 @@ export function MemoryImportScreen() {
   });
   const header = useHeaderHeight(); const insets = useSafeAreaInsets();
   const profile = useProfile();
+  const firstWrite=useBeforeWrite();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const [files, setFiles] = useState<ImportFile[]>([]);
   const file = files[0] || null;
@@ -177,7 +179,7 @@ export function MemoryImportScreen() {
       for (const uri of ownedFiles.current) void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
     };
   }, [profile]);
-  useEffect(() => { if (profile) void localMemoryRepository(profile).then(ensureSections).then(cols => {
+  useEffect(() => { if (profile) void localMemoryRepository(profile).then(db=>db.listCollections()).then(orderCollections).then(cols => {
     if (alive.current) {
       setCollections(cols);
       // Android Share defaults to the canonical "inbox" destination. An empty
@@ -677,6 +679,11 @@ export function MemoryImportScreen() {
         return item.name!==expected.name || local.size!==expected.size || local.md5!==expected.md5;
       })))
         throw new Error("Черновик изменился или больше недоступен. Вернитесь в чат.");
+      // Share resolves Inbox in the canonical writer. For a direct import the
+      // default Notes collection may be missing until the first confirmed save.
+      const destination=collectionId || (!incoming ?
+        (await ensureSections(await localMemoryRepository(profile))).find(c=>c.slug==="notes")?.id : undefined);
+      if(aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked())return;
       const savedId = await saveMediaNote(profile, {
         ...(keepOriginal && files.length > 1 ? { files } : { file: keepOriginal ? file || undefined : undefined }),
         title, body, tags, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
@@ -686,7 +693,7 @@ export function MemoryImportScreen() {
         sourceUrl: sourceUrl || undefined, sourceCoverage: sourceCoverage || undefined,
         ...(telegramObservation && sourceCoverage === "telegram_post_text_only" && content.trim() ? {telegramObservation} : {}),
         ...(sourceUrl && !linkOnly && publicationClaim && !keepOriginal ? {publicationClaim} : {}),
-        sensitivity: classification, collectionId: collectionId || undefined,
+        sensitivity: classification, collectionId: destination,
         ...(incoming ? {
           receipt: fromChat ? JSON.stringify(["chat-document",fromChat.chatId,fromChat.draft.id]) : JSON.stringify(groupedIncoming ? incoming : incoming[position]),
           ...(allowSeparateCopy ? { allowSeparateCopy: true } : {}),
@@ -741,6 +748,7 @@ export function MemoryImportScreen() {
   const hasMaterial = Boolean(file || extractedText || linkOnly || (incoming && !preparing));
   const saveDisabled = missingOriginal || busy || preparing || (!body.trim() && !extractedText.trim() && !(file && keepOriginal) && !(linkOnly && sourceUrl));
   return <View style={{ flex: 1, backgroundColor: t.bg, paddingBottom: keyboardOpen ? 0 : insets.bottom }}>
+    {firstWrite.sheet}
   <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? header : 0}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: 18, gap: 15, paddingBottom: 24 }}>
       <Text accessibilityRole="header" style={{ color: t.text, fontSize: 25, fontWeight: "800" }}>{fromChat ? "Новая заметка из чата" : incoming ? (groupedIncoming ? "Новая заметка · альбом" : `Новая заметка · ${position + 1}/${incoming.length}`) : file || extractedText ? "Проверьте и сохраните" : sourceChoice === "link" ? "Добавить ссылку" : sourceChoice === "file" ? "Файл" : sourceChoice === "camera" ? "Камера" : sourceChoice === "gallery" ? "Галерея" : "Выберите материал"}</Text>
@@ -985,7 +993,7 @@ export function MemoryImportScreen() {
       </> : null}
     </ScrollView>
     {hasMaterial ? <View testID="import-save-bar" style={{ padding: 12, backgroundColor: t.bg, borderTopWidth: 1, borderTopColor: t.line }}>
-      <Pressable disabled={saveDisabled} accessibilityRole="button" accessibilityState={{ disabled: saveDisabled }} accessibilityLabel="Сохранить сведения в память" style={[button, { opacity: saveDisabled ? .45 : 1 }]} onPress={() => { Keyboard.dismiss(); void save(); }}>
+      <Pressable disabled={saveDisabled} accessibilityRole="button" accessibilityState={{ disabled: saveDisabled }} accessibilityLabel="Сохранить сведения в память" style={[button, { opacity: saveDisabled ? .45 : 1 }]} onPress={() => { Keyboard.dismiss(); void firstWrite.guard(()=>void save()); }}>
         <Text style={{ color: t.userText, fontWeight: "700" }}>{busy ? "Подождите…" : linkOnly ? "Сохранить ссылку" : "Сохранить в память"}</Text>
       </Pressable>
     </View> : null}

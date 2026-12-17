@@ -444,6 +444,15 @@ export async function localMemoryIdentity(profileId: string): Promise<{
     isGuest,
   };
 }
+export async function pristineGuestStorage(profile:string){
+  const id=await localMemoryIdentity(profile);
+  if(!id.isGuest || !SQLite.defaultDatabaseDirectory)return false;
+  const markers=await Promise.all([id.keyName,id.keyName+".initialized",id.legacyKeyName+".initialized",LEGACY_GUEST_KEY]
+    .map(k=>SecureStore.getItemAsync(k)));
+  const dir=SQLite.defaultDatabaseDirectory;
+  const file=await FileSystem.getInfoAsync((dir.startsWith("file://")?"":"file://")+dir+"/"+id.databaseName);
+  return markers.every(v=>v===null) && !file.exists;
+}
 const VALID_KEY = /^[0-9a-f]{64}$/;
 const BIOMETRIC_OPTIONS = {
   requireAuthentication: true,
@@ -732,4 +741,10 @@ export async function closeLocalMemory(): Promise<void> {
       await previous.closeAsync();
     }
   });
+}
+
+/** Cheap projection only. The import transaction repeats the authoritative check. */
+export async function emptyForRestore(profile:string):Promise<boolean>{
+  return withLocalMemoryDatabase(profile,async db=>
+    (await db.getFirstAsync<{n:number}>("SELECT count(*) AS n FROM memory_collections"))?.n===0);
 }

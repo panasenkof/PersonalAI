@@ -1,3 +1,10 @@
+import {useNavigation,useRoute,type RouteProp} from "@react-navigation/native";
+import type {RootStackParams} from "../navigation";
+import {openSetup,type SetupNav} from "../setup/features";
+import {updateFlags} from "../setup/preferences";
+import {emptyForRestore} from "../local-memory/storage";
+import {useLocalRead} from "../setup/useLocalRead";
+import {Card,Copy,Link} from "../setup/Surface";
 import { useHeaderHeight } from "@react-navigation/elements";
 import * as DocumentPicker from "expo-document-picker";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -18,6 +25,10 @@ import {
 export function MemoryBackupScreen() {
   const t = useTheme(); const insets = useSafeAreaInsets(); const header = useHeaderHeight();
   const profile = useProfile();
+  const restoring=useRoute<RouteProp<RootStackParams,"MemoryBackup">>().params?.restore;
+  const n=useNavigation<SetupNav>();
+  const [restored,done]=useState(false);
+  const empty=useLocalRead(emptyForRestore);
   const { store, conversations } = useDirectChat();
   const [code, setCode] = useState(""); const [confirmed, setConfirmed] = useState(false); const [restoreCode, setRestoreCode] = useState("");
   const [busy, setBusy] = useState(false); const [notice, setNotice] = useState(""); const pending = useRef(false);
@@ -79,6 +90,7 @@ export function MemoryBackupScreen() {
   }
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined} keyboardVerticalOffset={header}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: 18, paddingBottom: insets.bottom + 24, gap: 16 }}>
+      {!restoring && <>
       <Text style={{ color: t.text, fontSize: 25, fontWeight: "800" }}>Сохранить копию</Text>
       <Text style={{ color: t.muted, lineHeight: 22 }}>Записи, фотографии и вложения, история диалогов, все подключения моделей, API-ключи и настройки сохраняются в одном зашифрованном файле. Сохраните код восстановления отдельно: любой, у кого есть файл и код, сможет получить доступ к данным и ключам. Системные разрешения не переносятся. Настройки Telegram сохраняются, но вход в личный аккаунт выполняется заново. Для скачанных локальных моделей сохраняются названия, версии и контрольные суммы, но не сами большие файлы. После восстановления их можно скачать одной кнопкой.</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Создать новый код восстановления" disabled={busy} onPress={() => { setCode(createRecoveryCode()); setConfirmed(false); }} style={button}><Text style={{ color: t.secondary, fontWeight: "700" }}>{code ? "Создать другой код" : "1 · Создать код восстановления"}</Text></Pressable>
@@ -98,8 +110,13 @@ export function MemoryBackupScreen() {
           setNotice("Меню обмена закрыто. Проверьте, что файл копии действительно сохранён. Код восстановления оставьте отдельно.");
         })} style={{ ...button, backgroundColor: t.accent, opacity: busy || !confirmed ? 0.45 : 1 }}><Text style={{ color: t.userText, fontWeight: "700" }}>{busy ? "Подготовка…" : "3 · Сохранить файл копии"}</Text></Pressable>
       </> : null}
-      <Text style={{ color: t.text, fontSize: 20, fontWeight: "700", marginTop: 12 }}>Восстановить</Text>
-      <Text style={{ color: t.muted, lineHeight: 22 }}>Восстановление возможно в пустую память. Новая копия вернёт записи, диалоги, подключения моделей, API-ключи и настройки. Копия старого формата может не содержать настроек. Действующие настройки подключения будут заменены сохранёнными в копии. Если в копии есть список локальных моделей, ниже появится кнопка загрузки недостающих.</Text>
+      </>}
+      {!restored && <Card icon="shield" title="Вернуть данные из копии">
+        <Copy>Для переноса нужны файл резервной копии и код восстановления. Восстановление возможно только в пустую память. Подключения и настройки могут быть заменены. В старой копии их может не быть.</Copy>
+        {empty.data===false && <Copy alert>В памяти уже есть разделы. Восстановление недоступно.</Copy>}
+        {empty.failed && <Link label="Повторить проверку памяти" onPress={empty.refresh}/>}
+      </Card>}
+      {!restored && empty.data && <>
       <TextInput accessibilityLabel="Код восстановления для импорта" value={restoreCode} onChangeText={value => setRestoreCode(value.replace(/\s/g, ""))} editable={!busy} secureTextEntry autoCapitalize="none" autoCorrect={false} placeholder="Вставьте код восстановления" placeholderTextColor={t.muted} style={{ minHeight: 50, padding: 14, color: t.text, borderWidth: 1, borderColor: t.line, borderRadius: 16 }} />
       <Text accessibilityLiveRegion="polite" style={{ color: restoreCode && !codeValid ? t.err : t.muted }}>{!restoreCode ? "Удерживайте поле → Вставить. Код состоит из 64 символов: цифры и буквы a–f." : codeValid ? "Формат кода верный. Выберите файл копии." : `Проверьте код: ${normalizedCode.length}/64 символов, допустимы 0–9 и a–f.`}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Восстановить зашифрованную копию" accessibilityState={{ disabled: restoreDisabled }} disabled={restoreDisabled} onPress={() => void run(async () => {
@@ -116,7 +133,8 @@ export function MemoryBackupScreen() {
       {restoreUri?<Pressable accessibilityRole="button" accessibilityLabel="Подтвердить восстановление копии"
         disabled={busy} onPress={()=>void run(async()=>{
           const stats=await restoreEncryptedBackup(profile!,restoreUri,normalizedCode);
-          setRestoreUri(null);setRestoreCode("");
+          setRestoreUri(null);setRestoreCode("");done(true);
+          await updateFlags(profile,f=>({...f,intro:"done",beforeWrite:false})).catch(()=>{});
           await store.initialize();await refreshRecovery();
           setNotice(`Восстановлено записей: ${stats.entities}. ${stats.settingsRestored
             ?"Параметры моделей и Telegram восстановлены; в личный Telegram войдите заново."
@@ -130,6 +148,12 @@ export function MemoryBackupScreen() {
         disabled={busy} onPress={()=>setRestoreUri(null)} style={button}>
         <Text style={{color:t.text}}>Отмена</Text>
       </Pressable>:null}
+      </>}
+      {restoring && !restored && <Link label="Вернуться без восстановления" disabled={busy} onPress={()=>n.goBack()}/>}
+      {restored && <>
+        <Link label="Перейти в чат" onPress={()=>n.popToTop()}/>
+        <Link label="Проверить возможности" onPress={()=>{n.reset({index:1,routes:[{name:"Home"},{name:"Setup",params:{page:"overview"}}]});}}/>
+      </>}
       {notice ? <Text accessibilityRole="alert" style={{ color: t.muted }}>{notice}</Text> : null}
       {missingModels.length ? <>
         <Text style={{ color: t.text, fontSize: 19, fontWeight: "700", marginTop: 10 }}>

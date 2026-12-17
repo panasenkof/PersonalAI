@@ -3,13 +3,18 @@ import React, { useLayoutEffect, useRef } from "react";
 import { Pressable, TextInput, View } from "react-native";
 import { useTheme } from "../theme";
 
-export function PromptInput({ value, onChange, onClear, editable, onFocusChange }: {
-  value: string; onChange: (value: string) => void; onClear: () => void; editable: boolean;
+export function PromptInput({ example,value, onChange, onClear, editable, onFocusChange }: {
+  example?:boolean;value: string; onChange: (value: string) => void; onClear: () => void; editable: boolean;
   /** Optional UI-only signal; used to keep decorative artwork above the keyboard. */
   onFocusChange?: (focused: boolean) => void;
 }) {
   const t = useTheme();
   const input = useRef<TextInput>(null);
+  useLayoutEffect(()=>{
+    if(!example)return;
+    const frame=requestAnimationFrame(()=>{input.current?.focus();input.current?.setSelection?.(value.length,value.length);});
+    return ()=>cancelAnimationFrame(frame);
+  },[example]);
   const focusAfterClear = useRef(false);
   const restoreFocusFrame = useRef<number | null>(null);
   useLayoutEffect(() => {

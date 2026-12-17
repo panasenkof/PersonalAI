@@ -158,3 +158,21 @@ describe("Yandex access errors list what to check in the console", () => {
     expect((await checkWebSearch(yandex, transport as any)).message).toContain("ключ не принят");
   });
 });
+
+test.each([
+  ["openai",{status:"completed",output:[{type:"message",content:[{type:"output_text",text:"Привет"}]}]}],
+  ["anthropic",{content:[{type:"text",text:"Привет"}]}],
+  ["deepseek",{choices:[{message:{content:"Привет"}}]}],
+] as const)("a %s greeting has one request, no tools, replay, or implicit fallback",async(id,response)=>{
+  const settings={...connectionFromPreset(PROVIDER_PRESETS.find(p=>p.id===id)!),apiKey:"private-key",allowHistory:true,allowWeb:true};
+  const send=jest.fn(async(_url:unknown,_init:any)=>({ok:true,status:200,json:async()=>response}));
+  await expect(checkConnection(settings,send as any)).resolves.toEqual({ok:true,reply:"Привет"});
+  expect(send).toHaveBeenCalledTimes(1);
+  const payload=JSON.parse(send.mock.calls[0][1].body);
+  expect(Object.keys(payload)).not.toEqual(expect.arrayContaining(["tools"]));
+  expect(JSON.stringify(payload)).not.toMatch(/private-key|history|tool_call|web_search|system/);
+  if(payload.messages)expect(payload.messages).toHaveLength(1);
+  const empty=jest.fn().mockResolvedValue({ok:true,status:200,json:async()=>({})});
+  expect((await checkConnection(settings,empty as any)).ok).toBe(false);
+  expect(empty).toHaveBeenCalledTimes(1);
+});

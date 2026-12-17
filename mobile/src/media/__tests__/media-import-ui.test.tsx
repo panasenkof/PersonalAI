@@ -28,17 +28,23 @@ jest.mock('../link-import', () => ({
   publicImportUrl: jest.requireActual('../link-import').publicImportUrl,
   linkImportErrorMessage: (error: Error) => error.message,
 }));
+let mockSetup:string|null=null;
+jest.mock("expo-secure-store",()=>({
+  getItemAsync:async(k:string)=>k==="persai.setup.v1.guest"?mockSetup:null,
+  setItemAsync:async(k:string,v:string)=>{if(k==="persai.setup.v1.guest")mockSetup=v;}
+}));
 let mockUnlocked=true;
 const mockSessionListeners=new Set<(unlocked:boolean)=>void>();
-jest.mock("../../local-memory/storage", () => ({ onLocalMemorySessionChange: (fn:any) => {mockSessionListeners.add(fn);return ()=>mockSessionListeners.delete(fn);},localMemorySessionUnlocked:()=>mockUnlocked }));
+jest.mock("../../local-memory/storage", () => ({ onLocalMemorySessionChange: (fn:any) => {mockSessionListeners.add(fn);return ()=>mockSessionListeners.delete(fn);},emptyForRestore:async()=>true,localMemorySessionUnlocked:()=>mockUnlocked }));
 jest.mock('../../direct-agent/agent-preferences',()=>({loadModelCallLimit:jest.fn(async()=>4)}));
 jest.mock('../import-llm-classifier',()=>({
   classifyImportCollectionWithAgent:jest.fn(async()=>null),
   classificationExcerpt:(body:string,text:string)=>({substantive:(body+' '+text).trim().length>=8}),
 }));
-jest.mock('../../local-memory/repository', () => ({ localMemoryRepository: async () => ({}) }));
-jest.mock('../../local-memory/sections', () => ({ ensureSections: jest.fn(async () => [{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]) }));
-jest.mock('@react-navigation/native', () => ({ useNavigation: () => ({ goBack: mockBack, dispatch: mockDispatch }), useRoute: () => ({ params: mockParams }), usePreventRemove: jest.fn() }));
+const mockListCollections=jest.fn();
+jest.mock('../../local-memory/repository', () => ({ localMemoryRepository: async () => ({listCollections:mockListCollections}) }));
+jest.mock('../../local-memory/sections', () => ({ ...jest.requireActual('../../local-memory/sections'),ensureSections: jest.fn(async () => [{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]) }));
+jest.mock('@react-navigation/native', () => ({ useNavigation: () => ({ goBack: mockBack, dispatch: mockDispatch,isFocused:()=>true }), useRoute: () => ({ params: mockParams }), usePreventRemove: jest.fn() }));
 jest.mock('@react-navigation/elements', () => ({ useHeaderHeight: () => 56 }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
 jest.mock('../../profile/ProfileContext', () => ({ useProfile: () => 'guest' }));
@@ -55,9 +61,9 @@ jest.mock('../joint-recognition', () => ({ analyzeFilesTogether: jest.fn() }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///cache/photo.png', name: 'photo.png', mimeType: 'image/png' }] })) }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), requestCameraPermissionsAsync: jest.fn(), launchCameraAsync: jest.fn() }));
 jest.mock('expo-file-system/legacy', () => ({ copyAsync: jest.fn(async () => {}), cacheDirectory: 'file:///cache/', deleteAsync: jest.fn(async () => {}) }));
-beforeEach(() => { jest.clearAllMocks(); mockParams = undefined; mockUnlocked=true; mockSessionListeners.clear();
+beforeEach(() => { jest.clearAllMocks(); mockParams = undefined; mockUnlocked=true;mockSetup=null; mockSessionListeners.clear();
   jest.spyOn(Alert,"alert").mockImplementation(()=>{});
-  (ensureSections as jest.Mock).mockResolvedValue([{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]);
+  mockListCollections.mockResolvedValue([{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]);
 });
 afterEach(()=>{jest.restoreAllMocks();});
 test('picker lets user save original without transcript, provider or network; user text stays separate', async () => {
@@ -84,6 +90,8 @@ test('failed save keeps original and typed text for retry', async () => {
 });
 
 test('shared text opens an unsaved draft without classification and saves only on confirmation', async () => {
+  mockListCollections.mockResolvedValueOnce([]);
+  mockSetup=JSON.stringify({intro:"new",beforeWrite:true});
   mockParams = { incoming: [{ shareType: 'text', value: 'Семейный рецепт' }, { shareType: 'url', value: 'https://example.org/recipe' }] };
   const screen = render(<MemoryImportScreen />);
   await waitFor(() => expect(screen.getByLabelText('Сведения из файла').props.value).toBe('Семейный рецепт'));
@@ -91,6 +99,10 @@ test('shared text opens an unsaved draft without classification and saves only o
   expect(screen.queryByLabelText(/коллекци|раздел|теги/i)).toBeNull();
   fireEvent.changeText(screen.getByLabelText('Сведения из файла'), 'Рецепт с моей подписью');
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
+  const proceed=await screen.findByLabelText("Продолжить без восстановления");
+  expect(saveMediaNote).not.toHaveBeenCalled();
+  expect(ensureSections).not.toHaveBeenCalled();
+  fireEvent.press(proceed);
   await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', collectionId: undefined, indexEnrichmentOptOut: true, file: undefined }), expect.anything()));
   await waitFor(() => expect(screen.getByLabelText('Сведения из файла').props.value).toBe('https://example.org/recipe'));
   expect(mockBack).not.toHaveBeenCalled();
@@ -598,7 +610,7 @@ test('step 8 E personal photo remains local-only with no provider call',async()=
 
 
 test('step 8 E protected collection blocks external OCR even when record is standard',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValueOnce([{id:'secure',name:'Личные документы',slug:'notes',sensitivity:'sensitive'}]);
+  mockListCollections.mockResolvedValueOnce([{id:'secure',name:'Личные документы',slug:'notes',sensitivity:'sensitive'}]);
   const ui=render(<MemoryImportScreen/>);
   fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
   await waitFor(()=>expect(ui.getByText('photo.png')).toBeTruthy());
@@ -824,7 +836,7 @@ test('MSG-6.A: Android Share defaults to Inbox without creating it before confir
 });
 
 test('MSG-6.A: existing renamed Inbox remains private without prompting the user',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
+  mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'inbox-db',name:'Полученное',slug:'inbox',sensitivity:'sensitive'},
   ]);
@@ -896,7 +908,7 @@ async function manualImport(body:string) {
 }
 
 test('MSG-6.C2: LLM chooses an existing collection only after per-import approval; user still saves',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
+  mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'recipes',name:'Рецепты',slug:'recipes',sensitivity:'standard'},
     {id:'inbox',name:'Получено',slug:'inbox',sensitivity:'sensitive'},
@@ -946,7 +958,7 @@ test('MSG-6.C2: no automatic provider request for hashtags or link-only material
 });
 
 test('MSG-6.C2: private record or selected protected section forbids LLM classification',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
+  mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'family',name:'Семья',slug:'family',sensitivity:'sensitive'},
     {id:'inbox',name:'Входящие',slug:'inbox',sensitivity:'sensitive'},

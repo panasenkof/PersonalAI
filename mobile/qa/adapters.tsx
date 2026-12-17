@@ -62,6 +62,7 @@ export default { expoConfig: { version: "0.3.0-qa", extra: { apiBase: "", buildS
 export const LOCAL_MEMORY_SCHEMA_VERSION = 6;
 export const localMemoryIdentity = async () => ({ databaseName: "qa.db", keyName: "qa" });
 export const withLocalMemoryDatabase = async () => { throw new Error("Native SQLCipher backups require an actual phone."); };
+export const emptyForRestore = async()=>true;
 
 export const copyAsync = async () => {};
 export const writeAsStringAsync = async () => {};
@@ -93,3 +94,4 @@ export const VideoView = () => null;
 export const shareAsync = async () => { throw new Error('Native sharing requires an actual phone.'); };
 
 export const manipulateAsync = async (uri: string) => ({ uri });
+export const pristineGuestStorage=async()=>location.search.includes("fresh");

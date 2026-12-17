@@ -12,7 +12,9 @@ import {importEntireSavedHistory,savedHistoryFailure} from "./full-history";
 import {loadSavedHistoryCheckpoint,type SavedHistoryCheckpoint} from "./settings";
 
 /** Explicit local import, one page at a time. Does not reimplement the note editor. */
+import {WriteGate} from "../setup/WriteGate";
 export function TelegramSavedImportCard({profile}:{profile:string}){
+  const beforeWrite=React.useContext(WriteGate);
   const t=useTheme();
   const [cursor,setCursor]=useState("0");
   const [busy,setBusy]=useState(false);
@@ -193,10 +195,10 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
         label={(selectedTopic?.id===topic.id?"● ":"○ ")+topicLabel(topic)} disabled={busy} onPress={()=>chooseTopic(topic)}/>)}
     </View>:null}
     <NebulaAction icon="layers" label="Импортировать всю историю"
-      disabled={busy||!historyLoaded} onPress={()=>void importFullHistory(false)}/>
+      disabled={busy||!historyLoaded} onPress={()=>beforeWrite(()=>void importFullHistory(false))}/>
     {historyCheckpoint&&historyCheckpoint.topicId===(selectedTopic?.id||"")?
       <NebulaAction icon="play" label="Продолжить с места остановки"
-        disabled={busy||!historyLoaded} onPress={()=>void importFullHistory(true)}/>:null}
+        disabled={busy||!historyLoaded} onPress={()=>beforeWrite(()=>void importFullHistory(true))}/>:null}
     {visibleHistory?
       <Text accessibilityLiveRegion="polite" style={{color:t.text,...nebulaTypography.label}}>
         Обработано записей (альбом — одна запись): {visibleHistory.processed};
@@ -210,7 +212,7 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
     </Text>:null}
     <NebulaAction icon="download" label={cursor==="0"?
       "Импортировать последние 20 сообщений":"Продолжить историю (до 20)"}
-      disabled={busy||done} onPress={()=>void importPage()}/>
+      disabled={busy||done} onPress={()=>beforeWrite(()=>void importPage())}/>
     {cursor!=="0" ? <NebulaAction label="Начать с новых сообщений"
       size="compact" disabled={busy} onPress={()=>{
         setCursor("0");setDone(false);setResult(null);setError("");

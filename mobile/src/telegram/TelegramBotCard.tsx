@@ -13,7 +13,9 @@ import {TelegramImportTargetPicker} from "./TelegramImportTargetPicker";
 import {loadTelegramTargetForWrite} from "./import-target";
 
 /** Explicit pairing and text-only import; no bot token, message or chat history in UI logs. */
+import {WriteGate} from "../setup/WriteGate";
 export function TelegramBotCard({profile}:{profile:string}){
+  const beforeWrite=React.useContext(WriteGate);
   const theme=useTheme();
   const [token,setToken]=useState("");
   const [username,setUsername]=useState<string|null>(null);
@@ -138,7 +140,7 @@ export function TelegramBotCard({profile}:{profile:string}){
             onPress={()=>confirm(x.chatId)}/>
         </View>)}
       </> : <NebulaAction icon="download" label="Импортировать новые сообщения бота"
-        disabled={disabled} onPress={sync}/>}
+        disabled={disabled} onPress={()=>beforeWrite(sync)}/>}
       <NebulaAction icon="trash-2" label="Отключить бота" variant="danger"
         disabled={disabled} onPress={disconnect}/>
     </> : <>
@@ -155,7 +157,7 @@ export function TelegramBotCard({profile}:{profile:string}){
         Сообщение не будет сохранено в PersAI. В Telegram оно останется.
       </Text>:null}
       <NebulaAction label={confirmSkip?"Подтвердить пропуск":"Пропустить это сообщение"}
-        onPress={()=>confirmSkip?skipBlocker():setConfirmSkip(true)}/>
+        onPress={()=>confirmSkip?beforeWrite(skipBlocker):setConfirmSkip(true)}/>
       {confirmSkip?<NebulaAction label="Отмена пропуска" onPress={()=>setConfirmSkip(false)}/>:null}
     </View>:null}
     {busy?<NebulaAction icon="x" label="Отменить операцию Telegram"

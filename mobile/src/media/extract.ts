@@ -135,8 +135,9 @@ type LocalReading = {
   asrProducerId?: "local-whisper";
 };
 
+export const mediaLimitMb=(kind:MediaKind)=>kind==="video"||kind==="document"?80:kind==="text"?1:kind==="image"?8:20;
 async function checkFileSize(file:ImportFile,kind:MediaKind) {
-  await fileSize(file, (kind === "video" || kind === "document" ? 80 : kind === "text" ? 1 : kind === "image" ? 8 : 20) * 1024 * 1024);
+  await fileSize(file, mediaLimitMb(kind) * 1024 * 1024);
 }
 
 async function checkVideo(file:ImportFile, signal?:AbortSignal) {

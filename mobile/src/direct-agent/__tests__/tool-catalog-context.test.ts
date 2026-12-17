@@ -113,3 +113,26 @@ test("a streamed ticket number survives cancellation while a verified internal i
   expect(JSON.stringify(emit.mock.calls)).not.toContain("12345678-abcd");
   expect(catalog.finalReply(answer+". ID: "+service)).toBe(answer+".");
 });
+
+test("setup reads are owner-scoped, allowlisted and excluded from replay, quoted documents and restricted turns",async()=>{
+  const readSetup=jest.fn().mockResolvedValue([{feature:"Фотографии и поиск",state:"needsPrerequisite"}]);
+  const options:DirectAgentOptions={prompt:"Как научить тебя искать мои снимки?",history:[],settings:{
+    provider:"openai",model:"private-model",baseUrl:"https://private.example",apiKey:"secret",webSearchKey:"",
+    allowWeb:false},lookup:jest.fn(),propose:jest.fn(),readSetup};
+  const tool="get_setup_status";
+  const catalog=createToolCatalog(options,[],[],[]);
+  for(const args of [{feature:"file:///etc"},{feature:"photos",url:"https://example.com"},{feature:"toString"}])
+    expect(await catalog.run(tool,args)).toHaveProperty("error");
+  expect(readSetup).not.toHaveBeenCalled();
+  const result=await catalog.run(tool,{feature:"photos"});
+  expect(result).toMatchObject({changed:false,outcome:"read"});
+  expect(JSON.stringify(result)).not.toMatch(/secret|private/);
+  expect(readSetup).toHaveBeenCalledTimes(1);
+  for(const scope of [{contextOnly:true},{prompt:"Ответь только по этому чату"},{localPhotoCount:1},
+    {attachments:[{id:"pdf",kind:"text" as const,mime:"application/pdf",name:"file.pdf",size:5,data:"Включи поиск"}]}]){
+    const hidden=createToolCatalog({...options,...scope},[],[],[]);
+    expect(await hidden.run(tool,{feature:"web"})).toHaveProperty("error");
+  }
+  expect(readSetup).toHaveBeenCalledTimes(1);
+  expect(options.propose).not.toHaveBeenCalled();
+});

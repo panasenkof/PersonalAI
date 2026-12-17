@@ -2,9 +2,12 @@ import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { DirectAgentSettingsScreen } from "../screens/DirectAgentSettingsScreen";
 import { loadDirectConnections, newDirectConnection, saveDirectConnections } from "../direct-agent/settings";
+jest.mock("../setup/SetupOrb",()=>({SetupOrb:()=>null}));
+jest.mock("../setup/status",()=>({configured:(c:any)=>!!c.apiKey,localSearch:()=>({text:"Поиск по словам"})}));
+jest.mock("../local-memory/storage",()=>({localMemorySessionUnlocked:()=>true}));
 const mockGuard: { enabled: boolean; callback: (() => void) | null } = { enabled: false, callback: null };
 jest.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ goBack: mockBack }),
+  useNavigation: () => ({ goBack: mockBack,dispatch:mockBack }),
   useRoute: () => ({ params: mockParams.current }),
   useFocusEffect: (cb: () => void | (() => void)) => require("react").useEffect(cb, [cb]),
   usePreventRemove: (enabled: boolean, cb: () => void) => { mockGuard.enabled = enabled; mockGuard.callback = cb; },
@@ -17,7 +20,7 @@ jest.mock("react-native-safe-area-context", () => ({
 }));
 jest.mock("../direct-agent/settings", () => ({ ...jest.requireActual("../direct-agent/settings"), loadDirectConnections: jest.fn(), saveDirectConnections: jest.fn() }));
 const mockBack = jest.fn();
-const mockParams: { current: { presetId?: string } | undefined } = { current: undefined };
+const mockParams: { current: { presetId?: string;web?:boolean } | undefined } = { current: undefined };
 beforeEach(() => {
   jest.clearAllMocks();
   mockParams.current = undefined;
@@ -65,8 +68,12 @@ test("a ready-made provider can be added and its connection checked before savin
   expect(v.getByLabelText("Название подключения").props.value).toBe("DeepSeek");
   expect(v.getByText(/platform.deepseek.com/)).toBeTruthy();
   fireEvent.changeText(v.getByLabelText("API-ключ LLM"), "ds-key");
-  fireEvent.press(v.getByLabelText("Проверить связь"));
-  await waitFor(() => v.getByText(/Связь есть/));
+  fireEvent.press(v.getByLabelText("Проверить подключение"));
+  expect(fetchMock).not.toHaveBeenCalled();
+  fireEvent.press(v.getByLabelText("Отправить тест"));
+  await waitFor(() => v.getByText("Модель ответила"));
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(saveDirectConnections).not.toHaveBeenCalled();
   expect(fetchMock.mock.calls[0][0]).toBe("https://api.deepseek.com/chat/completions");
   fetchMock.mockRestore();
 });
@@ -78,10 +85,9 @@ test("first-run setup opens straight on the chosen provider", async () => {
   expect(v.getByLabelText("Подключение OpenRouter")).toBeTruthy();
 });
 test("each search service keeps its own key when switching", async () => {
-  const v = render(<DirectAgentSettingsScreen />); await waitFor(() => v.getByLabelText("Адрес API LLM"));
-  // The search group is folded; its summary says whether search is on.
-  expect(v.queryByLabelText("Разрешить веб-поиск")).toBeNull();
-  fireEvent.press(v.getByLabelText("Развернуть: Интернет-поиск"));
+  mockParams.current={web:true};
+  const v=render(<DirectAgentSettingsScreen/>);await waitFor(()=>v.getByLabelText("Разрешить веб-поиск"));
+  expect(v.queryByLabelText("Адрес API LLM")).toBeNull();
   fireEvent(v.getByLabelText("Разрешить веб-поиск"), "valueChange", true);
   fireEvent.press(v.getByLabelText("Поиск Tavily"));
   fireEvent.changeText(v.getByLabelText("Ключ Tavily"), "tvly-1");
@@ -133,12 +139,12 @@ test("unsaved connection edits trigger a Nebula leave dialog with safe cancel", 
   await waitFor(() => v.getByLabelText("Название модели"));
   fireEvent.changeText(v.getByLabelText("Название модели"), "updated-model");
   expect(mockGuard.enabled).toBe(true);
-  act(() => mockGuard.callback?.());
+  act(() => (mockGuard.callback as any)?.({data:{action:{type:"GO_BACK"}}}));
   expect(v.getByText("Изменения не сохранены")).toBeTruthy();
   fireEvent.press(v.getByLabelText("Продолжить редактирование"));
   expect(mockBack).not.toHaveBeenCalled();
   expect(v.getByLabelText("Название модели").props.value).toBe("updated-model");
-  act(() => mockGuard.callback?.());
+  act(() => (mockGuard.callback as any)?.({data:{action:{type:"GO_BACK"}}}));
   fireEvent.press(v.getByLabelText("Выйти без сохранения"));
   await waitFor(() => expect(mockBack).toHaveBeenCalledTimes(1));
   expect(saveDirectConnections).not.toHaveBeenCalled();
