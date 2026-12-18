@@ -3,6 +3,7 @@ import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/r
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
+import { observationTime } from "../local-memory/temporal-claims";
 import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
@@ -11,7 +12,7 @@ import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSect
 import { noteReadOrigin, type NoteReadOrigin } from "./article-read-coverage";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
-export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
   repository?:SqliteMemoryRepository) {
   const db=repository || await localMemoryRepository(profile);
@@ -69,7 +70,10 @@ async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:st
       if(at<0) continue;
       const startChar=Math.max(0,at-240);
       const eventText=value.slice(startChar,Math.min(4000,startChar+EXCERPT_CHARS));
-      return {eventText,event:{id:event.id,version:event.record_version,field,
+      // Keep the observation's own timestamp separate from dates in its text.
+      // Neither belongs in a persisted navigation handle.
+      const when=observationTime(event.occurred_at);
+      return {eventText,...(when?{eventOccurredAt:when}:{}),event:{id:event.id,version:event.record_version,field,
         startChar,endChar:startChar+eventText.length}};
     }
   }
