@@ -23,10 +23,10 @@ import { MemoryConflictError } from "../local-memory/types";
 import { noteHistoryLabel } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord, RevisionRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
-import { observationTime } from "../local-memory/temporal-claims";
+import { noteSourcePassage } from "./noteSourcePassage";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { collectionTree, ensureSections } from "../local-memory/sections";
-import { MEMORY_KINDS, defaultKind, memoryText } from "../local-memory/search-index";
+import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import { KIND_NAMES } from "../direct-agent/fact-tool";
 import { scheduleIndexTerms } from "../direct-agent/enrich-runner";
@@ -187,9 +187,6 @@ const [termsOpen, setTermsOpen] = useState(false);
         : null;
       if (!stillCurrent()) return;
       const link=route.params?.eventSource;
-      const ref=link?.event;
-      const event=ref && note && note.id===link?.id && note.record_version===link.version ? await db.observation(ref.id) : null;
-      if (!stillCurrent()) return;
       const initialTitle = note?.title || fromChat?.title || "";
       const initialBody = note ? String(note.payload.body || "") : fromChat?.body || "";
       const initialCollection = note?.collection_id || route.params?.collectionId ||
@@ -202,27 +199,12 @@ const [termsOpen, setTermsOpen] = useState(false);
       // Publish neither the parent nor its actions while a source is being
       // resolved. Check both versions and the folder path after all awaits.
       if (link) {
-        const bounds=ref ?? link.range;
-        const value=ref ? event?.payload[ref.field] : link.range && note && memoryText(note.payload);
-        const permitted=note && note.id===link.id && note.record_version===link.version &&
-          (!ref || (!link.range && ["text","body"].includes(ref.field) &&
-            event?.id===ref.id && event.entity_id===note.id && event.record_version===ref.version)) &&
-          (!bounds || (typeof value==="string" && Number.isSafeInteger(bounds.startChar) &&
-            Number.isSafeInteger(bounds.endChar) && bounds.startChar>=0 &&
-            bounds.endChar>bounds.startChar && bounds.endChar<=value.length)) &&
-          await db.noteSourcesCurrent([link]);
+        const excerpt=await noteSourcePassage(profile,db,note,link);
         if (!stillCurrent()) return;
-        if (!permitted || sourceLock.current!==openedAtLock || !localMemorySessionUnlocked())
-          throw new Error(ref ? "Событие изменилось или больше недоступно." :
-            bounds ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
-        if (bounds && typeof value==="string") {
-          const {startChar,endChar}=bounds;
-          const excerpt=value.slice(startChar,Math.min(endChar,startChar+900))+(endChar-startChar>900?"…":"");
-          const stamp=observationTime(event?.occurred_at);
-          const day=stamp
-            ? new Date(stamp).toLocaleDateString("ru-RU",stamp.length===10 ? {timeZone:"UTC"} : undefined) : "";
-          setLinkedSource(day ? day+" · "+excerpt : excerpt);
-        }
+        if (sourceLock.current!==openedAtLock || !localMemorySessionUnlocked())
+          throw new Error(link.event ? "Событие изменилось или больше недоступно." :
+            link.range ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
+        setLinkedSource(excerpt);
       }
       sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
       setReadingTask(note && task?.version===note.record_version ? task : undefined);

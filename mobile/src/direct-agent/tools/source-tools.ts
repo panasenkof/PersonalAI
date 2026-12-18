@@ -1,11 +1,39 @@
 import type { DirectAgentOptions } from "../engine";
 import type { ToolSpec, TurnState } from "./types";
-import { text } from "./helpers";
+import { segmentSource, type SegmentSource } from "../../local-memory/types";
+import { validLocation } from "../../local-memory/extractions";
+import { matchesSourceRead } from "../../local-memory/source-retrieval";
 
 /** ARCH-2: source extraction tools retain their canonical ACL/version readers. */
 export function sourceTools(
   options: DirectAgentOptions, turn: TurnState,
 ): ToolSpec[] {
+  const handles=new Map<string,SegmentSource>();
+  const key=(id:string,v:number,s:Omit<SegmentSource,'sourceVersion'>)=>JSON.stringify([id,v,s.attachmentId,s.extractionId,s.segmentId]);
+  const invalid={error:"invalid_source_evidence"};
+  const idOf=(v:unknown)=>typeof v==="string" && v.length<=128 && !/[\u0000-\u001f]/.test(v) ? v : "";
+  function track(result:Record<string,unknown>,limit:number,parent?:{id:string;version:number}){
+    if(result.scope!=="standard_active_notes" || !Array.isArray(result.segments) || result.segments.length>limit ||
+       (parent ? result.recordId!==parent.id || result.recordVersion!==parent.version || result.metadataOnly!==true
+         : result.matchMode!=="exact_fts_phrase")) return invalid;
+    const verified:{id:string;version:number;segment:SegmentSource}[]=[];
+    for(const entry of result.segments) {
+      const segment=segmentSource(entry);
+      const id=parent?.id ?? idOf(entry?.recordId),version=parent?.version ?? entry?.recordVersion;
+      if(!segment || !id || !Number.isSafeInteger(version) || version<1 ||
+         (entry.recordId!==undefined && entry.recordId!==id) ||
+         (entry.recordVersion!==undefined && entry.recordVersion!==version) ||
+         entry.sourceCheck!=="part_manifest_revision" || entry.locationConfidence!=="producer_reported")return invalid;
+      validLocation(entry.location);
+      verified.push({id,version,segment});
+    }
+    if(parent && !verified.length)turn.trackNote(parent);
+    for(const ref of verified) {
+      handles.set(key(ref.id,ref.version,ref.segment),ref.segment);
+      turn.trackNote(ref);
+    }
+    return result;
+  }
   return [
     ...(options.searchSources ? [{
       definition: { name: "search_local_source_segments",
@@ -25,9 +53,7 @@ export function sourceTools(
           return { error: "invalid_source_search_request" };
         }
         const result=await options.searchSources!(query, Number(limit), Number(offset));
-        if(Array.isArray(result.segments)) for(const segment of result.segments)
-          turn.trackNote({id:segment.recordId,version:segment.recordVersion});
-        return result;
+        return track(result,Number(limit));
       },
       verify: (r: Record<string,unknown>) => Array.isArray(r.segments) &&
         r.scope === "standard_active_notes" &&
@@ -41,15 +67,14 @@ export function sourceTools(
         }, required: ["id","version","limit"], additionalProperties: false },
       }, effect: "read" as const,
       execute: async (args: Record<string,unknown>) => {
-        const id = text(args.id, 128);
+        const id = idOf(args.id);
         const version = args.version, limit = args.limit ?? 15;
         if (!id || !Number.isSafeInteger(version) || Number(version) < 1 ||
             !Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 30) {
           return { error: "invalid_source_list_request" };
         }
         const result=await options.listSources!(id, Number(version), Number(limit));
-        if(Array.isArray(result.segments)) turn.trackNote({id,version:Number(version)});
-        return result;
+        return track(result,Number(limit),{id,version:Number(version)});
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.segments) &&
         r.metadataOnly === true && r.scope === "standard_active_notes" ? "read" as const : "failed" as const,
@@ -66,10 +91,8 @@ export function sourceTools(
         additionalProperties: false },
       }, effect: "read" as const,
       execute: async (args: Record<string,unknown>) => {
-        const id = text(args.id, 128);
-        const attachmentId = text(args.attachmentId, 128);
-        const extractionId = text(args.extractionId, 128);
-        const segmentId = text(args.segmentId, 128);
+        const id=idOf(args.id),attachmentId=idOf(args.attachmentId);
+        const extractionId=idOf(args.extractionId),segmentId=idOf(args.segmentId);
         const version = args.version, offset = args.offset ?? 0, budget = args.budget ?? 3000;
         if (!id || !attachmentId || !extractionId || !segmentId ||
             !Number.isSafeInteger(version) || Number(version) < 1 ||
@@ -77,9 +100,21 @@ export function sourceTools(
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 4000) {
           return { error: "invalid_source_read_request" };
         }
+        const handle=key(id,Number(version),{attachmentId,extractionId,segmentId});
+        const segment=handles.get(handle);
+        if(!segment)return {error:"unknown_source_segment"};
         const result=await options.readSource!(id, Number(version), attachmentId, extractionId, segmentId,
           Number(offset), Number(budget));
-        if(typeof result.content==="string") turn.trackNote({id,version:Number(version)});
+        if(!matchesSourceRead(result,id,Number(version),segment,Number(offset),Number(budget)))return invalid;
+        const end=result.offset+result.content.length;
+        const ref={id,version:Number(version),segment};
+        turn.trackNote(ref);
+        if(result.content.trim()) {
+          const label=handle+"#"+offset;
+          turn.used.set(label,{...ref,title:"Фрагмент вложения",via:"assistant",
+            range:{startChar:Number(offset),endChar:end}});
+          turn.readNotes.add(label);
+        }
         return result;
       },
       verify: (r: Record<string, unknown>) => typeof r.content === "string" &&

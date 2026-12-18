@@ -1,4 +1,4 @@
-import type { NoteSource } from "../local-memory/types";
+import { segmentSource, type NoteSource } from "../local-memory/types";
 import { HISTORY_CHARS, HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
@@ -42,16 +42,17 @@ function parseNoteSources(raw:unknown):ChatNoteSource[] {
     if(!item || typeof item.id!=="string" || !item.id || item.id.length>128 ||
       !Number.isSafeInteger(item.version) || item.version<1) return [];
     const event=eventLink(item.event);
-    if("event" in item && !event) return [];
+    const segment=segmentSource(item.segment);
+    if(("event" in item && !event) || ("segment" in item && (!segment || event))) return [];
     const origin=item.originRowId;
     if(origin!==undefined && (typeof origin!=="string" || !origin || origin.length>128)) return [];
-    result.push({id:item.id,version:item.version,...(event?{event}:{}),...(origin?{originRowId:origin}:{})});
+    result.push({id:item.id,version:item.version,...(event?{event}:{}),...(segment?{segment}:{}),...(origin?{originRowId:origin}:{})});
   }
   return result;
 }
 
 /** `memory`: records the answer used, with how each was found («Из памяти»). */
-export type ChatMemoryRef = { version?:number;event?:import("../local-memory/types").EventSource; range?:import("../local-memory/types").NoteRange; id: string; title: string; section?: string; via: "search" | "rewrite" | "assistant"; photo?: boolean; photoAttachmentId?: string };
+export type ChatMemoryRef = Partial<NoteSource> & { id: string; title: string; section?: string; via: "search" | "rewrite" | "assistant"; photo?: boolean; photoAttachmentId?: string };
 export type DialogueSummaryOrigin = {
   scope: "last10" | "all"; includedRows: number; totalRows: number;
   omittedAttachments: number; sourceChars: number; parts: number;
@@ -144,8 +145,12 @@ export function parseConversation(json: string): SavedConversation | null {
     if (r.role==="info" && !r.error && r.text===HISTORY_PARTIAL) return [];
     const sources = Array.isArray(r.sources) ? r.sources.filter((url: unknown) => typeof url === "string" && url.startsWith("https://")) : undefined;
     const memory = Array.isArray(r.memory) ? r.memory.filter((m: any) => m && typeof m.id === "string" && typeof m.title === "string" && VIA.has(m.via))
+      .filter((m:any)=>!("segment" in m) || (segmentSource(m.segment) && !m.event && !m.photo &&
+        Number.isSafeInteger(m.version) && m.version>0 && noteRange(m.range) &&
+        m.range.endChar<=6000 && m.range.endChar-m.range.startChar<=4000))
       .slice(0, r.memory.some((m: any) => m?.photo === true) ? 40 : 8).map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via,
           ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(eventLink(m.event)?{event:eventLink(m.event)}:noteRange(m.range)?{range:noteRange(m.range)}:{})} : {}),
+          ...(m.segment ? {segment:segmentSource(m.segment)} : {}),
           ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
     const ap = r.articlePage;
     const iso = (v:unknown) => typeof v === "string" &&

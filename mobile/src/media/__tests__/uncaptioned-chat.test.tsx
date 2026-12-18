@@ -173,3 +173,21 @@ test("D04: a parent report keeps the event link and every checked version on nav
   fireEvent.press(ui.getByLabelText("Открыть исходную запись 1: Рассада"));
   expect(open).toHaveBeenLastCalledWith("n",undefined,{id:"n",version:3});
 });
+
+test("opened attachment ranges keep distinct locators when they share the same parent",()=>{
+  const open=jest.fn();
+  const links=[0,5].map(startChar=>({id:"n",version:3,via:"assistant" as const,title:"Фрагмент вложения",
+    segment:{attachmentId:"a",extractionId:"r",segmentId:"s",sourceVersion:"d".repeat(64)},
+    range:{startChar,endChar:startChar+2}}));
+  const props:React.ComponentProps<typeof ChatRowView>={
+    t,item:{id:"row",viewKey:"row",role:"assistant",text:"Два фрагмента",memory:links},
+    profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
+    onSaveReply:noop,onOpenNote:open,onRetryRequest:noop,onPhotoAction:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:noop,
+  };
+  const ui=render(<ChatRowView {...props}/>);
+  links.forEach(({id,version,segment,range},index)=>{
+    fireEvent.press(ui.getByLabelText("Открыть фрагмент вложения "+(index+1)));
+    expect(open).toHaveBeenLastCalledWith(id,undefined,{id,version,segment,range});
+  });
+});

@@ -7,9 +7,10 @@ import { STANDARD_COLLECTIONS_SQL } from "./sections";
  */
 import type * as SQLite from "expo-sqlite";
 import { withLocalMemoryDatabase } from "./storage";
-import { fingerprintExtractionSource } from "./extractions";
+import { fingerprintExtractionSource, validLocation } from "./extractions";
 import { withUnlockedTransaction } from "./transaction";
 import type { SourceLocation } from "./extractions";
+import type { SegmentSource } from "./types";
 import { ftsPhrase } from "./query";
 
 type SQL = Pick<SQLite.SQLiteDatabase, "getFirstAsync" | "getAllAsync" | "runAsync" | "execAsync">;
@@ -20,9 +21,8 @@ type Row = Record<string, unknown>;
 const APPROVED_SOURCE_ACL =
   "e.domain='notes' AND e.record_status='active' " +
   "AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN "+STANDARD_COLLECTIONS_SQL;
-export type ApprovedSourcePreview = {
-  attachmentId: string; attachmentName: string; mime: string;
-  extractionId: string; segmentId: string; sourceVersion: string;
+export type ApprovedSourcePreview = SegmentSource & {
+  attachmentName: string; mime: string;
   producerKind: string; producerId: string; producerRevision: string;
   status: string; coverage: string; ordinal: number;
   preview: string; totalChars: number; location: SourceLocation;
@@ -275,3 +275,19 @@ export async function searchApprovedSourceSegments(db: SQL, query: string, limit
 }
 export const searchLocalApprovedSourceSegments=(profile:string,query:string,limit=8,offset=0)=>
   withLocalMemoryDatabase(profile,db=>searchApprovedSourceSegments(db,query,limit,offset));
+
+/** Check both tool and on-screen reads against the exact issued handle. */
+export function matchesSourceRead(result:Record<string,unknown>,id:string,version:number,
+  segment:SegmentSource,offset:number,budget:number):result is ApprovedSourceRead {
+  const total=Number(result.totalChars);
+  if(result.recordId!==id || result.recordVersion!==version || result.attachmentId!==segment.attachmentId ||
+     result.extractionId!==segment.extractionId || result.segmentId!==segment.segmentId ||
+     result.sourceVersion!==segment.sourceVersion || result.offset!==offset ||
+     !Number.isSafeInteger(result.totalChars) || total>6000 || total<=offset ||
+     typeof result.content!=="string" || result.content.length!==Math.min(budget,total-offset) ||
+     result.sourceCheck!=="part_manifest_revision" || result.locationConfidence!=="producer_reported")return false;
+  const end=offset+result.content.length;
+  if(result.hasMore!==(end<total) || result.nextOffset!==(end<total?end:undefined))return false;
+  try { validLocation(result.location as SourceLocation); } catch {return false;}
+  return true;
+}

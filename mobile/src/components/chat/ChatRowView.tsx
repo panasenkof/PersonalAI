@@ -61,7 +61,7 @@ export function ChatRowView({
   onOpenHistory: (source:HistorySource) => void;
 }) {
   const [expanded,setExpanded]=React.useState(false);
-  const links=(item.memory || []).filter(m=>!m.photo && (m.event || !item.articleReadReport?.entries.some(e=>e.id===m.id)));
+  const links=(item.memory || []).filter(m=>!m.photo && (m.event || m.segment || !item.articleReadReport?.entries.some(e=>e.id===m.id)));
   const saved = item.role === "info" && !item.error && item.memory?.length === 1 ? item.memory[0] : undefined;
   if (saved) return <Pressable disabled={receiptDisabled} accessibilityState={{disabled:receiptDisabled}}
     accessibilityRole={receiptDisabled?"text":"link"} accessibilityLabel={receiptDisabled?item.text+" "+saved.title:"Открыть запись " + saved.title}
@@ -139,10 +139,10 @@ export function ChatRowView({
           <View style={{ gap: 4 }}>{item.role === "assistant" ? <Text style={{ color: t.muted, fontSize: 12 }}>Из памяти</Text> : null}
           {item.memory.some(m => m.photo) ? <PhotoSearchResults key={item.id} profile={profile} results={item.memory.filter(m=>m.photo)} limit={photoResultCount}
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
-          {(expanded ? links : links.slice(0,2)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
+          {(expanded ? links : links.slice(0,2)).map((m,index) => <Pressable key={m.segment?JSON.stringify([m.id,m.segment.segmentId,m.range?.startChar]):m.id} accessibilityRole="link" accessibilityLabel={m.segment?"Открыть фрагмент вложения "+(index+1):"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
-              onPress={() => onOpenNote(m.id,undefined,m.version ? {id:m.id,version:m.version,...(m.event ? {event:m.event}:m.range ? {range:m.range}:{})} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
-              <Text style={{color:t.accent,flex:1}}>{m.title}</Text>
+              onPress={() => onOpenNote(m.id,undefined,m.version ? {id:m.id,version:m.version,...(m.event ? {event:m.event}:m.range ? {range:m.range,...(m.segment?{segment:m.segment}:{})}:{})} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
+              <Text style={{color:t.accent,flex:1}}>{m.segment?"Фрагмент вложения "+(index+1):m.title}</Text>
               <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}
           {links.length>2 ? <NebulaAction icon={expanded?"chevron-up":"chevron-down"}
