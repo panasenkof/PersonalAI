@@ -74,7 +74,8 @@ export type SavedArticleShortlist = {
 
 /** The count and first page share a single unlocked SQLCipher snapshot. */
 export async function selectSavedAiArticles(profile: string, intent: SavedArticleIntent,
-  db?: ArticleDb, cursor?: {beforeCreatedAt:string;beforeId:string;previous?:CatalogHandle[]}): Promise<SavedArticleShortlist> {
+  db?: ArticleDb, cursor?: {beforeCreatedAt:string;beforeId:string;previous?:CatalogHandle[]},
+  guard?:Parameters<typeof countAllowedNotes>[2]): Promise<SavedArticleShortlist> {
   if(intent.dateMode==="published" && (!intent.publicationFrom || !intent.publicationBefore))
     throw new Error("invalid_catalog_publication_window");
   const run = async (reader: ArticleDb): Promise<SavedArticleShortlist> => {
@@ -82,11 +83,11 @@ export async function selectSavedAiArticles(profile: string, intent: SavedArticl
       ...(intent.dateMode==="published"
         ? {publicationFrom:intent.publicationFrom,publicationBefore:intent.publicationBefore}
         : {savedFrom:intent.savedFrom,savedBefore:intent.savedBefore}) };
-    const counted = await countAllowedNotes(reader,filters);
+    const counted = await countAllowedNotes(reader,filters,guard);
     const {previous,...position}=cursor||{};
-    const page = await listAllowedNotes(reader,{...filters,...position,limit:8},previous);
+    const page = await listAllowedNotes(reader,{...filters,...position,limit:8},previous,guard);
     const unknownPublicationCount=intent.dateMode==="published" ?
-      (await countAllowedNotes(reader,{queryTerms:intent.queryTerms,linkedOnly:true,unknownPublicationOnly:true})).count : undefined;
+      (await countAllowedNotes(reader,{queryTerms:intent.queryTerms,linkedOnly:true,unknownPublicationOnly:true},guard)).count : undefined;
     return { count:counted.count,metadataCoverage:page.metadataCoverage,records:page.records.map(({id,version,title,section,createdAt,publicationDay,duplicateCount})=>({
       id,version,title,section,createdAt,...(publicationDay ? {publicationDay} : {}),
       ...(duplicateCount !== undefined ? {duplicateCount} : {}),

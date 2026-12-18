@@ -60,6 +60,8 @@ export type DirectAgentOptions = {
   verifyHistory?: () => Promise<void>;
   /** One fresh set per turn, separate from the display limit on memory links. */
   verifyNotes?: (refs:ChatNoteSource[])=>Promise<void>;
+  /** Undefined result until a count or page (including an empty one) is used. */
+  verifyCatalog?: ()=>Promise<void>|undefined;
   noteSources?: ChatNoteSource[];
   /** Only the explicitly selected, reauthorized article page may supply these. */
   articleSources?: HistorySource[];

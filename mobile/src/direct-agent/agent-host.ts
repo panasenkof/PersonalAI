@@ -9,7 +9,7 @@ import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplication
 import { searchApprovedNotes, readApprovedNote, verifyNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import { listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
+import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
@@ -84,6 +84,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     checkSession();
     return result;
   }
+  const catalog=createCatalogGuard();
   async function catalogRead<T>(read:(db:Parameters<typeof listAllowedNotes>[0])=>Promise<T>) {
     checkSession();
     let result!:T;
@@ -165,8 +166,11 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     listSources: (id, version, limit) => checkedRead(()=>listLocalApprovedSourceSegments(profile,id,version,limit)),
     readSource: (id, version, attachmentId, extractionId, segmentId, offset, budget) =>
       checkedRead(()=>readLocalApprovedSourceSegment(profile,id,version,attachmentId,extractionId,segmentId,offset,budget)),
-    list: (filters,previous) => catalogRead(db=>listAllowedNotes(db,filters,previous)),
-    count: filters => catalogRead(db=>countAllowedNotes(db,filters)),
+    list: (filters,previous) => catalogRead(db=>listAllowedNotes(db,filters,previous,catalog)),
+    count: filters => catalogRead(db=>countAllowedNotes(db,filters,catalog)),
+    verifyCatalog: ()=>catalog.active() ? catalogRead(catalog.verify).catch(()=>{
+      throw new Error("Не удалось подтвердить состав записей. Результат может быть неполным. Повторите запрос.");
+    }) : undefined,
     // One approved standard-note catalogue, no separate search index or
     // write path. Stop, AppLock, and active profile switches fail closed.
     findDuplicates: async (kind,limit) => {
@@ -178,13 +182,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
          !getWritableConversation())throw new Error("application_locked");
       return page;
     },
-    selectArticles: async (intent, cursor) => {
-      // A mid-call lock, profile suspension or cancellation must not leak its result.
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
-      const page = await selectSavedAiArticles(profile, intent, undefined, cursor);
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
-      return page;
-    },
+    selectArticles: (intent,cursor)=>checkedRead(()=>selectSavedAiArticles(profile,intent,undefined,cursor,catalog)),
     notify: text => {
       trace("turn.notice", { chars: text.length }, { notice: text });
       const c = getConversation();
