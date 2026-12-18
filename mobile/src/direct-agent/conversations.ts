@@ -73,6 +73,7 @@ export type ChatArticleReadReport = {
     verifiedChars:number;totalChars?:number;title?:string;
     /** Merged non-overlapping UTF-16 offsets from actual canonical reads.
      * Older answer reports may lack ranges and therefore cannot make inline links. */
+    textRanges?:Array<{startChar:number;endChar:number}>;
     ranges?:Array<{startChar:number;endChar:number}>}>;
 };
 export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
@@ -188,7 +189,7 @@ export function parseConversation(json: string): SavedConversation | null {
       rr.entries.every((e:any,i:number)=>{
         const selectedHandle=articlePage.selected![i];
         const full=e?.status==="complete_saved_note_text" ||
-          e?.status==="link_only" || e?.status==="empty_saved_note";
+          e?.status==="empty_saved_note";
         const unknown=e?.status==="unread" || e?.status==="not_available_or_stale";
         const rs=e?.ranges;
         const rangesValid=rs===undefined || (
@@ -203,7 +204,13 @@ export function parseConversation(json: string): SavedConversation | null {
           (!full || (e.totalChars===0 ? rs.length===0 :
             rs.length===1 && rs[0].startChar===0 && rs[0].endChar===e.totalChars))
         );
-        return e && rangesValid && e.selectedIndex===i && e.id===selectedHandle.id &&
+        const text=e?.textRanges;
+        const textValid=text===undefined || (!unknown && Number.isSafeInteger(e.totalChars) &&
+          Array.isArray(text) && text.length<=128 && text.every((s:any,j:number)=>
+            s && Number.isSafeInteger(s.startChar) && Number.isSafeInteger(s.endChar) &&
+            s.startChar>=0 && s.startChar<s.endChar && s.endChar<=e.totalChars &&
+            (j===0||text[j-1].endChar<s.startChar)));
+        return e && rangesValid && textValid && e.selectedIndex===i && e.id===selectedHandle.id &&
           e.version===selectedHandle.version && validStatuses.has(e.status) &&
           Number.isSafeInteger(e.verifiedChars) && e.verifiedChars>=0 &&
           e.verifiedChars<=2_000_000 &&
@@ -211,6 +218,7 @@ export function parseConversation(json: string): SavedConversation | null {
             e.totalChars>=0 && e.totalChars<=2_000_000)) &&
           (!unknown || (e.verifiedChars===0 && e.totalChars===undefined)) &&
           (!full || (e.totalChars!==undefined && e.verifiedChars===e.totalChars)) &&
+          (e.status!=="link_only" || (e.verifiedChars>0 && e.totalChars!==undefined && e.verifiedChars<=e.totalChars)) &&
           (e.status!=="partial_saved_note" || (e.totalChars!==undefined &&
             e.verifiedChars>0 && e.verifiedChars<e.totalChars)) &&
           (e.title===undefined || (typeof e.title==="string" && e.title.length<=160));
@@ -219,6 +227,9 @@ export function parseConversation(json: string): SavedConversation | null {
           status:e.status,verifiedChars:e.verifiedChars,
           ...(e.totalChars!==undefined?{totalChars:e.totalChars}:{}),
           ...(e.title?{title:e.title}:{}),
+          ...(e.textRanges!==undefined ? {textRanges:e.textRanges.map((range:any)=>({
+            startChar:range.startChar,endChar:range.endChar,
+          }))} : {}),
           ...(e.ranges!==undefined ? {ranges:e.ranges.map((range:any)=>({
             startChar:range.startChar,endChar:range.endChar,
           }))} : {}),

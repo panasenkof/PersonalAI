@@ -20,6 +20,7 @@ export const ARTICLE_SYNTHESIS_GUIDE =
   "и противоречащие друг другу утверждения: не выдавай мнение одного источника " +
   "за общий факт и не усредняй противоречия без основания. Отдельно показывай " +
   "разные позиции и ссылки на реально прочитанные фрагменты каждого источника. " +
+  "В origin учитывай пропуски оригинала и границы textRanges. comment — комментарий к ссылке, не текст сайта. " +
   "Если часть выбранных материалов не прочитана, доступ отозван, сохранена лишь " +
   "ссылка без текста или исчерпан лимит запросов, считай сводку ЧАСТИЧНОЙ и " +
   "укажи количество и тип пропусков из selected_article_read_coverage. " +
@@ -50,6 +51,8 @@ export function resolveArticleCitation(
   if(!entry || entry.selectedIndex!==citation.index-1 ||
     (entry.status!=="complete_saved_note_text" &&
      entry.status!=="partial_saved_note") ||
+    (entry.textRanges && !entry.textRanges.some(range=>
+      range.startChar<=citation.startChar && range.endChar>=citation.endChar)) ||
     !entry.ranges || !entry.ranges.some(range=>
       range.startChar<=citation.startChar && range.endChar>=citation.endChar))
     return null;

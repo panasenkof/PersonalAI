@@ -6,8 +6,9 @@ import { foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../loc
 import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
-import { memoryText, normalizeAlias as normalizeName } from "../local-memory/search-index";
+import { memoryText, memoryTextParts, normalizeAlias as normalizeName } from "../local-memory/search-index";
 import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSections, validDate } from "./fact-tool";
+import { noteReadOrigin, type NoteReadOrigin } from "./article-read-coverage";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
 export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
@@ -146,6 +147,7 @@ export async function searchApprovedNotes(
 }
 
 export type ReadMemoryEvidence = {
+  origin: NoteReadOrigin;
   id: string; revision: number; title: string; content: string;
   offset: number; totalChars: number; hasMore: boolean; nextOffset?: number;
   source: { recordId: string; sourceRef: string | null; location: "unknown" };
@@ -173,7 +175,8 @@ export async function readApprovedNote(
     }
     if (!standardCollectionIds(await db.listCollections()).has(entity.collection_id)) throw new Error("memory_read_not_available");
     if (entity.record_version !== expectedVersion) throw new Error("stale_memory_version");
-    const body = memoryText(entity.payload);
+    const {fields, text:body} = memoryTextParts(entity.payload);
+    const origin = noteReadOrigin(entity.payload,fields);
     if (offset > body.length) throw new Error("invalid_memory_read_range");
     const count = Math.min(6000, requestedChars);
     const content = body.slice(offset, offset + count);
@@ -181,7 +184,7 @@ export async function readApprovedNote(
     return {
       id: entity.id, revision: entity.record_version,
       title: (entity.title?.trim() || "Без названия").slice(0, 160),
-      content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
+      origin, content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
       source: { recordId: entity.id, sourceRef: entity.source_ref, location: "unknown" },
       evidence: { recordId: entity.id, recordVersion: entity.record_version,

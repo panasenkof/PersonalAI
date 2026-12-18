@@ -270,6 +270,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       entries:checked.entries.map((entry,index)=>({
         selectedIndex:index,id:selected[index].id,version:selected[index].version,
         status:entry.status,verifiedChars:entry.verifiedChars,
+        ...("origin" in entry && entry.origin?.textRanges ?
+          {textRanges:entry.origin.textRanges.map(r=>({...r}))} : {}),
         ...("totalChars" in entry && typeof entry.totalChars==="number" ?
           {totalChars:entry.totalChars} : {}),
         ...("title" in entry && typeof entry.title==="string" ?

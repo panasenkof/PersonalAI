@@ -88,16 +88,10 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
             const result=await turn.verifiedNoteRead(handle,0,Number(budget));
             const evidence=result.evidence;
             const content=result.content, total=result.totalChars;
-            const status=!content.trim() && !result.hasMore ? "empty_saved_note" :
-              !result.hasMore && /^https?:\/\/\S+$/iu.test(content.trim()) ? "link_only" :
-              result.hasMore ? "partial_saved_note" : "complete_saved_note_text";
+            const status=result.readCoverage;
             entries.push({selectedIndex,id:handle.id,version:handle.version,status,
-              title:result.title.slice(0,160),content,
+              title:result.title.slice(0,160),content,origin:result.origin,
               totalChars:total,hasMore:result.hasMore,evidence});
-            if(status==="partial_saved_note"||status==="complete_saved_note_text"){
-              turn.used.set(handle.id,{id:handle.id,title:result.title.slice(0,160),via:"assistant"});
-              turn.readNotes.add(handle.id);
-            }
           }catch(e){
             if(options.signal?.aborted)throw e;
             const message=(e as Error)?.message;
@@ -151,16 +145,11 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
         try{
           const result=await turn.verifiedNoteRead(handle,Number(offset),Number(budget));
           const isSingleFullRead=Number(offset)===0 && !result.hasMore;
-          const status=!result.content.trim() && isSingleFullRead ? "empty_saved_note" :
-            isSingleFullRead && /^https?:\/\/\S+$/iu.test(result.content.trim())
-              ? "link_only" : "saved_note_chunk";
-          if(status==="saved_note_chunk" && result.content.trim()){
-            turn.used.set(handle.id,{id:handle.id,title:result.title.slice(0,160),via:"assistant"});
-            turn.readNotes.add(handle.id);
-          }
+          const status=result.readCoverage==="link_only"||result.readCoverage==="empty_saved_note"
+            ? result.readCoverage : "saved_note_chunk";
           return {scope:"standard_active_article_selection",selectedIndex:Number(index),
             id:handle.id,version:handle.version,title:result.title.slice(0,160),
-            status,contentIncluded:true,content:result.content,
+            status,origin:result.origin,readCoverage:result.readCoverage,contentIncluded:true,content:result.content,
             offset:result.offset,totalChars:result.totalChars,hasMore:result.hasMore,
             ...(result.hasMore?{nextOffset:result.nextOffset}:{}),
             evidence:result.evidence,sourceCoverage:"verified_chunk_only",

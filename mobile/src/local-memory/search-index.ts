@@ -61,9 +61,18 @@ export const normalizeAlias = (alias: string): string =>
 
 const chunkId = (entityId: string, ord: number) => entityId + ":" + ord;
 
-/** Both user notes and extracted file content participate in retrieval. */
+/** Keep the same UTF-16 projection for search, reading and historical links.
+ * The generated URL suffix identifies a source, never its contents. */
+export function memoryTextParts(payload: Record<string, unknown>) {
+  const fields = [payload.body, payload.extracted_text]
+    .filter((v): v is string => typeof v === "string" && Boolean(v.trim()));
+  const content = fields.join("\n\n");
+  const source = typeof payload.source_url === "string" ? "Источник: " + payload.source_url : "";
+  return { fields, text: source ? (content ? content + "\n\n" + source : source) : content };
+}
+
 export function memoryText(payload: Record<string, unknown>): string {
-  return [payload.body, payload.extracted_text, typeof payload.source_url === "string" ? "Источник: " + payload.source_url : ""].filter((v): v is string => typeof v === "string" && Boolean(v.trim())).join("\n\n");
+  return memoryTextParts(payload).text;
 }
 
 /** Explicit allowlist: never index an arbitrary payload JSON or diagnostic
