@@ -188,7 +188,6 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       return page;
     },
     selectArticles: async (intent, cursor) => {
-      // Reuse the same SQLCipher reader as the no-model article picker.
       // A mid-call lock, profile suspension or cancellation must not leak its result.
       if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
       const page = await selectSavedAiArticles(profile, intent, undefined, cursor);

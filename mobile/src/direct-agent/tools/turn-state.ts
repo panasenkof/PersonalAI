@@ -75,8 +75,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   // 9T1: one request/turn uses a fixed local calendar anchor; never an extra agent runtime.
   const articleClock = new Date();
   const articleRequests = new Set<string>();
-  // Persist the same authorized filter+calendar window+cursor already used by
-  // the no-LLM chat picker. The LLM cannot invent the next-page state.
+  // Retain the checked window and cursor in the encrypted conversation.
   let persistedArticle: ChatArticlePage | undefined;
   let articleFilterKey: string | undefined;
   let mixedArticleFilters = false;
