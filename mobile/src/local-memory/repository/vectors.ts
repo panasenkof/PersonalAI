@@ -111,9 +111,13 @@ export async function vectorMatches(db:SQL, model: string, query: Float32Array, 
     const PAGE_SIZE = 256;
     let afterChunk = "";
     while (true) {
+      // Let SQLite use a selective collection index for a small first page.
+      // For subsequent pages start at the existing (chunk_id,model) key.
+      // Otherwise SQLite can sort the entire remaining collection per page.
+      const join=afterChunk ? "CROSS JOIN" : "JOIN";
       const rows = await db.getAllAsync<Row>(
-        `SELECT v.chunk_id, v.vector, v.content_hash, c.entity_id, c.text, e.title FROM memory_vectors v JOIN memory_chunks c ON c.id=v.chunk_id
-         JOIN memory_entities e ON e.id=c.entity_id WHERE v.model=? AND v.dim=? AND length(v.vector)=4*v.dim AND ${filters.join(" AND ")}
+        `SELECT v.chunk_id, v.vector, v.content_hash, c.entity_id, c.text, e.title FROM memory_vectors v ${join} memory_chunks c ON c.id=v.chunk_id
+         ${join} memory_entities e ON e.id=c.entity_id WHERE v.model=? AND v.dim=? AND length(v.vector)=4*v.dim AND ${filters.join(" AND ")}
          AND v.chunk_id>? ORDER BY v.chunk_id LIMIT ?`, [...params,afterChunk,PAGE_SIZE]);
       if (!rows.length) break;
       for (const r of rows) {

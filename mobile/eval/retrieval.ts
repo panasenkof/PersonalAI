@@ -15,7 +15,11 @@ import { standardCollectionIds } from "../src/local-memory/sections";
 import { SCHEMA_SQL } from "../src/local-memory/storage";
 import { embeddingHash, embeddingText } from "../src/local-memory/vectors";
 import { NodeSqlite } from "./evaluate";
-import { background, corpus, questions } from "./retrieval-fixture";
+import * as original from "./retrieval-fixture";
+import * as transfer from "./retrieval-transfer";
+const diagnostic=process.env.PIA_RETRIEVAL_TRANSFER==="1";
+const {corpus,questions}=diagnostic ? transfer : original;
+const {background}=original;
 
 const model = "eval-minilm-onnx", dim = 384, date = "2026-01-01T00:00:00.000Z";
 const now = () => Number(process.hrtime.bigint()) / 1e6;
@@ -140,7 +144,7 @@ function metrics(rows:Result[]) {
 export async function measure(path:string) {
   const sizes = [20,2000,10000,50000].filter(n=>n<=Number(process.env.PIA_RETRIEVAL_MAX||10000));
   assert.ok(sizes.length && process.env.PIA_RETRIEVAL_MODEL);
-  const selected = process.env.PIA_RETRIEVAL_VARIANTS || "ABCDT";
+  const selected = diagnostic ? "AC" : process.env.PIA_RETRIEVAL_VARIANTS || "ABCDT";
   assert.ok(/^[A-DT]+$/.test(selected));
   writeFileSync(path,"",{flag:"wx"});
   const emit = (value:object) => appendFileSync(path,JSON.stringify(value)+"\n");
@@ -155,7 +159,8 @@ export async function measure(path:string) {
   }),process.env.PIA_RETRIEVAL_BACKGROUND);
   const encoded = now();
   const queries = encode(questions.map(([,q])=>q.trim().slice(0,500)));
-  emit({sizes,selected,backgroundMs:encoded-start,cached:!!process.env.PIA_RETRIEVAL_BACKGROUND,queriesMs:now()-encoded});
+  const limit=diagnostic?20:12;
+  emit({sizes,selected,diagnostic,limit,backgroundMs:encoded-start,cached:!!process.env.PIA_RETRIEVAL_BACKGROUND,queriesMs:now()-encoded});
   const byText = new Map<string,Float32Array>();
   for (const [mode,variants] of [["plain","ABC"],["D","DT"]]) {
     const db = new NodeSqlite("PRAGMA foreign_keys=ON;"+SCHEMA_SQL);
@@ -181,7 +186,9 @@ export async function measure(path:string) {
         const vectorWriteMs = extend(db,collection,count-corpus.length,size-corpus.length,backgroundVectors);
         const loadMs = now()-loadStart;
         count = size;
-        await verifyCatalog(db,repo);
+        if (diagnostic) {
+          db.sqlite.exec("UPDATE memory_entities SET updated_at=datetime('2025-01-01','+'||(rowid%61)||' days'); ANALYZE;");
+        } else await verifyCatalog(db,repo);
         const bytes = db.sqlite.prepare("SELECT page_size*page_count AS bytes FROM pragma_page_size,pragma_page_count").get()!.bytes;
         emit({mode,size,loadMs,vectorWriteMs,bytes});
         for (const variant of active) {
@@ -191,13 +198,13 @@ export async function measure(path:string) {
             const time = now();
             const ids = variant==="B"
               ? (await vectorMatches(db as never,model,values,{...scope,limit:24})).slice(0,12).map(h=>String(h.row.id))
-              : (await repo.searchMemory(q,{...scope,limit:12,...(lexical?{}:{vector:{model,values}})})).map(h=>h.entity.id);
+              : (await repo.searchMemory(q,{...scope,limit,...(lexical?{}:{vector:{model,values}})})).map(h=>h.entity.id);
             const ms = now()-time;
             if (size===50000) emit({progress:variant,index:i,ms});
             assert.equal(new Set(ids).size,ids.length);
             assert.ok(!ids.some(id=>hidden.has(id)));
             const row:Result = {group,gold,ids,ms};
-            if (size===20 && lexical) {
+            if (!diagnostic && size===20 && lexical) {
               const notes = await searchApprovedNotes("fixture",q,repo);
               assert.deepEqual(Array.from(notes,n=>n.id),Array.from(ids));
               if (gold.includes("guide")) {
@@ -207,10 +214,12 @@ export async function measure(path:string) {
             }
             rows.push(row);
           }
-          emit({variant,size,rss:process.memoryUsage().rss,...metrics(rows),rows});
+          const positive=rows.filter(r=>r.gold.length);
+          const r20=diagnostic ? positive.reduce((sum,r)=>sum+r.gold.filter(id=>r.ids.includes(id)).length/r.gold.length,0)/positive.length : undefined;
+          emit({variant,size,r20,rss:process.memoryUsage().rss,...metrics(rows),rows});
         }
       }
-      if (mode==="plain") emit({refresh:await observeRefresh(repo)});
+      if (!diagnostic && mode==="plain") emit({refresh:await observeRefresh(repo)});
     } finally { db.close(); }
   }
 }
