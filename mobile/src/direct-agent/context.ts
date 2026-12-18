@@ -2,6 +2,7 @@ import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { attachmentMatch } from "./history-search";
 import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
+import { matchingSnippets } from "../local-memory/query";
 import type { MemorySnippet } from "./memory";
 import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
@@ -61,7 +62,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   if (prefetch) {
     status?.("Сначала проверяю память телефона");
     try {
-      const candidates=await options.lookup(options.prompt);
+      const candidates=matchingSnippets(options.prompt,await options.lookup(options.prompt));
       const matches=attached || followup ? attachmentMatch(options.prompt) : undefined;
       notes=candidates.filter(n=>!matches || matches(n.title+" "+n.body+" "+(n.eventText||""))).slice(0,5);
       options.diagnostic?.("memory.initial_search", { found: notes.length,
@@ -92,7 +93,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
       check();
       options.diagnostic?.("memory.rewrite_result", { alternativeQueries: rewrite.queries.length, personDetected: Boolean(rewrite.person) },
         { queries: rewrite.queries.join(" | ") });
-      if (rewrite.queries.length || rewrite.person) notes = await searchRewritten(rewrite, q => options.lookup(q));
+      if (rewrite.queries.length || rewrite.person) notes = await searchRewritten(rewrite, async q => matchingSnippets(options.prompt,await options.lookup(q)));
       used = usedNotes(notes, "rewrite");
       options.diagnostic?.("memory.rewrite_search", { found: notes.length, noteIds: notes.map(n => n.id) });
     } catch (e) { options.diagnostic?.("memory.rewrite_failed"); check(); }

@@ -31,7 +31,28 @@ export function wordStem(word: string): string {
 
 /** `column: "terms"` searches only index words and names: a short stem
  * («шеф» from «шефа») is too broad for the text but fine for chosen words. */
-export type MemorySearchStep = { term: string; prefix: boolean; weight: number; column?: "terms" };
+export type MemorySearchStep = { term: string; prefix: boolean; weight: number; column?: "terms" | "source" };
+
+const normalize = (s:string) => foldText(s).toLowerCase().replace(/[‐‑‒–—]/gu,"-");
+const tokenPattern = /[\p{L}\d]+(?:-[\p{L}\d]+)*/gu;
+const tokensOf = (s:string) => normalize(s).match(tokenPattern) || [];
+const assertions = (s:string) => s.replace(/(?:^|[\s,;.!?])если\s+[^,;.!?]+/giu, " ");
+// Preserve significant digits and suffixes. A standalone amount, date or
+// measurement is not a product number. Approximate recall keeps normal rank.
+export function searchIdentifiers(query:string):string[] {
+  const q = normalize(assertions(query));
+  if (/(?:^|\s)(?:примерн\p{L}*|похож\p{L}*|вроде|приблизительно|не помню точно|точно не помню)(?:\s|$)/u.test(q)) return [];
+  const tokens = tokensOf(q);
+  return [...new Set(tokens.filter((t,i) => tokens[i-1]!=="не" && t.length>=3 && t.length<=64 &&
+    /^\p{L}+-?\d/u.test(t)))].slice(0,4);
+}
+
+export function evidenceOffset(text:string, identifiers:string[]):number {
+  if (identifiers.length) for (const match of normalize(text).matchAll(tokenPattern)) {
+    if (identifiers.includes(match[0])) return match.index!;
+  }
+  return -1;
+}
 
 /** Literal facts that MUST occur in a matched source. Without such a gate,
  * lexical/semantic rank fusion can answer a negated or dated question from an
@@ -42,10 +63,10 @@ export function requiredSearchEvidence(query: string): string[] {
   // Conditional requests ("если текст не сохранился, скажи") do not assert
   // that the source literally contains a negative fact. The evidence gate
   // still protects questions asserting negation and exact years.
-  const asserted = tail.replace(/(?:^|[\s,;.!?])если\s+[^,;.!?]+/giu, " ");
+  const asserted = assertions(tail);
   const exceptYears = new Set([...asserted.matchAll(/(?:^|[^\p{L}])не\s+((?:19|20)\d{2})(?!\d)/giu)].map(m => m[1]));
-  const years = [...asserted.matchAll(/\b(?:19|20)\d{2}\b/g)]
-    .map(m => m[0]).filter(year => !exceptYears.has(year));
+  const years = tokensOf(asserted).filter(t=>/^[\d-]+$/.test(t)).flatMap(t=>t.split("-"))
+    .filter(t=>/^(?:19|20)\d{2}$/u.test(t)).filter(year => !exceptYears.has(year));
   // Negated helper verbs are an instruction about the answer, NOT evidence
   // that the source must literally contain the phrase «не стоит».
   const helpers = new Set(["стоит", "нужно", "надо", "следует", "показывай", "ищи",
@@ -53,9 +74,23 @@ export function requiredSearchEvidence(query: string): string[] {
     // not a negative claim that must literally appear in a saved record.
     "могу", "смогу", "помню", "знаю", "нашёл", "нашел", "нахожу", "удаётся", "удается", "удалось"]);
   const negations = [...asserted.matchAll(/(?:^|[^\p{L}])не\s+([\p{L}][\p{L}\p{N}-]{2,})/giu)]
-    .map(m => m[1].toLowerCase()).filter(word => !helpers.has(word))
+    .map(m => m[1].toLowerCase()).filter(word => !helpers.has(word) && !/\d/.test(word))
     .map(word => "не " + word);
   return [...new Set([...negations.slice(0, 3), ...years.slice(0, 4)])];
+}
+
+// Re-check what can actually reach the model after rewriting, excerpting
+// or a second tool search. Generated words and hidden fields are not proof.
+export function matchingSnippets<T extends {title:string;body:string;eventText?:string}>(query:string, notes:T[]) {
+  const ids=searchIdentifiers(query);
+  const required=requiredSearchEvidence(query);
+  if (!ids.length && !required.length) return notes;
+  const words=(s:string)=>" "+foldText(s).toLowerCase().replace(/[^\p{L}\d]+/gu," ").trim()+" ";
+  return notes.filter(n=>{
+    const sources=[n.title||"",n.body,n.eventText||""];
+    if (ids.length && !sources.some(s=>evidenceOffset(s,ids)>=0)) return false;
+    return required.every(t=>sources.some(s=>words(s).includes(words(t))));
+  });
 }
 
 /** Searches from the most specific to the broadest. A question about the user
@@ -83,7 +118,8 @@ export function searchSteps(query: string): MemorySearchStep[] {
   const stemOf = (w: string) => names.has(w) ? w.replace(/(ой|ей|ею|ою|[аяеиыуюо])$/u, "") : wordStem(w);
   const stems = words.map(w => ({ term: stemOf(w), word: w })).filter(s => s.term !== s.word);
   return [
-    ...requiredSearchEvidence(q).map(term => ({ term, prefix: false, weight: 6 })),
+    ...searchIdentifiers(q).map(term => ({ term, prefix:false, weight:8, column:"source" as const })),
+    ...requiredSearchEvidence(q).map(term => ({ term, prefix: false, weight: 6, column:"source" as const })),
     ...(q.length <= 160 ? [{ term: q, prefix: false, weight: 4 }] : []),
     ...words.map(w => ({ term: w, prefix: false, weight: 2 })),
     // A stem shorter than four letters («как», «лет») matches too much; names may be shorter.
@@ -97,8 +133,8 @@ export function searchSteps(query: string): MemorySearchStep[] {
 }
 
 /** One quoted FTS5 phrase: user input never becomes query operators. */
-export const ftsPhrase = (term: string, prefix = false, column?: "terms"): string =>
-  (column ? "{terms aliases} : " : "") + '"' + foldText(term).replace(/"/g, '""') + '"' + (prefix ? "*" : "");
+export const ftsPhrase = (term: string, prefix = false, column?: "terms" | "source"): string =>
+  (column === "source" ? "{title body} : " : column ? "{terms aliases} : " : "") + '"' + foldText(term).replace(/"/g, '""') + '"' + (prefix ? "*" : "");
 
 /** Change detection only (FNV-1a, 32 bits, plus the length); not a security hash. */
 export function contentHash(text: string): string {

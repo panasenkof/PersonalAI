@@ -1,4 +1,5 @@
 import type { DirectAgentOptions } from "../engine";
+import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
 import type { ToolSpec, TurnState } from "./types";
 import { queryParameters, text } from "./helpers";
@@ -20,7 +21,7 @@ export function memoryTools(
         options.status?.("Поиск в памяти телефона");
         const matches = await options.lookup(query);
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
-        const found=matches.slice(0,5);
+        const found=matchingSnippets(options.prompt,matches).slice(0,5);
         found.forEach(turn.trackNote);
         for (const n of usedNotes(found, "assistant")) used.set(n.id, n);
         found.forEach(admitMoveHandle);

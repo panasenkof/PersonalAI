@@ -2134,3 +2134,24 @@ test("new sections reject duplicate sibling labels but permit equal names in sep
     parentId:b.id});
   expect(other.parent_id).toBe(b.id);
 });
+
+test("literal identifiers survive lexical cutoffs and vector fusion, hints cannot witness facts",async()=>{
+  const repo=new SqliteMemoryRepository(new FakeSqlite() as never);
+  const c=await repo.createCollection({name:"Склад",slug:"notes",sensitivity:"standard"});
+  const add=(body:string)=>repo.createEntity({collection_id:c.id,domain:"notes",title:"Осмотр",payload:{body}});
+  const target=await add("Материал. ".repeat(1700)+"Партия ЖР-0042, диаметр 31 мм.");
+  const other=await add("Партия ЖР-0042-Б, диаметр 27 мм.");
+  const sample=await add("Партия ЖР-042, диаметр 19 мм.");
+  for(let i=0;i<42;i++)await add("Диаметр ЖР-0042-"+i);
+  await repo.setIndexTerms(other.id,["ЖР-0042","2030","не","поступила"],"model:manual");
+  const vec=Float32Array.of(1,0);
+  const chunks=await repo.pendingVectorChunks("test",200);
+  await repo.saveVectors("test",chunks.map(row=>({...row,vector:vec})));
+  const find=async(q:string)=>repo.searchMemory(q,{limit:5,vector:{model:"test",values:vec}});
+  const hits=await find("Какой диаметр у ЖР-0042?");
+  expect(hits.map(h=>h.entity.id)).toEqual([target.id]);
+  expect(hits[0].chunk).toContain("31 мм");
+  expect(await find("Диаметр ЖР-0043")).toEqual([]);
+  expect(await find("Какая партия не поступила в 2030?")).toEqual([]);
+  expect((await find("Сравни ЖР-042 и ЖР-0042")).map(h=>h.entity.id).sort()).toEqual([target.id,sample.id].sort());
+});

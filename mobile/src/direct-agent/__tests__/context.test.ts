@@ -162,3 +162,14 @@ test("X017: a restriction in the current request stops prefetch, rewriting, seco
     for(const fn of [lookup,transport,confirmWeb,readNote,searchPhotos,approvedHistory]) expect(fn).not.toHaveBeenCalled();
   }
 });
+
+test("rephrasing and explicit retry cannot replace a requested identifier by a neighbour",async()=>{
+  const lookup=jest.fn(async(q:string)=>q.includes("RB-091")?[]:[{id:"near",title:"Прибор",body:"Регламент RB-019"}]);
+  const transport=jest.fn(async()=>({ok:true,status:200,json:async()=>({choices:[{message:{content:'{"queries":["регламент"]}'}}]})}));
+  const opts={...options("Найди инструкцию RB-091",lookup,transport),rewrite:true,settings:{...defaults,model:"test"}};
+  const initial=await prepareDirectContext(opts);
+  expect(initial.notes).toEqual([]);
+  const catalog=createToolCatalog(opts,[],initial.notes,initial.used);
+  expect(await catalog.run("search_local_notes",{query:"прибор"})).toMatchObject({notes:[]});
+  expect(initial.used.map(n=>n.id)).not.toContain("near");
+});
