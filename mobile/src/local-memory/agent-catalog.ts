@@ -4,7 +4,7 @@ import * as Crypto from "expo-crypto";
  * the caller; standard active notes only. FTS query is an exact phrase, not
  * an unbounded semantic claim about every matching record. */
 import type * as SQLite from "expo-sqlite";
-import { ftsPhrase } from "./query";
+import { contactIn, ftsPhrase } from "./query";
 import { isCalendarDate, isRecordedInstant } from "./temporal-claims";
 
 export type AllowedListOptions = {
@@ -240,7 +240,8 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {},
   const last = visible[visible.length - 1];
   return {
     records: visible.map(row => ({ id: row.id, version: row.record_version,
-      title: row.title || "", section: row.collection_name, createdAt: row.created_at, updatedAt: row.updated_at,
+      title: contactIn(row.title||"") ? "Запись" : row.title || "",
+      section: contactIn(row.collection_name) ? "Раздел" : row.collection_name, createdAt: row.created_at, updatedAt: row.updated_at,
       ...(options.linkedOnly ? {duplicateCount: row.duplicate_count ?? 0} : {}),
       ...(options.publicationFrom && typeof row.publication_day==="string" ? {publicationDay:row.publication_day} : {}) })),
     metadataCoverage: verified && rows.length<=limit ? "complete_for_filter" as const : "partial" as const,

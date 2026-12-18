@@ -126,6 +126,33 @@ async function measure(db:NodeSqlite) {
     position=batch.nextCursor;
   }
   expect(keys(saved).sort()).toEqual([...expected.savedFilter].sort());
+  // Exercise the same exact scope through the public tool shapes. The raw
+  // date predicate includes the unrelated flower, before semantic filtering.
+  const dated=turn(),datedIds:string[]=[];
+  let dateCursor={};
+  expect(await dated.run("count_local_notes",{...year,collectionId:null,query:null})).toMatchObject({count:saved.length});
+  for(let page=0;page<20;page++){
+    const batch=await dated.run("list_local_notes",{...params,...year,...dateCursor});
+    datedIds.push(...keys(rows(batch.records)));
+    expect(batch.metadataCoverage).toBe(batch.hasMore?"partial":"complete_for_filter");
+    if(!batch.hasMore)break;
+    dateCursor=batch.nextCursor as object;
+  }
+  expect(datedIds).toEqual(keys(saved));
+  expect(intersect(datedIds,expected.gardenRecords)).toBe(62);
+
+  const question="Что менялось в огороде за 2025 год?";
+  const mixed=turn({prompt:question,lookup:q=>searchApprovedNotes("eval",q,repo,undefined,question)});
+  const hit=await mixed.run("search_local_notes",{query:"огород"});
+  const useful="Огород. 14.07.2025 переход на капельный полив.";
+  expect(hit.notes).toContainEqual(expect.objectContaining({id:"G08",title:"Запись",body:useful,
+    excerptOnly:true,excerptStartChar:0}));
+  const portion=await mixed.run("read_local_note",{id:"G08",version:1,offset:0,budget:300});
+  expect(portion).toMatchObject({content:useful,readCoverage:"partial_saved_note",
+    evidence:{startChar:0,endChar:useful.length,coverage:"excerpt"}});
+  const rest=await mixed.run("read_local_note",{id:"G08",version:1,offset:useful.length,budget:300});
+  expect(rest.content).toBeUndefined();
+  expect(JSON.stringify([hit,portion,rest,mixed.finish()])).not.toContain("000-00-00");
   const event=await options.lookup("Петуния");
   const read=(id:string,offset=0,budget=6000,c=turn())=>c.run("read_local_note",{id,version:1,offset,budget});
   const head=await read("D04"),pdf=await read("D01"),audio=await read("D02");

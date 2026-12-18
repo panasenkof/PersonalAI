@@ -217,7 +217,8 @@ test("9T3-C1: exact search → read → LLM proposal → user confirm → real r
   await store.send(settings);
   expect(runner).toHaveBeenCalledTimes(1);
   expect(transport).toHaveBeenCalledTimes(4);
-  expect(readApprovedNote).toHaveBeenCalledWith("guest",move.noteId,4,0,4000);
+  expect(readApprovedNote).toHaveBeenCalledWith("guest",move.noteId,4,0,4000,undefined,
+    "Найди мою лазанью, прочитай и предложи перенести в Рецепты");
   expect(previewMove).toHaveBeenCalledWith("guest",moveArgs);
   expect(confirmMove).not.toHaveBeenCalled();
   const proposalRow=store.getSnapshot().conversations[0].rows.at(-1)!;
@@ -1577,4 +1578,36 @@ test.each(connections)("GAP-1 %s: a changed empty set must not reach the chat ev
     expect(exposed).not.toContain(stale);
     expect(exposed).not.toContain("private-tail-title");
   } finally {store.dispose();withLocalMemoryDatabase.mockReset();sql.close();}
+});
+
+test.each(connections)("GAP-1 %s: only the authorized range crosses prefetch, tool search, read and stored source label",async(provider,baseUrl,model)=>{
+  const marker="+34 625 321 098";
+  const useful="Склад. 17.05.2024 переехал на север.";
+  const body=useful+" Телефон "+marker+".";
+  const entity={id:move.noteId,record_version:4,domain:"notes",record_status:"active",sensitivity:"standard",
+    collection_id:"standard",title:"Адрес "+marker,payload:{body},source_ref:marker};
+  const repo={listCollections:async()=>[{id:"standard",sensitivity:"standard"}],
+    searchMemory:async()=>[{entity,chunk:body}],entity:async()=>entity};
+  const readers=jest.requireActual("../memory");
+  const lookup=searchApprovedNotes as jest.Mock,read=readApprovedNote as jest.Mock;
+  const oldLookup=lookup.getMockImplementation(),oldRead=read.getMockImplementation();
+  lookup.mockImplementation((profile,q,_r,_embed,owner)=>readers.searchApprovedNotes(profile,q,repo,undefined,owner));
+  read.mockImplementation((profile,id,v,start,budget,_r,owner)=>readers.readApprovedNote(profile,id,v,start,budget,repo,owner));
+  const {store,transport,records,diagnostic}=fixture([
+    step(provider,"search_local_notes",{query:"Телефон склада"}),
+    step(provider,"read_local_note",{id:move.noteId,version:4,offset:0,budget:1500}),
+    step(provider,undefined,{},"Склад переехал на север."),
+  ]);
+  try {
+    await store.initialize();
+    store.setQuestion("Когда переехал склад?");
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    expect(transport).toHaveBeenCalledTimes(3);
+    for(const [,init] of transport.mock.calls)expect(init.body).toContain(useful);
+    const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
+    expect(row?.text).toBe("Склад переехал на север.");
+    expect(row?.memory?.[0]).toMatchObject({title:"Запись",range:{startChar:0,endChar:useful.length}});
+    expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
+  } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
 });

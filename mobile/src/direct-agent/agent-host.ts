@@ -129,7 +129,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     }, rewrite: true, signal: signal, onText, context:currentChatOnly(prompt) ? undefined : current.context,
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
-    lookup: query => checkedRead(()=>searchApprovedNotes(profile, query)),
+    lookup: query => checkedRead(()=>searchApprovedNotes(profile, query,undefined,undefined,prompt)),
     verifyNotes: refs=>checkedRead(()=>verifyNoteSources(profile,refs)),
     previewSectionAction: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
@@ -161,7 +161,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return found;
     },
-    read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget)),
+    read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget,undefined,prompt)),
     searchSources: (query, limit, offset) => checkedRead(()=>searchLocalApprovedSourceSegments(profile,query,limit,offset)),
     listSources: (id, version, limit) => checkedRead(()=>listLocalApprovedSourceSegments(profile,id,version,limit)),
     readSource: (id, version, attachmentId, extractionId, segmentId, offset, budget) =>
