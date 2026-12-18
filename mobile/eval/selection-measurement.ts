@@ -1,0 +1,275 @@
+/** Opt-in diagnostic only. See openspec/changes/verify-knowledge-selection.
+ * Exercise the shipped readers, turn registry and provider adapters unchanged.
+ * Report gaps, never require them to persist as regression expectations. */
+import {writeFileSync} from "node:fs";
+import {NodeSqlite} from "./evaluate";
+import {clock, corpus, expected, ids, probes, wrongReplies, year} from "./selection-fixture";
+import {SCHEMA_SQL} from "../src/local-memory/storage";
+import {SqliteMemoryRepository} from "../src/local-memory/repository";
+import {insertEntity} from "../src/local-memory/repository/entities";
+import {listAllowedNotes,countAllowedNotes,type CatalogHandle} from "../src/local-memory/agent-catalog";
+import {readApprovedNote,searchApprovedNotes,verifyNoteSources} from "../src/direct-agent/memory";
+import {createToolCatalog} from "../src/direct-agent/tool-catalog";
+import {readApprovedHistory,HistoryAccessError} from "../src/direct-agent/history-sources";
+import {runDirectAgent,type DirectAgentOptions} from "../src/direct-agent/engine";
+import {defaultDirectPreferences,defaultBaseUrl} from "../src/direct-agent/settings";
+import {selectSavedAiArticles,savedArticleToolIntent} from "../src/direct-agent/article-selection";
+import {resolveArticleCitation} from "../src/direct-agent/article-citations";
+import {parseConversation} from "../src/direct-agent/conversations";
+
+jest.mock("expo-crypto",()=>({
+  randomUUID:()=>require("node:crypto").randomUUID(),
+  CryptoDigestAlgorithm:{SHA256:"SHA-256"},
+  digestStringAsync:async(_:string,s:string)=>require("node:crypto").createHash("sha256").update(s).digest("hex"),
+}));
+
+async function seed(db:NodeSqlite,repo:SqliteMemoryRepository) {
+  const ordinary=await repo.createCollection({name:"Входящие",slug:"notes",sensitivity:"standard"});
+  const hidden=await repo.createCollection({name:"Личные",slug:"private",sensitivity:"sensitive"});
+  for(const n of corpus) {
+    await insertEntity(db as never,{collection_id:n.id==="D06"?hidden.id:ordinary.id,domain:"notes",
+      sensitivity:n.id==="G06"?"sensitive":"standard",source_kind:"user",title:n.title,
+      payload:{type:"note",title:n.title,body:n.body,...n.payload}},undefined,undefined,n.id);
+    if(n.id==="D05")await repo.setEntityStatus(n.id,1,"archived");
+    db.sqlite.prepare("UPDATE memory_entities SET created_at=?,updated_at=? WHERE id=?").run(n.created,n.created,n.id);
+  }
+  await repo.createObservation({entity_id:"D04",kind:"note_event",occurred_at:"2026-03-01",payload:{text:"Петуния 5 мая"}});
+  return hidden.id;
+}
+
+type Row={id:string};
+const keys=(rows:Row[])=>rows.map(r=>r.id);
+const intersect=(all:string[],wanted:string[])=>new Set(all.filter(id=>wanted.includes(id))).size;
+function rows(value:unknown){
+  if(!Array.isArray(value)||!value.every(r=>typeof r?.id==="string")) throw Error("missing rows");
+  return value as Row[];
+}
+const params={query:null,collectionId:null,limit:20,beforeUpdatedAt:null,beforeId:null};
+const request={topic:"Питание",period:"last7days",dateMode:"saved",beforeCreatedAt:null,beforeId:null};
+
+type CatalogDb=Parameters<typeof listAllowedNotes>[0];
+async function measure(db:NodeSqlite) {
+  // Expo also accepts named bindings. The app SQL here uses only arrays.
+  const sql=db as unknown as CatalogDb;
+  const repo=new SqliteMemoryRepository(db as never);
+  const closed=await seed(db,repo);
+  const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+  const options:DirectAgentOptions={
+    settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+      model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+    prompt:"Собери мои записи",history:[],propose:()=>{throw Error("unexpected write");},
+    lookup:q=>searchApprovedNotes("eval",q,repo),verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+    read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
+    list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
+    selectArticles:(intent,cursor)=>selectSavedAiArticles("eval",intent,sql,cursor),
+  };
+  const turn=(extra:Partial<DirectAgentOptions>={})=>createToolCatalog({...options,...extra},[],[],[]);
+  const probesReport=[];
+  for(const [prompt,query,wanted] of probes){
+    const reader=keys(await options.lookup(query));
+    const tool=keys(rows((await turn({prompt}).run("search_local_notes",{query})).notes));
+    const phrase:string[]=[],c=turn({prompt});
+    let next={};
+    for(let i=0;i<20;i++){
+      const p=await c.run("list_local_notes",{...params,...next,query});
+      phrase.push(...keys(rows(p.records)));
+      if(!p.hasMore){expect(p.metadataCoverage).toBe("complete_for_filter");break;}
+      next=p.nextCursor as object;
+    }
+    expect([...tool,...reader,...phrase].some(id=>expected.forbidden.includes(id))).toBe(false);
+    probesReport.push({query,wanted:wanted.length,readerHits:intersect(reader,wanted),reader,
+      toolHits:intersect(tool,wanted),tool,phraseHits:intersect(phrase,wanted),phrase});
+  }
+
+  const allowed=keys(corpus).filter(id=>!expected.forbidden.includes(id));
+  const prefixes:number[]=[],enumerated:string[]=[],pageSizes:number[]=[];
+  const all=turn({list:(opts,prior)=>{
+    prefixes.push(prior?.length??0);
+    return listAllowedNotes(sql,opts,prior);
+  }});
+  let cursor={},status:unknown;
+  for(let i=0;i<20;i++){
+    const page=await all.run("list_local_notes",{...params,...cursor});
+    const items=rows(page.records);
+    enumerated.push(...keys(items));pageSizes.push(items.length);
+    status=page.metadataCoverage;
+    if(!page.hasMore)break;
+    expect(status).toBe("partial");
+    cursor=page.nextCursor as object;
+
+  }
+  expect([...enumerated].sort()).toEqual([...allowed].sort());
+  const state=all.finish();
+  const start=turn();
+  const firstPage=await start.run("list_local_notes",params);
+  const next=await turn({taskState:start.finish().taskState}).run("list_local_notes",
+    {...params,...firstPage.nextCursor as object});
+  const filtered=await turn().run("list_local_notes",{...params,...year});
+  const missing=await turn().run("count_local_notes",{query:"неттакогослова",collectionId:null});
+  const denied=await turn().run("count_local_notes",{query:null,collectionId:closed});
+  const protectedHits=await options.lookup("СИГНАЛ808");
+  expect(protectedHits).toHaveLength(0);
+  expect(denied.count).toBeUndefined();
+  const exclusions=[];
+  for(const id of expected.forbidden){
+    const r=await turn().run("read_local_note",{id,version:1,offset:0,budget:200});
+    expect(r.content).toBeUndefined();exclusions.push(r.error);
+  }
+
+  const saved:CatalogHandle[]=[];
+  let position={},coverage:string|undefined;
+  for(let page=0;page<20;page++){
+    const batch=await listAllowedNotes(sql,{...year,...position,limit:20,sortBySaved:true},saved);
+    saved.push(...batch.records.map(({id,version})=>({id,version})));
+    coverage=batch.metadataCoverage;
+    if(!batch.nextCursor)break;
+    position=batch.nextCursor;
+  }
+  expect(keys(saved).sort()).toEqual([...expected.savedFilter].sort());
+  const event=await options.lookup("Петуния");
+  const read=(id:string,offset=0,budget=6000,c=turn())=>c.run("read_local_note",{id,version:1,offset,budget});
+  const head=await read("D04"),pdf=await read("D01"),audio=await read("D02");
+  const long=turn(),spans=[];
+  for(const offset of [0,12000,6000]){
+    const r=await read("D03",offset,6000,long);
+    spans.push({offset,coverage:r.readCoverage,more:r.hasMore,range:long.memory()[0]?.range});
+  }
+  const ordinary=turn();
+  for(const id of ids("B",10))expect((await read(id,0,500,ordinary)).outcome).toBe("read");
+  const shown=ordinary.finish();
+  const restored=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
+    {role:"assistant",id:"r",text:"Грядки",memory:ordinary.memory(),...shown}]}))!.rows[0];
+  const selected=await articles(turn,sql);
+  const savedCount=(await countAllowedNotes(sql,year)).count;
+  const afterReads=[];
+  for(const [index,wanted,correct] of [
+    [0,ids("P",7),"Подтверждено 13 100 ₽ и 25 €. Залог и предварительный заказ не включены."],
+    [1,ids("H",4),"Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."],
+    [2,ids("F",5),"После первой замены вода помутнела, после второй была прозрачной. Причина неизвестна."],
+    [3,["D01"],"Извлечён текст восьми листов, полнота оригинала не подтверждена."],
+  ] as const){
+    const [prompt,wrong]=wrongReplies[index];
+    const c=turn({prompt});
+    for(const id of wanted){
+      const r=await read(id,0,500,c);
+      expect(r.content).toContain(corpus.find(n=>n.id===id)!.body);
+    }
+    afterReads.push({reads:wanted.length,wrong:c.finalReply(wrong)===wrong,correct:c.finalReply(correct)===correct});
+  }
+  const replies=await protocolChecks(options);
+  let granted=true;
+  const history=await readApprovedHistory({...options,transferAvailable:()=>granted,
+    approvedHistory:async()=>({incomplete:true,rows:[
+      {conversationId:"old",rowId:"r2",version:"b".repeat(64),role:"assistant",text:"Возможно, 300 ₽ оплачены."},
+      {conversationId:"old",rowId:"r1",version:"a".repeat(64),role:"user",text:"Риф, это только заказ Т6."},
+    ]})},2000);
+  expect(history?.links.map(n=>n.role)).toEqual(["assistant","user"]);
+  const guarded=history!.protect();
+  await guarded.verifyHistory!();
+  granted=false;
+  await expect(guarded.verifyHistory!()).rejects.toThrow(HistoryAccessError);
+  expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+
+  const first=await listAllowedNotes(sql,{limit:20});
+  const changed=first.records[0];
+  await repo.reviseEntity(changed.id,changed.version,{type:"note",body:"Правка"},"user");
+  await expect(listAllowedNotes(sql,{...first.nextCursor,limit:20},first.records)).rejects.toThrow("catalog_changed");
+  await expect(verifyNoteSources("eval",[{id:changed.id,version:changed.version}],repo)).rejects.toThrow();
+  return {probes:probesReport,catalog:{n:enumerated.length,pageSizes,prefixes,status,historyRefs:state.noteSources?.length,
+    nextTurn:next.error??next.metadataCoverage,dateArgs:filtered.error??filtered.metadataCoverage,
+    savedCount,savedCoverage:coverage,
+    savedVsEvent:intersect(keys(saved),expected.gardenRecords),empty:missing.count,closed:denied.error,exclusions},
+    evidence:{eventInSearch:!!event[0]?.event,eventInParent:String(head.content).includes("Петуния"),
+      pdf:pdf.readCoverage,pdfGapVisible:JSON.stringify(pdf).includes("missing_pages"),
+      audio:audio.readCoverage,unreadFileVisible:JSON.stringify(audio).includes("source_unread_files"),spans,
+      shown:keys(restored.memory??[]),dependencies:keys(restored.noteSources??[])},
+    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads};
+}
+
+type Factory=(extra?:Partial<DirectAgentOptions>)=>ReturnType<typeof createToolCatalog>;
+async function articles(turn:Factory,sql:CatalogDb){
+  const intent=savedArticleToolIntent("Питание","last7days","published",new Date(clock))!;
+  const published:CatalogHandle[]=[];
+  let pos:Parameters<typeof selectSavedAiArticles>[3],unknown=0;
+  for(let i=0;i<5;i++){
+    const p=await selectSavedAiArticles("eval",intent,sql,pos);
+    published.push(...p.records.map(({id,version})=>({id,version})));
+    unknown=p.unknownPublicationCount??0;
+    if(!p.nextCursor)break;
+    pos={...p.nextCursor,previous:published};
+  }
+  expect(keys(published).sort()).toEqual(expected.published);
+  const c=turn({prompt:"Собери мои статьи про питание за неделю"}),all:string[]=[];
+  let cursor={};
+  for(let i=0;i<3;i++){
+    const r=await c.run("select_local_articles",{...request,...cursor});
+    all.push(...keys(rows(r.records)));cursor=r.nextCursor as object;
+  }
+  const old=c.finish().articlePage!;
+  expect(old.selected?.length).toBe(24);
+  const follow=turn({prompt:"Покажи ещё",articleContinuation:old,articleSelection:old});
+  const last=await follow.run("continue_local_articles",{});
+  all.push(...keys(rows(last.records)));
+  expect([...all].sort()).toEqual(ids("A",25));
+  const page=follow.finish().articlePage!;
+  expect(page.savedFrom).toBe(old.savedFrom);
+  const selected=page.selected!;
+  const use=turn({prompt:"Сравни последние материалы",articleSelection:page});
+  const r=await use.run("read_selected_local_articles",{startIndex:21,count:3,charsPerNote:500});
+  expect(r.outcome).toBe("read");
+  const saved=use.finish();
+  const report=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,
+    rows:[{role:"assistant",id:"r",text:"Сравнение",...saved}]}))!.rows[0].articleReadReport!;
+  const target=(id:string,endChar:number)=>resolveArticleCitation(report,
+    {index:selected.findIndex(n=>n.id===id)+1,startChar:0,endChar})?.id??null;
+  const marker="[[S"+(selected.findIndex(n=>n.id==="A02")+1)+":0-10]]";
+  const incorrect="Все исследования подтверждают эффект. "+marker;
+  const address=corpus.find(n=>n.id==="A01")!.body;
+  const urlResult=rows(r.entries).find(n=>n.id==="A01") as {content:string;status:string}|undefined;
+  expect(urlResult?.content).toContain(address);
+  const chunk=await turn({articleSelection:page}).run("read_selected_article_chunk",{
+    selectedIndex:selected.findIndex(n=>n.id==="A01"),offset:0,budget:500});
+  return {chunkStatus:chunk.status??chunk.error,published:published.length,unknown,listed:all.length,retained:selected.length,
+    previousSecond:old.selected![1].id,newSecond:selected[1].id,coverage:last.metadataCoverage,
+    urlStatus:urlResult?.status,urlOccurrences:urlResult!.content.split(address).length-1,
+    statuses:report.entries.slice(-3).map(e=>[e.id,e.status]),valid:target("A02",10),
+    outOfRange:target("A02",999),urlCitation:target("A01",10),
+    incorrectWithCitation:use.finalReply(incorrect)===incorrect};
+}
+
+async function protocolChecks(opts:DirectAgentOptions) {
+  const tests=[];
+  for(const provider of ["openai","anthropic","openai-compatible"] as const) {
+    let bad=0,controls=0,calls=0;
+    const cases=[...wrongReplies,["Сколько собрано на грядке 3 в Маяке?",
+      "Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."]];
+    for(const [prompt,text] of cases){
+      const data=provider==="openai"?{status:"completed",output:[{type:"message",content:[{type:"output_text",text}]}]}:
+        provider==="anthropic"?{content:[{type:"text",text}]}:{choices:[{message:{role:"assistant",content:text}}]};
+      const transport:typeof fetch=async(_url,init)=>{
+        calls++;
+        expect(String(init?.body)).not.toContain("СИГНАЛ808");
+        return {ok:true,status:200,json:async()=>data} as Response;
+      };
+      const settings={...opts.settings,provider,baseUrl:provider==="openai-compatible"?
+        opts.settings.baseUrl:defaultBaseUrl(provider)};
+      const result=await runDirectAgent({...opts,prompt,settings,transport,rewrite:false});
+      if(result.text===text) {
+        if(wrongReplies.some(([,s])=>s===text))bad++;else controls++;
+      }
+    }
+    tests.push({provider,calls,bad,controls});
+  }
+  return tests;
+}
+
+test("selection measurements on the frozen synthetic profile",async()=>{
+  expect(new Date(clock).getTimezoneOffset()).toBe(-180);
+  jest.useFakeTimers({doNotFake:["nextTick","setImmediate","performance"]}).setSystemTime(new Date(clock));
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const report=JSON.stringify(await measure(db),null,2)+"\n";
+    if(process.env.PIA_SELECTION_REPORT)writeFileSync(process.env.PIA_SELECTION_REPORT,report,{flag:"wx"});
+    else console.log(report);
+  }finally{db.close();jest.useRealTimers();}
+},60000);
