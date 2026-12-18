@@ -1,8 +1,5 @@
-/** Stage 9A1: read-only, device-local shortlist of SAVED articles.
- * Only the explicitly supported intent is routed here. Later 9A/9B support
- * publication dates, arbitrary themes, all pages and verified full-text reads.
- */
-import { countAllowedNotes, listAllowedNotes } from "../local-memory/agent-catalog";
+/** Read-only, device-local shortlist of saved articles. */
+import { type CatalogHandle, countAllowedNotes, listAllowedNotes } from "../local-memory/agent-catalog";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 
@@ -19,9 +16,6 @@ export type SavedArticleIntent = {
 };
 
 const AI_TERMS = ["ИИ", "AI", "искусственный интеллект", "нейросети", "нейросеть", "LLM"];
-const ARTICLE_QUERY = /^\s*(?:выбери|подбери|найди|покажи)\s+(?:сохран[её]нн(?:ые|ых)\s+)?(?:статьи|статей|материалы|материалов)\s+(?:на\s+тему|про|об|о)\s+(.+?)\s+(за\s+последн(?:юю|ие)\s+(?:неделю|7\s+дней)|за\s+(?:неделю|7\s+дней)|(?:на|за|в)\s+этой\s+неделе)\s*[.!?]?\s*$/iu;
-/** Publication intent must be explicit; saved-date queries keep the old route. */
-const PUBLISHED_QUERY = /^\s*(?:выбери|подбери|найди|покажи)\s+(?:сохран[её]нн(?:ые|ых)\s+)?(?:статьи|статей|материалы|материалов)\s+(?:на\s+тему|про|об|о)\s+(.+?)\s*,?\s+(?:опубликованные|вышедшие)\s+(за\s+последн(?:юю|ие)\s+(?:неделю|7\s+дней)|за\s+(?:неделю|7\s+дней)|(?:на|за|в)\s+этой\s+неделе)\s*[.!?]?\s*$/iu;
 const TOPIC_CHARS = /^[а-яёa-z0-9][а-яёa-z0-9\s+.#-]*$/iu;
 const AI_TOPIC = /^(?:ии|ai|искусственный интеллект|нейросети|нейросеть|llm)$/iu;
 
@@ -52,47 +46,28 @@ export function savedAiArticlePageIntent(page: {
 
 const localDay = (d: Date) => `${String(d.getFullYear()).padStart(4,"0")}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 
-/** Explicit saved-date shortlist only; publication-date/web requests are NOT rerouted. */
-export function savedAiArticleIntent(text: string, now = new Date(), hasAttachments = false): SavedArticleIntent | null {
-  if(hasAttachments || text.length>500 || !Number.isFinite(now.getTime()))return null;
-  const publishedMatch=PUBLISHED_QUERY.exec(text);
-  const match=publishedMatch || ARTICLE_QUERY.exec(text);
-  if(!match)return null;
-  const topic=topicTerms(match[1]);
-  if(!topic)return null;
-  const period=match[2];
-  let start:Date;
-  const end=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
-  if(/^за\s+(?:последн(?:юю|ие)\s+)?(?:неделю|7\s+дней)$/iu.test(period)){
-    start=new Date(now.getFullYear(),now.getMonth(),now.getDate()-6);
-  }else{
-    const mondayOffset=(now.getDay()+6)%7;
-    start=new Date(now.getFullYear(),now.getMonth(),now.getDate()-mondayOffset);
-  }
-  return {dateMode:publishedMatch ? "published" : "saved",...topic,
-    ...(publishedMatch ? {publicationFrom:localDay(start),publicationBefore:localDay(end)} : {}),
-    savedFrom:start.toISOString(),
-    savedBefore:end.toISOString(),startLocal:localDay(start),
-    endLocal:localDay(new Date(now.getFullYear(),now.getMonth(),now.getDate()))};
-}
-
-/** LLM tool input goes through the SAME finite intent parser and calendar rules as the
- * chat's free read-only article picker. Unsupported topics are rejected, never widened. */
+/** Use the tool fields directly. Calendar days are local, while the
+ * encrypted catalogue stores save instants in UTC. */
 export function savedArticleToolIntent(
-  topic: unknown, period: unknown, dateMode: unknown, now = new Date(),
+  input: unknown, period: unknown, dateMode: unknown, now = new Date(),
 ): SavedArticleIntent | null {
-  if (typeof topic !== "string" || topic.trim().length < 2 || topic.length > 70 ||
-      (period !== "last7days" && period !== "thisweek") ||
-      (dateMode !== "saved" && dateMode !== "published")) return null;
-  const phrase = "Найди статьи про " + topic.trim() +
-    (dateMode === "published" ? ", опубликованные" : "") +
-    (period === "thisweek" ? " на этой неделе" : " за последние 7 дней");
-  return savedAiArticleIntent(phrase, now);
+  if(typeof input!=="string" || input.length>70 || !Number.isFinite(now.getTime()) ||
+    (period!=="last7days" && period!=="thisweek") ||
+    (dateMode!=="saved" && dateMode!=="published")) return null;
+  const topic=topicTerms(input);
+  if(!topic) return null;
+  const daysBack=period==="last7days" ? 6 : (now.getDay()+6)%7;
+  const start=new Date(now.getFullYear(),now.getMonth(),now.getDate()-daysBack);
+  const end=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
+  return {...topic,dateMode,startLocal:localDay(start),endLocal:localDay(now),
+    savedFrom:start.toISOString(),savedBefore:end.toISOString(),
+    ...(dateMode==="published" ? {publicationFrom:localDay(start),publicationBefore:localDay(end)} : {})};
 }
 
 type ArticleDb = Parameters<typeof listAllowedNotes>[0];
 export type SavedArticleShortlist = {
   count: number;
+  metadataCoverage?:"complete_for_filter"|"partial";
   records: Array<{id:string;version:number;title:string;section:string;createdAt:string;publicationDay?:string;duplicateCount?:number}>;
   unknownPublicationCount?: number;
   hasMore: boolean; nextCursor?: {beforeCreatedAt:string;beforeId:string}; scope: "standard_active_saved_links"; matchMode: "one_of_fts_phrases";
@@ -100,7 +75,7 @@ export type SavedArticleShortlist = {
 
 /** The count and first page share a single unlocked SQLCipher snapshot. */
 export async function selectSavedAiArticles(profile: string, intent: SavedArticleIntent,
-  db?: ArticleDb, cursor?: {beforeCreatedAt:string;beforeId:string}): Promise<SavedArticleShortlist> {
+  db?: ArticleDb, cursor?: {beforeCreatedAt:string;beforeId:string;previous?:CatalogHandle[]}): Promise<SavedArticleShortlist> {
   if(intent.dateMode==="published" && (!intent.publicationFrom || !intent.publicationBefore))
     throw new Error("invalid_catalog_publication_window");
   const run = async (reader: ArticleDb): Promise<SavedArticleShortlist> => {
@@ -109,10 +84,11 @@ export async function selectSavedAiArticles(profile: string, intent: SavedArticl
         ? {publicationFrom:intent.publicationFrom,publicationBefore:intent.publicationBefore}
         : {savedFrom:intent.savedFrom,savedBefore:intent.savedBefore}) };
     const counted = await countAllowedNotes(reader,filters);
-    const page = await listAllowedNotes(reader,{...filters,...cursor,limit:8});
+    const {previous,...position}=cursor||{};
+    const page = await listAllowedNotes(reader,{...filters,...position,limit:8},previous);
     const unknownPublicationCount=intent.dateMode==="published" ?
       (await countAllowedNotes(reader,{queryTerms:intent.queryTerms,linkedOnly:true,unknownPublicationOnly:true})).count : undefined;
-    return { count:counted.count,records:page.records.map(({id,version,title,section,createdAt,publicationDay,duplicateCount})=>({
+    return { count:counted.count,metadataCoverage:page.metadataCoverage,records:page.records.map(({id,version,title,section,createdAt,publicationDay,duplicateCount})=>({
       id,version,title,section,createdAt,...(publicationDay ? {publicationDay} : {}),
       ...(duplicateCount !== undefined ? {duplicateCount} : {}),
     })),hasMore:page.hasMore,

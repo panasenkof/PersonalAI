@@ -915,7 +915,7 @@ test('MSG-6.C2: LLM chooses an existing collection only after per-import approva
   ]);
   (classifyImportCollectionWithAgent as jest.Mock).mockResolvedValueOnce({
     collectionId:'recipes',sectionSlug:'recipes',sectionName:'Рецепты',
-    topic:'Лазанья',reason:'Подпись о рецепте',tags:['лазанья','рецепты'],excerptTruncated:false,
+    topic:'Лазанья',reason:'Подпись о рецепте',excerptTruncated:false,
   });
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
   try {
@@ -925,7 +925,7 @@ test('MSG-6.C2: LLM chooses an existing collection only after per-import approva
     expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
     expect(saveMediaNote).not.toHaveBeenCalled();
     fireEvent.press(ui.getByLabelText('Определить раздел с ИИ'));
-    expect(alert).toHaveBeenCalledWith('Разрешить ИИ подобрать раздел и теги?',
+    expect(alert).toHaveBeenCalledWith('Разрешить ИИ подобрать раздел?',
       expect.stringContaining('до 2 платных обращений'),expect.any(Array));
     const choices=(alert as jest.Mock).mock.calls[0][2];
     expect(choices.map((x:any)=>x.text)).toEqual(['Отмена','Разрешить один подбор']);
@@ -1059,35 +1059,19 @@ test("MSG-6.C: a plain Android Share is not misattributed to Telegram/MAX",async
   expect(ui.queryByLabelText("Открыть ссылку на источник в браузере")).toBeNull();
 });
 
-test("MSG-6C6: optional user tags remain separate from caption and are saved only after confirmation",async()=>{
+test("MSG-6C6: manual import saves a caption without a classification form",async()=>{
   mockParams={manual:true};
   const screen=render(<MemoryImportScreen/>);
   fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(()=>expect(screen.getByLabelText("Добавить теги")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Добавить теги"));
-  expect(screen.getByLabelText("Теги заметки")).toBeTruthy();
+  await waitFor(()=>expect(screen.getByLabelText("Сведения из файла")).toBeTruthy());
+  expect(screen.queryByLabelText(/теги/i)).toBeNull();
   fireEvent.changeText(screen.getByLabelText("Сведения из файла"),"Мой текст");
-  fireEvent.changeText(screen.getByLabelText("Теги заметки"),"#Авто, #РЕЦЕПТЫ");
   expect(saveMediaNote).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText("Сохранить сведения в память"));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith("guest",
-    expect.objectContaining({body:"Мой текст",tags:["авто","рецепты"]}),expect.anything()));
+    expect.objectContaining({body:"Мой текст"}),expect.anything()));
 });
 
-test("MSG-6C6: invalid tag refuses save without overwriting original caption",async()=>{
-  mockParams={manual:true};
-  const screen=render(<MemoryImportScreen/>);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(()=>expect(screen.getByLabelText("Добавить теги")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Добавить теги"));
-  expect(screen.getByLabelText("Теги заметки")).toBeTruthy();
-  fireEvent.changeText(screen.getByLabelText("Сведения из файла"),"Мой комментарий");
-  fireEvent.changeText(screen.getByLabelText("Теги заметки"),"#bad/name");
-  fireEvent.press(screen.getByLabelText("Сохранить сведения в память"));
-  await waitFor(()=>expect(screen.getByText(/Тег: до 32/)).toBeTruthy());
-  expect(saveMediaNote).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("Сведения из файла").props.value).toBe("Мой комментарий");
-});
 
 test("X014: ordinary import saves once without a classification request or extra consent",async()=>{
   const ui=render(<MemoryImportScreen/>);
@@ -1098,7 +1082,7 @@ test("X014: ordinary import saves once without a classification request or extra
   fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledTimes(1));
   expect(saveMediaNote).toHaveBeenCalledWith("guest",expect.objectContaining({
-    tags:[],collectionId:"notes",indexEnrichmentOptOut:true,body:"Приготовим лазанью на ужин с томатами",
+    collectionId:"notes",indexEnrichmentOptOut:true,body:"Приготовим лазанью на ужин с томатами",
   }),expect.anything());
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
   expect(Alert.alert).not.toHaveBeenCalledWith("Автоматические теги и раздел",expect.anything(),expect.anything());
@@ -1115,7 +1099,7 @@ test("IMPORT-AUTO: an unrecognized photo remains savable; AI action explains mis
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith("guest",
-    expect.objectContaining({tags:[]}),expect.anything()));
+    expect.not.objectContaining({tags:expect.anything()}),expect.anything()));
 });
 
 test.each([true,false])("review chat document with its original only if unchanged %s",async same=>{

@@ -57,7 +57,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     const {definitions:tools,guidance,correction}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
       hasHistoryEvidence:Boolean(search.historySources?.length),
-      protocol:"compatible", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
+      protocol:"compatible", contextOnly:options.contextOnly,
       context:options.context, contextEnabled:options.contextClassificationEnabled,
       tools:guidance,
     }) + correction;

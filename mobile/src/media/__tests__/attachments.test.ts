@@ -964,93 +964,22 @@ test("MSG-6.C: fabricated/local-only/mismatched observations do not write a note
   expect(sqlite.prepare("SELECT count(*) n FROM memory_entities").get().n).toBe(0);
 });
 
-test("MSG-6C6: explicit tags persist in one canonical SQLCipher note and its FTS, with no text rewrite",async()=>{
-  const request={...input,body:"Текст автора без хэштегов",tags:["#Авто","Рецепты"]};
-  const id=await saveMediaNote("guest",request);
-  const saved=await new SqliteMemoryRepository(mockDb).entity(id);
-  expect(saved?.payload.body).toBe("Текст автора без хэштегов");
-  expect(saved?.payload.tags).toEqual(["авто","рецепты"]);
-  const repo=new SqliteMemoryRepository(mockDb);
-  expect((await repo.searchNotes("авто")).map(x=>x.id)).toContain(id);
-  // Backup restores the canonical payload_json and invokes this same rebuild.
-  // Prove tags can be retrieved even with the derived FTS fully cleared.
-  sqlite.exec("DELETE FROM memory_search_fts");
-  await reindexAll(mockDb);
-  expect((await repo.searchNotes("авто")).map(x=>x.id)).toContain(id);
-  // Tag changes share the same revision/CAS/search path as manual note edits.
-  await repo.reviseEntity(id, saved!.record_version, {...saved!.payload,tags:["дом"]},"Редактирование тегов");
-  expect((await repo.searchNotes("дом")).map(x=>x.id)).toContain(id);
-  expect((await repo.searchNotes("авто")).map(x=>x.id)).not.toContain(id);
-  expect((await repo.entity(id))?.payload.body).toBe(request.body);
-});
-
-test("MSG-6C6: replay fingerprint includes explicit tags, and forged tags fail closed",async()=>{
-  const request={...input,receipt:"android-share-c6",tags:["авто"]};
-  const first=await saveMediaNote("guest",request);
-  expect(await saveMediaNote("guest",{...request,tags:["#АВТО"]})).toBe(first);
-  const second=await saveMediaNote("guest",{...request,tags:["рецепты"]});
-  expect(second).not.toBe(first);
-  const third=await saveMediaNote("guest",{...request,tags:[]});
-  expect(third).not.toBe(first);
-  expect(sqlite.prepare("SELECT count(*) AS n FROM memory_entities").get().n).toBe(3);
-  await expect(saveMediaNote("guest",{...request,tags:["invalid/name"]})).rejects.toThrow("Неверные теги");
-  expect(sqlite.prepare("SELECT count(*) AS n FROM memory_entities").get().n).toBe(3);
-});
-
-test("MSG-6C7: exact tag is not a body-text hit; FTS, collection, archive and paging still compose",async()=>{
-  const db=new SqliteMemoryRepository(mockDb);
-  const base={file:input.file,sensitivity:"standard" as const};
-  const first=await saveMediaNote("guest",{...base,title:"Первый",body:"Авто в тексте",tags:["#авто"]});
-  const second=await saveMediaNote("guest",{...base,title:"Второй",body:"Авто в тексте",tags:["дом"]});
-  const third=await saveMediaNote("guest",{...base,title:"Третий",body:"Документ",tags:["авто"]});
-  expect((await db.searchNotes("авто")).length).toBe(3);
-  expect((await db.searchNotes("",50,0,{tag:"#АВТО"})).map(x=>x.id).sort()).toEqual([first,third].sort());
-  expect((await db.searchNotes("тексте",50,0,{tag:"авто"})).map(x=>x.id)).toEqual([first]);
-  expect(await db.searchNotes("",50,0,{tag:"ав"})).toEqual([]);
-  expect((await db.listNoteTags()).sort()).toEqual(["авто","дом"]);
-  expect(await db.listNoteTags({},1,0)).toEqual(["авто"]);
-  expect(await db.listNoteTags({},1,1)).toEqual(["дом"]);
-  await expect(db.searchNotes("",50,0,{tag:"авто дом"})).rejects.toThrow("invalid_note_tag_filter");
-  await expect(db.searchNotes("",50,0,{tag:"bad/name"})).rejects.toThrow();
-  const col=await db.createCollection({name:"Отдельное",slug:"separate-msg6c7",sensitivity:"standard"});
-  const one=await db.entity(first);
-  await db.changeNotes("move",[{id:first,record_version:one!.record_version}],col.id);
-  expect((await db.searchNotes("",50,0,{tag:"авто",collectionId:col.id})).map(x=>x.id)).toEqual([first]);
-  expect(await db.listNoteTags({collectionId:col.id})).toEqual(["авто"]);
-  expect((await db.searchNotes("",50,0,{tag:"авто",collectionId:one!.collection_id})).map(x=>x.id)).toEqual([third]);
-  const moved=await db.entity(first);
-  await db.changeNotes("archive",[{id:first,record_version:moved!.record_version}]);
-  expect((await db.searchNotes("",50,0,{tag:"авто",status:"archived"})).map(x=>x.id)).toEqual([first]);
-  expect(await db.listNoteTags({collectionId:col.id,status:"archived"})).toEqual(["авто"]);
-  expect(await db.listNoteTags({collectionId:col.id,status:"active"})).toEqual([]);
-  expect((await db.searchNotes("",50,0,{tag:"авто",status:"active"})).map(x=>x.id)).toEqual([third]);
-  expect((await db.searchNotes("",1,0,{tag:"авто",status:"active"})).map(x=>x.id)).toEqual([third]);
-  // Malformed legacy tag shape is never a valid exact tag or listed facet.
-  const bad=await db.entity(second);
-  await db.reviseEntity(second,bad!.record_version,{...bad!.payload,tags:"авто"},"Legacy tag input");
-  expect((await db.listNoteTags({status:"active"}))).toEqual(["авто"]);
-});
-
-test("IMPORT-AUTO: generated tags and generated section do not change canonical exact replay identity",async()=>{
+test("IMPORT-AUTO: generated section do not change canonical exact replay identity",async()=>{
   const repo=new SqliteMemoryRepository(mockDb);
   const recipes=await repo.createCollection({name:"Рецепты",slug:"recipes",sensitivity:"standard"});
   const base={...input,title:"Лазанья",body:"Готовим лазанью с томатами",
     sensitivity:"standard" as const};
   const first=await saveMediaNote("guest",{...base,
     receipt:"source://first",collectionId:recipes.id,
-    tags:["лазанья","рецепты"],generatedTags:true,generatedSection:true});
+    generatedSection:true});
   const replay:any[]=[];
   const second=await saveMediaNote("guest",{...base,
-    receipt:"source://second",tags:[],onReplay:r=>replay.push(r)});
+    receipt:"source://second",onReplay:r=>replay.push(r)});
   expect(second).toBe(first);
   expect(replay).toEqual([{entityId:first,recordStatus:"active"}]);
   const stored=sqlite.prepare("SELECT payload_json FROM memory_entities WHERE id=?").get(first);
-  expect(JSON.parse(stored.payload_json).tags).toEqual(["лазанья","рецепты"]);
+  expect(JSON.parse(stored.payload_json).tags).toBeUndefined();
   expect(sqlite.prepare("SELECT count(*) AS n FROM memory_entities").get().n).toBe(1);
-  // A user explicitly changing tags creates a distinct, intentional copy.
-  const manual=await saveMediaNote("guest",{...base,receipt:"source://third",tags:["другое"]});
-  expect(manual).not.toBe(first);
-  expect(sqlite.prepare("SELECT count(*) AS n FROM memory_entities").get().n).toBe(2);
 });
 
 

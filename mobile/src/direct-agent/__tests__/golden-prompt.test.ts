@@ -23,13 +23,10 @@ test("ARCH-0: both protocols render the same active chat instructions, including
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });
 
-test("ARCH-1: exact restricted prompts in both protocols, with and without import tags", () => {
-  const actual = (["responses", "compatible"] as const).flatMap(protocol =>
-    [false, true].map(importTags => ({
-      protocol, importTags, content: restrictedSystemPrompt(protocol, importTags),
-    })));
-  expect(actual).toHaveLength(4);
+test("ARCH-1: exact restricted prompts in both protocols", () => {
+  const actual = (["responses", "compatible"] as const).map(protocol =>
+    ({protocol,content:restrictedSystemPrompt(protocol)}));
+  expect(actual).toHaveLength(2);
   // These snapshots pin the two different privacy-restricted import prefixes
-  // and the optional tagging suffixes. They are not a generic chat prompt.
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });

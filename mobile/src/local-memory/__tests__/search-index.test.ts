@@ -1,4 +1,4 @@
-import { contentHash } from "../query";
+import { contentHash, matchingSnippets, searchIdentifiers } from "../query";
 import { chunkText, defaultKind, normalizeAlias } from "../search-index";
 import { foldText, ftsPhrase, searchSteps } from "../query";
 
@@ -91,8 +91,16 @@ test("negation and exact year require literal source evidence, rather than an un
   const { requiredSearchEvidence } = require("../query");
   expect(requiredSearchEvidence("Кто не любит кофе в 2025 году?")).toEqual(["не любит", "2025"]);
   expect(searchSteps("Кто не любит кофе в 2025 году?")).toContainEqual({
-    term: "не любит", prefix: false, weight: 6,
+    term: "не любит", prefix: false, weight: 6, column:"source",
   });
   expect(requiredSearchEvidence("Событие в 2024, а не 2025?")).toEqual(["2024"]);
   expect(requiredSearchEvidence("Что не стоит готовить мне на ужин?")).toEqual([]);
+});
+
+test("source constraints preserve comparisons without turning dates, units or uncertainty into identifiers",()=>{
+  const snippets=[{title:"",body:"PV-2025 и PV-005, разные партии"}, {title:"PV-05",body:"2024"}];
+  expect(matchingSnippets("PV‑005, а не PV-05",snippets)).toEqual(snippets.slice(0,1));
+  expect(matchingSnippets("Вроде PV-005 с опечаткой",snippets)).toEqual(snippets);
+  expect(searchIdentifiers("В декабре 2024 было 35кг. Если не найдёшь AB-77, скажи.")).toEqual([]);
+  expect(matchingSnippets("сравни PV-2025 и PV-05",snippets)).toEqual(snippets);
 });

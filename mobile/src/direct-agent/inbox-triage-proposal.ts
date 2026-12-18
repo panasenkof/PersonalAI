@@ -3,14 +3,12 @@
  * The caller MUST supply the approved turn's wasReadThisTurn handle checker.
  */
 import { standardCollectionIds } from "../local-memory/sections";
-import { checkedNoteTags } from "../local-memory/note-tags";
 import type { CollectionRecord } from "../local-memory/types";
 
 export type InboxTriageItem = {
   noteId: string;
   expectedVersion: number;
   targetSectionSlug: string;
-  tags: string[];
   reason: string;
   /** Trusted display metadata filled by the on-device approved reader. */
   displayTitle?: string;
@@ -40,13 +38,12 @@ export function validateInboxTriageProposal(
   for (const value of raw.items) {
     if (!own(value) ||
         Object.keys(value).sort().join(",") !==
-          "expectedVersion,noteId,reason,tags,targetSectionSlug" ||
+          "expectedVersion,noteId,reason,targetSectionSlug" ||
         typeof value.noteId !== "string" || !ID.test(value.noteId) ||
         !Number.isSafeInteger(value.expectedVersion) || (value.expectedVersion as number) < 1 ||
         typeof value.targetSectionSlug !== "string" || !SLUG.test(value.targetSectionSlug) ||
         typeof value.reason !== "string" || value.reason.trim().length < 5 ||
         value.reason.length > 240 ||
-        !Array.isArray(value.tags) || value.tags.length > 5 ||
         seen.has(value.noteId))
       throw new Error("invalid_inbox_triage_item");
     if (!context.wasReadThisTurn(value.noteId, value.expectedVersion as number))
@@ -54,15 +51,11 @@ export function validateInboxTriageProposal(
     const destination = context.sections.find(section => section.slug === value.targetSectionSlug);
     if (!destination || !allowed.has(destination.id))
       throw new Error("inbox_triage_target_not_standard");
-    let tags: string[];
-    try { tags = checkedNoteTags(value.tags); }
-    catch { throw new Error("invalid_inbox_triage_tags"); }
     seen.add(value.noteId);
     items.push({
       noteId:value.noteId,
       expectedVersion:value.expectedVersion as number,
       targetSectionSlug:value.targetSectionSlug,
-      tags,
       reason:value.reason.trim(),
     });
   }

@@ -745,7 +745,7 @@ export class DirectChatStore {
         await this.persist(updated);
         if(this.snapshot.activeId!==c.id)throw new Error("Диалог изменился.");
         await this.send(settings,undefined,false,{
-          prompt:"Прочитай разрешённую пачку «Входящих» и предложи разделы и теги для каждой записи. Пока ничего не сохраняй.",
+          prompt:"Прочитай разрешённую пачку «Входящих» и предложи разделы для каждой записи. Пока ничего не сохраняй.",
           conversationId:c.id,preserveDraft:true,inboxApprovalRowId:rowId,
         });
       }catch(e){

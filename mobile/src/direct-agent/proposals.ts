@@ -147,7 +147,7 @@ export const inboxTriageHandler: ProposalHandler<InboxTriageProposal,InboxTriage
     heading:"Разобрать «Входящие» — выберите записи",
     lines:proposal.items.map(item=>
       (item.displayTitle||"Заметка")+" → "+(item.targetSectionName||item.targetSectionSlug)),
-    note:"После переноса выбранные записи станут доступны помощнику. Существующие теги сохранятся. Изменение можно отменить.",
+    note:"После переноса выбранные записи станут доступны помощнику. Изменение можно отменить.",
     confirmLabel:"Применить выбранные",
     confirmIcon:"check",danger:false,
   }),
@@ -156,7 +156,7 @@ export const inboxTriageHandler: ProposalHandler<InboxTriageProposal,InboxTriage
       : "Разбор «Входящих» завершён") +
       "\nПеренесено: "+receipt.applied.length+
       (receipt.skipped.length ? "\nПропущено из-за изменившейся версии: "+receipt.skipped.length : "")+
-      (receipt.undone ? "\nРазделы, теги и уровни доступа восстановлены." : ""),
+      (receipt.undone ? "\nРазделы и уровни доступа восстановлены." : ""),
     undoable:receipt.applied.length>0&&!receipt.undone,
     undone:receipt.undone===true,
   }),
@@ -168,7 +168,7 @@ export const inboxTriageHandler: ProposalHandler<InboxTriageProposal,InboxTriage
   dismissNotice:"Предложение разбора отклонено. Записи не изменены.",
   confirmErrorSuffix:" Изменения не подтверждены: проверьте версии, права доступа и разделы.",
   undoNotice:receipt=>"Разбор отменён: "+receipt.applied.length+
-    " записей возвращены во «Входящие», восстановлены теги и доступ.",
+    " записей возвращены во «Входящие», восстановлен доступ.",
   undoErrorSuffix:" Отмена не выполнена; проверьте версии записей.",
   withReceipt:(row,receipt)=>{
     const {inboxTriageProposal:_proposal,...rest}=row;
@@ -194,11 +194,10 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
       lines:[
         "Сохранится: "+keep.title+" ("+keep.section+")",
         ...sources.map(item=>"Объединить с: "+item.title+" ("+item.section+")"),
-        "Вложений в группе: "+proposal.attachmentCount+
-        "; исходных тегов: "+proposal.sourceTagEntries,
+        "Вложений в группе: "+proposal.attachmentCount,
         "Основание: "+proposal.reason,
       ],
-      note:"Исходные записи можно вернуть отменой. Перед переносом будут снова проверены версии, уровни доступа, связи и лимит 12 уникальных тегов.",
+      note:"Исходные записи можно вернуть отменой. Перед переносом будут снова проверены версии, уровни доступа и связи.",
       confirmLabel:"Объединить "+proposal.noteIds.length+" записи",
       confirmIcon:"git-merge",danger:false,
     };
@@ -215,7 +214,7 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
   confirmNotice:receipt=>"Объединено "+receipt.mergedCount+
     " записей. Исходники и вложения можно вернуть отменой.",
   dismissNotice:"Объединение дублей отклонено. Записи не изменены.",
-  confirmErrorSuffix:" Объединение не выполнено: проверьте версии, теги, доступ и связанные сведения.",
+  confirmErrorSuffix:" Объединение не выполнено: проверьте версии, доступ и связанные сведения.",
   undoNotice:receipt=>"Объединение отменено, восстановлено "+receipt.noteIds.length+" записей.",
   undoErrorSuffix:" Отмена не выполнена, проверьте версии и вложения.",
   withReceipt:(row,receipt)=>{

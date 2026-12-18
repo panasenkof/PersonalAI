@@ -76,7 +76,7 @@ export function ChatRowView({
     <Feather name="chevron-right" size={18} color={t.secondary} />
   </Pressable>;
   const reply = item.role === "assistant" ? <MarkdownText text={item.text} style={{color:t.text, lineHeight:23}}
-    articleReadReport={item.articleReadReport} onArticleSourcePress={id => onOpenNote(id)} /> : null;
+    articleReadReport={item.articleReadReport} onArticleSourcePress={(id,source) => onOpenNote(id,undefined,source)} /> : null;
   // Home uses six-digit theme tokens. Only the bubble is translucent, never its text.
   const backgroundColor = item.role === "user" ? t.userBubble + (translucent ? "CF" : "")
     : item.role === "info" ? t.soft : t.panel + (translucent ? "BD" : "");
@@ -141,7 +141,7 @@ export function ChatRowView({
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
           {(expanded ? links : links.slice(0,2)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
-              onPress={() => onOpenNote(m.id,undefined,m.event && m.version ? {id:m.id,version:m.version,event:m.event} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
+              onPress={() => onOpenNote(m.id,undefined,(m.event || m.range) && m.version ? {id:m.id,version:m.version,...(m.event ? {event:m.event}:{range:m.range})} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
               <Text style={{color:t.accent,flex:1}}>{m.title}</Text>
               <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}

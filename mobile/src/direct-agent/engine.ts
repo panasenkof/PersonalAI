@@ -1,3 +1,4 @@
+import type { CatalogHandle } from "../local-memory/agent-catalog";
 import { malformedToolText } from "./reply-policy";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
@@ -38,7 +39,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
-  moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate; importTags?: string[] };
+  moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 export type WebRequest =
   | { provider:"builtin"; kind:"builtin"; publicOnly:true; value:string }
@@ -112,15 +113,15 @@ export type DirectAgentOptions = {
   /** Read exactly one verified-source-version segment, with bounded cursor. */
   readSource?: (id: string, version: number, attachmentId: string,
     extractionId: string, segmentId: string, offset?: number, budget?: number) => Promise<Record<string, unknown>>;
-  list?: (options: { collectionId?: string; query?: string; limit?: number; beforeUpdatedAt?: string; beforeId?: string }) => Promise<Record<string, unknown>>;
-  count?: (options: { collectionId?: string; query?: string }) => Promise<Record<string, unknown>>;
+  list?: (options: { collectionId?: string; query?: string; includeDescendants?:boolean; limit?: number; beforeUpdatedAt?: string; beforeId?: string }, previous?:CatalogHandle[]) => Promise<Record<string, unknown>>;
+  count?: (options: { collectionId?: string; query?: string; includeDescendants?:boolean }) => Promise<Record<string, unknown>>;
   /** Persisted authorized article cursor from this conversation, not model text. */
   keepArticleScope?:boolean;
   articleContinuation?: ChatArticlePage;
   /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
   articleSelection?: ChatArticlePage;
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
-  selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string }) => Promise<SavedArticleShortlist>;
+  selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string; previous?:CatalogHandle[] }) => Promise<SavedArticleShortlist>;
   propose: (note: NoteProposal, photoNumbers?: number[]) => string | void;
   /** Stage locally until a source-checked reply, without publishing or writing. */
   stageHistoryDraft?: (note:NoteProposal, photoNumbers?:number[])=>string;
@@ -132,8 +133,6 @@ export type DirectAgentOptions = {
   contextClassificationEnabled?: boolean;
   /** Restricted mode for explicitly authorized import classification: only the same context tool. */
   contextOnly?: boolean;
-  /** Restricted import metadata: one existing agent turn can propose both section and tags. */
-  importTagsEnabled?: boolean;
   status?: (text: string) => void;
   transport?: typeof fetch;
   /** Receives the growing answer text while the model streams it. */
@@ -268,7 +267,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     }
     const systemText = buildAgentSystemPrompt({
       hasHistoryEvidence:!publicQuery && Boolean(initial.historySources?.length),
-      protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
+      protocol:"responses", contextOnly:options.contextOnly,
       context:publicQuery ? undefined : options.context,
       contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
     }) + correction;

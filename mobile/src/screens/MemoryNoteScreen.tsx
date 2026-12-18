@@ -25,7 +25,7 @@ import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord,
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { collectionTree, ensureSections } from "../local-memory/sections";
-import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
+import { MEMORY_KINDS, defaultKind, memoryText } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import { KIND_NAMES } from "../direct-agent/fact-tool";
 import { scheduleIndexTerms } from "../direct-agent/enrich-runner";
@@ -56,7 +56,6 @@ import { NoteEditorSection } from "../design/nebula/NoteEditorSection";
 import { NoteReadPreview } from "../design/nebula/NoteReadPreview";
 import { SourceProvenanceCard } from "../design/nebula/SourceProvenanceCard";
 import { describeSourceProvenance } from "../media/source-provenance";
-import { parseNoteTagsInput, noteTagsDraft, noteTagsFromPayload } from "../local-memory/note-tags";
 import { canRecheckTelegramText, recheckTelegramText, telegramRecheckMessage } from "../media/telegram-recheck";
 import { linkImportErrorMessage } from "../media/link-import";
 import { NebulaAction } from "../design/nebula/components";
@@ -100,7 +99,6 @@ export function MemoryNoteScreen() {
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
   const [collectionId, setCollectionId] = useState(route.params?.collectionId);
   const [title, setTitle] = useState(""); const [body, setBody] = useState("");
-  const [tagDraft, setTagDraft] = useState("");
   const [extractedText, setExtractedText] = useState("");
   const [readingTask,setReadingTask] = useState<ReturnType<typeof pendingAttachmentText>>();
   const reading = Boolean(readingTask && selected && readingTask.profile===profile &&
@@ -117,7 +115,7 @@ export function MemoryNoteScreen() {
       setExtractedText(old=>old===String(selected.payload.extracted_text||"")
         ? String(updated.payload.extracted_text||"") : old);
       setSelected(updated);
-      setLinkedEvent(undefined);
+      setLinkedSource(undefined);
     });
     return ()=>{subscribed=false;};
   },[reading,readingTask,selected,profile]);
@@ -147,11 +145,11 @@ export function MemoryNoteScreen() {
   const [metadataOpen, setMetadataOpen] = useState(false); const [fileContentOpen, setFileContentOpen] = useState(false);
 const [termsOpen, setTermsOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [linkedEvent,setLinkedEvent]=useState<string>();
+  const [linkedSource,setLinkedSource]=useState<string>();
   const [history, setHistory] = useState<RevisionRecord[]>([]); const [events, setEvents] = useState<ObservationRecord[]>([]);
   const [relations, setRelations] = useState<RelationRecord[]>([]); const [related, setRelated] = useState<EntityRecord[]>([]);
   const [eventText, setEventText] = useState(""); const [linkOpen, setLinkOpen] = useState(false); const [linkSearch, setLinkSearch] = useState("");
-  const baseline = useRef({ title: "", body: "", collectionId: route.params?.collectionId, kind: "note" as MemoryKind, names: "", terms: "", tags: "" });
+  const baseline = useRef({ title: "", body: "", collectionId: route.params?.collectionId, kind: "note" as MemoryKind, names: "", terms: "" });
   const kindTouched = useRef(false);
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
@@ -160,7 +158,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   }, []);
   const dirty = allowAgent || extractedText !== String(selected?.payload.extracted_text || "") || title !== baseline.current.title || body !== baseline.current.body || collectionId !== baseline.current.collectionId ||
     kind !== baseline.current.kind || splitNames(names).join(",") !== splitNames(baseline.current.names).join(",") ||
-    terms.trim() !== baseline.current.terms.trim() || tagDraft !== baseline.current.tags;
+    terms.trim() !== baseline.current.terms.trim();
   usePreventRemove(!leaving && (busy || dirty || voiceActive || attachmentDraft), ({ data }) => {
     if (busy || voiceActive) { setError("Дождитесь завершения сохранения или диктовки."); return; }
     setConfirmKind("leave");
@@ -168,7 +166,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
     const sequence = ++loadSequence.current;
-    setLinkedEvent(undefined);
+    setLinkedSource(undefined);
     const stillCurrent = () => alive.current && loadSequence.current === sequence && activeProfile.current === profile;
     alive.current = true; sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); setLoading(true); setAiField(null); setError(""); setMetadataOpen(false); setFileContentOpen(false); setTermsOpen(false); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]);
     void (async () => {
@@ -201,7 +199,15 @@ const [termsOpen, setTermsOpen] = useState(false);
         if(!stillCurrent()) return;
         if(current && ["text","body"].includes(ref.field) && typeof value==="string" &&
            ref.startChar>=0 && ref.endChar>ref.startChar && ref.endChar<=value.length)
-          setLinkedEvent(value.slice(ref.startChar,ref.endChar));
+          setLinkedSource(value.slice(ref.startChar,ref.endChar));
+      } else if (link?.range && note && note.id===link.id && note.record_version===link.version) {
+        const {startChar,endChar}=link.range;
+        const text=memoryText(note.payload);
+        if(Number.isSafeInteger(startChar) && Number.isSafeInteger(endChar) && startChar>=0 &&
+          endChar>startChar && endChar<=text.length && await db.noteSourcesCurrent([link])) {
+          if(!stillCurrent()) return;
+          setLinkedSource(text.slice(startChar,Math.min(endChar,startChar+900))+(endChar-startChar>900?"…":""));
+        }
       }
       const initialTitle = note?.title || fromChat?.title || "";
       const initialBody = note ? String(note.payload.body || "") : fromChat?.body || "";
@@ -211,12 +217,11 @@ const [termsOpen, setTermsOpen] = useState(false);
       const initialNames = note ? (await db.aliases(note.id)).join(", ") : "";
       const indexTerms = note ? await db.indexTerms(note.id) : [];
       const initialTerms = (indexTerms.find(x => x.source === "user")?.terms || []).join(", ");
-      const initialTags = noteTagsDraft(note?.payload.tags);
       if (!stillCurrent()) return;
-      baseline.current = { title: initialTitle, body: initialBody, collectionId: initialCollection, kind: initialKind, names: initialNames, terms: initialTerms, tags: initialTags };
+      baseline.current = { title: initialTitle, body: initialBody, collectionId: initialCollection, kind: initialKind, names: initialNames, terms: initialTerms };
       setTerms(initialTerms); setModelTerms(indexTerms.filter(x => x.source.startsWith("model:")).flatMap(x => x.terms));
       kindTouched.current = false;
-      setTitle(initialTitle); setBody(initialBody); setTagDraft(initialTags); setCollectionId(initialCollection); setKind(initialKind); namesForSave.current = initialNames; setNames(initialNames);
+      setTitle(initialTitle); setBody(initialBody); setCollectionId(initialCollection); setKind(initialKind); namesForSave.current = initialNames; setNames(initialNames);
     })().catch(e => { if (stillCurrent()) setError(memoryErrorMessage(e)); }).finally(() => { if (stillCurrent()) setLoading(false); });
     return () => { loadSequence.current++; sourceCheckController.current?.abort(); sourceCheckSequence.current++; alive.current = false; repository.current = null; };
   }, [profile, chatStore, route.params?.entityId, route.params?.collectionId,
@@ -261,26 +266,18 @@ const [termsOpen, setTermsOpen] = useState(false);
       (activeProfile.current !== profile || sourceAtOpen.current?.profile !== profile ||
        !fromChat || sourceAtOpen.current?.body !== fromChat.body))
       throw new Error("Исходный ответ или профиль изменился. Откройте ответ из диалога заново.");
-    const tags = manual ? parseNoteTagsInput(tagDraft) : selected?.payload.tags || [];
     const finalTitle = title.trim() || body.trim().split("\n")[0].slice(0, 80);
-    const payload: Record<string,unknown> = { ...selected?.payload, type: "note", title: finalTitle, tags,
+    const payload: Record<string,unknown> = { ...selected?.payload, type: "note", title: finalTitle,
       // H-SAVE1a preserves Markdown and its trailing newlines exactly;
       // ordinary hand-written notes retain the established trim behavior.
       body: fromChat ? body : body.trim(), extracted_text: extractedText.trim(),
       ...(fromChat ? { chat_origin: { ...fromChat.provenance, label: fromChat.provenance.kind === "dialogue_summary" ? "Итог диалога" : "Ответ ИИ",
         savedAt: new Date().toISOString() } } : {}) };
     const base = baseline.current;
-    if (selected && tagDraft !== base.tags) {
-      // A user's tag edit (including clearing every tag) overrides automatic
-      // suggestions. Never quietly restore tags the user deliberately removed.
-      const old=selected.payload.model_search;
-      payload.model_search={...(old && typeof old==="object" && !Array.isArray(old) ? old : {}),
-        tags:[],tagOverride:true};
-    }
     const cardFields = { kind, aliases: splitNames(namesForSave.current), userTerms: splitNames(terms) };
     if (selected) {
       const textChanged = allowAgent || extractedText !== String(selected.payload.extracted_text || "") || title !== base.title || body !== base.body || collectionId !== base.collectionId;
-      const metadataChanged = kind !== base.kind || cardFields.aliases.join(",") !== splitNames(base.names).join(",") || terms.trim() !== base.terms.trim() || tagDraft !== base.tags;
+      const metadataChanged = kind !== base.kind || cardFields.aliases.join(",") !== splitNames(base.names).join(",") || terms.trim() !== base.terms.trim();
       if (textChanged || metadataChanged) {
         // One durable entity revision, aliases and user-owned terms. Failure rolls back all.
         await db.reviseEntity(selected.id, selected.record_version, payload,
@@ -524,7 +521,9 @@ const [termsOpen, setTermsOpen] = useState(false);
         {!editing ? <>
           {selected && route.params?.fromChat && <Hint id="source"/>}
           {selected && route.params?.eventSource ? <Text selectable style={{color:t.text}}>
-            {linkedEvent ? "Событие из ответа ИИ · "+linkedEvent : "Событие изменилось или больше недоступно."}
+            {route.params.eventSource.range
+              ? linkedSource ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."
+              : linkedSource ? "Событие из ответа ИИ · "+linkedSource : "Событие изменилось или больше недоступно."}
           </Text> : null}
           {selected && profile && route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading} key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} onRecognize={!editing && !busy && !reading && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
           {profile && selected && !route.params?.verifiedOriginal && !route.params?.photoAttachmentId && memoryNoteHasPhoto(selected) ? <Pressable
@@ -533,10 +532,6 @@ const [termsOpen, setTermsOpen] = useState(false);
             <MemoryCover profile={profile} entityId={selected.id} height={210} label={readingTitle} />
           </Pressable> : null}
           <Text accessibilityRole="header" selectable style={{ color: t.text, fontSize: 23, lineHeight: 31, fontWeight: "700" }}>{readingTitle || "Без названия"}</Text>
-          {manual && selected && noteTagsFromPayload(selected.payload.tags).length ?
-            <Text accessibilityLabel="Теги заметки" style={{color:t.secondary,fontSize:12}}>
-              {noteTagsDraft(selected.payload.tags)}
-            </Text> : null}
           {body && body.trim() !== readingTitle ? <NoteReadPreview
             testID="note-read-body" text={body} fullTitle="Полный текст заметки"
             actionLabel="Читать полностью" maxLines={6} /> : null}
@@ -615,12 +610,6 @@ const [termsOpen, setTermsOpen] = useState(false);
             style={{ minHeight: nebulaTouch.minimum, paddingHorizontal: nebulaSpacing.sm, justifyContent: "center", borderRadius: nebulaRadii.chip, borderWidth: 1, borderColor: chosen ? t.accent : t.line, backgroundColor: chosen ? t.soft : t.panel }}>
             <Text style={{ color: chosen ? t.secondary : t.text, fontSize: 13 }}>{KIND_NAMES[k]}</Text></Pressable>; })}
         </View>
-        {manual ? <>
-        <TextInput accessibilityLabel="Теги заметки" value={tagDraft} onChangeText={setTagDraft}
-          editable={!busy} maxLength={440} placeholder="Необязательно: #авто #рецепты"
-          placeholderTextColor={t.muted} style={field}/>
-        <Text style={{color:t.muted,fontSize:12}}>До 12 тегов, через пробел или запятую. Доступность в поиске соответствует правам на заметку.</Text>
-        </> : null}
         <TextInput accessibilityLabel="Другие имена и прозвища" value={names} onChangeText={next => { namesForSave.current = next; setNames(next); }} editable={!busy} maxLength={600}
           placeholder={kind === "person" ? "Другие имена через запятую: Маша, Мария Петровна" : "Другие названия через запятую (по желанию)"} placeholderTextColor={t.muted} style={field} />
         <Text style={{ color: t.muted, fontSize: 12 }}>Необязательно. По этим именам запись тоже находится в поиске.</Text>

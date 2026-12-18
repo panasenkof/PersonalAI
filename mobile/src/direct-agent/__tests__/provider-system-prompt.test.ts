@@ -104,11 +104,6 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
     expect(contextOnly.system).not.toContain("draft_memory_fact");
     expect(contextOnly.body.tools).toHaveLength(1);
 
-    const importTags = await request(provider, { contextOnly: true, importTagsEnabled: true });
-    expect(importTags.system).toContain("propose_import_metadata");
-    expect(importTags.system).not.toContain("search_local_notes");
-    expect(importTags.system).not.toContain("set_conversation_context");
-    expect(importTags.body.tools).toHaveLength(1);
   },
 );
 

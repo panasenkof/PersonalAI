@@ -205,7 +205,6 @@ test("MSG-6/BKP: real v18 SQL restore preserves Share, merged source, tags, bina
   expect((get("SELECT text,page FROM memory_extraction_segments WHERE id='pdf-seg-msg6'") as
     {text:string;page:number})).toEqual({text:"Подтверждённый фрагмент PDF",page:1});
   const repo=new SqliteMemoryRepository(mockActiveDb as never);
-  expect((await repo.searchNotes("",50,0,{tag:"космос"})).map(row=>row.id)).toContain(saved.primaryId);
   expect((await repo.searchNotes("OriginalTelegramDocument")).map(row=>row.id))
     .toContain(saved.primaryId);
   // Extracted PDF segments have their own existing FTS projection, not the
@@ -217,6 +216,7 @@ test("MSG-6/BKP: real v18 SQL restore preserves Share, merged source, tags, bina
   await repo.undoNotes(saved.undoToken);
   const restoredSource=await repo.entity(saved.sourceId);
   expect(restoredSource?.record_status).toBe("active");
+  expect(restoredSource?.payload.tags).toContain("космос");
   expect(restoredSource?.payload.source_url).toBe("https://t.me/public_news/42");
   expect((restoredSource?.payload.source_observation as {textSha256:string}).textSha256).toBe(observedSha);
   expect((get("SELECT entity_id FROM memory_received_shares WHERE fingerprint=?",
@@ -224,8 +224,6 @@ test("MSG-6/BKP: real v18 SQL restore preserves Share, merged source, tags, bina
   expect((get("SELECT entity_id FROM memory_attachments WHERE id='original-pdf-msg6'") as
     {entity_id:string}).entity_id).toBe(saved.sourceId);
   expect((await repo.searchNotes("OriginalTelegramDocument")).map(row=>row.id))
-    .toEqual([saved.sourceId]);
-  expect((await repo.searchNotes("",50,0,{tag:"космос"})).map(row=>row.id))
     .toEqual([saved.sourceId]);
   expect((main.prepare("PRAGMA foreign_key_check").all())).toEqual([]);
 });

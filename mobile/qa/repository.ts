@@ -3,8 +3,8 @@ import type { SqliteMemoryRepository as NativeRepository } from "../src/local-me
 import type { EntityRecord, NoteSource } from "../src/local-memory/types";
 const notes: EntityRecord[] = JSON.parse(localStorage.getItem("qa.notes") || "[]");
 const collections: any[] = JSON.parse(localStorage.getItem("qa.collections") || "[]");
-const aliases = new Map<string, string[]>();
-const userTerms = new Map<string, string[]>();
+const aliases = new Map<string,string[]>(JSON.parse(localStorage.getItem("qa.aliases") || "[]"));
+const userTerms = new Map<string,string[]>(JSON.parse(localStorage.getItem("qa.userTerms") || "[]"));
 // The browser adapter mirrors the production card-save contract, but is NOT
 // SQLCipher and does not prove native rollback/ACL behavior.
 const applyCard = (note: EntityRecord, card?: { kind: EntityRecord["kind"]; aliases: string[]; userTerms: string[] }) => {
@@ -14,7 +14,13 @@ const applyCard = (note: EntityRecord, card?: { kind: EntityRecord["kind"]; alia
   userTerms.set(note.id, [...card.userTerms]);
 };
 const history: any[] = []; const events: any[] = []; const relations: any[] = [];
-const save = () => { localStorage.setItem("qa.notes", JSON.stringify(notes)); localStorage.setItem("qa.collections", JSON.stringify(collections)); };
+// The scripted chat reloads its page between creation and editing.
+const save = () => {
+  localStorage.setItem("qa.notes", JSON.stringify(notes));
+  localStorage.setItem("qa.collections", JSON.stringify(collections));
+  localStorage.setItem("qa.aliases", JSON.stringify([...aliases]));
+  localStorage.setItem("qa.userTerms", JSON.stringify([...userTerms]));
+};
 export class SqliteMemoryRepository {}
 export async function localMemoryRepository(_profile: string): Promise<any> {
   if (!(window as any).__qa.authorized) throw new Error("application_locked");

@@ -16,10 +16,10 @@ jest.mock("../../local-memory/note-actions",()=>({
 const proposal:VerifiedDuplicateMergeRequest={
   noteIds:["a","b"],expectedVersions:[2,3],keepNoteId:"a",
   fingerprint:"a".repeat(64),reason:"Один источник",
-  attachmentCount:2,sourceTagEntries:4,
+  attachmentCount:2,
   records:[
-    {id:"a",version:2,title:"А",section:"Проекты",collectionId:"x",attachmentCount:1,tagCount:2},
-    {id:"b",version:3,title:"Б",section:"Проекты",collectionId:"x",attachmentCount:1,tagCount:2},
+    {id:"a",version:2,title:"А",section:"Проекты",collectionId:"x",attachmentCount:1},
+    {id:"b",version:3,title:"Б",section:"Проекты",collectionId:"x",attachmentCount:1},
   ],
 };
 const receipt={
@@ -31,7 +31,6 @@ test("S9-2d: shape and tag/attachment count must match exact visible members",()
   expect(validDuplicateMergeProposal(proposal)).toBe(true);
   expect(validDuplicateMergeProposal({...proposal,noteIds:["b","a"]})).toBe(false);
   expect(validDuplicateMergeProposal({...proposal,expectedVersions:[3,2]})).toBe(false);
-  expect(validDuplicateMergeProposal({...proposal,sourceTagEntries:13})).toBe(false);
   expect(validDuplicateMergeProposal({...proposal,attachmentCount:3})).toBe(false);
   expect(validDuplicateMergeProposal({...proposal,fingerprint:"not-a-sha"})).toBe(false);
 });

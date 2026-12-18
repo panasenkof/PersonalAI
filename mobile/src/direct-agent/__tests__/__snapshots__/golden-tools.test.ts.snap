@@ -1,6 +1,6 @@
 // Jest Snapshot v1, https://goo.gl/fbAQLP
 
-exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
+exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
 [
   {
     "name": "minimum",
@@ -324,7 +324,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
       },
       {
         "name": "list_local_notes",
-        "description": "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. Поиск query означает точную FTS-фразу, не семантическое совпадение.",
+        "description": "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -339,6 +339,9 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
                 "string",
                 "null"
               ]
+            },
+            "includeDescendants": {
+              "type": "boolean"
             },
             "limit": {
               "type": [
@@ -807,54 +810,6 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
             "topic",
             "sectionSlug",
             "reason"
-          ],
-          "additionalProperties": false
-        }
-      }
-    ]
-  },
-  {
-    "name": "context-only-with-import-tags",
-    "definitions": [
-      {
-        "name": "propose_import_metadata",
-        "description": "Предложить существующий раздел, тему и до 5 тематических тегов только по предоставленному читаемому тексту. При сомнении sectionSlug=null и tags=[]. Это предложение, не запись.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "topic": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 80
-            },
-            "sectionSlug": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Slug только разрешённого раздела из: ; либо null."
-            },
-            "reason": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 180
-            },
-            "tags": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 32
-              },
-              "maxItems": 5,
-              "description": "0–5 точных смысловых тегов на русском, без # и пробелов. Только из действительно прочитанного содержания."
-            }
-          },
-          "required": [
-            "topic",
-            "sectionSlug",
-            "reason",
-            "tags"
           ],
           "additionalProperties": false
         }

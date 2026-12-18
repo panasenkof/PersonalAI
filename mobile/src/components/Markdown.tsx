@@ -10,7 +10,7 @@ import type { ChatArticleReadReport } from "../direct-agent/conversations";
 /** Renders a model answer as one selectable text: copying still takes it whole. */
 export function MarkdownText({ text, style, numberOfLines, articleReadReport, onArticleSourcePress }: {
   text:string; style?:TextStyle; numberOfLines?:number;
-  articleReadReport?:ChatArticleReadReport; onArticleSourcePress?:(id:string)=>void;
+  articleReadReport?:ChatArticleReadReport; onArticleSourcePress?:(id:string,source:import("../local-memory/types").NoteSource)=>void;
 }) {
   const t = useTheme();
   const mono = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -25,7 +25,8 @@ export function MarkdownText({ text, style, numberOfLines, articleReadReport, on
         accessibilityLabel={verified ?
           "Открыть сохранённую заметку "+verified.title+", прочитанный диапазон "+
           verified.startChar+"–"+verified.endChar : "Источник не проверен"}
-        onPress={verified ? ()=>onArticleSourcePress?.(verified.id) : undefined}
+        onPress={verified ? ()=>onArticleSourcePress?.(verified.id,{id:verified.id,version:verified.version,
+          range:{startChar:verified.startChar,endChar:verified.endChar}}) : undefined}
         style={verified ? {color:t.accent,textDecorationLine:"underline" as const} : {color:t.muted}}>
         {verified ? "〔"+verified.index+"〕" : "〔источник не проверен〕"}
       </Text>;

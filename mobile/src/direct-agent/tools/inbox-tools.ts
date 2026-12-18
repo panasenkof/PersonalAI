@@ -42,13 +42,13 @@ export function inboxTriageTools(options: DirectAgentOptions): {
   if (options.listInboxForTriage) specs.push({
     definition: {
       name:"list_inbox_for_triage",
-      description:"После нажатия пользователем кнопки разрешения прочитай только выделенную пачку «Входящих». До 10 записей за ход; возвращаются title, id, версия, не более 600 символов и теги. Ничего не сохраняй и не переноси. Не отправляй содержимое в веб-поиск и не заявляй, что операция завершена.",
+      description:"После нажатия пользователем кнопки разрешения прочитай только выделенную пачку «Входящих». До 10 записей за ход; возвращаются title, id, версия, не более 600 символов. Ничего не сохраняй и не переноси. Не отправляй содержимое в веб-поиск и не заявляй, что операция завершена.",
       parameters:{type:"object",properties:{
         limit:{type:"integer",minimum:1,maximum:10},
         cursor:{type:["integer","null"],minimum:0,maximum:100000},
       },required:["limit","cursor"],additionalProperties:false},
     },
-    guidance:"Есть согласие пользователя на чтение ограниченной пачки «Входящих». Вызови list_inbox_for_triage, предложи разумные разделы и теги в ответе, но не утверждай, что записи перенесены: изменение требует отдельного подтверждения и ещё не выполняется.",
+    guidance:"Есть согласие пользователя на чтение ограниченной пачки «Входящих». Вызови list_inbox_for_triage, предложи разумные разделы в ответе, но не утверждай, что записи перенесены: изменение требует отдельного подтверждения и ещё не выполняется.",
     effect:"read",
     execute:async args=>{
       if (Object.keys(args).length!==2 || Object.keys(args).some(k=>k!=="limit"&&k!=="cursor") ||
@@ -71,15 +71,14 @@ export function inboxTriageTools(options: DirectAgentOptions): {
   if (options.listInboxForTriage && options.proposeInboxTriage) specs.push({
     definition: {
       name: "propose_inbox_triage",
-      description: "После разрешённого чтения «Входящих» предложи разделы и теги для прочитанных заметок. ID и версии копируй только из list_inbox_for_triage этого же хода. Не изменяй заметки: пользователь отдельно выберет и подтвердит перенос.",
+      description: "После разрешённого чтения «Входящих» предложи разделы для прочитанных заметок. ID и версии копируй только из list_inbox_for_triage этого же хода. Не изменяй заметки: пользователь отдельно выберет и подтвердит перенос.",
       parameters: {type:"object",properties:{
         items:{type:"array",minItems:1,maxItems:10,items:{type:"object",properties:{
           noteId:{type:"string",minLength:1,maxLength:128},
           expectedVersion:{type:"integer",minimum:1},
           targetSectionSlug:{type:"string",minLength:1,maxLength:80},
-          tags:{type:"array",maxItems:5,items:{type:"string",maxLength:33}},
           reason:{type:"string",minLength:5,maxLength:240},
-        },required:["noteId","expectedVersion","targetSectionSlug","tags","reason"],
+        },required:["noteId","expectedVersion","targetSectionSlug","reason"],
           additionalProperties:false}},
       },required:["items"],additionalProperties:false},
     },

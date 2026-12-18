@@ -1,4 +1,6 @@
 import type { DirectAgentOptions } from "../engine";
+import type { CatalogHandle } from "../../local-memory/agent-catalog";
+import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
 import type { ToolSpec, TurnState } from "./types";
 import { queryParameters, text } from "./helpers";
@@ -20,7 +22,7 @@ export function memoryTools(
         options.status?.("Поиск в памяти телефона");
         const matches = await options.lookup(query);
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
-        const found=matches.slice(0,5);
+        const found=matchingSnippets(options.prompt,matches).slice(0,5);
         found.forEach(turn.trackNote);
         for (const n of usedNotes(found, "assistant")) used.set(n.id, n);
         found.forEach(admitMoveHandle);
@@ -46,27 +48,23 @@ export function memoryTools(
             !Number.isSafeInteger(offset) || Number(offset) < 0 ||
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
           return { error: "invalid_memory_read_request" };
-        const result = await options.read!(id, Number(version), Number(offset), Number(budget));
-        // A successful ACL+revision-checked read is actual source use, even if
-        // the note was first discovered through a metadata catalogue.
-        if (result.id===id && result.revision===Number(version) &&
-            typeof result.content==="string" && typeof result.title==="string") {
-          turn.trackNote({id,version:Number(version)});
-          used.set(id,{...used.get(id),id,version:Number(version),title:result.title.slice(0,160),via:"assistant"});
-          readNotes.add(id);
-          return result;
-        }
-        return {error:"invalid_memory_result"};
+        const handle={id,version:Number(version)};
+        const result=await turn.verifiedNoteRead(handle,Number(offset),Number(budget));
+        used.set(id,{...handle,title:result.title.slice(0,160),via:"assistant",
+          ...(result.hasMore || result.offset>0 ? {range:{startChar:result.offset,endChar:result.offset+result.content.length}} : {})});
+        readNotes.add(id);
+        return {...result,readCoverage:turn.articleCoverage.summary([handle]).entries[0].status};
       },
       verify: (r: Record<string, unknown>) => typeof r.content === "string" &&
         typeof r.revision === "number" && typeof r.hasMore === "boolean" ? "read" as const : "failed" as const,
     }] : []),
   ];
+  let continuation:{filter:string;cursor:string;records:CatalogHandle[]}|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
-      definition: { name: "list_local_notes", description: "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. Поиск query означает точную FTS-фразу, не семантическое совпадение.", parameters: {
+      definition: { name: "list_local_notes", description: "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
         type: "object", properties: { query: { type: ["string", "null"] }, collectionId: { type: ["string", "null"] },
-          limit: { type: ["integer", "null"] }, beforeUpdatedAt: { type: ["string", "null"] }, beforeId: { type: ["string", "null"] } },
+          includeDescendants: { type:"boolean" }, limit: { type: ["integer", "null"] }, beforeUpdatedAt: { type: ["string", "null"] }, beforeId: { type: ["string", "null"] } },
         required: ["query","collectionId","limit","beforeUpdatedAt","beforeId"], additionalProperties: false,
       } }, effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
@@ -74,16 +72,29 @@ export function memoryTools(
           ...(typeof args.collectionId === "string" ? { collectionId: args.collectionId } : {}),
           ...(typeof args.query === "string" ? { query: args.query } : {}),
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+          ...(typeof args.includeDescendants === "boolean" ? {includeDescendants:args.includeDescendants} : {}),
           ...(typeof args.beforeUpdatedAt === "string" ? { beforeUpdatedAt: args.beforeUpdatedAt } : {}),
           ...(typeof args.beforeId === "string" ? { beforeId: args.beforeId } : {}),
         };
-        if (Object.keys(args).some(key => !["query","collectionId","limit","beforeUpdatedAt","beforeId"].includes(key) ||
+        if (Object.keys(args).some(key => !["query","collectionId","includeDescendants","limit","beforeUpdatedAt","beforeId"].includes(key) ||
           (args[key] !== null && !(key in opts)))) return { error: "invalid_catalog_arguments" };
-        const page=await options.list!(opts);
+        const filter=JSON.stringify([opts.query,opts.collectionId,!!opts.includeDescendants]);
+        const cursor=(t:unknown,id:unknown)=>JSON.stringify([t,id]);
+        const next=opts.beforeId!==undefined || opts.beforeUpdatedAt!==undefined;
+        if(next && (continuation?.filter!==filter || continuation.cursor!==cursor(opts.beforeUpdatedAt,opts.beforeId)))
+          return {error:"invalid_catalog_cursor"};
+        const prior=next?continuation?.records:undefined;
+        continuation=undefined;
+        const page=await options.list!(opts,prior);
         if(page.scope==="standard_active_notes" && Array.isArray(page.records) &&
            page.records.every(row=>row && typeof row==="object" &&
-             typeof row.id==="string" && Number.isSafeInteger(row.version) && row.version>0))
-          (page.records as Array<{id:string;version:number}>).forEach(n=>{turn.trackNote(n);admitMoveHandle(n);});
+             typeof row.id==="string" && Number.isSafeInteger(row.version) && row.version>0)) {
+          const records=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+          records.forEach(n=>{turn.trackNote(n);admitMoveHandle(n);});
+          const c=page.nextCursor as typeof opts|undefined;
+          if(page.hasMore && c?.beforeId && c.beforeUpdatedAt)
+            continuation={filter,cursor:cursor(c.beforeUpdatedAt,c.beforeId),records:[...(prior||[]),...records]};
+        } else return {error:"invalid_catalog_result"};
         return page;
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.records) &&
@@ -115,7 +126,7 @@ export function memoryTools(
   const duplicates:ToolSpec[] = options.findDuplicates && !options.skipLocalMemory ? [{
     definition:{
       name:"find_duplicate_candidates",
-      description:"Найти только точные дубли активных обычных заметок на телефоне: одинаковый source_url или SHA-256 нормализованного текста. Возвращает до 10 групп (2–5 записей), версии, названия, количество вложений и тегов; без текстов и без изменения записей. incomplete/partial не являются исчерпывающим результатом. Для объединения понадобится отдельное предложение и подтверждение пользователя.",
+      description:"Найти только точные дубли активных обычных заметок на телефоне: одинаковый source_url или SHA-256 нормализованного текста. Возвращает до 10 групп (2–5 записей), версии, названия, количество вложений; без текстов и без изменения записей. incomplete/partial не являются исчерпывающим результатом. Для объединения понадобится отдельное предложение и подтверждение пользователя.",
       parameters:{type:"object",properties:{
         kind:{type:"string",enum:["same_url","same_text"],
           description:"same_url — точное совпадение адреса; same_text — совпадение текста после нормализации регистра/пробелов"},

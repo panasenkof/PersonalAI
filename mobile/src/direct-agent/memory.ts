@@ -2,7 +2,7 @@ import * as Crypto from "expo-crypto";
 import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/repository";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import { foldText, searchSteps } from "../local-memory/query";
+import { foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
 import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
@@ -54,7 +54,7 @@ const deviceEmbedder: QueryEmbedder = text => (require("../media/embedder") as t
 // though all those characters belonged to the parent body.
 async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:string) {
   const fold=(s:string)=>foldText(s).toLowerCase();
-  const terms=searchSteps(query).filter(s=>!s.column && s.term).map(s=>fold(s.term));
+  const terms=searchSteps(query).filter(s=>s.column!=="terms" && s.term).map(s=>fold(s.term));
   const fragment=fold(chunk);
   const candidates=terms.filter(t=>fragment.includes(t));
   if(!candidates.length) return;
@@ -110,6 +110,7 @@ export async function searchApprovedNotes(
       entity.record_status==="active"&&["standard","inherit"].includes(entity.sensitivity));
     let remaining=MAX_CONTEXT_NOTE_CHARS;
     const snippets:MemorySnippet[]=[];
+    const ids=searchIdentifiers(query);
     for (const [index,{entity,chunk}] of allowed.entries()) {
       const body=memoryText(entity.payload);
       const original=chunk && body.includes(chunk) ? chunk : undefined;
@@ -117,7 +118,9 @@ export async function searchApprovedNotes(
       remaining-=match?.eventText.length || 0;
       const available=Math.max(0,remaining-(allowed.length-index-1)*EXCERPT_CHARS);
       const complete=body.length<=FULL_NOTE_CHARS&&body.length<=available;
-      const text=complete?body:(original||body).slice(0,Math.min(EXCERPT_CHARS,available));
+      const at=complete ? -1 : evidenceOffset(original||body,ids);
+      const start=Math.max(0,at-240);
+      const text=complete?body:(original||body).slice(start,start+Math.min(EXCERPT_CHARS,available));
       // A hit in the tail of a 60k note must not force the LLM to read from
       // offset zero blindly. Only advertise a source offset if exact text occurs
       // in the saved body, never fabricate coordinates for derived text/OCR.

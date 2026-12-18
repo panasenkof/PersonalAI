@@ -32,7 +32,6 @@ import { useProfile } from "../profile/ProfileContext";
 import { loadDirectConnections, anonymousLocalAllowed, defaultDirectPreferences } from "../direct-agent/settings";
 import type { DirectConnection } from "../direct-agent/settings";
 import { MAX_ORIGINALS_PER_NOTE, MAX_TOTAL_ORIGINAL_BYTES, saveMediaNote, type ShareReplay } from "../media/attachments";
-import { parseNoteTagsInput } from "../local-memory/note-tags";
 import { NoteAiEditor } from "../components/NoteAiEditor";
 import { replaceFileText, combinedRecognitionText, recognizeFilesSequentially, type FileRecognition } from "../media/batch-recognition";
 import { analyzeFilesTogether } from "../media/joint-recognition";
@@ -149,17 +148,11 @@ export function MemoryImportScreen() {
   const captionTitle=(text:string)=>text.trim().split("\n",1)[0].slice(0,160);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [tagDraft, setTagDraft] = useState("");
-  const [tagEditorOpen, setTagEditorOpen] = useState(false);
-  const generatedTags = useRef(false);
   const [extractedText, setExtractedText] = useState("");
   // An LLM suggestion is evidence about the PREVIOUS visible text. Any later
   // local OCR/edit/title change invalidates it without moving the draft.
   useEffect(() => {
     setModelCollectionHint(null);
-    // A proposal was based on the PREVIOUS text. Never retain stale AI tags
-    // after a caption/OCR/title edit; user-owned tags are unaffected.
-    if (generatedTags.current) { generatedTags.current = false; setTagDraft(""); }
   }, [body, extractedText, title]);
   const [notice, setNotice] = useState("");
   const [aiField, setAiField] = useState<"body" | "extracted" | null>(null);
@@ -204,7 +197,7 @@ export function MemoryImportScreen() {
       cancelled = true; cleanup(); setFiles([]); setPreparing(false);
       setNotice("Подготовка прервана блокировкой. Повторите приём после разблокировки.");
     });
-    setPreparing(true); setTitle(""); setFiles([]); setRecognitionResults([]); setRecognizingIndex(-1); setBody(""); setTagDraft(""); setTagEditorOpen(false); setExtractedText(""); setNotice(""); setSourceUrl(""); setSourceCoverage(null); setTelegramObservation(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setProcessingOptionsOpen(false); setKeepOriginal(true);
+    setPreparing(true); setTitle(""); setFiles([]); setRecognitionResults([]); setRecognizingIndex(-1); setBody(""); setExtractedText(""); setNotice(""); setSourceUrl(""); setSourceCoverage(null); setTelegramObservation(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setProcessingOptionsOpen(false); setKeepOriginal(true);
     void (async () => {
       if (incoming!.length > 30) throw new Error("Отправляйте не более 30 материалов за один раз.");
       if (groupedIncoming || fromChat) {
@@ -366,10 +359,10 @@ export function MemoryImportScreen() {
       setNotice("Сначала настройте подключение модели в настройках.");
       return;
     }
-    Alert.alert("Разрешить ИИ подобрать раздел и теги?",
+    Alert.alert("Разрешить ИИ подобрать раздел?",
       "Модели будет отправлен только видимый текст подписи/распознавания (не более 6000 символов), заголовок и названия обычных разделов. "+
       "Оригиналы фото, документов и другие файлы не отправляются. Возможно до 2 платных обращений к модели. "+
-      "Предложенные раздел и теги можно исправить до сохранения.",
+      "Предложенный раздел можно исправить до сохранения.",
       [
         {text:"Отмена",style:"cancel"},
         {text:"Разрешить один подбор",onPress:()=>{void classifyWithModel(connection);}},
@@ -398,13 +391,10 @@ export function MemoryImportScreen() {
       // The model is only allowed to select an existing standard collection.
       // Manual selection still overrides it; no note is created yet.
       if (proposal.collectionId) setCollectionId(proposal.collectionId);
-      if (!tagDraft.trim() && proposal.tags.length) {
-        generatedTags.current = true; setTagDraft(proposal.tags.join(" "));
-      }
       setModelCollectionHint(proposal);
       setNotice(proposal.collectionId
-        ? "ИИ предложил раздел «"+proposal.sectionName+"» и теги: "+(proposal.tags.join(", ") || "не определены")+". Проверьте перед сохранением."
-        : "ИИ предложил теги: "+(proposal.tags.join(", ") || "не определены")+". Раздел не определён.");
+        ? "Проверьте предложенный раздел перед сохранением."
+        : "Раздел не определён.");
     } catch(e) {
       if (alive.current && !aborter.signal.aborted)
         setNotice("Раздел не определён: "+((e as Error).message || "Ошибка модели")+". Можно сохранить без ИИ.");
@@ -660,9 +650,6 @@ export function MemoryImportScreen() {
     if (missingOriginal) { setNotice("Вернитесь в чат. Выбор нового документа создаст отдельную запись."); return; }
     if (!keepOriginal && !body.trim() && !extractedText.trim() && !linkOnly) { setNotice("Добавьте текст или распознайте материал перед сохранением без оригинала."); return; }
     if (!profile || (!file && !body.trim() && !extractedText.trim() && !(linkOnly && sourceUrl)) || busy || preparing || controller.current) return;
-    let tags: string[];
-    try { tags = parseNoteTagsInput(tagDraft); }
-    catch (error) { setNotice((error as Error).message); return; }
     const aborter = new AbortController(); controller.current = aborter;
     setBusy(true); setNotice("");
     try {
@@ -671,7 +658,6 @@ export function MemoryImportScreen() {
       const content = extractedText;
       const metadata = manual ? modelCollectionHint : null;
       const aiSelectedSection = Boolean(metadata?.collectionId && collectionId === metadata.collectionId);
-      const aiGeneratedTags = Boolean(metadata && tags.length && generatedTags.current);
       let replay: ShareReplay | null = null;
       if (draftId && (!fromChat || !originalsCurrent() || files.some((item,index)=>{
         const local=new File(item.uri);
@@ -686,8 +672,7 @@ export function MemoryImportScreen() {
       if(aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked())return;
       const savedId = await saveMediaNote(profile, {
         ...(keepOriginal && files.length > 1 ? { files } : { file: keepOriginal ? file || undefined : undefined }),
-        title, body, tags, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
-        ...(aiGeneratedTags ? {generatedTags:true} : {}),
+        title, body, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
         ...(aiSelectedSection ? {generatedSection:true} : {}), extractedText: content,
         ...(keepOriginal && recognitionResults.length ? { recognitions: recognitionResults } : {}),
         sourceUrl: sourceUrl || undefined, sourceCoverage: sourceCoverage || undefined,
@@ -828,23 +813,14 @@ export function MemoryImportScreen() {
         }} maxLength={60_000} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
         {body.trim() ? <NebulaAction icon="zap" label="Улучшить подпись с ИИ" size="compact" disabled={busy} onPress={() => setAiField("body")} /> : null}
         {manual ? <>
-        {tagEditorOpen || tagDraft ? <>
-          <TextInput accessibilityLabel="Теги заметки" editable={!busy} value={tagDraft}
-            onChangeText={value=>{generatedTags.current=false;setTagDraft(value);}} maxLength={440} style={field}
-            placeholder="Теги (необязательно): #авто #рецепты" placeholderTextColor={t.muted} />
-          <Text style={{color:t.muted,fontSize:12}}>
-            До 12 тегов через пробел или запятую. Войдут в поиск по памяти; раздел определяется отдельно.
-          </Text>
-        </> : <NebulaAction icon="tag" label="Добавить теги" size="compact"
-          disabled={busy} onPress={()=>setTagEditorOpen(true)} />}
         <Pressable accessibilityRole="button" accessibilityLabel="Выбрать коллекцию" disabled={busy} onPress={() => { Keyboard.dismiss(); setSectionOpen(true); }} style={{ ...button, backgroundColor: t.panel, alignItems: "flex-start" }}><Text style={{ color: t.text }}>Коллекция: {collections.find(c => c.id === collectionId)?.name || "Заметки"} · Изменить</Text></Pressable>
         <View style={{ gap: 4 }}>
-          <NebulaAction icon="cpu" label="Определить раздел и теги с ИИ" accessibilityLabel="Определить раздел с ИИ" size="compact"
+          <NebulaAction icon="cpu" label="Определить раздел с ИИ" accessibilityLabel="Определить раздел с ИИ" size="compact"
             disabled={busy || preparing}
             onPress={askModelForCollection} />
           {modelCollectionHint ? <Text accessibilityLabel="Предложенный ИИ раздел"
             style={{ color: t.secondary, fontSize: 13 }}>
-            ИИ предложил: «{modelCollectionHint.sectionName || "Раздел не определён"}» · теги {modelCollectionHint.tags.map(t=>"#"+t).join(" ") || "не определены"}. Можно исправить перед сохранением.
+            ИИ предложил: «{modelCollectionHint.sectionName || "Раздел не определён"}». Можно исправить перед сохранением.
             {modelCollectionHint.excerptTruncated ? " Использован только фрагмент текста." : ""}
           </Text> : <Text style={{ color: t.muted, fontSize: 12 }}>
             Подбор доступен только с вашего разрешения. Для фото без подписи/распознанного текста ИИ не угадывает содержимое. Личные записи и оригиналы не отправляются.

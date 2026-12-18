@@ -46,7 +46,8 @@ describe("Nebula Home native B+C screen contracts", () => {
     expect(home).toContain('accessibilityLabel="Прикрепить файл к сообщению"');
     // Found media still opens the corresponding memory entry, including after results UI extraction.
     expect(home).toContain('onOpenNote(result.id, original ? result.photoAttachmentId : undefined)');
-    expect(home).toContain('onOpenNote(m.id,undefined,m.event && m.version ? {id:m.id,version:m.version,event:m.event} : undefined)');
+    expect(home).toContain('onOpenNote(m.id,undefined,(m.event || m.range) && m.version');
+    expect(home).toContain('m.event ? {event:m.event}:{range:m.range}');
     expect(home).toContain('navigation.navigate("MemoryNote",');
     expect(home).toContain("needsSetup");
     expect(home).not.toContain("PROVIDER_PRESETS");

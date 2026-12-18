@@ -7,12 +7,12 @@ const settings:DirectAgentOptions["settings"]={
 };
 const proposal={items:[{
   noteId:"n1",expectedVersion:4,targetSectionSlug:"projects",
-  tags:["ai"],reason:"Относится к проекту",
+  reason:"Относится к проекту",
 }]};
 const request={
   items:[{
     noteId:"n1",expectedVersion:4,targetSectionSlug:"projects",
-    tags:["AI"],reason:"Относится к проекту",
+    reason:"Относится к проекту",
   }],
 };
 

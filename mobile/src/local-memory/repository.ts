@@ -16,7 +16,7 @@ import { clone, safeReason, kindAllowed, validPayload } from "./repository/recor
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
 import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
-import { listNoteTags, searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
+import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteCardFields } from "./repository/entities";
 import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
 import { stageTemporalCandidateWithReview, listTemporalKnowledgeHistory } from "./temporal-store";
@@ -30,7 +30,6 @@ import type { TemporalHistoryQuery, TemporalAtDateQuery } from "./temporal-store
 import type { TemporalInboxQuery } from "./temporal-review-inbox";
 import type { TemporalDecisionRequest, TemporalDecisionExpected } from "./temporal-decisions";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "./search-index";
-import { parseNoteTagsInput, noteTagsFromPayload, checkedNoteTags } from "./note-tags";
 import type { MemoryKind } from "./search-index";
 import { ftsPhrase, requiredSearchEvidence, searchSteps } from "./query";
 import { MIN_SIMILARITY, VECTOR_DIM, cosine, embeddingHash, embeddingText, fromBlob, fuseRanks, isCurrentVectorSpace, toBlob } from "./vectors";
@@ -272,14 +271,11 @@ export class SqliteMemoryRepository implements MemoryRepository {
     return staleIndexTerms(this.db,source,limit);
   }
 
-  listNoteTags(filters: { collectionId?: string; status?: "active" | "archived" | "trashed" } = {}, limit = 50, offset = 0): Promise<string[]> {
-    return listNoteTags(this.db,filters,limit,offset);
-  }
-  searchNotes(query: string,limit=50,offset=0,filters:{collectionId?:string;status?:"active"|"archived"|"trashed";prefix?:boolean;tag?:string}={}): Promise<EntityRecord[]> {
+  searchNotes(query: string,limit=50,offset=0,filters:{collectionId?:string;status?:"active"|"archived"|"trashed";prefix?:boolean}={}): Promise<EntityRecord[]> {
     return searchNotes(this.db,query,limit,offset,filters);
   }
   private matches(term:string,prefix:boolean|{prefix:boolean;column?:"terms"},options:{
-    status:"active"|"archived"|"trashed";collectionIds?:string[];sensitivities?:string[];tag?:string;limit:number;offset:number;
+    status:"active"|"archived"|"trashed";collectionIds?:string[];sensitivities?:string[];limit:number;offset:number;
   }):Promise<Row[]> { return matches(this.db,term,prefix,options); }
   private linkedFacts(personId:string,options:{collectionIds?:string[];sensitivities?:string[]}):Promise<Row[]> {
     return linkedFacts(this.db,personId,options);

@@ -1254,7 +1254,8 @@ test.each(connections)("SEC-07/08 %s: a tool read cannot outlive its source",asy
     });
     const read=jest.fn(async()=>{
       if(phase==="beforeReplay") active=false;
-      return {id:"a",revision:2,content:marker,title:"Рассада",hasMore:false};
+      return {id:"a",revision:2,content:marker,title:"Рассада",offset:0,totalChars:marker.length,hasMore:false,
+        evidence:{recordId:"a",recordVersion:2,startChar:0,endChar:marker.length,coverage:"complete"}};
     });
     const transport=jest.fn(async(_url:string,init:{body:string})=>{
       if(!JSON.stringify(init.body).includes(marker))

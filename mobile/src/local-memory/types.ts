@@ -23,7 +23,8 @@ export type CollectionRecord = {
 export type EventSource = {
   id:string;version:number;field:"text"|"body";startChar:number;endChar:number;
 };
-export type NoteSource = {id:string;version:number;event?:EventSource};
+export type NoteRange = {startChar:number;endChar:number};
+export type NoteSource = {id:string;version:number;event?:EventSource;range?:NoteRange};
 export type EntityRecord = {
   id: string; collection_id: string; domain: string; schema_version: string;
   payload: Record<string, unknown>; title: string | null; record_status: RecordStatus;
@@ -145,8 +146,7 @@ export interface MemoryRepository {
   pendingVectorChunks(model: string, limit?: number): Promise<Array<{ chunkId: string; text: string; hash: string }>>;
   saveVectors(model: string, items: Array<{ chunkId: string; vector: Float32Array; hash: string }>): Promise<number>;
   vectorStatus(model: string): Promise<{ done: number; total: number }>;
-  listNoteTags(filters?: { collectionId?: string; status?: "active" | "archived" | "trashed" }, limit?: number, offset?: number): Promise<string[]>;
-  searchNotes(query: string, limit?: number, offset?: number, filters?: { collectionId?: string; status?: "active" | "archived" | "trashed"; prefix?: boolean; tag?: string }): Promise<EntityRecord[]>;
+  searchNotes(query: string, limit?: number, offset?: number, filters?: { collectionId?: string; status?: "active" | "archived" | "trashed"; prefix?: boolean }): Promise<EntityRecord[]>;
 }
 export class MemoryConflictError extends Error {}
 export class MemoryAccessError extends Error {}
