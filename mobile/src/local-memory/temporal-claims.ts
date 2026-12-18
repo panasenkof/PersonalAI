@@ -50,12 +50,21 @@ export type TemporalClaimCandidate = {
   evidence: TemporalEvidenceRef;
 };
 
-function isRecordedInstant(value: string): boolean {
+export function isRecordedInstant(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
   const time = Date.parse(value);
   return Number.isFinite(time) && new Date(time).toISOString() === value;
 }
-function isCalendarDate(date: string): boolean {
+export const localDay = (d: Date) => `${String(d.getFullYear()).padStart(4,"0")}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+/** Midnight in the phone's calendar, without treating a day as 86,400,000 ms. */
+export function calendarBoundary(day:string,following=false):Date {
+  if(!isCalendarDate(day))throw new Error("invalid_catalog_date_window");
+  const [y,m,d]=day.split("-").map(Number);
+  const local=new Date(y,m-1,d);
+  if(localDay(local)!==day)throw new Error("invalid_catalog_date_window");
+  return following ? new Date(y,m-1,d+1) : local;
+}
+export function isCalendarDate(date: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const [year, month, day] = date.split("-").map(Number);
   const time = Date.UTC(year, month - 1, day);

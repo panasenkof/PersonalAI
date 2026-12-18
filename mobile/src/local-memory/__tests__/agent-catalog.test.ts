@@ -1,3 +1,4 @@
+import * as calendar from "../temporal-claims";
 import { standardCollectionIds } from "../sections";
 import { countAllowedNotes, listAllowedNotes } from "../agent-catalog";
 const { DatabaseSync } = require("node:sqlite");
@@ -271,4 +272,107 @@ test("coverage rechecks the exact prefix even at equal timestamps and equal coun
   expect((await countAllowedNotes(db as never,scope)).count).toBe(4);
   await expect(listAllowedNotes(db as never,next,first.records)).rejects.toThrow("catalog_changed");
   await expect(listAllowedNotes(db as never,{collectionId:"c-secret"})).rejects.toThrow("catalog_scope_unavailable");
+});
+
+function dateCatalog(db:Db) {
+  const {createToolCatalog}=require("../../direct-agent/tool-catalog") as typeof import("../../direct-agent/tool-catalog");
+  return createToolCatalog({settings:{provider:"openai",model:"offline",baseUrl:"https://api.openai.com/v1",
+    apiKey:"example",webSearchKey:"",allowWeb:false},prompt:"Проверь сохранённое за период",
+    history:[],lookup:jest.fn(),propose:jest.fn(),
+    list:(options,prior)=>listAllowedNotes(db as never,options,prior),
+    count:options=>countAllowedNotes(db as never,options),
+  },[],[],[]);
+}
+
+test("GAP-1: the same local calendar and scope constrain counting, paging and continuation",async()=>{
+  const db=new Db();
+  try {
+    const midnight=new Date(2026,1,1).getTime(),next=new Date(2026,2,1).getTime();
+    for(const [id,ms] of [["early",midnight-1],["start",midnight],["finish",next-1],
+      ["end",next],["closed",midnight+9]] as const) {
+      db.add(id,id==="closed"?"c-secret":"c-standard","active","standard","Остров",new Date(next-ms+midnight).toISOString());
+      db.sqlite.prepare("UPDATE memory_entities SET created_at=? WHERE id=?").run(new Date(ms).toISOString(),id);
+    }
+    const cat=dateCatalog(db);
+    const filter={query:null,collectionId:null,savedFrom:"2026-02-01",savedBefore:"2026-03-01"};
+    expect(await cat.run("count_local_notes",filter)).toMatchObject({count:2});
+    const page=await cat.run("list_local_notes",{...filter,limit:1});
+    expect(page).toMatchObject({records:[{id:"finish"}],metadataCoverage:"partial",hasMore:true,
+      nextCursor:{beforeId:"finish",beforeCreatedAt:new Date(next-1).toISOString()}});
+    const rest={...filter,...page.nextCursor as object,limit:1};
+    expect(await cat.run("list_local_notes",{...rest,savedBefore:"2026-03-02"})).toHaveProperty("error");
+    expect(await cat.run("list_local_notes",rest)).toMatchObject({
+      records:[{id:"start"}],metadataCoverage:"complete_for_filter",hasMore:false});
+    expect(await cat.run("list_local_notes",rest)).toHaveProperty("error");
+    const utc={savedFrom:new Date(midnight).toISOString(),savedBefore:new Date(next).toISOString()};
+    expect(await cat.run("count_local_notes",utc)).toMatchObject({count:2});
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: publication claims, untrusted dates and ordinary notes do not collapse into one period",async()=>{
+  const db=new Db();
+  try {
+    for(const [id,date] of [["known","2026-02-16"],["unknown",""],["other","2026-03-01"],["bad","2026-02-30"],["plain",""]] as const){
+      db.add(id,"c-standard","active","standard","Уход",new Date(2026,2,5).toISOString());
+      if(id!=="plain")db.sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify({
+        source_url:"https://example.test/"+id,source_publication_date:date,
+        source_publication_evidence:"html_meta",source_publication_attribute:"datePublished"}),id);
+    }
+    const cat=dateCatalog(db);
+    for(const [opts,expected] of [
+      [{publicationFrom:"2026-02-01",publicationBefore:"2026-03-01"},["known"]],
+      [{unknownPublicationOnly:true},["bad","unknown"]],
+    ] as const){
+      expect(await cat.run("count_local_notes",opts)).toMatchObject({count:expected.length});
+      const result=await cat.run("list_local_notes",opts);
+      expect((result.records as Array<{id:string}>).map(r=>r.id).sort()).toEqual(expected);
+    }
+  } finally {db.sqlite.close();}
+});
+
+test.each([
+  {savedFrom:"2026-02-30T00:00:00.000Z",savedBefore:"2026-04-01T00:00:00.000Z"},
+  {savedFrom:"2026-02-01",savedBefore:"2026-02-01"},
+  {savedFrom:"2026-01-01",savedBefore:"2026-01-05T00:00:00.000Z"},
+  {publicationFrom:"2026-01-01"},{unknownPublicationOnly:true,savedFrom:"2026-01-01",savedBefore:"2026-02-01"},
+  {query:7},{query:"  "},{includeDescendants:true},{beforeId:"guessed"},{eventFrom:"2026-03-01"},
+])("GAP-1: a bad or incompatible constraint cannot broaden scope %#",async filter=>{
+  const db=new Db();
+  try {
+    const cat=dateCatalog(db);
+    for(const name of ["list_local_notes","count_local_notes"])
+      expect(await cat.run(name,filter)).toHaveProperty("error");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: both strict tool schemas advertise every filter, allow an unfiltered call and reject extra fields",async()=>{
+  const db=new Db();
+  try {
+    const cat=dateCatalog(db);
+    for(const name of ["list_local_notes","count_local_notes"]){
+      const params=cat.definitions.find(d=>d.name===name)!.parameters as {
+        properties:Record<string,{type:string|string[]}>;required:string[];additionalProperties:boolean};
+      expect(params.additionalProperties).toBe(false);
+      expect([...params.required].sort()).toEqual(Object.keys(params.properties).sort());
+      const all=Object.fromEntries(Object.entries(params.properties).map(([k,v])=>[k,v.type==="boolean"?false:null]));
+      expect(await cat.run(name,all)).toHaveProperty("scope","standard_active_notes");
+      expect(await cat.run(name,{...all,unexpected:true})).toHaveProperty("error");
+    }
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: the saved interval survives a change of time zone between count and list",async()=>{
+  const db=new Db();
+  const boundary=jest.spyOn(calendar,"calendarBoundary");
+  try {
+    const filter={savedFrom:"2026-03-08",savedBefore:"2026-03-09"};
+    db.add("late","c-standard","active","standard","Дом","2026-03-08T23:59:59.999Z");
+    db.sqlite.prepare("UPDATE memory_entities SET created_at=?").run(new Date(2026,2,8,23,59).toISOString());
+    const cat=dateCatalog(db);
+    expect(await cat.run("count_local_notes",filter)).toMatchObject({count:1});
+    boundary.mockImplementation(day=>new Date(new Date(day+"T00:00:00").getTime()-60*60*1000));
+    expect(await cat.run("list_local_notes",filter)).toMatchObject({records:[{id:"late"}]});
+    expect(boundary).toHaveBeenCalledTimes(2);
+    expect(await dateCatalog(db).run("list_local_notes",filter)).toMatchObject({records:[]});
+  } finally {boundary.mockRestore();db.sqlite.close();}
 });

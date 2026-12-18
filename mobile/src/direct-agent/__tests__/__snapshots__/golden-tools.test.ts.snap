@@ -341,7 +341,40 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
               ]
             },
             "includeDescendants": {
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Включить вложенные разделы только с collectionId"
+            },
+            "savedFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Дата сохранения с местного дня YYYY-MM-DD включительно. Не дата события."
+            },
+            "savedBefore": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "До местного дня YYYY-MM-DD исключительно. Укажи обе границы."
+            },
+            "publicationFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Для ссылок с заявленной датой публикации. День YYYY-MM-DD включительно, отдельно от сохранения."
+            },
+            "publicationBefore": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Конечный день публикации YYYY-MM-DD исключительно."
+            },
+            "unknownPublicationOnly": {
+              "type": "boolean",
+              "description": "Только ссылки без надёжной даты публикации, без других дат."
             },
             "limit": {
               "type": [
@@ -350,6 +383,12 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
               ]
             },
             "beforeUpdatedAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "beforeCreatedAt": {
               "type": [
                 "string",
                 "null"
@@ -365,8 +404,15 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "query",
             "collectionId",
+            "includeDescendants",
+            "savedFrom",
+            "savedBefore",
+            "publicationFrom",
+            "publicationBefore",
+            "unknownPublicationOnly",
             "limit",
             "beforeUpdatedAt",
+            "beforeCreatedAt",
             "beforeId"
           ],
           "additionalProperties": false
@@ -392,12 +438,50 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             },
             "includeDescendants": {
               "type": "boolean",
-              "description": "Включить все вложенные разделы (только с collectionId)"
+              "description": "Включить вложенные разделы только с collectionId"
+            },
+            "savedFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Дата сохранения с местного дня YYYY-MM-DD включительно. Не дата события."
+            },
+            "savedBefore": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "До местного дня YYYY-MM-DD исключительно. Укажи обе границы."
+            },
+            "publicationFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Для ссылок с заявленной датой публикации. День YYYY-MM-DD включительно, отдельно от сохранения."
+            },
+            "publicationBefore": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Конечный день публикации YYYY-MM-DD исключительно."
+            },
+            "unknownPublicationOnly": {
+              "type": "boolean",
+              "description": "Только ссылки без надёжной даты публикации, без других дат."
             }
           },
           "required": [
             "query",
-            "collectionId"
+            "collectionId",
+            "includeDescendants",
+            "savedFrom",
+            "savedBefore",
+            "publicationFrom",
+            "publicationBefore",
+            "unknownPublicationOnly"
           ],
           "additionalProperties": false
         }
