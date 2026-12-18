@@ -89,7 +89,12 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     if (articleRequests.has(key)) return { error:"article_page_already_requested" };
     articleRequests.add(key);
     options.status?.("Выбираю сохранённые статьи");
-    const page = await options.selectArticles!(intent,cursor);
+    const prior=persistedArticle || options.articleContinuation;
+    const previous=cursor && prior?.nextCursor?.beforeId===cursor.beforeId &&
+      prior.nextCursor.beforeCreatedAt===cursor.beforeCreatedAt ? prior.selected : undefined;
+    // Older chats can lack handles; a retained tail of 24 cannot prove a prefix.
+    const page = await options.selectArticles!(intent,cursor && previous?.length && previous.length<24
+      ? {...cursor,previous} : cursor);
     if (page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
         !Number.isSafeInteger(page.count) || page.count<0 || typeof page.hasMore!=="boolean" ||
         (page.hasMore && !page.nextCursor)) return { error:"invalid_article_reader_result" };
@@ -116,7 +121,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
           .filter((n,i,all)=>all.findIndex(m=>m.id===n.id)===i).slice(-24),
       };
     } else persistedArticle=undefined;
-    return {scope:page.scope,matchMode:page.matchMode,count:page.count,
+    return {scope:page.scope,matchMode:page.matchMode,count:page.count,metadataCoverage:page.metadataCoverage||"partial",
       records:page.records.slice(0,8).map(n=>({
         id:n.id,version:n.version,title:n.title.slice(0,160),
         section:n.section.slice(0,80),createdAt:n.createdAt,
@@ -143,9 +148,9 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         selected.filter(m=>m.id===n.id).length!==1)) return undefined;
     return selected;
   };
-  // Both batch selection and later chunks use the SAME canonical versioned reader
+  // Ordinary notes, batch selection and later chunks share the versioned reader
   // and evidence contract. A chunk at the end is NOT proof earlier chunks were read.
-  const verifiedSelectedArticleRead = async (
+  const verifiedNoteRead = async (
     handle:{id:string;version:number}, offset:number, budget:number,
   ) => {
     if(options.signal?.aborted)throw new Error("aborted");
@@ -167,7 +172,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         evidence.recordVersion!==handle.version ||
         evidence.startChar!==offset || evidence.endChar!==end ||
         (evidence.coverage!=="complete"&&evidence.coverage!=="excerpt"))
-      throw new Error("invalid_article_read_evidence");
+      throw new Error("invalid_note_read_evidence");
     // Narrow unknown fields only AFTER the complete source/evidence contract passed.
     const verified = result as typeof result & {
       id:string;revision:number;title:string;content:string;offset:number;
@@ -183,7 +188,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     web,used,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
-    articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedSelectedArticleRead,
+    articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedNoteRead,
     get duplicateMergePreview(){return duplicateMergePreview;},
     set duplicateMergePreview(v:VerifiedDuplicateMergeRequest|undefined){duplicateMergePreview=v;},
     get movePreview(){return movePreview;},

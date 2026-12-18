@@ -4,6 +4,7 @@
  * the Expo->SQLite native bridge are controlled. No network or LLM credentials.
  * The scripted provider does NOT measure live-model understanding/accuracy.
  */
+import {listAllowedNotes} from "../../local-memory/agent-catalog";
 import {runDirectAgent} from "../engine";
 import {saveApprovedNote,searchApprovedNotes,readApprovedNote} from "../memory";
 import {SqliteMemoryRepository} from "../../local-memory/repository";
@@ -515,5 +516,35 @@ test("old task excerpts cannot survive a restored chat, receipts can",async()=>{
     const result=await f.run("Что дальше?",[{answer:"Продолжаем"}],[],{taskState:saved.taskState});
     expect(JSON.stringify(result.transport.mock.calls)).not.toContain(marker);
     expect(result.answer.taskState?.evidence).toContainEqual(evidence[2]);
+  }finally{f.sql.close();}
+});
+
+// Exercise the evidence actually delivered to the provider. The arithmetic
+// reference is 10 000 ₽. This does not measure live-model arithmetic.
+test("a trip spans several receipts, a repeated charge, a cancellation and an undated correction",async()=>{
+  const f=fixture();
+  try{
+    const c=await f.repo.createCollection({name:"Поездки",slug:"trips",sensitivity:"standard"});
+    const texts=[
+      "Остров. Чек 48 оплачен 8400 ₽. Билет 9 оплачен 1600 ₽.",
+      "Остров. Копия чека 48 на 8400 ₽. Смета 8300 ₽ отменена.",
+      "Остров. Дневник, дата неизвестна. Поправка к смете — оплаты не было. Залог 12 € без статуса.",
+    ];
+    const records:Array<{id:string;record_version:number}>=[];
+    for(const body of texts) records.push(await f.repo.createEntity({collection_id:c.id,domain:"notes",title:"Архив",payload:{body}}));
+    const args={query:"Остров",collectionId:c.id,beforeId:null,beforeUpdatedAt:null,limit:10};
+    const turn=await f.run("Что оплачено по теме Остров? Сверь копии и уточнения.",[
+      {tool:"list_local_notes",args},
+      ...records.map(r=>({tool:"read_local_note",args:{id:r.id,version:r.record_version,offset:0,budget:800}})),
+      {answer:"Проверил источники.",inspect:payload=>{
+        const [catalog,...reads]=payload.messages.filter((m:any)=>m.role==="tool").map((m:any)=>JSON.parse(m.content));
+        expect(catalog).toMatchObject({metadataCoverage:"complete_for_filter",contentIncluded:false,hasMore:false});
+        expect(catalog.records.map((r:any)=>r.id).sort()).toEqual(records.map(r=>r.id).sort());
+        expect(reads.map((r:any)=>r.content)).toEqual(texts);
+        reads.forEach((r:any,i:number)=>expect(r).toMatchObject({readCoverage:"complete_saved_note_text",
+          evidence:{recordId:records[i].id,recordVersion:1,startChar:0,endChar:texts[i].length}}));
+      }},
+    ],[],{list:(opts,previous)=>listAllowedNotes(f.sql as never,opts,previous)});
+    expect(turn.answer.memory?.map(m=>m.id).sort()).toEqual(records.map(r=>r.id).sort());
   }finally{f.sql.close();}
 });

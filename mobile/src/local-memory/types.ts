@@ -23,7 +23,8 @@ export type CollectionRecord = {
 export type EventSource = {
   id:string;version:number;field:"text"|"body";startChar:number;endChar:number;
 };
-export type NoteSource = {id:string;version:number;event?:EventSource};
+export type NoteRange = {startChar:number;endChar:number};
+export type NoteSource = {id:string;version:number;event?:EventSource;range?:NoteRange};
 export type EntityRecord = {
   id: string; collection_id: string; domain: string; schema_version: string;
   payload: Record<string, unknown>; title: string | null; record_status: RecordStatus;

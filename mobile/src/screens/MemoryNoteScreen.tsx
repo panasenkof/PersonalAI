@@ -25,7 +25,7 @@ import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord,
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { collectionTree, ensureSections } from "../local-memory/sections";
-import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
+import { MEMORY_KINDS, defaultKind, memoryText } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import { KIND_NAMES } from "../direct-agent/fact-tool";
 import { scheduleIndexTerms } from "../direct-agent/enrich-runner";
@@ -115,7 +115,7 @@ export function MemoryNoteScreen() {
       setExtractedText(old=>old===String(selected.payload.extracted_text||"")
         ? String(updated.payload.extracted_text||"") : old);
       setSelected(updated);
-      setLinkedEvent(undefined);
+      setLinkedSource(undefined);
     });
     return ()=>{subscribed=false;};
   },[reading,readingTask,selected,profile]);
@@ -145,7 +145,7 @@ export function MemoryNoteScreen() {
   const [metadataOpen, setMetadataOpen] = useState(false); const [fileContentOpen, setFileContentOpen] = useState(false);
 const [termsOpen, setTermsOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [linkedEvent,setLinkedEvent]=useState<string>();
+  const [linkedSource,setLinkedSource]=useState<string>();
   const [history, setHistory] = useState<RevisionRecord[]>([]); const [events, setEvents] = useState<ObservationRecord[]>([]);
   const [relations, setRelations] = useState<RelationRecord[]>([]); const [related, setRelated] = useState<EntityRecord[]>([]);
   const [eventText, setEventText] = useState(""); const [linkOpen, setLinkOpen] = useState(false); const [linkSearch, setLinkSearch] = useState("");
@@ -166,7 +166,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
     const sequence = ++loadSequence.current;
-    setLinkedEvent(undefined);
+    setLinkedSource(undefined);
     const stillCurrent = () => alive.current && loadSequence.current === sequence && activeProfile.current === profile;
     alive.current = true; sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); setLoading(true); setAiField(null); setError(""); setMetadataOpen(false); setFileContentOpen(false); setTermsOpen(false); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]);
     void (async () => {
@@ -199,7 +199,15 @@ const [termsOpen, setTermsOpen] = useState(false);
         if(!stillCurrent()) return;
         if(current && ["text","body"].includes(ref.field) && typeof value==="string" &&
            ref.startChar>=0 && ref.endChar>ref.startChar && ref.endChar<=value.length)
-          setLinkedEvent(value.slice(ref.startChar,ref.endChar));
+          setLinkedSource(value.slice(ref.startChar,ref.endChar));
+      } else if (link?.range && note && note.id===link.id && note.record_version===link.version) {
+        const {startChar,endChar}=link.range;
+        const text=memoryText(note.payload);
+        if(Number.isSafeInteger(startChar) && Number.isSafeInteger(endChar) && startChar>=0 &&
+          endChar>startChar && endChar<=text.length && await db.noteSourcesCurrent([link])) {
+          if(!stillCurrent()) return;
+          setLinkedSource(text.slice(startChar,Math.min(endChar,startChar+900))+(endChar-startChar>900?"…":""));
+        }
       }
       const initialTitle = note?.title || fromChat?.title || "";
       const initialBody = note ? String(note.payload.body || "") : fromChat?.body || "";
@@ -513,7 +521,9 @@ const [termsOpen, setTermsOpen] = useState(false);
         {!editing ? <>
           {selected && route.params?.fromChat && <Hint id="source"/>}
           {selected && route.params?.eventSource ? <Text selectable style={{color:t.text}}>
-            {linkedEvent ? "Событие из ответа ИИ · "+linkedEvent : "Событие изменилось или больше недоступно."}
+            {route.params.eventSource.range
+              ? linkedSource ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."
+              : linkedSource ? "Событие из ответа ИИ · "+linkedSource : "Событие изменилось или больше недоступно."}
           </Text> : null}
           {selected && profile && route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading} key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} onRecognize={!editing && !busy && !reading && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
           {profile && selected && !route.params?.verifiedOriginal && !route.params?.photoAttachmentId && memoryNoteHasPhoto(selected) ? <Pressable

@@ -1,3 +1,4 @@
+import type { CatalogHandle } from "../local-memory/agent-catalog";
 import { malformedToolText } from "./reply-policy";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
@@ -112,15 +113,15 @@ export type DirectAgentOptions = {
   /** Read exactly one verified-source-version segment, with bounded cursor. */
   readSource?: (id: string, version: number, attachmentId: string,
     extractionId: string, segmentId: string, offset?: number, budget?: number) => Promise<Record<string, unknown>>;
-  list?: (options: { collectionId?: string; query?: string; limit?: number; beforeUpdatedAt?: string; beforeId?: string }) => Promise<Record<string, unknown>>;
-  count?: (options: { collectionId?: string; query?: string }) => Promise<Record<string, unknown>>;
+  list?: (options: { collectionId?: string; query?: string; includeDescendants?:boolean; limit?: number; beforeUpdatedAt?: string; beforeId?: string }, previous?:CatalogHandle[]) => Promise<Record<string, unknown>>;
+  count?: (options: { collectionId?: string; query?: string; includeDescendants?:boolean }) => Promise<Record<string, unknown>>;
   /** Persisted authorized article cursor from this conversation, not model text. */
   keepArticleScope?:boolean;
   articleContinuation?: ChatArticlePage;
   /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
   articleSelection?: ChatArticlePage;
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
-  selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string }) => Promise<SavedArticleShortlist>;
+  selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string; previous?:CatalogHandle[] }) => Promise<SavedArticleShortlist>;
   propose: (note: NoteProposal, photoNumbers?: number[]) => string | void;
   /** Stage locally until a source-checked reply, without publishing or writing. */
   stageHistoryDraft?: (note:NoteProposal, photoNumbers?:number[])=>string;

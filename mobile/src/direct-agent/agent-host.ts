@@ -8,6 +8,7 @@ import { runDirectAgent } from "./engine";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
 import { searchApprovedNotes, readApprovedNote, verifyNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
+import { withUnlockedTransaction } from "../local-memory/transaction";
 import { listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
@@ -77,6 +78,16 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     if(signal.aborted || disposed() || !localMemorySessionUnlocked() || !getWritableConversation())
       throw new Error("Доступ к памяти изменился.");
   };
+  async function catalogRead<T>(read:(db:Parameters<typeof listAllowedNotes>[0])=>Promise<T>) {
+    checkSession();
+    let result!:T;
+    await withLocalMemoryDatabase(profile,db=>withUnlockedTransaction(db,async tx=>{
+      checkSession();
+      result=await read(tx);
+    }));
+    checkSession();
+    return result;
+  }
   const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
   return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
@@ -163,8 +174,8 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       ...await readLocalApprovedSourceSegment(profile, id, version,
         attachmentId, extractionId, segmentId, offset, budget),
     }),
-    list: async filters => ({ ...await withLocalMemoryDatabase(profile, db => listAllowedNotes(db, filters)) }),
-    count: async filters => ({ ...await withLocalMemoryDatabase(profile, db => countAllowedNotes(db, filters)) }),
+    list: (filters,previous) => catalogRead(db=>listAllowedNotes(db,filters,previous)),
+    count: filters => catalogRead(db=>countAllowedNotes(db,filters)),
     // One approved standard-note catalogue, no separate search index or
     // write path. Stop, AppLock, and active profile switches fail closed.
     findDuplicates: async (kind,limit) => {

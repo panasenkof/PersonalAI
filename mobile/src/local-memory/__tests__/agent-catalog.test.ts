@@ -250,3 +250,25 @@ test("X014: the same tree governs SQL metadata, counts, duplicates and the enric
     expect((await staleIndexTerms(db,"model:auto")).sort()).toEqual(["note-d","note-e"]);
   }finally{db.sqlite.close();}
 });
+
+test("coverage rechecks the exact prefix even at equal timestamps and equal counts",async()=>{
+  const db=new Db();
+  const stamp="2026-03-02T00:00:00.000Z";
+  const add=(id:string)=>db.add(id,"c-standard","active","inherit","Дневник "+id,stamp);
+  ["a","b","c","d"].forEach(add);
+  const scope={query:"Дневник",limit:2};
+  const first=await listAllowedNotes(db as never,scope);
+  const next={...scope,...first.nextCursor};
+  expect(first).toMatchObject({metadataCoverage:"partial",hasMore:true});
+  expect((await listAllowedNotes(db as never,next)).metadataCoverage).toBe("partial");
+  const last=await listAllowedNotes(db as never,next,first.records);
+  expect(last.metadataCoverage).toBe("complete_for_filter");
+  expect([...first.records,...last.records].map(n=>n.id)).toEqual(["d","c","b","a"]);
+  db.sqlite.exec("UPDATE memory_entities SET record_version=2 WHERE id='d'");
+  await expect(listAllowedNotes(db as never,next,first.records)).rejects.toThrow("catalog_changed");
+  db.sqlite.exec("UPDATE memory_entities SET sensitivity='sensitive' WHERE id='d'");
+  add("e");
+  expect((await countAllowedNotes(db as never,scope)).count).toBe(4);
+  await expect(listAllowedNotes(db as never,next,first.records)).rejects.toThrow("catalog_changed");
+  await expect(listAllowedNotes(db as never,{collectionId:"c-secret"})).rejects.toThrow("catalog_scope_unavailable");
+});

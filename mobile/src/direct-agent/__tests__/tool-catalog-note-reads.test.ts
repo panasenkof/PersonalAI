@@ -24,7 +24,7 @@ test("read_local_note can read a long note beyond prefetch and records the actua
   });
   expect(first).toMatchObject({outcome:"read",offset:30_000,hasMore:true,nextOffset:36_000});
   expect(read).toHaveBeenCalledWith("deep",7,30_000,6000);
-  expect(catalog.memory()[0]).toEqual({id:"deep",version:7,title:"Long evidence",via:"assistant"});
+  expect(catalog.memory()[0]).toEqual({id:"deep",version:7,title:"Long evidence",via:"assistant",range:{startChar:30000,endChar:36000}});
   expect(await catalog.run("read_local_note",{
     id:"deep",version:7,offset:36_000,budget:6001,
   })).toMatchObject({error:"invalid_memory_read_request"});

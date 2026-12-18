@@ -163,3 +163,24 @@ test("9B: selected article handles contain only ID/version and deduplicate acros
   ]);
   expect(JSON.stringify(catalog.finish().articlePage?.selected)).not.toContain("Повтор");
 });
+
+test("a catalogue page proves metadata only, note reads account for gaps by version",async()=>{
+  const handle={id:"travel",version:2};
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[handle],
+    hasMore:false,metadataCoverage:"complete_for_filter",contentIncluded:false});
+  const body="Проезд 120 ₽. Запись об отмене. Чек 41.";
+  const read=async(id:string,revision:number,offset=0,budget=4000)=>({
+    id,revision,title:"Билеты",content:body.slice(offset,offset+budget),offset,totalChars:body.length,
+    evidence:{recordId:id,recordVersion:revision,startChar:offset,endChar:Math.min(body.length,offset+budget),coverage:"excerpt"},
+    nextOffset:offset+budget,hasMore:offset+budget<body.length});
+  const catalog=createToolCatalog({settings,prompt:"Проверь все расходы",history:[],
+    lookup:jest.fn(),propose:jest.fn(),list,read},[],[],[]);
+  const call=(offset:number,budget:number)=>catalog.run("read_local_note",{...handle,offset,budget});
+  const args={query:"Билеты",collectionId:null,limit:10,beforeId:null,beforeUpdatedAt:null};
+  expect(await catalog.run("list_local_notes",args)).toMatchObject({contentIncluded:false,metadataCoverage:"complete_for_filter"});
+  expect(await call(20,40)).toMatchObject({hasMore:false,readCoverage:"partial_saved_note"});
+  expect(await call(0,20)).toMatchObject({readCoverage:"complete_saved_note_text"});
+  expect(await catalog.run("list_local_notes",{...args,query:"Чеки",beforeId:"travel",beforeUpdatedAt:"2026-04-04T00:00:00Z"}))
+    .toMatchObject({error:"invalid_catalog_cursor"});
+  expect(list).toHaveBeenCalledTimes(1);
+});

@@ -324,7 +324,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
       },
       {
         "name": "list_local_notes",
-        "description": "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. Поиск query означает точную FTS-фразу, не семантическое совпадение.",
+        "description": "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -339,6 +339,9 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "string",
                 "null"
               ]
+            },
+            "includeDescendants": {
+              "type": "boolean"
             },
             "limit": {
               "type": [

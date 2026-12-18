@@ -220,9 +220,11 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
         outcome = "error" in result ? "failed" : spec.verify(result);
         if (outcome === "failed" && !("error" in result)) result = { error: "invalid_tool_result" };
       }
-    } catch {
+    } catch (error) {
       if (options.signal?.aborted) throw new Error("Запрос остановлен");
-      result = { error: "tool_failed_or_unavailable" };
+      result = error instanceof Error && error.message==="catalog_changed"
+        ? {error:"catalog_changed",hint:"Состав изменился. Начни выборку заново или укажи неполный охват."}
+        : {error:"tool_failed_or_unavailable"};
     }
     // A coverage snapshot is valid ONLY for this model turn. Do not persist it
     // as task evidence that a later turn could mistake for a reauthorized read.

@@ -85,7 +85,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
           const selectedIndex=Number(start)+localIndex;
           if(options.signal?.aborted)throw new Error("aborted");
           try {
-            const result=await turn.verifiedSelectedArticleRead(handle,0,Number(budget));
+            const result=await turn.verifiedNoteRead(handle,0,Number(budget));
             const evidence=result.evidence;
             const content=result.content, total=result.totalChars;
             const status=!content.trim() && !result.hasMore ? "empty_saved_note" :
@@ -149,7 +149,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
         (turn.usedSelectedArticleTool=true);
         const handle=selected[Number(index)];
         try{
-          const result=await turn.verifiedSelectedArticleRead(handle,Number(offset),Number(budget));
+          const result=await turn.verifiedNoteRead(handle,Number(offset),Number(budget));
           const isSingleFullRead=Number(offset)===0 && !result.hasMore;
           const status=!result.content.trim() && isSingleFullRead ? "empty_saved_note" :
             isSingleFullRead && /^https?:\/\/\S+$/iu.test(result.content.trim())

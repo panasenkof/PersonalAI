@@ -121,12 +121,8 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
   }
   return { where: where.join(" AND "), params };
 }
-const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id";
-
-/** This count is *exact FTS phrase* and only the permitted scope, never all
- * private or semantically related notes. User-facing metadata says so. */
-export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {}) {
-  const q = filters(options, false);
+export type CatalogHandle = {id:string;version:number};
+async function checkScope(db:Db,options:AllowedListOptions) {
   if (options.collectionId) {
     // A nonexistent/private scope must not be reported as zero. This was the
     // DEF-4a ambiguity observed in the Android chat/UI comparison.
@@ -135,6 +131,14 @@ export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions
     if (!section || section.sensitivity !== "standard")
       throw new Error("catalog_scope_unavailable");
   }
+}
+const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id";
+
+/** This count is *exact FTS phrase* and only the permitted scope, never all
+ * private or semantically related notes. User-facing metadata says so. */
+export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {}) {
+  const q = filters(options, false);
+  await checkScope(db,options);
   const row = await db.getFirstAsync<{ n: number }>(
     "SELECT count(*) AS n " + FROM + " WHERE " + q.where, q.params);
   if (!row || !Number.isSafeInteger(row.n) || row.n < 0) throw new Error("invalid_catalog_count");
@@ -145,10 +149,27 @@ export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions
   };
 }
 
-export async function listAllowedNotes(db: Db, options: AllowedListOptions = {}) {
+export async function listAllowedNotes(db: Db, options: AllowedListOptions = {}, previous?: readonly CatalogHandle[]) {
   const limit = options.limit ?? 20;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("invalid_catalog_limit");
   const q = filters(options, true);
+  await checkScope(db,options);
+  const order=options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC" : " ORDER BY e.updated_at DESC,e.id DESC";
+  // A continuation only proves coverage when the current permitted prefix
+  // is the exact sequence already seen. The caller holds one unlocked snapshot.
+  // Never send the prefix (or a count of unavailable records) to a provider.
+  let verified=!options.beforeId;
+  if(options.beforeId && previous?.length) {
+    const all=filters(options,false);
+    const rows=await db.getAllAsync<Row>(
+      "SELECT e.id,e.record_version,e.created_at,e.updated_at "+FROM+" WHERE "+all.where+order+" LIMIT ?",
+      [...all.params,previous.length]);
+    const last=rows[rows.length-1];
+    if(rows.length!==previous.length || rows.some((r,i)=>r.id!==previous[i].id || r.record_version!==previous[i].version)
+       || last.id!==options.beforeId || (options.sortBySaved ? last.created_at!==options.beforeCreatedAt : last.updated_at!==options.beforeUpdatedAt))
+      throw new Error("catalog_changed");
+    verified=true;
+  }
   // Read-only exact URL candidate count; never treat another note as mergeable or expose its metadata.
   const rows = await db.getAllAsync<Row>(
     "SELECT e.id,e.record_version,e.title,e.created_at,e.updated_at,c.name AS collection_name " +
@@ -161,7 +182,7 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {})
         AND json_extract(d.payload_json,'$.source_url')=json_extract(e.payload_json,'$.source_url')
       ) AS duplicate_count ` : "") +
     FROM + " WHERE " + q.where +
-    (options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC LIMIT ?" : " ORDER BY e.updated_at DESC,e.id DESC LIMIT ?"),
+    order+" LIMIT ?",
     [...q.params, limit + 1],
   );
   const visible = rows.slice(0, limit);
@@ -171,6 +192,7 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {})
       title: row.title || "", section: row.collection_name, createdAt: row.created_at, updatedAt: row.updated_at,
       ...(options.linkedOnly ? {duplicateCount: row.duplicate_count ?? 0} : {}),
       ...(options.publicationFrom && typeof row.publication_day==="string" ? {publicationDay:row.publication_day} : {}) })),
+    metadataCoverage: verified && rows.length<=limit ? "complete_for_filter" as const : "partial" as const,
     hasMore: rows.length > limit,
     ...(rows.length > limit && last ?
       { nextCursor: options.sortBySaved
