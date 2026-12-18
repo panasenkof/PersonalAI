@@ -196,6 +196,20 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "version": {
               "type": "integer"
             },
+            "periodFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."
+            },
+            "periodBefore": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."
+            },
             "offset": {
               "type": [
                 "integer",
@@ -213,6 +227,8 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "id",
             "version",
+            "periodFrom",
+            "periodBefore",
             "offset",
             "budget"
           ],

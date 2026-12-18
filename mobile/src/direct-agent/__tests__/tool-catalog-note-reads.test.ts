@@ -114,3 +114,22 @@ test("search can supply two disjoint pieces of the same original without merging
   expect(catalog.memory().map(link=>link.range)).toEqual([{startChar:4,endChar:6},{startChar:0,endChar:2}]);
   expect(catalog.finish().noteSources).toEqual([{id:"n",version:2,segment:picked}]);
 });
+
+test("GAP-1: event window checks literal dates in the verified passage, never its creation time",async()=>{
+  const content="08.03.2026 уточнение за 2026-03-05. Сумма 42. Ошибка 31.02.2026.";
+  const read=jest.fn().mockResolvedValue({id:"n",revision:2,offset:0,content,totalChars:content.length,
+    title:"Тариф",noteCreatedAt:"2026-03-05T00:00:00.000Z",hasMore:false,
+    evidence:{recordId:"n",recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
+  const catalog=createToolCatalog({settings,prompt:"Уточни оплату",history:[],lookup:jest.fn(),propose:jest.fn(),read},[],[],[]);
+  const args={id:"n",version:2,periodFrom:"2026-03-05",periodBefore:"2026-03-06"};
+  for(const periodBefore of [null,"2026-03-04","2026-02-31",7]){
+    expect(await catalog.run("read_local_note",{...args,periodBefore})).toHaveProperty("error");
+  }
+  expect(read).not.toHaveBeenCalled();
+  const result=await catalog.run("read_local_note",args);
+  expect(result).toMatchObject({content,calendar:{scope:"date_mentions_only",
+    mentions:[{day:"2026-03-08",startChar:0,endChar:10,inWindow:false},
+      {day:"2026-03-05",startChar:content.indexOf("2026-03"),endChar:content.indexOf("2026-03")+10,inWindow:true}],
+    invalid:true}});
+  expect(await catalog.run("read_local_note",{id:"n",version:2})).not.toHaveProperty("calendar");
+});

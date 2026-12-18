@@ -5,7 +5,7 @@
 import * as Crypto from "expo-crypto";
 import type * as SQLite from "expo-sqlite";
 import {
-  compareTemporalCandidates, validateTemporalClaim,
+  compareTemporalCandidates, validateTemporalClaim, temporalWindowFit, isCalendarDate, isRecordedInstant,
   type TemporalBound, type TemporalClaimCandidate,
 } from "./temporal-claims";
 import { withUnlockedTransaction } from "./transaction";
@@ -384,52 +384,12 @@ export type TemporalAtDatePage = {
   verificationScope: "current_source_candidates_only";
 };
 
-function temporalValidDate(value: string): boolean {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year,month,day]=value.split("-").map(Number);
-  if (year<1000 || year>9999) return false;
-  const result=new Date(Date.UTC(year,month-1,day));
-  return result.toISOString().slice(0,10)===value;
-}
-function temporalUtcInstant(value: string): boolean {
-  if (typeof value !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
-  const parsed=Date.parse(value);
-  return Number.isFinite(parsed) && new Date(parsed).toISOString()===value;
-}
-function dateExtent(bound: TemporalBound | null): { first: string; last: string } | null {
-  if (!bound?.normalized) return null;
-  const raw=bound.normalized;
-  if (bound.precision==="day") return {first:raw,last:raw};
-  if (bound.precision==="year") return {first:raw+"-01-01",last:raw+"-12-31"};
-  if (bound.precision==="month") {
-    const [year,month]=raw.split("-").map(Number);
-    return {first:raw+"-01",last:raw+"-"+String(new Date(Date.UTC(year,month,0)).getUTCDate()).padStart(2,"0")};
-  }
-  return null;
-}
-
-/** Compare ranges without inventing a day for imprecise starts or ends. */
+/** This API remains restricted to states on a single date. */
 export function temporalFitAtDate(
   claim: TemporalClaimCandidate, validDate: string,
 ): TemporalAtDateFit {
-  validateTemporalClaim(claim);
-  if (!temporalValidDate(validDate)) throw new Error("temporal_query_date_invalid");
-  if (claim.kind!=="state" || claim.modality!=="asserted" || claim.negated) {
-    return "outside_date";
-  }
-  const start=dateExtent(claim.occurredOrStarted);
-  const end=claim.endConfirmed ? dateExtent(claim.ended) : null;
-  if (start && validDate<start.first) return "outside_date";
-  if (end && validDate>end.last) return "outside_date";
-  // Unknown starts/ends and a year/month boundary may overlap or not.
-  if (!start || (start.first!==start.last && validDate<=start.last) ||
-      (claim.endConfirmed && (!end || (end.first!==end.last && validDate>=end.first)))) {
-    return "boundary_uncertain";
-  }
-  // Source is still a candidate. This means only "time bounds allow it",
-  // never that it is a user-approved current state.
-  return "potentially_applicable";
+  const fit=temporalWindowFit(claim,validDate,validDate);
+  return claim.kind==="state" ? fit : "outside_date";
 }
 
 /**
@@ -512,15 +472,15 @@ export async function listTemporalStateCandidatesAtDate(
       query.predicate.length>120 || query.context.length>120) {
     throw new Error("temporal_query_scope_invalid");
   }
-  if (!temporalValidDate(query.validDate)) throw new Error("temporal_query_date_invalid");
-  if(query.knowledgeAt!==undefined && !temporalUtcInstant(query.knowledgeAt))
+  if (!isCalendarDate(query.validDate)) throw new Error("temporal_query_date_invalid");
+  if(query.knowledgeAt!==undefined && !isRecordedInstant(query.knowledgeAt))
     throw new Error("temporal_query_knowledge_time_invalid");
   const limit=query.limit??20;
   if (!Number.isSafeInteger(limit) || limit<1 || limit>50) {
     throw new Error("temporal_query_limit_invalid");
   }
   if (query.before && (!query.before.claimId?.trim() ||
-      query.before.claimId.length>256 || !temporalUtcInstant(query.before.recordedAt))) {
+      query.before.claimId.length>256 || !isRecordedInstant(query.before.recordedAt))) {
     throw new Error("temporal_query_cursor_invalid");
   }
   const where=[

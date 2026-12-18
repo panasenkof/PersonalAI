@@ -483,7 +483,9 @@ test("read_local_note uses an OpenAI strict-compatible schema and nullable pagin
   await start({}, transport, { read });
   const tools = JSON.parse(transport.mock.calls[0][1].body).tools;
   const tool = tools.find((x: any) => x.name === "read_local_note");
-  expect(tool.parameters.required).toEqual(["id", "version", "offset", "budget"]);
+  expect(tool.parameters.required).toEqual(["id", "version", "periodFrom", "periodBefore", "offset", "budget"]);
+  expect(tool.parameters.properties.periodFrom.type).toEqual(["string","null"]);
+  expect(tool.parameters.properties.periodBefore.type).toEqual(["string","null"]);
   expect(tool.parameters.properties.offset.type).toEqual(["integer", "null"]);
   expect(read).toHaveBeenCalledWith("note-1", 2, 0, 4000);
 });

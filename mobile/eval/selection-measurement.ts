@@ -2,6 +2,7 @@
  * Exercise the shipped readers, turn registry and provider adapters unchanged.
  * Report gaps, never require them to persist as regression expectations. */
 import {writeFileSync} from "node:fs";
+import {calendarMentions} from "../src/local-memory/temporal-claims";
 import {NodeSqlite} from "./evaluate";
 import {clock, corpus, expected, ids, probes, wrongReplies, year} from "./selection-fixture";
 import {SCHEMA_SQL} from "../src/local-memory/storage";
@@ -328,5 +329,39 @@ test("a later correction must not be retroactively known at the earlier cutoff",
     expect(revision.versionRecordedAt).toBe(correction);
     expect(revision.content).toContain("1500 ₽ вместо 1600 ₽");
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  } finally {db.close();}
+});
+
+test("X001: offline audit of literal date coverage across all ACL pages, without sending the profile",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const listed:CatalogHandle[]=[],inYear:string[]=[],bySave:string[]=[];
+    const evidence=new Map<string,string>();
+    let cursor={};
+    for(let page=0;page<10;page++){
+      const batch=await listAllowedNotes(sql,{limit:20,...cursor},listed);
+      for(const row of batch.records){
+        listed.push({id:row.id,version:row.version});
+        if(row.createdAt>=year.savedFrom && row.createdAt<year.savedBefore)bySave.push(row.id);
+        const passage=await readApprovedNote("eval",row.id,row.version,0,500,repo,"Огород за 2025 по событиям");
+        const dates=calendarMentions(passage,"2025-01-01","2026-01-01");
+        if(dates.mentions.some(m=>m.inWindow))inYear.push(row.id);
+        evidence.set(row.id,passage.content);
+      }
+      if(!batch.nextCursor){expect(batch.metadataCoverage).toBe("complete_for_filter");break;}
+      cursor=batch.nextCursor;
+    }
+    expect(new Set(keys(listed)).size).toBe(118);
+    expect(inYear.sort()).toEqual([...expected.gardenRecords].sort());
+    expect(bySave.sort()).toEqual([...expected.savedFilter].sort());
+    expect(intersect(bySave,inYear)).toBe(62);
+    expect(evidence.get("G03")).toContain("неизвестна");
+    expect(evidence.get("G01")).toContain("План");
+    expect(evidence.get("G08")).not.toContain("000-00-00");
+    // Open oracle only. These are two references, not two proven operations.
+    expect(inYear.filter(id=>evidence.get(id)?.includes("М7"))).toEqual(["G02","G07"]);
   } finally {db.close();}
 });
