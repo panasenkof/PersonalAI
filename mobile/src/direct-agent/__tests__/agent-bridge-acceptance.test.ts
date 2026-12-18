@@ -18,6 +18,10 @@ import { localMemorySessionUnlocked,waitForApplicationSession } from "../../loca
 import { searchLocalPhotosFromChat83 } from "../../media/vision-chat-search";
 import type { ChatAttachment } from "../chat-attachments";
 
+jest.mock("../../local-memory/source-retrieval",()=>({
+  ...jest.requireActual("../../local-memory/source-retrieval"),
+  listLocalApprovedSourceSegments:jest.fn(),readLocalApprovedSourceSegment:jest.fn(),
+}));
 jest.mock("../../local-memory/storage",()=>({
   waitForApplicationSession:jest.fn(async()=>{}),withLocalMemoryDatabase:jest.fn(),
   localMemorySessionUnlocked:jest.fn(()=>true),onLocalMemorySessionChange:jest.fn(()=>()=>{}),
@@ -1501,4 +1505,35 @@ test.each(["Только здесь продают билеты. Поищи в �
   expect(transport.mock.calls[0][1].body).toContain('"name":"search_local_notes"');
   expect(searchApprovedNotes).toHaveBeenCalled();
   store.dispose();
+});
+
+test.each(connections)("GAP-3 %s: the answer preserves the approved segment without copying its contents",async(provider,baseUrl,model)=>{
+  const {listLocalApprovedSourceSegments:list,readLocalApprovedSourceSegment:read}=require("../../local-memory/source-retrieval");
+  const marker="Лист 553";
+  const segment={attachmentId:"doc",extractionId:"run",segmentId:"fragment",sourceVersion:"d".repeat(64)};
+  const location={kind:"page",page:5};
+  const source={...segment,location,sourceCheck:"part_manifest_revision",locationConfidence:"producer_reported",
+    status:"partial",coverage:"partial",recordId:move.noteId,recordVersion:4};
+  list.mockResolvedValueOnce({scope:"standard_active_notes",metadataOnly:true,
+    recordId:move.noteId,recordVersion:4,segments:[{...source,preview:"first"}]});
+  read.mockResolvedValueOnce({...source,content:marker,offset:2,totalChars:2+marker.length,hasMore:false});
+  const args={id:move.noteId,version:4};
+  const {store,transport,records,diagnostic}=fixture([
+    step(provider,"list_local_sources",{...args,limit:10}),
+    step(provider,"read_local_source_segment",{...args,attachmentId:"doc",extractionId:"run",segmentId:"fragment",
+      offset:2,budget:90}),step(provider,undefined,{},"Проверил часть документа."),
+  ]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  try {
+    store.setQuestion("Проверь фрагмент вложения в рецепте лазаньи");
+    await store.send({...settings,baseUrl,provider,model});
+    expect(read).toHaveBeenCalledWith("guest",move.noteId,4,"doc","run","fragment",2,90);
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][1].body).toContain(marker);
+    const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
+    expect(row?.noteSources).toContainEqual({...args,segment});
+    expect(row?.memory?.[0]).toMatchObject({...args,segment,range:{startChar:2,endChar:2+marker.length}});
+    expect(JSON.stringify([records.get(id),diagnostic.mock.calls])).not.toContain(marker);
+  } finally {store.dispose();}
 });

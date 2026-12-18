@@ -145,7 +145,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     };
   }
   function proseForOwner(raw:string,partial=false) {
-    return visibleProse(raw,partial,new Set([...used.keys(),...readNotes,...notes.map(n=>n.id),...proposalIds]));
+    return visibleProse(raw,partial,new Set([...used.values()].flatMap(n=>[n.id,...(n.segment?Object.values(n.segment):[])]).concat(notes.map(n=>n.id),[...proposalIds])));
   }
   function finalReply(raw:string):string | undefined {
     const state=facts();
@@ -320,7 +320,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       // photos sharing a note ID, and let existing PhotoSearchResults render
       // the top match + collapsible alternatives without a second photo UI.
       const ordinary=[...read,
-        ...[...used.values()].filter(item=>!readNotes.has(item.id) && visible(item))].slice(0,8);
+        ...[...used.entries()].flatMap(([key,item])=>!readNotes.has(key) && visible(item)?[item]:[])].slice(0,8);
       return [...photoMatches,...ordinary];
     } };
 }

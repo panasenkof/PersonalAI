@@ -78,6 +78,12 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     if(signal.aborted || disposed() || !localMemorySessionUnlocked() || !getWritableConversation())
       throw new Error("Доступ к памяти изменился.");
   };
+  async function checkedRead<T>(read:()=>Promise<T>) {
+    checkSession();
+    const result=await read();
+    checkSession();
+    return result;
+  }
   async function catalogRead<T>(read:(db:Parameters<typeof listAllowedNotes>[0])=>Promise<T>) {
     checkSession();
     let result!:T;
@@ -122,12 +128,8 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     }, rewrite: true, signal: signal, onText, context:currentChatOnly(prompt) ? undefined : current.context,
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
-    lookup: query => searchApprovedNotes(profile, query),
-    verifyNotes: async refs=>{
-      checkSession();
-      await verifyNoteSources(profile,refs);
-      checkSession();
-    },
+    lookup: query => checkedRead(()=>searchApprovedNotes(profile, query)),
+    verifyNotes: refs=>checkedRead(()=>verifyNoteSources(profile,refs)),
     previewSectionAction: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -158,22 +160,11 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return found;
     },
-    read: async (id, version, offset, budget) => {
-      checkSession();
-      const evidence=await readApprovedNote(profile, id, version, offset, budget);
-      checkSession();
-      return { ...evidence };
-    },
-    searchSources: async (query, limit, offset) => ({
-      ...await searchLocalApprovedSourceSegments(profile, query, limit, offset),
-    }),
-    listSources: async (id, version, limit) => ({
-      ...await listLocalApprovedSourceSegments(profile, id, version, limit),
-    }),
-    readSource: async (id, version, attachmentId, extractionId, segmentId, offset, budget) => ({
-      ...await readLocalApprovedSourceSegment(profile, id, version,
-        attachmentId, extractionId, segmentId, offset, budget),
-    }),
+    read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget)),
+    searchSources: (query, limit, offset) => checkedRead(()=>searchLocalApprovedSourceSegments(profile,query,limit,offset)),
+    listSources: (id, version, limit) => checkedRead(()=>listLocalApprovedSourceSegments(profile,id,version,limit)),
+    readSource: (id, version, attachmentId, extractionId, segmentId, offset, budget) =>
+      checkedRead(()=>readLocalApprovedSourceSegment(profile,id,version,attachmentId,extractionId,segmentId,offset,budget)),
     list: (filters,previous) => catalogRead(db=>listAllowedNotes(db,filters,previous)),
     count: filters => catalogRead(db=>countAllowedNotes(db,filters)),
     // One approved standard-note catalogue, no separate search index or

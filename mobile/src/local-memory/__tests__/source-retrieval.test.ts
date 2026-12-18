@@ -300,3 +300,19 @@ test("SEC-01: an ordinary child under Documents loses all model segment access",
     expect((await searchApprovedSourceSegments(db as never,"информация")).segments).toEqual([]);
   } finally {db.close();}
 });
+
+test("a segment dependency includes the exact run, attachment, manifest and note revision",async()=>{
+  const {db,repo,entity,run}=await fixture();
+  try {
+    const [s]=(await listApprovedSourceSegments(db as never,entity.id,1)).segments;
+    const segment={attachmentId:"a1",extractionId:run,segmentId:s.segmentId,sourceVersion:s.sourceVersion};
+    const ref={id:entity.id,version:1,segment};
+    expect(await repo.noteSourcesCurrent([ref])).toBe(true);
+    for(const delta of [{attachmentId:"other"},{extractionId:"new"},{segmentId:"s"},{sourceVersion:"f".repeat(64)}]){
+      expect(await repo.noteSourcesCurrent([{...ref,segment:{...segment,...delta}}])).toBe(false);
+    }
+    await db.runAsync("UPDATE memory_attachment_parts SET sha256=? WHERE attachment_id='a1'",["b".repeat(64)]);
+    expect(await repo.noteSourcesCurrent([{id:entity.id,version:1}])).toBe(true);
+    expect(await repo.noteSourcesCurrent([ref])).toBe(false);
+  } finally {db.close();}
+});

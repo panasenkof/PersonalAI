@@ -8,6 +8,11 @@ const mockNote={id:"n",record_version:1,record_status:"active",collection_id:"c"
   title:"Бронь",kind:"note",sensitivity:"sensitive",payload:{body:"Отпуск",source_file:"бронь.txt",source_unread_files:[0]}};
 const mockParams:{entityId:string;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
 const mockCurrent=jest.fn();
+const mockSegment=jest.fn();
+jest.mock("../../local-memory/source-retrieval",()=>({
+  ...jest.requireActual("../../local-memory/source-retrieval"),
+  readLocalApprovedSourceSegment:(...args:unknown[])=>mockSegment(...args),
+}));
 const mockObservation=jest.fn();
 const mockUnlocked=jest.fn(()=>true);
 let mockSession:(unlocked:boolean)=>void;
@@ -140,5 +145,35 @@ test.each([true,false])("opening the complete note also requires its exact versi
       expect(ui.queryByTestId("note-edit-action")).toBeNull();
       expect(ui.queryByText(/Отпуск|Бронь/)).toBeNull();
     }
+  } finally {delete mockParams.eventSource;}
+});
+
+test.each(["page","time","unknown","revision","different","short","failure"])(
+  "a link into an extraction only opens its original representation (%s)",async mode=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  const segment={attachmentId:"a",extractionId:"r",segmentId:"s",sourceVersion:"d".repeat(64)};
+  mockParams.eventSource={id:"n",version:1,segment,range:{startChar:1,endChar:4}};
+  const location=mode==="time"?{kind:"time",startMs:1500,endMs:2600}:mode==="unknown"?{kind:"unknown"}:{kind:"page",page:5};
+  mockSegment.mockReset();
+  if(mode==="failure")mockSegment.mockRejectedValue(new Error("private filename"));
+  else mockSegment.mockResolvedValue({
+    recordId:"n",recordVersion:1,...segment,offset:1,content:mode==="short"?"Э":"ЭЮЯ",totalChars:4,hasMore:false,
+    location,sourceCheck:"part_manifest_revision",locationConfidence:"producer_reported",
+    ...(mode==="revision"?{sourceVersion:"b".repeat(64)}:mode==="different"?{extractionId:"new"}:{}),
+  });
+  try {
+    const ui=render(<MemoryNoteScreen/>);
+    if(["page","time","unknown"].includes(mode)) {
+      expect(await ui.findByText(/Фрагмент из ответа · .*ЭЮЯ/)).toBeTruthy();
+      if(mode==="page")expect(ui.getByText(/Страница 5 по данным обработки/)).toBeTruthy();
+      if(mode==="time")expect(ui.getByText(/1\.5–2\.6 с по данным обработки/)).toBeTruthy();
+      if(mode==="unknown")expect(ui.queryByText(/по данным обработки/)).toBeNull();
+    } else {
+      expect(await ui.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
+      expect(ui.queryByTestId("note-edit-action")).toBeNull();
+      expect(ui.queryByText(/ЭЮЯ|private filename|Бронь|Отпуск/)).toBeNull();
+    }
+    expect(mockSegment).toHaveBeenCalledWith("guest","n",1,"a","r","s",1,3);
+    expect(ui.queryByText(/Фрагмент из ответа · тпу/)).toBeNull();
   } finally {delete mockParams.eventSource;}
 });
