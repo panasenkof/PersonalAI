@@ -8,7 +8,7 @@ import type { DuplicateCandidateGroup } from "../../local-memory/agent-catalog";
 import type { VerifiedDuplicateMergeRequest } from "../duplicate-merge-gate";
 import type { ContextCandidate } from "../conversation-context";
 import type { SavedArticleIntent } from "../article-selection";
-import { createArticleReadCoverage } from "../article-read-coverage";
+import { createArticleReadCoverage, type NoteReadOrigin } from "../article-read-coverage";
 import { createWebTools } from "../web-tools";
 import { beginTask,recordEvidence } from "../task-state";
 import type { TaskState,TaskEvidence } from "../task-state";
@@ -170,18 +170,27 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         !evidence || evidence.recordId!==handle.id ||
         evidence.recordVersion!==handle.version ||
         evidence.startChar!==offset || evidence.endChar!==end ||
-        (evidence.coverage!=="complete"&&evidence.coverage!=="excerpt"))
+        evidence.coverage!==(offset===0&&end===total?"complete":"excerpt"))
       throw new Error("invalid_note_read_evidence");
     // Narrow unknown fields only AFTER the complete source/evidence contract passed.
     const verified = result as typeof result & {
       id:string;revision:number;title:string;content:string;offset:number;
       totalChars:number;hasMore:boolean;nextOffset?:number;
-      evidence:Record<string,unknown>;
+      evidence:Record<string,unknown>;origin?:NoteReadOrigin;
     };
     trackNote(handle);
-    articleCoverage.record(handle,{offset:verified.offset,content:verified.content,
+    articleCoverage.record(handle,{origin:verified.origin,offset:verified.offset,content:verified.content,
       totalChars:verified.totalChars,hasMore:verified.hasMore,title:verified.title});
-    return verified;
+    const readCoverage=articleCoverage.summary([handle]).entries[0].status;
+    const readable=readCoverage!=="link_only"&&readCoverage!=="empty_saved_note";
+    const containsText=verified.origin?.textRanges?.some(r=>r.startChar<end&&r.endChar>offset)??true;
+    if(readable && containsText && content.trim()){
+      const range=offset>0||verified.hasMore ? {startChar:offset,endChar:end} : undefined;
+      used.set(handle.id,{...handle,title:verified.title.slice(0,160),via:"assistant",
+        ...(range?{range}:{})});
+      readNotes.add(handle.id);
+    }
+    return {...verified,readCoverage};
   };
   return {
     web,used,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,

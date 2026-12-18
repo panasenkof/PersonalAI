@@ -9,7 +9,7 @@ import { queryParameters, text } from "./helpers";
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState,
 ): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[]} {
-  const {web, used, readNotes, admitMoveHandle} = turn;
+  const {web, used, admitMoveHandle} = turn;
   const searched=new Set<string>();
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
@@ -33,7 +33,7 @@ export function memoryTools(
   ];
   const readSpecs:ToolSpec[] = [
     ...(options.read ? [{
-      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
+      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
         type: "object", properties: { id: { type: "string" }, version: { type: "integer" },
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
         required: ["id", "version", "offset", "budget"], additionalProperties: false,
@@ -49,11 +49,7 @@ export function memoryTools(
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
           return { error: "invalid_memory_read_request" };
         const handle={id,version:Number(version)};
-        const result=await turn.verifiedNoteRead(handle,Number(offset),Number(budget));
-        used.set(id,{...handle,title:result.title.slice(0,160),via:"assistant",
-          ...(result.hasMore || result.offset>0 ? {range:{startChar:result.offset,endChar:result.offset+result.content.length}} : {})});
-        readNotes.add(id);
-        return {...result,readCoverage:turn.articleCoverage.summary([handle]).entries[0].status};
+        return turn.verifiedNoteRead(handle,Number(offset),Number(budget));
       },
       verify: (r: Record<string, unknown>) => typeof r.content === "string" &&
         typeof r.revision === "number" && typeof r.hasMore === "boolean" ? "read" as const : "failed" as const,

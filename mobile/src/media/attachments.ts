@@ -12,12 +12,12 @@ import { appendExtractionInTransaction, fingerprintExtractionSource } from '../l
 import type { ExtractionSegmentInput } from '../local-memory/extractions';
 import type { ImportFile } from './kinds';
 import type { FileRecognition } from './batch-recognition';
-import { mediaKind } from './kinds';
+import { mediaKind, MAX_ORIGINALS_PER_NOTE } from './kinds';
 import { sharedLinkPreview } from './messenger-share-links';
 import { validSourceCoverage, validTelegramTextObservation, type SourceCoverage, type TelegramTextObservation } from './source-provenance';
 
 export const MAX_ORIGINAL_BYTES = 80 * 1024 * 1024;
-export const MAX_ORIGINALS_PER_NOTE = 10;
+export { MAX_ORIGINALS_PER_NOTE };
 export const MAX_TOTAL_ORIGINAL_BYTES = 80 * 1024 * 1024;
 const PART_BYTES = 256 * 1024;
 export type Attachment = { id: string; entity_id: string; name: string; mime: string; size: number };

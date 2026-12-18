@@ -159,9 +159,9 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       return found;
     },
     read: async (id, version, offset, budget) => {
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
+      checkSession();
       const evidence=await readApprovedNote(profile, id, version, offset, budget);
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
+      checkSession();
       return { ...evidence };
     },
     searchSources: async (query, limit, offset) => ({

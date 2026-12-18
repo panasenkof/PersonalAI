@@ -1,3 +1,4 @@
+export const MAX_ORIGINALS_PER_NOTE = 10;
 export type ImportFile = { uri: string; name: string; mimeType?: string | null; size?: number; duration?: number };
 export type MediaKind = "image" | "audio" | "video" | "text" | "document";
 export function mediaKind(file: ImportFile): MediaKind {
