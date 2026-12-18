@@ -12,12 +12,15 @@
 
 - [Выборка](https://github.com/panasenkof/PersonalAI/blob/main/openspec/changes/verify-knowledge-selection/tasks.md) — начата с GAP-3. Далее GAP-1, GAP-2, GAP-4 и приёмка.
 - [Актуальность](https://github.com/panasenkof/PersonalAI/blob/main/openspec/changes/correct-and-withdraw-knowledge/tasks.md), [выгрузка](https://github.com/panasenkof/PersonalAI/blob/main/openspec/changes/knowledge-export/tasks.md), [свободные задачи](https://github.com/panasenkof/PersonalAI/blob/main/openspec/changes/verify-open-tasks/tasks.md) — ожидают предыдущих результатов.
+- Дополнение владельца 18.12.2026. Сразу исследовать поиск предмета по фотографии, повторные вопросы и замену оригинала описанием. Закрепить в PLAN и испытаниях после №611. Реализация последовательно после четырёх спецификаций до общей проверки в той же поставке. Проверить все виды ввода × память и интернет, фактическое представление данных, права, повтор, пустой ответ. Без внешней передачи личных данных в испытаниях.
 - Общая проверка и единый релиз впереди. До подтверждения результатов не повышать статусы приёмки.
 
 ## Точка продолжения
 
-[PR №611](https://github.com/panasenkof/PersonalAI/pull/611) · [коммит 6df51051](https://github.com/panasenkof/PersonalAI/commit/6df510518e14b13bcdbb7269bb2191a3dd221f5f) · ветка codex/knowledge-read-coverage → codex/knowledge-wave.
+[PR №611](https://github.com/panasenkof/PersonalAI/pull/611) · [коммит bb3bd150](https://github.com/panasenkof/PersonalAI/commit/bb3bd150d2edd1c67a444c57447542293a24c6d8) · ветка codex/knowledge-read-coverage → codex/knowledge-wave.
 
 GAP-3, часть §2.1–2.3. Общая классификация URL, комментария и сохранённого текста, пропуски PDF и аудио, проверка фактически прочитанных диапазонов, отказ от ссылки на служебный адрес. Нет изменения схемы и индекса. До исправления пять проверок выявили ошибки. После — 441 тест в 33 наборах, TypeScript, OpenSpec strict, проверки архитектуры, реестров и стоимости. Два запуска selection-measurement.ts дали SHA-256 2f1aa7124ff4e2101901998c9caa2a42f17978e7263d9705e2a7dab69a9b89ff, ровно шесть ожидаемых отличий от baseline.json. Последующий контроль обязателен для D04, локаторов сегментов и перехода к фактическому источнику, включая возврат, изменение версии, отзыв и AppLock. Не считать весь GAP-3 закрытым. Нет физической проверки и живой модели.
 
-Состояние на 18.12.2026 21:39 МСК. Основная сессия ведёт проверку №611, сверить перед продолжением. Дождаться CI точного head, исправить ошибки, повторить сверку и при успехе слить только в общую ветку. Дальше продолжать GAP-3 с D04 и проверкой локатора.
+Первый запуск 50362711989 выявил устаревшие эталоны prompt и tools. Сверены только две ожидаемые фразы в двух файлах .snap, иных изменений нет. Все 6 тестов golden и 3 снимка прошли.
+
+Проверить [повтор CI](https://github.com/panasenkof/PersonalAI/actions/runs/50363796869), полный Jest, фактический diff и целевое дерево. Дальше зафиксировать входные данные поиска, затем продолжить портрет свидетельства D04.
