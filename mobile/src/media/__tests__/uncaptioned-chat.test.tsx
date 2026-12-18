@@ -146,3 +146,30 @@ test("the owner selects positions independently of text-only save",()=>{
   fireEvent.press(ui.getByText("Сохранить текст"));
   expect(onApprove).toHaveBeenCalledWith(draft);
 });
+
+test("D04: a parent report keeps the event link and every checked version on navigation",()=>{
+  const open=jest.fn();
+  const event={id:"e",version:2,field:"text" as const,startChar:0,endChar:13};
+  const props:React.ComponentProps<typeof ChatRowView>={
+    t,item:{id:"row",viewKey:"row",role:"assistant",text:"Два основания",
+      memory:[{id:"n",title:"Окно",version:3,event,via:"assistant"},
+        {id:"b",title:"Полив",version:5,via:"assistant"},
+        {id:"c",title:"Капельница",version:7,range:{startChar:1,endChar:4},via:"assistant"}],
+      articleReadReport:{kind:"selected_saved_note_reads",selectedCount:1,
+        entries:[{id:"n",selectedIndex:0,title:"Рассада",version:3,status:"complete_saved_note_text",verifiedChars:6}]}},
+    profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
+    onSaveReply:noop,onOpenNote:open,onRetryRequest:noop,onPhotoAction:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:noop,
+  };
+  const ui=render(<ChatRowView {...props}/>);
+  fireEvent.press(ui.getByLabelText("Открыть запись Окно"));
+  expect(open).toHaveBeenLastCalledWith("n",undefined,{id:"n",version:3,event});
+  fireEvent.press(ui.getByLabelText("Открыть запись Полив"));
+  expect(open).toHaveBeenLastCalledWith("b",undefined,{id:"b",version:5});
+  fireEvent.press(ui.getByText("Ещё источники (1)"));
+  fireEvent.press(ui.getByLabelText("Открыть запись Капельница"));
+  expect(open).toHaveBeenLastCalledWith("c",undefined,{id:"c",version:7,range:{startChar:1,endChar:4}});
+  fireEvent.press(ui.getByLabelText("Показать проверку прочитанных материалов"));
+  fireEvent.press(ui.getByLabelText("Открыть исходную запись 1: Рассада"));
+  expect(open).toHaveBeenLastCalledWith("n",undefined,{id:"n",version:3});
+});

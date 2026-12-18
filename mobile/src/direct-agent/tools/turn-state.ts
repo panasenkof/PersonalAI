@@ -43,6 +43,13 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   notes.forEach(trackNote);
   const web = createWebTools(options, sources, notes);
   const used = new Map(initialUsed.map(n => [n.id, n]));
+  // The event is not part of the parent body. A second read of that same
+  // revision may refresh its title but must not replace the event locator.
+  function rememberSource(note:UsedNote) {
+    const prior=used.get(note.id);
+    used.set(note.id,!note.event && prior?.event && prior.version===note.version
+      ? {...prior,title:note.title,via:note.via} : note);
+  }
   // IDs/versions are admitted ONLY from verified current-turn memory readers.
   // The model cannot invent a record ID and submit it directly to a move tool.
   const moveHandles = new Map<string,number>();
@@ -186,14 +193,14 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     const containsText=verified.origin?.textRanges?.some(r=>r.startChar<end&&r.endChar>offset)??true;
     if(readable && containsText && content.trim()){
       const range=offset>0||verified.hasMore ? {startChar:offset,endChar:end} : undefined;
-      used.set(handle.id,{...handle,title:verified.title.slice(0,160),via:"assistant",
+      rememberSource({...handle,title:verified.title.slice(0,160),via:"assistant",
         ...(range?{range}:{})});
       readNotes.add(handle.id);
     }
     return {...verified,readCoverage};
   };
   return {
-    web,used,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
+    web,used,rememberSource,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedNoteRead,

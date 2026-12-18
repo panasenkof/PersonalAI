@@ -61,7 +61,7 @@ export function ChatRowView({
   onOpenHistory: (source:HistorySource) => void;
 }) {
   const [expanded,setExpanded]=React.useState(false);
-  const links=(item.memory || []).filter(m=>!m.photo && !item.articleReadReport?.entries.some(e=>e.id===m.id));
+  const links=(item.memory || []).filter(m=>!m.photo && (m.event || !item.articleReadReport?.entries.some(e=>e.id===m.id)));
   const saved = item.role === "info" && !item.error && item.memory?.length === 1 ? item.memory[0] : undefined;
   if (saved) return <Pressable disabled={receiptDisabled} accessibilityState={{disabled:receiptDisabled}}
     accessibilityRole={receiptDisabled?"text":"link"} accessibilityLabel={receiptDisabled?item.text+" "+saved.title:"Открыть запись " + saved.title}
@@ -141,7 +141,7 @@ export function ChatRowView({
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
           {(expanded ? links : links.slice(0,2)).map(m => <Pressable key={m.id} accessibilityRole="link" accessibilityLabel={"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
-              onPress={() => onOpenNote(m.id,undefined,(m.event || m.range) && m.version ? {id:m.id,version:m.version,...(m.event ? {event:m.event}:{range:m.range})} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
+              onPress={() => onOpenNote(m.id,undefined,m.version ? {id:m.id,version:m.version,...(m.event ? {event:m.event}:m.range ? {range:m.range}:{})} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
               <Text style={{color:t.accent,flex:1}}>{m.title}</Text>
               <Feather name="chevron-right" size={18} color={t.secondary} />
             </Pressable>)}
@@ -155,7 +155,7 @@ export function ChatRowView({
           </Text> : null}
         {item.role === "assistant" && !item.streaming && item.articleReadReport ?
           <ArticleReadSources report={item.articleReadReport} answerText={item.text}
-            onOpen={noteId=>onOpenNote(noteId)} /> : null}
+            onOpen={(id,version)=>onOpenNote(id,undefined,{id,version})} /> : null}
         {item.role === "assistant" && !item.streaming && item.articlePage?.nextCursor ?
           <View style={{ alignSelf: "flex-start" }}>
             <NebulaAction icon="chevron-down" label="Показать ещё" size="compact"

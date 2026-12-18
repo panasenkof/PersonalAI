@@ -9,7 +9,7 @@ import { queryParameters, text } from "./helpers";
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState,
 ): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[]} {
-  const {web, used, admitMoveHandle} = turn;
+  const {web, rememberSource, admitMoveHandle} = turn;
   const searched=new Set<string>();
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
@@ -24,7 +24,7 @@ export function memoryTools(
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
         const found=matchingSnippets(options.prompt,matches).slice(0,5);
         found.forEach(turn.trackNote);
-        for (const n of usedNotes(found, "assistant")) used.set(n.id, n);
+        usedNotes(found, "assistant").forEach(rememberSource);
         found.forEach(admitMoveHandle);
         web.addNotes(found);
         options.diagnostic?.("memory.tool_search", { queryChars: query.length, found: found.length, noteIds: found.map(n => n.id), excerptCount: found.filter(n => n.excerptOnly).length }, { query });

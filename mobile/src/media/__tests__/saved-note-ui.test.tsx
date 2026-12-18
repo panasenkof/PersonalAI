@@ -1,5 +1,5 @@
 import React from "react";
-import {act,fireEvent,render} from "@testing-library/react-native";
+import {act,fireEvent,render,waitFor} from "@testing-library/react-native";
 import {MemoryNoteScreen} from "../../screens/MemoryNoteScreen";
 import {applyRecognitionCandidate} from "../attachments";
 import {pendingAttachmentText} from "../saved-text";
@@ -8,6 +8,9 @@ const mockNote={id:"n",record_version:1,record_status:"active",collection_id:"c"
   title:"Бронь",kind:"note",sensitivity:"sensitive",payload:{body:"Отпуск",source_file:"бронь.txt",source_unread_files:[0]}};
 const mockParams:{entityId:string;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
 const mockCurrent=jest.fn();
+const mockObservation=jest.fn();
+const mockUnlocked=jest.fn(()=>true);
+let mockSession:(unlocked:boolean)=>void;
 const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
 jest.mock("@react-navigation/native",()=>({useNavigation:()=>({}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
@@ -15,8 +18,8 @@ jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:
 jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
-  noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:"sensitive"}],aliases:async()=>[],indexTerms:async()=>[]})}));
-jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:()=>()=>{},localMemorySessionUnlocked:()=>true}));
+  observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:"sensitive"}],aliases:async()=>[],indexTerms:async()=>[]})}));
+jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
 jest.mock("../../local-memory/sections",()=>({SECTIONS:[],collectionTree:()=>[],ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:"sensitive"}]}));
 jest.mock("../../components/BottomSheet",()=>({BottomSheet:({visible,children}:any)=>visible?children:null}));
 jest.mock("../../components/NoteAiEditor",()=>({NoteAiEditor:()=>null}));
@@ -75,5 +78,67 @@ test("a range from a chat opens at the checked version and never substitutes ano
     const revoked=render(<MemoryNoteScreen/>);
     expect(await revoked.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
     expect(revoked.queryByText("Фрагмент из ответа · тпу")).toBeNull();
+    expect(revoked.queryByTestId("note-edit-action")).toBeNull();
+    expect(revoked.queryByText(/Отпуск|Бронь/)).toBeNull();
+  } finally {delete mockParams.eventSource;}
+});
+
+test.each(["version","owner","event","permission","range","lock"])("D04: %s invalidates the source before rendering note actions",async failure=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockParams.eventSource={id:"n",version:failure==="version"?2:1,event:{
+    id:"o",version:1,field:"text",startChar:0,endChar:failure==="range"?99:13}};
+  mockObservation.mockResolvedValue({id:"o",entity_id:failure==="owner"?"other":"n",
+    record_version:failure==="event"?2:1,occurred_at:"2026-03-01",payload:{text:"Петуния 5 мая"}});
+  mockCurrent.mockResolvedValue(failure!=="permission");
+  mockUnlocked.mockReturnValue(failure!=="lock");
+  try {
+    const ui=render(<MemoryNoteScreen/>);
+    expect(await ui.findByText("Событие изменилось или больше недоступно.")).toBeTruthy();
+    expect(ui.queryByTestId("note-edit-action")).toBeNull();
+    expect(ui.queryByText(/Петуния|Отпуск|Бронь/)).toBeNull();
+  } finally {delete mockParams.eventSource;mockUnlocked.mockReturnValue(true);}
+});
+
+test.each([true,false])("D04: event access must remain uninterrupted up to rendering (%s)",async interrupted=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockParams.eventSource={id:"n",version:1,event:{id:"o",version:1,field:"text",startChar:0,endChar:13}};
+  mockObservation.mockResolvedValue({id:"o",entity_id:"n",record_version:1,occurred_at:"2026-03-01",
+    payload:{text:"Петуния 5 мая. Другая фраза"}});
+  let allow!:(v:boolean)=>void;
+  const gate=new Promise<boolean>(resolve=>{allow=resolve;});
+  mockCurrent.mockClear().mockReturnValueOnce(gate);
+  try {
+    const ui=render(<MemoryNoteScreen/>);
+    await waitFor(()=>expect(mockCurrent).toHaveBeenCalledWith([mockParams.eventSource]));
+    expect(ui.queryByTestId("note-edit-action")).toBeNull();
+    if (interrupted) act(()=>{mockSession(false);mockSession(true);});
+    await act(async()=>allow(true));
+    if(interrupted){
+      expect(await ui.findByText("Событие изменилось или больше недоступно.")).toBeTruthy();
+      expect(ui.queryByTestId("note-edit-action")).toBeNull();
+      expect(ui.queryByText(/Петуния|Бронь|Отпуск/)).toBeNull();
+      return;
+    }
+    expect(await ui.findByText(/Событие.*01\.03\.2026.*Петуния 5 мая/)).toBeTruthy();
+    expect(ui.queryByText(/Другая фраза/)).toBeNull();
+    expect(ui.getByTestId("note-edit-action")).toBeTruthy();
+  } finally {delete mockParams.eventSource;}
+});
+
+test.each([true,false])("opening the complete note also requires its exact version and access (%s)",async allowed=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockParams.eventSource={id:"n",version:1};
+  mockCurrent.mockClear().mockResolvedValueOnce(allowed);
+  try {
+    const ui=render(<MemoryNoteScreen/>);
+    await waitFor(()=>expect(mockCurrent).toHaveBeenCalledWith([{id:"n",version:1}]));
+    if(allowed) {
+      expect(await ui.findByTestId("note-edit-action")).toBeTruthy();
+      expect(ui.queryByText(/Событие из ответа ИИ|Событие изменилось/)).toBeNull();
+    } else {
+      expect(await ui.findByText("Запись изменилась или больше недоступна.")).toBeTruthy();
+      expect(ui.queryByTestId("note-edit-action")).toBeNull();
+      expect(ui.queryByText(/Отпуск|Бронь/)).toBeNull();
+    }
   } finally {delete mockParams.eventSource;}
 });

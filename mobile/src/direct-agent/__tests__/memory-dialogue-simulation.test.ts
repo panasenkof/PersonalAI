@@ -548,3 +548,63 @@ test("a trip spans several receipts, a repeated charge, a cancellation and an un
     expect(turn.answer.memory?.map(m=>m.id).sort()).toEqual(records.map(r=>r.id).sort());
   }finally{f.sql.close();}
 });
+
+test.each(["2026-03-01","2026-03-01T22:13:46.000Z"])("D04: an observation timestamp %s is distinct from a date in its text",async occurred_at=>{
+  const f=fixture();
+  try {
+    const id=await saveApprovedNote("guest",{title:"Рассада",body:"Подоконник"},f.repo);
+    await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-04-04",
+      payload:{text:"Петуния закрытая"},sensitivity:"secret"});
+    await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-06-22",
+      payload:{text:"Удобрение внесено"}});
+    const event=await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at,
+      payload:{text:"Петуния 5 мая"}});
+    const hits=await f.lookup("Петуния");
+    expect(hits[0]).toMatchObject({id,version:1,eventText:"Петуния 5 мая",eventOccurredAt:occurred_at,
+      event:{id:event.id,version:1,field:"text",startChar:0,endChar:13}});
+    expect(JSON.stringify(hits)).not.toMatch(/закрытая|2026-04-04|2026-06-22|Удобрение/);
+    const parent=await f.read(id,1);
+    expect(JSON.stringify(parent)).not.toContain("Петуния");
+    expect(parent).not.toHaveProperty("eventOccurredAt");
+  } finally {f.sql.close();}
+});
+
+test("D04: an impossible legacy date does not turn into evidence for another day",async()=>{
+  const f=fixture();
+  try {
+    const id=await saveApprovedNote("guest",{title:"Детали",body:"Коробка"},f.repo);
+    await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-02-30",payload:{text:"Плата контроллера"}});
+    const [hit]=await f.lookup("Плата");
+    expect(hit.eventText).toBe("Плата контроллера");
+    expect(hit).not.toHaveProperty("eventOccurredAt");
+  } finally {f.sql.close();}
+});
+
+test("D04: reading the parent keeps the verified observation link through reload",async()=>{
+  const f=fixture();
+  try {
+    const id=await saveApprovedNote("guest",{title:"Окно",body:"Подоконник"},f.repo);
+    const event=await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-03-01",
+      payload:{text:"Петуния 5 мая"}});
+    const verifyNotes=jest.fn((refs:import("../../local-memory/types").NoteSource[])=>
+      require("../memory").verifyNoteSources("guest",refs,f.repo));
+    const {answer,transport}=await f.run("Петуния",[
+      {tool:"read_local_note",args:{id,version:1,offset:0,budget:1200}},
+      {answer:"Даты различаются."},
+    ],[],{verifyNotes});
+    const ref={id,version:1,event:{id:event.id,version:1,field:"text",startChar:0,endChar:13}} as const;
+    expect(answer.memory?.[0]).toMatchObject(ref);
+    expect(verifyNotes).toHaveBeenLastCalledWith(expect.arrayContaining([ref,{id,version:1}]));
+    const sent=JSON.stringify(transport.mock.calls[0]);
+    expect(sent).toContain("2026-03-01");
+    expect(sent).toContain("Петуния 5 мая");
+    const parsed=parseConversation(JSON.stringify({id:"c",title:"",createdAt:"now",updatedAt:"now",
+      question:"",drafts:[],rows:[{...answer,id:"r",role:"assistant"}]}));
+    const links=parsed?.rows[0].memory;
+    expect(links).toHaveLength(1);
+    expect(links?.[0]).toMatchObject(ref);
+    expect(JSON.stringify(links)).not.toMatch(/2026-03-01|Петуния/);
+    await f.repo.reviseObservation(event.id,1,{text:"Исправлено"},"Правка");
+    expect(await f.repo.noteSourcesCurrent([ref])).toBe(false);
+  } finally {f.sql.close();}
+});
