@@ -5,6 +5,7 @@ import * as Crypto from "expo-crypto";
  * an unbounded semantic claim about every matching record. */
 import type * as SQLite from "expo-sqlite";
 import { ftsPhrase } from "./query";
+import { isCalendarDate, isRecordedInstant } from "./temporal-claims";
 
 export type AllowedListOptions = {
   collectionId?: string; query?: string; limit?: number;
@@ -26,6 +27,10 @@ export type AllowedListOptions = {
   /** Article selection sorts by when it was saved, not when later edited. */
   sortBySaved?: boolean;
 };
+export type NoteFilter = Pick<AllowedListOptions,"query"|"collectionId"|"includeDescendants"|
+  "savedFrom"|"savedBefore"|"publicationFrom"|"publicationBefore"|"unknownPublicationOnly"|"linkedOnly"|"sortBySaved">;
+export type NotePageOptions = NoteFilter & Pick<AllowedListOptions,"limit"|"beforeId"|"beforeCreatedAt"|"beforeUpdatedAt">;
+
 type Db = Pick<SQLite.SQLiteDatabase, "getAllAsync" | "getFirstAsync">;
 type Row = { id: string; record_version: number; title: string | null;
   updated_at: string; created_at: string; collection_name: string; duplicate_count?: number; publication_day?: string | null };
@@ -46,18 +51,16 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
   if (terms !== undefined && (!Array.isArray(terms) || !terms.length || terms.length > 12 ||
       terms.some(t => typeof t !== "string" || t.trim().length < 2 || t.length > 100) || term))
     throw new Error("invalid_catalog_query_terms");
-  const iso = (v: string | undefined) => v === undefined || (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v)));
+  const iso=(v:string|undefined)=>v===undefined || isRecordedInstant(v);
   if (!iso(options.savedFrom) || !iso(options.savedBefore) ||
       (options.savedFrom && options.savedBefore && options.savedFrom >= options.savedBefore))
     throw new Error("invalid_catalog_date_window");
-  const dateOnly=(v:string|undefined) => v===undefined || (/^\d{4}-\d{2}-\d{2}$/.test(v) &&
-    Number.isFinite(Date.parse(v+"T00:00:00Z")) &&
-    new Date(v+"T00:00:00Z").toISOString().startsWith(v));
+  const dateOnly=(v:string|undefined)=>v===undefined || isCalendarDate(v);
   if(!dateOnly(options.publicationFrom) || !dateOnly(options.publicationBefore) ||
      (options.publicationFrom !== undefined) !== (options.publicationBefore !== undefined) ||
      (options.publicationFrom && options.publicationBefore && options.publicationFrom>=options.publicationBefore) ||
      ((options.publicationFrom || options.publicationBefore) && (options.savedFrom || options.savedBefore)) ||
-     (options.unknownPublicationOnly && (!options.linkedOnly || options.publicationFrom || options.publicationBefore)))
+     (options.unknownPublicationOnly && (!options.linkedOnly || options.publicationFrom || options.publicationBefore || options.savedFrom || options.savedBefore)))
     throw new Error("invalid_catalog_publication_window");
   const where = ["e.record_status='active'", "e.domain='notes'", "e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "e.sensitivity IN ('standard','inherit')"];
@@ -84,7 +87,8 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
   // confirmed HTML import, not independent verification of a publication day.
   const hasClaim="json_type(e.payload_json,'$.source_publication_date')='text' AND " +
     "json_extract(e.payload_json,'$.source_publication_evidence')='html_meta' AND " +
-    "length(json_extract(e.payload_json,'$.source_publication_date'))=10 AND " +
+    "json_extract(e.payload_json,'$.source_publication_date') GLOB '[1-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND " +
+    "date(json_extract(e.payload_json,'$.source_publication_date'),'+0 days')=json_extract(e.payload_json,'$.source_publication_date') AND " +
     "json_extract(e.payload_json,'$.source_publication_attribute') IN ('article:published_time','datePublished')";
   if(options.publicationFrom && options.publicationBefore) {
     where.push(hasClaim);

@@ -1,9 +1,63 @@
 import type { DirectAgentOptions } from "../engine";
-import type { CatalogHandle } from "../../local-memory/agent-catalog";
+import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
+import { calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
 import type { ToolSpec, TurnState } from "./types";
 import { queryParameters, text } from "./helpers";
+
+const optionalText={type:["string","null"]};
+const filterFields={
+  query:optionalText,collectionId:optionalText,
+  includeDescendants:{type:"boolean",description:"Включить вложенные разделы только с collectionId"},
+  savedFrom:{...optionalText,description:"Дата сохранения с местного дня YYYY-MM-DD включительно. Не дата события."},
+  savedBefore:{...optionalText,description:"До местного дня YYYY-MM-DD исключительно. Укажи обе границы."},
+  publicationFrom:{...optionalText,description:"Для ссылок с заявленной датой публикации. День YYYY-MM-DD включительно, отдельно от сохранения."},
+  publicationBefore:{...optionalText,description:"Конечный день публикации YYYY-MM-DD исключительно."},
+  unknownPublicationOnly:{type:"boolean",description:"Только ссылки без надёжной даты публикации, без других дат."},
+};
+const pageFields={limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
+
+type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore">>;
+function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
+  if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return;
+  const {query,collectionId,includeDescendants,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
+  if((query!=null && (typeof query!=="string" || !query.trim() || query.length>200)) ||
+    (collectionId!=null && (typeof collectionId!=="string" || !collectionId)) ||
+    (includeDescendants!==undefined && typeof includeDescendants!=="boolean") ||
+    (includeDescendants && !collectionId) ||
+    (unknownPublicationOnly!==undefined && typeof unknownPublicationOnly!=="boolean"))return;
+  const base:NoteFilter={...(typeof query==="string"?{query:query.trim()}:{}),
+    ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{})};
+  const saved=savedFrom!=null || savedBefore!=null,published=publicationFrom!=null || publicationBefore!=null;
+  if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)>1)return;
+  if(saved){
+    if(typeof savedFrom!=="string" || typeof savedBefore!=="string" || savedFrom>=savedBefore)return;
+    if(isCalendarDate(savedFrom) && isCalendarDate(savedBefore)) {
+      // Keep the original absolute interval for count and all pages of this turn.
+      const key=savedFrom+"/"+savedBefore;
+      let interval=windows.get(key);
+      if(!interval){
+        try {
+          const from=calendarBoundary(savedFrom).toISOString(),before=calendarBoundary(savedBefore).toISOString();
+          if(from>=before)return;
+          interval={savedFrom:from,savedBefore:before};
+          windows.set(key,interval);
+        } catch { return; }
+      }
+      return {...base,sortBySaved:true,...interval};
+    }
+    if(isRecordedInstant(savedFrom) && isRecordedInstant(savedBefore))
+      return {...base,sortBySaved:true,savedFrom,savedBefore};
+    return;
+  }
+  if(published) {
+    if(typeof publicationFrom!=="string" || typeof publicationBefore!=="string" ||
+      !isCalendarDate(publicationFrom) || !isCalendarDate(publicationBefore) || publicationFrom>=publicationBefore)return;
+    return {...base,linkedOnly:true,sortBySaved:true,publicationFrom,publicationBefore};
+  }
+  return unknownPublicationOnly ? {...base,linkedOnly:true,sortBySaved:true,unknownPublicationOnly:true} : base;
+}
 
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
@@ -55,30 +109,30 @@ export function memoryTools(
         typeof r.revision === "number" && typeof r.hasMore === "boolean" ? "read" as const : "failed" as const,
     }] : []),
   ];
+  const windows:SavedWindows=new Map();
   let continuation:{filter:string;cursor:string;records:CatalogHandle[]}|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
       definition: { name: "list_local_notes", description: "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
-        type: "object", properties: { query: { type: ["string", "null"] }, collectionId: { type: ["string", "null"] },
-          includeDescendants: { type:"boolean" }, limit: { type: ["integer", "null"] }, beforeUpdatedAt: { type: ["string", "null"] }, beforeId: { type: ["string", "null"] } },
-        required: ["query","collectionId","limit","beforeUpdatedAt","beforeId"], additionalProperties: false,
+        type:"object",properties:{...filterFields,...pageFields},
+        required:[...Object.keys(filterFields),...Object.keys(pageFields)], additionalProperties: false,
       } }, effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
-        const opts = {
-          ...(typeof args.collectionId === "string" ? { collectionId: args.collectionId } : {}),
-          ...(typeof args.query === "string" ? { query: args.query } : {}),
-          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
-          ...(typeof args.includeDescendants === "boolean" ? {includeDescendants:args.includeDescendants} : {}),
-          ...(typeof args.beforeUpdatedAt === "string" ? { beforeUpdatedAt: args.beforeUpdatedAt } : {}),
-          ...(typeof args.beforeId === "string" ? { beforeId: args.beforeId } : {}),
-        };
-        if (Object.keys(args).some(key => !["query","collectionId","includeDescendants","limit","beforeUpdatedAt","beforeId"].includes(key) ||
-          (args[key] !== null && !(key in opts)))) return { error: "invalid_catalog_arguments" };
-        const filter=JSON.stringify([opts.query,opts.collectionId,!!opts.includeDescendants]);
-        const cursor=(t:unknown,id:unknown)=>JSON.stringify([t,id]);
-        const next=opts.beforeId!==undefined || opts.beforeUpdatedAt!==undefined;
-        if(next && (continuation?.filter!==filter || continuation.cursor!==cursor(opts.beforeUpdatedAt,opts.beforeId)))
-          return {error:"invalid_catalog_cursor"};
+        const scope=noteFilter(args,windows,true);
+        const {beforeUpdatedAt,beforeCreatedAt,beforeId,limit}=args;
+        if(!scope || (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>50)))
+          return {error:"invalid_catalog_arguments"};
+        const filter=JSON.stringify(scope);
+        const cursor=(o:NotePageOptions)=>JSON.stringify([o.beforeUpdatedAt,o.beforeCreatedAt,o.beforeId]);
+        const next=beforeId!=null || beforeUpdatedAt!=null || beforeCreatedAt!=null;
+        const opts:NotePageOptions={...scope,...(typeof limit==="number"?{limit}:{}),
+          ...(typeof beforeUpdatedAt==="string"?{beforeUpdatedAt}:{}),
+          ...(typeof beforeCreatedAt==="string"?{beforeCreatedAt}:{}),
+          ...(typeof beforeId==="string"?{beforeId}:{})};
+        if(next && (typeof beforeId!=="string" ||
+          (scope.sortBySaved ? typeof beforeCreatedAt!=="string" || beforeUpdatedAt!=null :
+            typeof beforeUpdatedAt!=="string" || beforeCreatedAt!=null) ||
+          continuation?.filter!==filter || continuation.cursor!==cursor(opts)))return {error:"invalid_catalog_cursor"};
         const prior=next?continuation?.records:undefined;
         continuation=undefined;
         const page=await options.list!(opts,prior);
@@ -88,8 +142,8 @@ export function memoryTools(
           const records=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
           records.forEach(n=>{turn.trackNote(n);admitMoveHandle(n);});
           const c=page.nextCursor as typeof opts|undefined;
-          if(page.hasMore && c?.beforeId && c.beforeUpdatedAt)
-            continuation={filter,cursor:cursor(c.beforeUpdatedAt,c.beforeId),records:[...(prior||[]),...records]};
+          if(page.hasMore && c?.beforeId && (scope.sortBySaved?c.beforeCreatedAt:c.beforeUpdatedAt))
+            continuation={filter,cursor:cursor(c),records:[...(prior||[]),...records]};
         } else return {error:"invalid_catalog_result"};
         return page;
       },
@@ -98,22 +152,12 @@ export function memoryTools(
     }] : []),
     ...(options.count ? [{
       definition: { name: "count_local_notes", description: "Количество только разрешённых активных заметок. При collectionId по умолчанию считаются только непосредственные записи. Если пользователь спрашивает обо всём дереве, укажи includeDescendants=true: поиск по вложенным разделам с сохранением ACL. Не интерпретируй ноль в приватном/недоступном разделе как отсутствие записей; query — точная FTS-фраза.", parameters: {
-        type: "object", properties: { query: { type: ["string", "null"] }, collectionId: { type: ["string", "null"] },
-          includeDescendants: { type: "boolean", description: "Включить все вложенные разделы (только с collectionId)" } },
-        required: ["query","collectionId"], additionalProperties: false,
+        type:"object",properties:filterFields,
+        required:Object.keys(filterFields), additionalProperties: false,
       } }, effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
-        if (Object.keys(args).some(key => !["query","collectionId","includeDescendants"].includes(key)) ||
-            (args.query != null && typeof args.query !== "string") ||
-            (args.collectionId != null && typeof args.collectionId !== "string") ||
-            (args.includeDescendants !== undefined && typeof args.includeDescendants !== "boolean")) {
-          return { error: "invalid_catalog_arguments" };
-        }
-        return options.count!({
-          ...(typeof args.query === "string" ? { query: args.query } : {}),
-          ...(typeof args.collectionId === "string" ? { collectionId: args.collectionId } : {}),
-          ...(args.includeDescendants === true ? { includeDescendants: true } : {}),
-        });
+        const scope=noteFilter(args,windows);
+        return scope ? options.count!(scope) : {error:"invalid_catalog_arguments"};
       },
       verify: (r: Record<string, unknown>) => typeof r.count === "number" &&
         r.scope === "standard_active_notes" ? "read" as const : "failed" as const,
