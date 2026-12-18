@@ -2155,3 +2155,15 @@ test("literal identifiers survive lexical cutoffs and vector fusion, hints canno
   expect(await find("Какая партия не поступила в 2030?")).toEqual([]);
   expect((await find("Сравни ЖР-042 и ЖР-0042")).map(h=>h.entity.id).sort()).toEqual([target.id,sample.id].sort());
 });
+
+test("equivalent FTS steps reuse one query, retain both weights and never cache across calls",async()=>{
+  const db=new FakeSqlite(),repo=new SqliteMemoryRepository(db as never);
+  const c=await repo.createCollection({name:"Сад",slug:"garden",sensitivity:"standard"});
+  const note=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Участок",payload:{body:"Клён"}});
+  const reads=jest.spyOn(db,"getAllAsync");
+  const search=()=>repo.searchMemory("Клён",{collectionIds:[c.id]});
+  expect(await search()).toMatchObject([{entity:{id:note.id},score:6,chunk:"Клён"}]);
+  expect(reads.mock.calls.filter(([sql])=>sql.includes("MATCH ?"))).toHaveLength(1);
+  await repo.setEntityStatus(note.id,note.record_version,"archived");
+  expect(await search()).toEqual([]);
+});

@@ -200,11 +200,16 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
     const lexicalCandidates = Math.min(300,Math.max(32,limit * 3));
     const identifiers=searchIdentifiers(query);
     const exactChunks=new Map<string,string>();
+    // Only share equivalent SQL reads inside this invocation. Replay every
+    // step in its original order, including its weight and chunk preference.
+    const reads=new Map<string,Row[]>();
     for (const step of searchSteps(query)) {
-      const rows = await matches(db,step.term, { prefix: step.prefix, column: step.column }, {
+      const key=ftsPhrase(step.term.replace(/[А-ЯA-Z]/g,c=>c.toLowerCase()),step.prefix,step.column);
+      const rows = reads.get(key) ?? await matches(db,step.term,step, {
         status: "active", collectionIds: options.collectionIds, sensitivities: options.sensitivities,
         limit: lexicalCandidates, offset: 0,
       });
+      reads.set(key,rows);
       for (const row of rows) {
         const id = String(row.id);
         const found = scored.get(id) || { row, score: 0, order: scored.size, chunk: null, weight: 0 };
