@@ -1927,7 +1927,7 @@ test("MSG-6.C8: imported Share replay, original owners, provenance, tags and sea
   expect((await db.getFirstAsync<any>("SELECT entity_id FROM memory_attachments WHERE id=?",
     ["original-123"]))?.entity_id).toBe(main.id);
   expect((await repo.searchNotes("InvoiceOriginal2026")).map(x=>x.id)).toContain(main.id);
-  expect((await repo.searchNotes("",50,0,{tag:"рецепты"})).map(x=>x.id)).toContain(main.id);
+  expect((await repo.searchNotes("Оригинал")).map(x=>x.id)).toContain(main.id);
   await repo.undoNotes(token);
   const restored=(await repo.entity(shared.id))!;
   expect(restored.record_status).toBe("active");

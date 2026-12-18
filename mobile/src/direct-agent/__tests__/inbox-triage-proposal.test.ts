@@ -14,11 +14,11 @@ const sections=[
 ];
 const ctx={sections,wasReadThisTurn:(id:string,version:number)=>id==="n1"&&version===4 || id==="n2"&&version===7};
 const row=(noteId="n1",expectedVersion=4,targetSectionSlug="research")=>({
-  noteId,expectedVersion,targetSectionSlug,tags:["AI","Планы"],reason:"Подходящий раздел",
+  noteId,expectedVersion,targetSectionSlug,reason:"Подходящий раздел",
 });
 test("S9-1c1: accepted rows are normalized, only confirmed subset is selectable",()=>{
   const proposed=validateInboxTriageProposal({items:[row(),row("n2",7,"projects")]},ctx);
-  expect(proposed.items[0].tags).toEqual(["ai","планы"]);
+  expect(proposed.items[0]).not.toHaveProperty("tags");
   expect(selectInboxTriageItems(proposed,["n2"])).toEqual([proposed.items[1]]);
   expect(()=>selectInboxTriageItems(proposed,["n1","n1"])).toThrow("invalid_inbox_triage_selection");
   expect(()=>selectInboxTriageItems(proposed,[])).toThrow("invalid_inbox_triage_selection");
@@ -42,7 +42,7 @@ test("S9-1c1: protected, secret, orphaned and nonstandard destinations rejected"
 });
 test("S9-1c1: invalid tags and reader revocation fail closed",()=>{
   expect(()=>validateInboxTriageProposal({items:[{...row(),tags:["abc!"]}]},ctx))
-    .toThrow("invalid_inbox_triage_tags");
+    .toThrow("invalid_inbox_triage_item");
   expect(()=>validateInboxTriageProposal({items:[row()]},{
     ...ctx,wasReadThisTurn:()=>false,
   })).toThrow("inbox_triage_note_not_read_this_turn");

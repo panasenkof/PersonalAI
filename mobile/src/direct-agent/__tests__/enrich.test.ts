@@ -237,7 +237,7 @@ test("on DeepSeek's own API index words use the fast model with thinking off and
   expect(other.model).toBe("some-model"); expect(other.thinking).toBeUndefined(); expect(other.response_format).toBeUndefined();
 });
 
-test("SEARCH-META: one LLM pass fills real tag facets and typed search hints, without altering verified fields",async()=>{
+test("SEARCH-META: one LLM pass ignores retired tags and fills typed search hints, without altering verified fields",async()=>{
   const {repo,car}=await setup();
   const transport=jest.fn(async()=>reply(JSON.stringify({
     terms:["автомобиль"],people:[],tags:["Шкода","авто","Шкода"],
@@ -251,32 +251,29 @@ test("SEARCH-META: one LLM pass fills real tag facets and typed search hints, wi
   expect(after.title).toBe(before.title);
   expect(after.kind).toBe(before.kind);
   expect(after.valid_from).toBeNull();
-  expect(after.payload.tags).toEqual(["авто","шкода"]);
+  expect(after.payload.tags).toBeUndefined();
+  expect(after.payload.model_search).not.toHaveProperty("tags");
   expect(after.payload.model_search).toMatchObject({
     schema:1,origin:"model:auto",topic:"Автомобили",dates:["2026-03-08"],
   });
-  expect((await repo.listNoteTags()).some(t=>["авто","шкода"].includes(t))).toBe(true);
   expect((await repo.searchNotes("автомобиль"))[0].id).toBe(car.id);
   expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).not.toContain(car.id);
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
-test("SEARCH-META: text edit refreshes LLM tags; preserves authored tags and explicit tag clearing",async()=>{
+test("SEARCH-META: overlapping suggestions cannot replace stored legacy values on refresh",async()=>{
   const {repo,car}=await setup();
-  const reply1=jest.fn(async()=>reply(JSON.stringify({terms:[],people:[],tags:["красное","машина"]}))) as unknown as typeof fetch;
+  const reply1=jest.fn(async()=>reply(JSON.stringify({terms:[],people:[],tags:["своё","машина"]}))) as unknown as typeof fetch;
   await repo.reviseEntity(car.id,1,{...car.payload,tags:["своё"]},"Добавил пользовательский тег");
   await enrichEntity(repo,car.id,settings,reply1);
   const first=(await repo.entity(car.id))!;
-  expect(first.payload.tags).toEqual(["красное","машина","своё"]);
-  const cleared={...first.payload,tags:[],model_search:{
-    ...(first.payload.model_search as object),tags:[],tagOverride:true,
-  },body:"Новый текст про машину"};
-  await repo.reviseEntity(car.id,first.record_version,cleared,"Пользователь удалил все теги");
+  expect(first.payload.tags).toEqual(["своё"]);
+  await repo.reviseEntity(car.id,first.record_version,{...first.payload,body:"Изменено тело"},"Правка");
   const reply2=jest.fn(async()=>reply(JSON.stringify({terms:["новый"],people:[],tags:["новыйтег"]}))) as unknown as typeof fetch;
   await enrichEntity(repo,car.id,settings,reply2);
   const after=(await repo.entity(car.id))!;
-  expect(after.payload.tags).toEqual([]);
-  expect((after.payload.model_search as any).tagOverride).toBe(true);
+  expect(after.payload.tags).toEqual(["своё"]);
+  expect(await repo.searchNotes("новыйтег")).toEqual([]);
   expect((await repo.searchNotes("новый"))[0].id).toBe(car.id);
 });
 
@@ -291,7 +288,7 @@ test("SEARCH-META: OCR-only notes are enriched; unrecognized original photos are
   expect(await enrichEntity(repo,photo.id,settings,transport)).toBe("enriched");
   expect(transport).toHaveBeenCalledTimes(1);
   expect(String((await repo.entity(photo.id))!.payload.tags)).not.toContain("квартира");
-  expect((await repo.entity(ocr.id))!.payload.tags).toContain("квартира");
+  expect((await repo.entity(ocr.id))!.payload.tags).toBeUndefined();
 });
 
 test("SEARCH-META: explicit opt-out never sends user text and is not pending for background backfill",async()=>{

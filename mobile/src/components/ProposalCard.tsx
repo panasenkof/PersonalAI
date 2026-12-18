@@ -80,15 +80,14 @@ export function InboxTriageProposalCard({proposal,busy,working,onConfirm,onDismi
       <View style={{flex:1,gap:3}}>
         <Text style={{color:t.text,fontWeight:"600"}}>{item.displayTitle||"Заметка"}</Text>
         <Text style={{color:t.muted,fontSize:12}}>
-          {"→ "+(item.targetSectionName||item.targetSectionSlug)+
-          (item.tags.length?" · "+item.tags.map(tag=>"#"+tag).join(" "):"")}
+          {"→ "+(item.targetSectionName||item.targetSectionSlug)}
         </Text>
         <Text style={{color:t.muted,fontSize:12}}>{item.reason}</Text>
       </View>
     </Pressable>)}
     <Text style={{color:t.muted,fontSize:12}}>
       После переноса выбранные записи станут доступны помощнику.
-      Существующие теги сохранятся. Перенос можно отменить.
+      Перенос можно отменить.
     </Text>
     <View style={{flexDirection:"row",flexWrap:"wrap",gap:8}}>
       <NebulaAction icon="check" variant="primary"
@@ -137,7 +136,7 @@ export function ChatProposalCards({ row, busy, working, onConfirm, onDismiss, on
     {approval ? <ProposalCard
       view={{heading:"Разрешить разбор «Входящих»?",
         lines:[approval.label],
-        note:"После подтверждения выбранной модели будет передано не более "+approval.limit+" записей: заголовок, до 600 символов текста и теги каждой. Без вашего согласия записи не читаются. Сейчас никаких изменений в памяти не выполняется.",
+        note:"После подтверждения выбранной модели будет передано не более "+approval.limit+" записей: заголовок, до 600 символов текста каждой. Без вашего согласия записи не читаются. Сейчас никаких изменений в памяти не выполняется.",
         confirmLabel:"Разрешить разбор",confirmIcon:"check",danger:false}}
       busy={busy} working={working} onConfirm={()=>onConfirm(approval)} onDismiss={()=>onDismiss(approval)}
       onOpenNote={onOpenNote} /> : null}

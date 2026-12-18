@@ -137,8 +137,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       turn.duplicateMergePreview=preview;
       return {status:"awaiting_user_confirmation",saved:false,
         requiresUserTap:true,keepNoteId:preview.keepNoteId,
-        noteCount:preview.noteIds.length,attachments:preview.attachmentCount,
-        sourceTagEntries:preview.sourceTagEntries};
+        noteCount:preview.noteIds.length,attachments:preview.attachmentCount};
     },
     verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false &&
       r.requiresUserTap===true ? "pending_confirmation" as const : "failed" as const,

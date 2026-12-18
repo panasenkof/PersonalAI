@@ -1,6 +1,5 @@
 import { scheduleAttachmentText } from "./saved-text";
 import { checkedRecognitions, pdfCoverageRows, unknownSegments, writeRecognition } from "./recognition-evidence";
-import { checkedNoteTags } from "../local-memory/note-tags";
 import { attachmentSourceIndex, replaceFileText } from "./batch-recognition";
 import * as Crypto from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
@@ -143,11 +142,10 @@ export const telegramSavedAlbumAlreadyImported=(profile:string,chatId:string,
   },signal);
 
 /** Note + original + receipt commit together. Cancellation never leaves a partial note. */
-export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; recognitions?: FileRecognition[]; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; tags?: string[]; generatedTags?: boolean; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
+export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; recognitions?: FileRecognition[]; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
   let job: Parameters<typeof scheduleAttachmentText>[0] | undefined;
   const savedId = await withLocalMemoryDatabase(profile, async db => {
     check(signal);
-    const tags = checkedNoteTags(input.tags);
     if (input.botMessage) {
       const ref=input.botMessage;
       if (!input.receipt || !Number.isSafeInteger(ref.botId) || ref.botId<=0 ||
@@ -199,7 +197,6 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     }
     // LLM suggestions are derived metadata, not a user-authored change of Share
     // identity. Variable model wording must not defeat exact replay detection.
-    const receiptTags = input.generatedTags ? [] : tags;
     const receiptCollectionId = input.generatedSection ? "" : input.collectionId || "";
     if (input.publicationClaim) {
       const claim=input.publicationClaim;
@@ -260,7 +257,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
       JSON.stringify([input.receipt || 'device-import', contentHash, input.title, input.body,
         input.extractedText || "", input.sensitivity, receiptCollectionId, input.sourceUrl || "",
         ...(recognitionSignature ? [recognitionSignature] : []),
-        ...(receiptTags.length ? [receiptTags] : [])]));
+      ]));
     const preview = input.receipt && input.sourceUrl ?
       sharedLinkPreview({ shareType: 'url', value: input.sourceUrl }) : null;
     const postKey = preview?.platform === 'telegram' &&
@@ -288,7 +285,6 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
           normalizedTitle, normalizedBody,
           input.extractedText || "", input.sensitivity, receiptCollectionId,
           postKey || input.sourceUrl || "", recognitionSignature,
-          ...(receiptTags.length ? [receiptTags] : []),
         ]))
       : legacyReceipt;
     async function replayIfFound(): Promise<string | null> {
@@ -325,7 +321,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     let entity: EntityRecord;
     try {
       entity = await repo.createEntity({ collection_id: col.id, domain: 'notes', title,
-      payload: { type: 'note', title, ...(input.indexEnrichmentOptOut ? {index_enrichment_opt_out:true} : {}), ...(tags.length ? {tags} : {}),  ...(input.sourceUrl ? { source_url: input.sourceUrl } : {}), ...(input.sourceCoverage ? { source_text_coverage: input.sourceCoverage } : {}), ...(input.telegramObservation ? {source_observation:input.telegramObservation} : {}), ...(input.botMessage ? {source_bot_message:{service:'telegram',channel:'bot',...input.botMessage}} : {}), ...(input.telegramSavedMessage ? {source_telegram_saved:{service:'telegram',channel:'saved',...input.telegramSavedMessage}} : {}), ...(input.publicationClaim ? { source_publication_date:input.publicationClaim.date, source_publication_evidence:input.publicationClaim.evidence, source_publication_attribute:input.publicationClaim.sourceAttribute } : {}), ...(pdfCoverage?.length ? { source_pdf_coverage: pdfCoverage } : {}), body: input.body.trim(), ...(input.extractedText ? { extracted_text: input.extractedText.trim() } : {}), ...(originals.length ? { source_file: originals[0].name, source_media: mediaKind(originals[0]),
+      payload: { type: 'note', title, ...(input.indexEnrichmentOptOut ? {index_enrichment_opt_out:true} : {}),  ...(input.sourceUrl ? { source_url: input.sourceUrl } : {}), ...(input.sourceCoverage ? { source_text_coverage: input.sourceCoverage } : {}), ...(input.telegramObservation ? {source_observation:input.telegramObservation} : {}), ...(input.botMessage ? {source_bot_message:{service:'telegram',channel:'bot',...input.botMessage}} : {}), ...(input.telegramSavedMessage ? {source_telegram_saved:{service:'telegram',channel:'saved',...input.telegramSavedMessage}} : {}), ...(input.publicationClaim ? { source_publication_date:input.publicationClaim.date, source_publication_evidence:input.publicationClaim.evidence, source_publication_attribute:input.publicationClaim.sourceAttribute } : {}), ...(pdfCoverage?.length ? { source_pdf_coverage: pdfCoverage } : {}), body: input.body.trim(), ...(input.extractedText ? { extracted_text: input.extractedText.trim() } : {}), ...(originals.length ? { source_file: originals[0].name, source_media: mediaKind(originals[0]),
         ...(targets.length ? { source_unread_files: targets.map(t => t.index) } : {}),
         ...(originals.length > 1 ? { source_attachment_ids: attachmentIds, source_files: originals.map(f => f.name.slice(0,240)), source_media_types: originals.map(mediaKind) } : {}) } : {}) },
       sensitivity: input.sensitivity, source_kind: 'user', source_ref: input.telegramSavedMessage ? 'telegram-saved' : input.botMessage ? 'telegram-bot' : input.receipt ? 'android-share' : 'device-import',

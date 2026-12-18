@@ -4,7 +4,6 @@ import { STANDARD_COLLECTIONS_SQL } from "../sections";
  * Readers are injected by the facade to avoid a second entity/collection reader.
  */
 import { indexEntity } from "../search-index";
-import { noteTagsFromPayload, checkedNoteTags } from "../note-tags";
 import { enrichable, CURRENT_MODEL_TERMS, AUTO_SEARCH_VERSION, type EnrichmentSnapshot, type SearchMetadataSuggestion } from "../enrichment-policy";
 import { MemoryAccessError, MemoryConflictError, type CollectionRecord, type EntityRecord } from "../types";
 import type { MemoryKind } from "../search-index";
@@ -71,23 +70,13 @@ export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot,
       const source = "model:auto", timestamp = now();
       let storedVersion=entity.record_version;
       if (metadata) {
-        // User-entered tags are authoritative; remove only this model's former
-        // contribution when replacing its own stale inference.
-        const previous=entity.payload.model_search as Record<string,unknown>|undefined;
-        const oldAuto=noteTagsFromPayload(previous?.tags);
-        const userTags=noteTagsFromPayload(entity.payload.tags).filter(tag=>!oldAuto.includes(tag));
-        const manuallyOverridden=previous?.tagOverride===true;
-        const inferred=checkedNoteTags(metadata.tags).slice(0,5);
-        const tags=manuallyOverridden?noteTagsFromPayload(entity.payload.tags):
-          [...new Set([...userTags,...inferred])].slice(0,12).sort();
         const nextHints={
-          schema:AUTO_SEARCH_VERSION,origin:"model:auto",tags:manuallyOverridden?[]:inferred,
-          tagOverride:manuallyOverridden,
+          schema:AUTO_SEARCH_VERSION,origin:"model:auto",
           topic:metadata.topic,summary:metadata.summary,
           titleHint:metadata.titleHint,places:metadata.places,dates:metadata.dates,
           people:metadata.people,
         };
-        const payload={...entity.payload,tags,model_search:nextHints};
+        const payload={...entity.payload,model_search:nextHints};
         const changed=await tx.runAsync(
           "UPDATE memory_entities SET payload_json=?,updated_at=?,record_version=record_version+1 WHERE id=? AND record_version=?",
           [validPayload(payload),timestamp,entity.id,entity.record_version]);

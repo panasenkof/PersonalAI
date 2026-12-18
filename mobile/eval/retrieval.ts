@@ -67,7 +67,7 @@ async function seed(db:NodeSqlite, repo:SqliteMemoryRepository, mode:string) {
       sensitivity:n.hidden==="note"?"sensitive":"standard",source_kind:"user"},undefined,undefined,n.id);
     if (n.hidden==="archive") await repo.setEntityStatus(n.id,1,"archived");
     if (mode==="plain" || n.hidden) continue;
-    await suggest(repo,n.id,mode==="E"?[]:n.words,mode==="D"?[]:n.tags);
+    await suggest(repo,n.id,n.words,[]);
   }
   db.sqlite.prepare("UPDATE memory_entities SET updated_at=?,created_at=?").run(date,date);
   return open.id;
@@ -117,10 +117,8 @@ async function verifyCatalog(db:NodeSqlite, repo:SqliteMemoryRepository) {
     sum += Number(quote.match(/\d+/)?.[0]??0);
   }
   assert.equal(sum,10000);
-  const tag = await repo.searchNotes("",50,0,{tag:"индиго"});
-  assert.deepEqual(Array.from(tag,n=>n.id).sort(),["hall","tire"]);
   const word = await listAllowedNotes(db as never,{query:"индиго"});
-  assert.deepEqual(Array.from(word.records,n=>n.id).sort(),["box","hall","tire"]);
+  assert.deepEqual(Array.from(word.records,n=>n.id).sort(),["box"]);
 }
 
 type Result = {group:string; ids:string[]; gold:string[]; ms:number};
@@ -142,8 +140,8 @@ function metrics(rows:Result[]) {
 export async function measure(path:string) {
   const sizes = [20,2000,10000,50000].filter(n=>n<=Number(process.env.PIA_RETRIEVAL_MAX||10000));
   assert.ok(sizes.length && process.env.PIA_RETRIEVAL_MODEL);
-  const selected = process.env.PIA_RETRIEVAL_VARIANTS || "ABCDEFT";
-  assert.ok(/^[A-FT]+$/.test(selected));
+  const selected = process.env.PIA_RETRIEVAL_VARIANTS || "ABCDT";
+  assert.ok(/^[A-DT]+$/.test(selected));
   writeFileSync(path,"",{flag:"wx"});
   const emit = (value:object) => appendFileSync(path,JSON.stringify(value)+"\n");
   const start = now();
@@ -159,7 +157,7 @@ export async function measure(path:string) {
   const queries = encode(questions.map(([,q])=>q.trim().slice(0,500)));
   emit({sizes,selected,backgroundMs:encoded-start,cached:!!process.env.PIA_RETRIEVAL_BACKGROUND,queriesMs:now()-encoded});
   const byText = new Map<string,Float32Array>();
-  for (const [mode,variants] of [["plain","ABC"],["D","D"],["E","E"],["F","TF"]]) {
+  for (const [mode,variants] of [["plain","ABC"],["D","DT"]]) {
     const db = new NodeSqlite("PRAGMA foreign_keys=ON;"+SCHEMA_SQL);
     try {
       const repo = new SqliteMemoryRepository(db as never);

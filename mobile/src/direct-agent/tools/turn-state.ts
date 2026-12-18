@@ -57,7 +57,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   let duplicateMergePreview:VerifiedDuplicateMergeRequest|undefined;
   let sectionPreview:ChatSectionProposal|undefined;
   let contextCandidate:ContextCandidate|undefined;
-  let importTagsCandidate:string[]|undefined;
   // Derived from this turn's ACL/version-checked reads; NEVER persisted as source truth.
   const articleCoverage = createArticleReadCoverage();
   const readNotes = new Set<string>();
@@ -193,8 +192,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     set sectionPreview(v:ChatSectionProposal|undefined){sectionPreview=v;},
     get contextCandidate(){return contextCandidate;},
     set contextCandidate(v:ContextCandidate|undefined){contextCandidate=v;},
-    get importTagsCandidate(){return importTagsCandidate;},
-    set importTagsCandidate(v:string[]|undefined){importTagsCandidate=v;},
     get photoRecovery(){return photoRecovery;},
     set photoRecovery(v:"model"|"import"|"prepare"|undefined){photoRecovery=v;},
     get photoLookups(){return photoLookups;},

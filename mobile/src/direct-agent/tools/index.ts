@@ -95,7 +95,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   // Import classification uses THIS catalog/engine, but no memory/web/workspace tools.
   // The host must separately authorize transmission before setting contextOnly.
   const activeSpecs = options.contextOnly
-    ? options.importTagsEnabled ? [conversations.importMetadataTool] : specs.filter(s => s.definition.name === "set_conversation_context")
+    ? specs.filter(s => s.definition.name === "set_conversation_context")
     : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
     : options.skipLocalMemory ? []
     : currentChatOnly(options.prompt) ? [conversations.taskTool, ...photos.specs.filter(s=>s.effect==="conversation")]
@@ -245,7 +245,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
-  function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
+  function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(turn.askedForClarification && photos.state()==="available" && !proposalIds.size && !facts().otherPreview
         ? {awaitingClarification:true} : {}),
@@ -292,8 +292,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),
       ...(inbox.approval() ? {inboxApproval:inbox.approval()} : {}),
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
-      ...(!protectedTurn && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}),
-      ...(!protectedTurn && turn.importTagsCandidate !== undefined ? {importTags:turn.importTagsCandidate} : {}) };
+      ...(!protectedTurn && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
   return { forRequest, finalReply,

@@ -1,13 +1,12 @@
 import { limited } from "./helpers";
 import type { DirectAgentOptions } from "../engine";
 import { validateContextCandidate } from "../conversation-context";
-import { checkedNoteTags } from "../../local-memory/note-tags";
 import { TASK_STATE_TOOL, updateTaskInterpretation, WORKSPACE_MAX_ENTRIES, WORKSPACE_ENTRY_MAX_CHARS } from "../task-state";
 import type { TaskWorkspaceEntry } from "../task-state";
 import type { ToolSpec, TurnState } from "./types";
 
 /** One per-turn state machine for dialogue metadata and bounded task scratchpad. */
-export function conversationTools(options:DirectAgentOptions,turn:TurnState):{contextTool:ToolSpec;importMetadataTool:ToolSpec;taskTool:ToolSpec;workspace:ToolSpec[]}{
+export function conversationTools(options:DirectAgentOptions,turn:TurnState):{contextTool:ToolSpec;taskTool:ToolSpec;workspace:ToolSpec[]}{
   // The separately consented import can classify material. A normal chat
   // only names the conversation. Even an old pin stays on the device.
   const importOnly = Boolean(options.contextOnly);
@@ -32,31 +31,6 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
       return {status:"pending_conversation_commit",saved:false,topic:checked.candidate.topic,
         ...(importOnly ? {sectionSlug:checked.candidate.sectionSlug} : {}),memoryRecordChanged:false};
     },verify:r=>r.status==="pending_conversation_commit"&&r.saved===false?"state_updated":"failed" };
-  // The restricted import-only proposal reuses THIS agent/catalog and the
-  // canonical note-tags validator. No metadata writer or second classifier.
-  const importMetadataTool:ToolSpec = { definition:{
-    name:"propose_import_metadata",
-    description:"Предложить существующий раздел, тему и до 5 тематических тегов только по предоставленному читаемому тексту. При сомнении sectionSlug=null и tags=[]. Это предложение, не запись.",
-    parameters:{type:"object",properties:{
-      topic:{type:"string",minLength:2,maxLength:80},
-      sectionSlug:{type:["string","null"],description:"Slug только разрешённого раздела из: "+(options.sections||[]).map(s=>s.slug+"="+s.name).join("; ")+"; либо null."},
-      reason:{type:"string",minLength:2,maxLength:180},
-      tags:{type:"array",items:{type:"string",minLength:1,maxLength:32},maxItems:5,
-        description:"0–5 точных смысловых тегов на русском, без # и пробелов. Только из действительно прочитанного содержания."},
-    },required:["topic","sectionSlug","reason","tags"],additionalProperties:false},
-  },effect:"proposal",
-  ...limited(()=>!!turn.contextCandidate || turn.importTagsCandidate!==undefined,"import_metadata_already_proposed"),
-  execute:async args=>{
-    if(!Array.isArray(args.tags)||args.tags.length>5)return {error:"invalid_import_tags"};
-    const {topic,sectionSlug,reason}=args;
-    const checked=validateContextCandidate({topic,sectionSlug,reason},options.sections||[],options.context);
-    if("error" in checked)return {error:checked.error};
-    let tags:string[];
-    try { tags=checkedNoteTags(args.tags); } catch { return {error:"invalid_import_tags"}; }
-    (turn.contextCandidate=checked.candidate);
-    (turn.importTagsCandidate=tags);
-    return {status:"pending_import_save",saved:false,sectionSlug:checked.candidate.sectionSlug,tags};
-  },verify:r=>r.status==="pending_import_save"&&r.saved===false?"pending_confirmation":"failed"};
   const workspaceAccess:Pick<ToolSpec,"availability"|"unavailable">={
     availability:()=>options.workspaceAvailable?.()?"available":"forbidden",
     unavailable:()=>({error:"workspace_locked"}),
@@ -149,5 +123,5 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
       },
     ] as ToolSpec[] : []),
   ];
-  return {contextTool,importMetadataTool,taskTool:taskSpecs[0],workspace:taskSpecs.slice(1)};
+  return {contextTool,taskTool:taskSpecs[0],workspace:taskSpecs.slice(1)};
 }

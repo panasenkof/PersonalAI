@@ -38,7 +38,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
-  moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate; importTags?: string[] };
+  moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 export type WebRequest =
   | { provider:"builtin"; kind:"builtin"; publicOnly:true; value:string }
@@ -132,8 +132,6 @@ export type DirectAgentOptions = {
   contextClassificationEnabled?: boolean;
   /** Restricted mode for explicitly authorized import classification: only the same context tool. */
   contextOnly?: boolean;
-  /** Restricted import metadata: one existing agent turn can propose both section and tags. */
-  importTagsEnabled?: boolean;
   status?: (text: string) => void;
   transport?: typeof fetch;
   /** Receives the growing answer text while the model streams it. */
@@ -268,7 +266,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     }
     const systemText = buildAgentSystemPrompt({
       hasHistoryEvidence:!publicQuery && Boolean(initial.historySources?.length),
-      protocol:"responses", contextOnly:options.contextOnly, importTagsEnabled:options.importTagsEnabled,
+      protocol:"responses", contextOnly:options.contextOnly,
       context:publicQuery ? undefined : options.context,
       contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
     }) + correction;

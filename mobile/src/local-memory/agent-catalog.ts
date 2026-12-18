@@ -1,6 +1,5 @@
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from "expo-crypto";
-import { noteTagsFromPayload } from "./note-tags";
 /** Cloud-visible *metadata* catalogue. The native SQLCipher lease is owned by
  * the caller; standard active notes only. FTS query is an exact phrase, not
  * an unbounded semantic claim about every matching record. */
@@ -193,7 +192,7 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {})
 export type DuplicateMatchKind = "same_url" | "same_text";
 export type DuplicateCandidate = {
   id: string; version: number; title: string; section: string;
-  collectionId: string; attachmentCount: number; tagCount: number;
+  collectionId: string; attachmentCount: number;
 };
 export type DuplicateCandidateGroup = {
   fingerprint: string;
@@ -245,7 +244,7 @@ function checkedDuplicateRow(row: DuplicateSqlRow): DuplicateCandidate | null {
   return {
     id:row.id,version:row.version,title:(row.title || "Без названия").slice(0,160),
     section:row.section.slice(0,80),collectionId:row.collection_id,
-    attachmentCount:row.attachment_count,tagCount:noteTagsFromPayload(payload.tags).length,
+    attachmentCount:row.attachment_count,
   };
 }
 const DUPLICATE_ROW_SQL =

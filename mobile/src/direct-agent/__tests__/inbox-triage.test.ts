@@ -73,7 +73,8 @@ test("S9-1a: return only active Inbox note metadata and first 600 text character
   expect(access.beginTurn("turn")).toBe(true);
   const page = await access.listForTurn("turn", reader, {limit:2});
   expect(page.items.map(item => item.noteId)).toEqual(["one","two"]);
-  expect(page.items[0]).toMatchObject({expectedVersion:3,title:"Запись one",tags:["ai","встреча"]});
+  expect(page.items[0]).toMatchObject({expectedVersion:3,title:"Запись one"});
+  expect(page.items[0]).not.toHaveProperty("tags");
   expect(page.items[0].excerpt).toHaveLength(MAX_INBOX_TRIAGE_EXCERPT);
   expect(page.items[0].excerpt).toBe("Т".repeat(MAX_INBOX_TRIAGE_EXCERPT));
   expect(access.wasReadThisTurn("turn","one",3)).toBe(true);

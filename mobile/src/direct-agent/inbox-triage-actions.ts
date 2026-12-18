@@ -33,9 +33,10 @@ export async function confirmInboxTriage(
   if(!localMemorySessionUnlocked())throw new Error("application_locked");
   // Always reject missing selection; no implicit "apply all" path.
   const selected=selectInboxTriageItems(proposal,selectedIds || []);
+  if(selected.some(item=>"tags" in item))throw new Error("expired_inbox_triage_proposal");
   const receipt=await withLocalMemoryDatabase(profile,db=>applyInboxTriageNotes(db,
     selected.map(item=>({noteId:item.noteId,expectedVersion:item.expectedVersion,
-      targetSectionSlug:item.targetSectionSlug,tags:item.tags}))));
+      targetSectionSlug:item.targetSectionSlug}))));
   if(!validInboxTriageReceipt(receipt))
     throw new Error("inbox_triage_invalid_receipt");
   return receipt;

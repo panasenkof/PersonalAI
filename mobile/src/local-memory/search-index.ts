@@ -4,12 +4,15 @@
  * shows a stale version. Backups carry the records; the index is rebuilt. */
 import type * as SQLite from "expo-sqlite";
 import { contentHash, foldText } from "./query";
-import { noteTagsFromPayload } from "./note-tags";
 import { CURRENT_MODEL_TERMS } from "./enrichment-policy";
 import { markEntityVectorsDirty } from "./vector-jobs";
 
 type SQL = Pick<SQLite.SQLiteDatabase, "getAllAsync" | "getFirstAsync" | "runAsync">;
 type Row = Record<string, unknown>;
+// Pre-v20 enrichment flattened suggestions and labels into one inseparable
+// model:auto source. Do not mask user terms or schedule a new provider call.
+export const LEGACY_MIXED_TERMS = `(COALESCE(json_array_length(e.payload_json,'$.model_search.tags'),0)>0
+  OR COALESCE(json_extract(e.payload_json,'$.model_search.tagOverride'),0)=1)`;
 
 export const MEMORY_KINDS = ["fact", "person", "event", "preference", "document", "note"] as const;
 export type MemoryKind = typeof MEMORY_KINDS[number];
@@ -73,10 +76,7 @@ export function searchableStructuredText(payload: Record<string, unknown>): stri
       Array.isArray(value) ? value.filter((s): s is string => typeof s === "string") : [];
     return parts.filter(s => s.trim()).slice(0, 20).map(s => s.slice(0, 240));
   });
-  // Same canonical FTS/chunks as every other memory field, scoped by current
-  // entity ACL/status in repository.matches. No tag-specific second index.
-  const tags = noteTagsFromPayload(payload.tags);
-  return [...structured, ...(tags.length ? ["Теги: " + tags.join(" ")] : [])].join("\n");
+  return structured.join("\n");
 }
 
 /** Rebuilds the chunks and search rows of one record. Vectors of chunks whose
@@ -121,7 +121,8 @@ export async function indexEntity(db: SQL, entityId: string, timestamp = new Dat
   const terms = (await db.getAllAsync<Row>(
     `SELECT t.terms FROM memory_index_terms t JOIN memory_entities e ON e.id=t.entity_id
      JOIN memory_collections c ON c.id=e.collection_id
-     WHERE t.entity_id=? AND (t.source NOT LIKE 'model:%' OR ${CURRENT_MODEL_TERMS}) ORDER BY t.source`, [entityId]))
+     WHERE t.entity_id=? AND (t.source NOT LIKE 'model:%' OR (${CURRENT_MODEL_TERMS}
+       AND NOT (t.source='model:auto' AND ${LEGACY_MIXED_TERMS}))) ORDER BY t.source`, [entityId]))
     .map(r => String(r.terms)).join(" ");
   const aliases = (await db.getAllAsync<Row>("SELECT alias FROM memory_aliases WHERE entity_id=? ORDER BY normalized", [entityId]))
     .map(r => String(r.alias)).join("; ");
