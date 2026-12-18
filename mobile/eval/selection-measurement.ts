@@ -153,6 +153,10 @@ async function measure(db:NodeSqlite) {
   const rest=await mixed.run("read_local_note",{id:"G08",version:1,offset:useful.length,budget:300});
   expect(rest.content).toBeUndefined();
   expect(JSON.stringify([hit,portion,rest,mixed.finish()])).not.toContain("000-00-00");
+  const past={query:"Риф",knownBefore:"2026-03-07"};
+  expect(await turn().run("count_local_notes",past)).toMatchObject({count:0,historicalGaps:false});
+  expect(await turn().run("list_local_notes",{...params,...past})).toMatchObject({
+    records:[],metadataCoverage:"complete_for_filter",historyScope:"currently_allowed_note_revisions_only"});
   const event=await options.lookup("Петуния");
   const read=(id:string,offset=0,budget=6000,c=turn())=>c.run("read_local_note",{id,version:1,offset,budget});
   const head=await read("D04"),pdf=await read("D01"),audio=await read("D02");
@@ -300,3 +304,29 @@ test("selection measurements on the frozen synthetic profile",async()=>{
     else console.log(report);
   }finally{db.close();jest.useRealTimers();}
 },60000);
+
+test("a later correction must not be retroactively known at the earlier cutoff",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const original="2026-03-05T10:00:00.000Z",correction="2026-03-08T10:00:00.000Z";
+    const set=db.sqlite.prepare("UPDATE memory_entities SET created_at=?,updated_at=? WHERE id=?");
+    set.run(original,original,"P04");
+    set.run(correction,correction,"P05");
+    const sql=db as unknown as CatalogDb;
+    const past={query:"Риф",knownBefore:"2026-03-06T21:00:00.000Z"};
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const page=await listAllowedNotes(sql,past);
+    expect(keys(page.records)).toEqual(["P04"]);
+    const early=await readApprovedNote("eval",page.records[0].id,page.records[0].version,0,500,repo);
+    expect(early).toMatchObject({noteCreatedAt:original,versionRecordedAt:original});
+    expect(early.content).toContain("1600 ₽ и Т4 25 €");
+    const later=await listAllowedNotes(sql,{...past,knownBefore:"2026-03-09T00:00:00.000Z"});
+    expect(keys(later.records)).toEqual(["P05","P04"]);
+    const revision=await readApprovedNote("eval","P05",1,0,500,repo);
+    expect(revision.versionRecordedAt).toBe(correction);
+    expect(revision.content).toContain("1500 ₽ вместо 1600 ₽");
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  } finally {db.close();}
+});

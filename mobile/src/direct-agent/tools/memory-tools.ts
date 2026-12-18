@@ -10,6 +10,7 @@ const optionalText={type:["string","null"]};
 const filterFields={
   query:optionalText,collectionId:optionalText,
   includeDescendants:{type:"boolean",description:"Включить вложенные разделы только с collectionId"},
+  knownBefore:{...optionalText,description:"Что было известно до местного дня YYYY-MM-DD исключительно. Без других дат. Только доступные сейчас версии записей. historicalGaps=true означает неполную историю. Фраза ищется в текущем индексе, для всех записей укажи query=null. Не доказывает отсутствие событий."},
   savedFrom:{...optionalText,description:"Дата сохранения с местного дня YYYY-MM-DD включительно. Не дата события."},
   savedBefore:{...optionalText,description:"До местного дня YYYY-MM-DD исключительно. Укажи обе границы."},
   publicationFrom:{...optionalText,description:"Для ссылок с заявленной датой публикации. День YYYY-MM-DD включительно, отдельно от сохранения."},
@@ -18,10 +19,10 @@ const filterFields={
 };
 const pageFields={limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
 
-type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore">>;
+type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore"|"knownBefore">>;
 function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
   if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return;
-  const {query,collectionId,includeDescendants,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
+  const {query,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
   if((query!=null && (typeof query!=="string" || !query.trim() || query.length>200)) ||
     (collectionId!=null && (typeof collectionId!=="string" || !collectionId)) ||
     (includeDescendants!==undefined && typeof includeDescendants!=="boolean") ||
@@ -30,7 +31,16 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
   const base:NoteFilter={...(typeof query==="string"?{query:query.trim()}:{}),
     ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{})};
   const saved=savedFrom!=null || savedBefore!=null,published=publicationFrom!=null || publicationBefore!=null;
-  if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)>1)return;
+  if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)+Number(knownBefore!=null)>1)return;
+  if(knownBefore!=null){
+    if(typeof knownBefore!=="string" || !isCalendarDate(knownBefore))return;
+    const key="known/"+knownBefore;
+    if(!windows.has(key)){
+      try { windows.set(key,{knownBefore:calendarBoundary(knownBefore).toISOString()}); }
+      catch { return; }
+    }
+    return {...base,sortBySaved:true,...windows.get(key)};
+  }
   if(saved){
     if(typeof savedFrom!=="string" || typeof savedBefore!=="string" || savedFrom>=savedBefore)return;
     if(isCalendarDate(savedFrom) && isCalendarDate(savedBefore)) {
@@ -87,7 +97,7 @@ export function memoryTools(
   ];
   const readSpecs:ToolSpec[] = [
     ...(options.read ? [{
-      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
+      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
         type: "object", properties: { id: { type: "string" }, version: { type: "integer" },
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
         required: ["id", "version", "offset", "budget"], additionalProperties: false,

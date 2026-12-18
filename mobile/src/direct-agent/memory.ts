@@ -3,7 +3,7 @@ import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/r
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { contactExcerpt, contactIn, foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
-import { observationTime } from "../local-memory/temporal-claims";
+import { isRecordedInstant, observationTime } from "../local-memory/temporal-claims";
 import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
@@ -12,7 +12,14 @@ import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSect
 import { noteReadOrigin, type NoteReadOrigin } from "./article-read-coverage";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
-export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+type NoteTimes={noteCreatedAt?:string;versionRecordedAt?:string};
+function noteTimes(entity:{created_at:string;updated_at:string}):NoteTimes {
+  if(!isRecordedInstant(entity.created_at))return {};
+  return {noteCreatedAt:entity.created_at,...(isRecordedInstant(entity.updated_at) && entity.updated_at>=entity.created_at
+    ? {versionRecordedAt:entity.updated_at}:{})};
+}
+
+export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
   repository?:SqliteMemoryRepository) {
   const db=repository || await localMemoryRepository(profile);
@@ -75,7 +82,7 @@ async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:st
       // Keep the observation's own timestamp separate from dates in its text.
       // Neither belongs in a persisted navigation handle.
       const when=observationTime(event.occurred_at);
-      return {eventText,...(when?{eventOccurredAt:when}:{}),event:{id:event.id,version:event.record_version,field,
+      return {eventText,...(event.record_version===1 && isRecordedInstant(event.created_at)?{eventRecordedAt:event.created_at}:{}),...(when?{eventOccurredAt:when}:{}),event:{id:event.id,version:event.record_version,field,
         startChar,endChar:startChar+eventText.length}};
     }
   }
@@ -156,7 +163,7 @@ export async function searchApprovedNotes(
   return result;
 }
 
-export type ReadMemoryEvidence = {
+export type ReadMemoryEvidence = NoteTimes & {
   origin: NoteReadOrigin;
   id: string; revision: number; title: string; content: string;
   offset: number; totalChars: number; hasMore: boolean; nextOffset?: number;
@@ -194,7 +201,7 @@ export async function readApprovedNote(
     const content = body.slice(offset, Math.min(range?.end??body.length,offset + count));
     const nextOffset = offset + content.length;
     return {
-      id: entity.id, revision: entity.record_version,
+      id: entity.id, revision: entity.record_version,...noteTimes(entity),
       title: range || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0, 160),
       origin, content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
