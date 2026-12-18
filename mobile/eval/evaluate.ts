@@ -1,5 +1,6 @@
 /** Runs the memory question set against real SQLite FTS5 (node:sqlite) through
  * the same code the app uses: searchApprovedNotes and prepareDirectContext. */
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { SqliteMemoryRepository } from "../src/local-memory/repository";
 import { ensureSections, sectionBySlug } from "../src/local-memory/sections";
 import { searchApprovedNotes } from "../src/direct-agent/memory";
@@ -11,12 +12,13 @@ import { EVAL_MODEL_TERMS, EVAL_NOTES, EVAL_QUESTIONS, EVAL_TARGETS } from "./me
 import { enrichPending } from "../src/direct-agent/enrich";
 import type { EvalCategory } from "./memory-fixture";
 
-class NodeSqlite {
-  private sqlite: any;
+export class NodeSqlite {
+  readonly sqlite: DatabaseSync;
   constructor(schema: string) { const { DatabaseSync } = require("node:sqlite"); this.sqlite = new DatabaseSync(":memory:"); this.sqlite.exec(schema); }
-  async getFirstAsync<T>(sql: string, params: unknown[] = []) { return (this.sqlite.prepare(sql).get(...params) as T) ?? null; }
-  async getAllAsync<T>(sql: string, params: unknown[] = []) { return this.sqlite.prepare(sql).all(...params) as T[]; }
-  async runAsync(sql: string, params: unknown[] = []) { return { changes: Number(this.sqlite.prepare(sql).run(...params).changes) }; }
+  close() { this.sqlite.close(); }
+  async getFirstAsync<T>(sql: string, params: SQLInputValue[] = []) { return (this.sqlite.prepare(sql).get(...params) as T) ?? null; }
+  async getAllAsync<T>(sql: string, params: SQLInputValue[] = []) { return this.sqlite.prepare(sql).all(...params) as T[]; }
+  async runAsync(sql: string, params: SQLInputValue[] = []) { return { changes: Number(this.sqlite.prepare(sql).run(...params).changes) }; }
   async execAsync(sql: string) { this.sqlite.exec(sql); }
 }
 
@@ -28,7 +30,12 @@ export type EvalReport = { results: QuestionResult[]; scores: CategoryScore[]; e
  * the same enrichment code the app runs, with EVAL_MODEL_TERMS as answers. */
 export async function evaluateMemorySearch(options: { withTerms?: boolean } = {}): Promise<EvalReport> {
   const { SCHEMA_SQL } = require("../src/local-memory/storage");
-  const repo = new SqliteMemoryRepository(new NodeSqlite(SCHEMA_SQL) as never);
+  const db = new NodeSqlite(SCHEMA_SQL);
+  try { return await runQuestions(new SqliteMemoryRepository(db as never), options); }
+  finally { db.close(); }
+}
+
+async function runQuestions(repo: SqliteMemoryRepository, options: { withTerms?: boolean }): Promise<EvalReport> {
   const sections = await ensureSections(repo);
   const idOf = new Map<string, string>();
   const privateIds = new Set<string>();

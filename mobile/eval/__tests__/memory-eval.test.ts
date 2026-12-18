@@ -22,3 +22,9 @@ test("memory question set with scripted index words", async () => {
   for (const s of report.scores) expect({ [s.category]: s.rate >= FLOORS_WITH_TERMS[s.category] }).toEqual({ [s.category]: true });
   expect(report.extraWeb).toBe(0);
 }, 30_000);
+
+if (process.env.PIA_RETRIEVAL_REPORT) {
+  test("offline paired retrieval measurement", async () => {
+    await require("../retrieval").measure(process.env.PIA_RETRIEVAL_REPORT);
+  }, 10_800_000);
+}
