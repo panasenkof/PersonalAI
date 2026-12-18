@@ -356,3 +356,86 @@ test("a 51k note stays excerpted in prefetch but is readable fully with verified
   expect(read).toBe(body);
   expect(offset).toBe(body.length);
 });
+
+function mixedRecord(body:string,title="Запись"){
+  const repo=fake();
+  const entity={id:"mix",collection_id:"standard",record_status:"active",sensitivity:"standard",
+    record_version:5,domain:"notes",title,payload:{body}};
+  repo.searchMemory.mockResolvedValue([{entity,chunk:body,score:1}] as never);
+  repo.entity.mockResolvedValue(entity);
+  return repo as unknown as MemoryRepository;
+}
+
+test.each(["Телефон +7 000 000-00-00.","Mob. +49 (30) 624-18-01.","Почта desk@example.test."])(
+  "GAP-1: an unrelated contact never enters the search excerpt, label or ranged read (%s)",async contact=>{
+    const useful="Склад. 17.05.2024 переехал на север.";
+    const body=useful+" "+contact;
+    const repo=mixedRecord(body,"Карточка "+contact);
+    const hits=await searchApprovedNotes("guest","Склад",repo);
+    expect(hits).toEqual([{id:"mix",title:"Запись",version:5,body:useful,
+      excerptOnly:true,excerptStartChar:0,totalChars:body.length}]);
+    const read=await readApprovedNote("guest","mix",5,0,500,repo);
+    expect(read).toMatchObject({title:"Запись",content:useful,hasMore:true,nextOffset:useful.length,
+      evidence:{startChar:0,endChar:useful.length,coverage:"excerpt"}});
+    expect(JSON.stringify(read)).not.toContain(contact);
+    for(const offset of [useful.length,body.length-3])
+      await expect(readApprovedNote("guest","mix",5,offset,2,repo)).rejects.toThrow("memory_read_not_available");
+  });
+
+test("GAP-1: select the exact safe suffix, retain coordinates and reject an inseparable sentence",async()=>{
+  const prefix="Контакт +44 20 1234 5678. ";
+  const useful="Запасной ключ в кладовой.";
+  const repo=mixedRecord(prefix+useful);
+  expect(await searchApprovedNotes("guest","ключ",repo)).toMatchObject([{body:useful,excerptStartChar:prefix.length}]);
+  const mixed=mixedRecord("Ключ взять у мастера +44 20 1234 5678.");
+  expect(await searchApprovedNotes("guest","ключ",mixed)).toEqual([]);
+  await expect(readApprovedNote("guest","mix",5,prefix.length,300,repo)).resolves.toMatchObject({
+    content:useful,evidence:{startChar:prefix.length,coverage:"excerpt"}});
+});
+
+test("GAP-1: an assistant-supplied phone query cannot expand what the owner requested",async()=>{
+  const body="Мастер. Телефон +7 987 654-32-10.";
+  const repo=mixedRecord(body);
+  const hits=await searchApprovedNotes("guest","номер телефона мастера",repo,undefined,"Что сделал мастер?");
+  expect(JSON.stringify(hits)).not.toContain("987");
+  expect(JSON.stringify(await searchApprovedNotes("guest","не указывай телефон мастера",repo))).not.toContain("987");
+  expect(await searchApprovedNotes("guest","Какой номер телефона мастера?",repo)).toMatchObject([{body}]);
+  const order="Заявка 79001234567. На 14.07.2026 оплачено 1500 ₽ и 25 €.";
+  expect(await searchApprovedNotes("guest","номер заявки",mixedRecord(order))).toMatchObject([{body:order}]);
+});
+
+test.each(["Какой телефон на фотографии склада?", "На какой склад передали телефон?", "Куда переехал склад без номера телефона?"])(
+  "GAP-1: talking about a device does not ask for someone's contact (%s)",async owner=>{
+    const useful="Склад теперь на севере.";
+    const body=useful+" Телефон +7 900 000 00 00.";
+    const repo=mixedRecord(body);
+    expect(await searchApprovedNotes("guest","склад",repo,undefined,owner)).toMatchObject([{body:useful}]);
+  });
+
+test("GAP-1: punctuation inside a second phone number cannot uncover its tail by offset",async()=>{
+  const text="Склад на севере. Телефон +49 12345678. Контакт +41 123. 45 67.";
+  const repo=mixedRecord(text);
+  await expect(readApprovedNote("guest","mix",5,text.indexOf("45 67"),5,repo)).rejects.toThrow("memory_read_not_available");
+});
+
+test("GAP-1: keep the exact matched observation without a neighbouring contact or a parent substitute",async()=>{
+  const repo=mixedRecord("Учёт работ.");
+  const marker="+380 99 555 55 55",part="Проверены замки.";
+  const before="Телефон "+marker+". ";
+  const hit=(await repo.searchMemory("работы",{}))[0];
+  (repo.searchMemory as jest.Mock).mockResolvedValue([{...hit,chunk:part}]);
+  (repo.observations as jest.Mock).mockResolvedValue([{entity_id:"mix",id:"obs",sensitivity:"inherit",
+    record_version:3,payload:{text:before+part}}]);
+  const hits=await searchApprovedNotes("guest","замки",repo);
+  expect(hits[0]).toMatchObject({eventText:part,event:{id:"obs",version:3,startChar:before.length,endChar:before.length+part.length}});
+  expect(JSON.stringify(hits)).not.toContain(marker);
+});
+
+test("GAP-1: asking for a forgotten contact differs from asking to omit it",async()=>{
+  const body="Техник. Телефон +420 777 123 456.";
+  const repo=mixedRecord(body);
+  const lookup=(owner:string)=>searchApprovedNotes("guest","техник",repo,undefined,owner);
+  expect(await lookup("Я не помню номер телефона техника. Подскажи.")).toMatchObject([{body}]);
+  expect(JSON.stringify(await lookup("Я не помню имя техника, но не указывай номер телефона."))).not.toContain("777");
+  expect(JSON.stringify(await lookup("Техник. Номер телефона не нужен."))).not.toContain("777");
+});
