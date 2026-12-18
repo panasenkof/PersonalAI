@@ -1279,7 +1279,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal((await savedNotes()).length,0);
       await action('Выбрать раздел записи').waitFor();
       await entry.getByTestId('note-metadata-toggle').click();
-      await action('Теги заметки').fill('личнаяметка');
+      assert.equal(await action('Теги заметки').count(),0);
+      await action('Другие имена и прозвища').fill('Синий блокнот');
       await action('Сохранить запись').click();
       await action('Поиск по заметкам').fill('индиго');
       await action('Открыть заметку Без сети').click();
@@ -1421,16 +1422,17 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         assert.equal(await composer.inputValue(),unsent);
         assert.deepEqual(await savedNotes(),notes);
       }
-      // Edit a manually tagged original from chat. Hidden fields must survive
+      // Edit an original from chat. User aliases must survive
       // the edit, and saving locally must not require another model call.
       const original = (await savedNotes()).find(n=>n.title==='Без сети');
-      assert.deepEqual(original.payload.tags,['личнаяметка']);
+      assert.equal(original.payload.tags,undefined);
       await openByQuestion('Какого оттенка моя записная книжка?','индиго',original);
       const beforeEdit = requests.length;
       await action('Редактировать запись').click();
       const corrected = 'Блокнот цвета индиго с золотой каймой';
       await action('Текст заметки').fill(corrected);
       await entry.getByTestId('note-metadata-toggle').click();
+      assert.equal(await action('Другие имена и прозвища').inputValue(),'Синий блокнот');
       assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
       await action('Сохранить запись').click();
       await action('Открыть запись Без сети').waitFor();
@@ -1441,7 +1443,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(revision.collection_id,original.collection_id);
       assert.equal(revision.record_version,original.record_version+1);
       assert.equal(revision.payload.body,corrected);
-      assert.deepEqual(revision.payload.tags,original.payload.tags);
+      assert.equal(revision.payload.tags,undefined);
       assert.equal(requests.length,beforeEdit);
       assert.equal(replies.length,0);
       assert(requests.every(url=>url.startsWith('https://api.openai.com/v1/')));
