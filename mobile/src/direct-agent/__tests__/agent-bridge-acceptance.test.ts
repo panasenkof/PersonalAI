@@ -39,7 +39,10 @@ jest.mock("../move-proposal",()=>({
 jest.mock("../../media/vision-chat-search",()=>({
   searchLocalPhotosFromChat83:jest.fn(),
 }));
-jest.mock("expo-crypto",()=>({randomUUID:()=>
+jest.mock("expo-crypto",()=>({
+  CryptoDigestAlgorithm:{SHA256:"SHA-256"},
+  digestStringAsync:async(_algorithm:string,text:string)=>require("node:crypto").createHash("sha256").update(text).digest("hex"),
+  randomUUID:()=>
   "id-"+Math.random().toString(36).slice(2)}));
 jest.mock("../agent-preferences",()=>({loadModelCallLimit:jest.fn(async()=>6)}));
 const settings={provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",
@@ -1536,4 +1539,42 @@ test.each(connections)("GAP-3 %s: the answer preserves the approved segment with
     expect(row?.memory?.[0]).toMatchObject({...args,segment,range:{startChar:2,endChar:2+marker.length}});
     expect(JSON.stringify([records.get(id),diagnostic.mock.calls])).not.toContain(marker);
   } finally {store.dispose();}
+});
+
+test.each(connections)("GAP-1 %s: a changed empty set must not reach the chat even when no note handle exists",async(provider,baseUrl,model)=>{
+  const {withLocalMemoryDatabase}=require("../../local-memory/storage");
+  const sql=new (require("node:sqlite").DatabaseSync)(":memory:");
+  sql.exec(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+  sql.exec("INSERT INTO memory_collections(id,name,slug,sensitivity,created_at) VALUES ('m','Тест','m','standard','2026-01-01')");
+  const db={
+    execAsync:async(q:string)=>sql.exec(q),
+    getFirstAsync:async(q:string,args:unknown[]=[])=>sql.prepare(q).get(...args),
+    getAllAsync:async(q:string,args:unknown[]=[])=>sql.prepare(q).all(...args),
+  };
+  withLocalMemoryDatabase.mockImplementation(async(_profile:string,read:Function)=>read(db));
+  const stale="Контрольный ответ о пустом каталоге";
+  const answer=step(provider,undefined,{},stale);
+  const {store,transport,diagnostic,records}=fixture([
+    step(provider,"count_local_notes",{query:null,collectionId:null}),
+    {...answer,json:async()=>{
+      expect(sql.isTransaction).toBe(false);
+      sql.exec("INSERT INTO memory_entities(id,collection_id,domain,title,payload_json,record_status,sensitivity,created_at,updated_at,record_version,kind) "+
+        "VALUES ('tail','m','notes','private-tail-title','{}','active','standard','2026-01-01','2026-01-01',1,'note')");
+      return answer.json();
+    }},
+  ]);
+  try {
+    await store.initialize();
+    store.setQuestion("Сколько записей у меня в памяти?");
+    await store.send({...settings,baseUrl,provider,model});
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(transport.mock.calls[1][1].body).toContain("standard_active_notes");
+    const id=store.getSnapshot().activeId!;
+    const rows=store.getSnapshot().conversations.find(c=>c.id===id)!.rows;
+    expect(rows.at(-1)).toMatchObject({role:"info",error:true});
+    expect(rows.at(-1)?.text).toContain("состав записей");
+    const exposed=JSON.stringify([records.get(id),rows,transport.mock.calls,diagnostic.mock.calls]);
+    expect(exposed).not.toContain(stale);
+    expect(exposed).not.toContain("private-tail-title");
+  } finally {store.dispose();withLocalMemoryDatabase.mockReset();sql.close();}
 });

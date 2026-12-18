@@ -1,6 +1,12 @@
+import { selectSavedAiArticles,savedArticleToolIntent } from "../../direct-agent/article-selection";
 import * as calendar from "../temporal-claims";
 import { standardCollectionIds } from "../sections";
-import { countAllowedNotes, listAllowedNotes } from "../agent-catalog";
+import { countAllowedNotes, listAllowedNotes, createCatalogGuard } from "../agent-catalog";
+jest.mock("expo-crypto",()=>({
+  CryptoDigestAlgorithm:{SHA256:"SHA-256"},
+  digestStringAsync:async(_algorithm:string,text:string)=>
+    require("node:crypto").createHash("sha256").update(text).digest("hex"),
+}));
 const { DatabaseSync } = require("node:sqlite");
 const { SCHEMA_SQL } = require("../storage");
 class Db {
@@ -375,4 +381,85 @@ test("GAP-1: the saved interval survives a change of time zone between count and
     expect(boundary).toHaveBeenCalledTimes(2);
     expect(await dateCatalog(db).run("list_local_notes",filter)).toMatchObject({records:[]});
   } finally {boundary.mockRestore();db.sqlite.close();}
+});
+
+test.each(["replace","insert","change version","withdraw"])("GAP-1: unchanged visible prefix cannot certify a changed tail (%s)",async change=>{
+  const db=new Db();
+  try {
+    for(let i=0;i<271;i++)db.add("n"+String(i).padStart(3,"0"),"c-standard","active","standard","Родник","2026-03-08T10:00:00.000Z");
+    const guard=createCatalogGuard(),opts={query:"Родник",limit:2};
+    const first=await listAllowedNotes(db as never,opts,undefined,guard);
+    expect(first.records.map(n=>n.id)).toEqual(["n270","n269"]);
+    expect(first.metadataCoverage).toBe("partial");
+    expect(JSON.stringify(first)).not.toContain("n268");
+    const update=(sql:string)=>db.sqlite.exec("UPDATE memory_entities SET "+sql+" WHERE id='n263'");
+    if(change==="insert")db.add("n220x","c-standard","active","standard","Родник","2026-03-08T10:00:00.000Z");
+    if(change==="replace"){
+      update("record_status='trashed'");
+      db.add("n222y","c-standard","active","standard","Родник","2026-03-08T10:00:00.000Z");
+      expect((await countAllowedNotes(db as never,opts)).count).toBe(271);
+    }
+    if(change==="change version")update("record_version=record_version+1");
+    if(change==="withdraw")update("sensitivity='secret'");
+    const next={...opts,...first.nextCursor};
+    await expect(listAllowedNotes(db as never,next,first.records,guard)).rejects.toThrow("catalog_changed");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: an empty exact count is protected and unrelated changes do not invalidate it",async()=>{
+  const db=new Db();
+  try {
+    const guard=createCatalogGuard(),opts={query:"Смета"};
+    expect(guard.active()).toBe(false);
+    const count=await countAllowedNotes(db as never,opts,guard);
+    expect(count).toEqual({count:0,scope:"standard_active_notes",matchMode:"exact_fts_phrase"});
+    expect(guard.active()).toBe(true);
+    db.add("outside","c-standard","active","standard","Платёж","2026-05-01");
+    db.add("hidden","c-secret","active","standard","Смета","2026-05-01");
+    await guard.verify(db as never);
+    expect(await listAllowedNotes(db as never,opts,undefined,guard)).toMatchObject({metadataCoverage:"complete_for_filter",records:[]});
+    db.add("new","c-standard","active","standard","Смета","2026-05-01");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: unchanged pages reuse the check, a fresh connection with equal counters must prove membership again",async()=>{
+  const db=new Db(),other=new Db();
+  try {
+    for(const [connection,last] of [[db,"a"],[other,"b"]] as const){
+      for(const id of ["c",last])connection.add(id,"c-standard","active","standard","Список","2026-03-08T10:00:00.000Z");
+    }
+    const guard=createCatalogGuard();
+    const reads=jest.spyOn(db,"getAllAsync");
+    const count=await countAllowedNotes(db as never,{},guard);
+    const first=await listAllowedNotes(db as never,{limit:1},undefined,guard);
+    const last=await listAllowedNotes(db as never,{limit:1,...first.nextCursor},first.records,guard);
+    expect([...first.records,...last.records].map(r=>r.id)).toEqual(["c","a"]);
+    expect(last.metadataCoverage).toBe("complete_for_filter");
+    expect(count.count).toBe(2);
+    await guard.verify(db as never);
+    expect(reads.mock.calls.filter(([sql])=>sql.includes("ORDER BY e.id LIMIT"))).toHaveLength(1);
+    await expect(guard.verify(other as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();other.sqlite.close();}
+});
+
+test("GAP-1: the saved article adapter also protects the unknown publication group",async()=>{
+  const db=new Db();
+  try {
+    const guard=createCatalogGuard(),intent=savedArticleToolIntent("Груша","last7days","published",new Date(2026,3,7))!;
+    const link=(id:string,date:string)=>{
+      db.add(id,"c-standard","active","standard","Груша","2026-04-04T10:00:00.000Z");
+      db.sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify({
+        source_url:"https://example.test/"+id,source_publication_date:date,
+        source_publication_evidence:"html_meta",source_publication_attribute:"datePublished"}),id);
+    };
+    link("p","2026-04-05");
+    const page=await selectSavedAiArticles("guest",intent,db as never,undefined,guard);
+    expect(page).toMatchObject({count:1,unknownPublicationCount:0,records:[{id:"p"}]});
+    link("q","2026-01-03");
+    await guard.verify(db as never);
+    link("r","unknown");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
 });

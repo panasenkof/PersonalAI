@@ -729,3 +729,17 @@ test("late memory lookup cannot reach native web, even as replay in a mixed resp
   expect(JSON.stringify(combined)).toContain("Розница 11235");
   expect(combined.tools).toHaveLength(0);
 });
+
+test.each(["before","after"])("GAP-1: withhold the count when the catalogue changes %s transport",async phase=>{
+  let active=false,checks=0;
+  const verifyCatalog=jest.fn(()=>active ? (async()=>{
+    if(++checks===(phase==="before"?1:2))throw new Error("Состав записей изменился");
+  })() : undefined);
+  const transport=jest.fn().mockResolvedValueOnce(toolResponse("count_local_notes",{query:null,collectionId:null}))
+    .mockResolvedValueOnce(final("Записей нет"));
+  const count=async()=>{active=true;return {count:0,scope:"standard_active_notes"};};
+  const onText=jest.fn();
+  await expect(start({},transport,{count,verifyCatalog,onText})).rejects.toThrow("Состав записей изменился");
+  expect(transport).toHaveBeenCalledTimes(phase==="before"?1:2);
+  expect(onText).not.toHaveBeenCalled();
+});

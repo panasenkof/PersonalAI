@@ -23,8 +23,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
   }
   const { signal } = options;
   // Do not publish partial text before its sources pass the final check.
-  const protectedNotes=Boolean(options.noteSources?.length);
-  const onText=protectedNotes ? undefined : options.onText;
+  let protectedNotes=Boolean(options.noteSources?.length);
   const timeouts = options.timeouts || (reasoning ? REASONING_TIMEOUTS : DEFAULT_TIMEOUTS);
   const secrets = [options.settings.apiKey, options.settings.webSearchKey, ...Object.values(options.settings.searchKeys || {})].filter((v): v is string => Boolean(v));
   const started = Date.now();
@@ -45,6 +44,12 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     if (!streaming) options.phase?.("connecting");
     if (options.verifyHistory) await options.verifyHistory();
     if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
+    const catalog=options.verifyCatalog?.();
+    if(catalog){
+      protectedNotes=true;
+      await catalog;
+    }
+    const onText=protectedNotes ? undefined : options.onText;
     checkTransfer();
     let result: any;
     let status: number|undefined;
@@ -72,6 +77,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     }
     if (options.verifyHistory) await options.verifyHistory();
     if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
+    if(catalog)await options.verifyCatalog!();
     options.diagnostic?.("llm.request_completed", { protocol, host, elapsedMs: Date.now() - started,
       streaming: streaming && Boolean(onText), ...(!streaming ? {httpStatus:status} : {}) });
     return result;

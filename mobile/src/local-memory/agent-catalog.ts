@@ -138,11 +138,57 @@ async function checkScope(db:Db,options:AllowedListOptions) {
 }
 const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id";
 
+/** Turn-local proof for a whole predicate, independent of the visible page.
+ * Called inside the same unlocked transaction as the count or page. Only the
+ * digest and predicate survive the read, never the tail or a database lease. */
+export function createCatalogGuard() {
+  type Stamp={writes:number;external:number};
+  type Member=Pick<Row,"id"|"record_version"|"created_at"|"updated_at"> & {collection_id:string};
+  const scopes=new Map<string,{options:AllowedListOptions;digest:string;connection:Db;stamp:Stamp}>();
+  async function observe(db:Db,options:AllowedListOptions) {
+    const {where,params}=filters(options,false);
+    const key=JSON.stringify([where,params]);
+    const old=scopes.get(key);
+    // Compare SQLite counters only on the SAME connection. A local write,
+    // a commit on any other connection or a reopen requires a fresh check.
+    const stamp=await db.getFirstAsync<Stamp>(
+      "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version");
+    if(!stamp || !Number.isSafeInteger(stamp.writes) || !Number.isSafeInteger(stamp.external))
+      throw new Error("catalog_changed");
+    if(old && old.connection===db && old.stamp.writes===stamp.writes && old.stamp.external===stamp.external)return;
+    await checkScope(db,options);
+    let digest="",last:string|undefined;
+    for(;;) {
+      const rows:Member[]=await db.getAllAsync<Member>(
+        "SELECT e.id,e.record_version,e.created_at,e.updated_at,e.collection_id "+FROM+" WHERE "+where+
+        (last===undefined?"":" AND e.id>?")+" ORDER BY e.id LIMIT 256",
+        last===undefined?params:[...params,last]);
+      if(rows.length){
+        digest=await FINGERPRINT(digest+JSON.stringify(rows.map(r=>
+          [r.id,r.record_version,r.created_at,r.updated_at,r.collection_id])));
+        if(!digest)throw new Error("catalog_changed");
+      }
+      if(rows.length<256)break;
+      const next:string=rows[rows.length-1].id;
+      if(!next || next===last)throw new Error("catalog_changed");
+      last=next;
+    }
+    if(old && old.digest!==digest)throw new Error("catalog_changed");
+    const frozen=old?.options ?? {...options,queryTerms:options.queryTerms?.slice()};
+    scopes.set(key,{options:frozen,digest,connection:db,stamp});
+  }
+  return {observe,active:()=>scopes.size>0,async verify(db:Db){
+    for(const entry of scopes.values())await observe(db,entry.options);
+  }};
+}
+type CatalogGuard=ReturnType<typeof createCatalogGuard>;
+
 /** This count is *exact FTS phrase* and only the permitted scope, never all
  * private or semantically related notes. User-facing metadata says so. */
-export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {}) {
+export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {},guard?:CatalogGuard) {
   const q = filters(options, false);
   await checkScope(db,options);
+  await guard?.observe(db,options);
   const row = await db.getFirstAsync<{ n: number }>(
     "SELECT count(*) AS n " + FROM + " WHERE " + q.where, q.params);
   if (!row || !Number.isSafeInteger(row.n) || row.n < 0) throw new Error("invalid_catalog_count");
@@ -153,11 +199,12 @@ export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions
   };
 }
 
-export async function listAllowedNotes(db: Db, options: AllowedListOptions = {}, previous?: readonly CatalogHandle[]) {
+export async function listAllowedNotes(db: Db, options: AllowedListOptions = {}, previous?: readonly CatalogHandle[],guard?:CatalogGuard) {
   const limit = options.limit ?? 20;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("invalid_catalog_limit");
   const q = filters(options, true);
   await checkScope(db,options);
+  await guard?.observe(db,options);
   const order=options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC" : " ORDER BY e.updated_at DESC,e.id DESC";
   // A continuation only proves coverage when the current permitted prefix
   // is the exact sequence already seen. The caller holds one unlocked snapshot.
