@@ -1,3 +1,4 @@
+import { restrictedPassages } from "../local-memory/passage-use";
 import { standardCollectionIds } from "../local-memory/sections";
 /** 9T2: read-only, ACL/version-checked preview and one confirmed move.
  * This is an adapter over the SAME SQLCipher notes writer and its undo journal,
@@ -61,7 +62,7 @@ export async function inspectMove(
   const [entity,collections]=await Promise.all([
     repository.entity(request.noteId),repository.listCollections(),
   ]);
-  if(!entity||entity.domain!=="notes"||entity.record_status!=="active"||
+  if(!entity||restrictedPassages(entity.payload)||entity.domain!=="notes"||entity.record_status!=="active"||
      !["standard","inherit"].includes(entity.sensitivity))
     throw new Error("move_note_not_available");
   const from=collections.find(c=>c.id===entity.collection_id);

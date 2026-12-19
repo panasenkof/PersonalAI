@@ -4,6 +4,7 @@
  * from the user's confirmed action, then beginTurn for the next LLM turn.
  * An LLM tool receives only listForTurn, never these approval methods.
  */
+import { restrictedPassages } from "../local-memory/passage-use";
 import { memoryText } from "../local-memory/search-index";
 import { localMemorySessionUnlocked } from "../local-memory/storage";
 import type { MemoryRepository } from "../local-memory/types";
@@ -137,7 +138,7 @@ export function createInboxTriageAccess(
           offset++;
           scanned++;
           if (note.record_status !== "active" || note.domain !== "notes" ||
-              note.collection_id !== inbox.id || note.sensitivity === "secret") continue;
+              note.collection_id !== inbox.id || note.sensitivity === "secret" || restrictedPassages(note.payload)) continue;
           const title = typeof note.title === "string" && note.title.trim()
             ? note.title.trim().slice(0, 160) : "Без названия";
           items.push({

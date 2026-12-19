@@ -5,7 +5,7 @@ import {NodeSqlite} from "../../../eval/evaluate";
 import {SCHEMA_SQL} from "../storage";
 import {SqliteMemoryRepository} from "../repository";
 import {memoryText,reindexAll} from "../search-index";
-import {readApprovedNote,searchApprovedNotes} from "../../direct-agent/memory";
+import {readApprovedNote,searchApprovedNotes,saveApprovedNote} from "../../direct-agent/memory";
 import {createArticleReadCoverage} from "../../direct-agent/article-read-coverage";
 
 jest.mock("expo-crypto",()=>({CryptoDigestAlgorithm:{SHA256:"SHA-256"},
@@ -167,5 +167,42 @@ test("X006: a restricted source cannot support URL counts, unprojected metadata 
     await repo.undoWithdrawal(undo,()=>true);
     expect((await countAllowedNotes(sql)).count).toBe(2);
     expect((await findAllowedDuplicateCandidates(sql,"same_url")).groups).toHaveLength(1);
+  }finally{db.close();}
+});
+
+test.each([true,false])("X006: a merge cannot detach a restriction, primary=%s",async primary=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Дом",slug:"house",sensitivity:"standard"});
+    const note=(title:string)=>repo.createEntity({collection_id:c.id,domain:"notes",title,payload:{body:title}});
+    const a=await note("Личный маркер"),b=await note("Прочее");
+    const undo=await repo.withdrawPassages([{id:a.id,collectionId:c.id,version:1,
+      spans:[{field:"body",original:"Личный",startChar:0,endChar:6}]}],()=>true);
+    const selected=[{id:a.id,record_version:2},b];
+    await expect(repo.changeNotes("merge",primary?selected:selected.reverse())).rejects.toThrow("merge_source_has_links_review_required");
+    expect((await repo.entity(b.id))?.record_version).toBe(1);
+    await repo.undoWithdrawal(undo,()=>true);
+    await repo.changeNotes("merge",[{id:a.id,record_version:3},b]);
+    expect((await repo.entity(a.id))?.payload.body).toContain("Прочее");
+  }finally{db.close();}
+});
+
+test.each([true,false])("X006: refuse inferred identity without creating a new namesake, explicit alias=%s",async alias=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const people=await repo.createCollection({name:"Люди",slug:"people",sensitivity:"standard"});
+    const person=await repo.createEntity({collection_id:people.id,domain:"notes",kind:"person",
+      title:"Ирина",payload:{body:"Личный маркер"}});
+    if(alias)await repo.setAliases(person.id,["Ира"]);
+    await repo.withdrawPassages([{id:person.id,collectionId:people.id,version:1,
+      spans:[{field:"body",original:"Личный",startChar:0,endChar:6}]}],()=>true);
+    // A broad title phrase can fill the FTS page without an exact name.
+    for(let i=0;i<52;i++)await repo.createEntity({collection_id:people.id,domain:"notes",kind:"person",
+      title:(alias?"Ира":"Ирина")+" "+i,payload:{body:"Другой человек"}});
+    await db.runAsync("UPDATE memory_entities SET updated_at='2000-01-01' WHERE id=?",[person.id]);
+    await expect(saveApprovedNote("eval",{title:"Встреча",body:"В субботу",person:alias?"Ира":"ирина"},repo))
+      .rejects.toThrow("без связи");
+    expect(db.sqlite.prepare("SELECT count(*) n FROM memory_entities WHERE collection_id=?").get(people.id)?.n).toBe(53);
+    expect(await repo.searchNotes("субботу")).toHaveLength(0);
   }finally{db.close();}
 });

@@ -271,7 +271,7 @@ export async function saveApprovedNote(
       if (target) {
         if (target.record_status !== "active" ||
             !allowed.has(target.collection_id) ||
-            !["standard","inherit"].includes(target.sensitivity)) {
+            !["standard","inherit"].includes(target.sensitivity) || !target.payload || restrictedPassages(target.payload)) {
           throw new Error("Автоматическая связь с этим человеком недоступна. Сохраните запись без связи.");
         }
       }

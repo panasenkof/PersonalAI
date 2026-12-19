@@ -1,3 +1,4 @@
+import { restrictedPassages } from "./passage-use";
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -100,6 +101,8 @@ export async function changeNotes(db: SQL, action: NoteAction, selection: NoteSe
       const row = await snapshot(tx, selected.id, action === 'merge');
       if (row.record_version !== selected.record_version) throw new MemoryConflictError('stale_memory_version');
       if (action === 'restore' ? row.record_status !== 'trashed' : action === 'unarchive' ? row.record_status !== 'archived' : ['merge', 'archive'].includes(action) ? row.record_status !== 'active' : !['active', 'archived'].includes(row.record_status)) throw new Error('Статус записи изменился. Обновите список.');
+      if((action==='merge' || moveGuard) && restrictedPassages(JSON.parse(row.payload_json)))
+        throw new MemoryConflictError(moveGuard?'move_review_changed_repeat_preview':'merge_source_has_links_review_required');
       rows.push(row);
     }
     if(hygiene){

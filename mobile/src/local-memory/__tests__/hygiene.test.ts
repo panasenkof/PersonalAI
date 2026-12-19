@@ -316,3 +316,15 @@ test("SEC-04/CLEAN-04: suggestions are bounded, private excluded and AppLock ref
   revokeLocalMemorySession();
   await expect(review.discoverGroups()).rejects.toBeInstanceOf(MemoryAccessError);
 });
+
+test("X006: read-later and URL groups do not use a withdrawn source",async()=>{
+  const col=await repo.createCollection({name:"Материалы",slug:"evidence",sensitivity:"standard"});
+  const create=()=>repo.createEntity({collection_id:col.id,domain:"notes",title:"Статья",
+    payload:{body:"Пробник",source_url:"https://example.test/one",read_later:true}});
+  const a=await create();await create();
+  const receipt=await repo.withdrawPassages([{id:a.id,collectionId:col.id,version:1,
+    spans:[{field:"body",original:"Пробник",startChar:0,endChar:7}]}],()=>true);
+  expect((await review.discoverGroups()).groups.flatMap(g=>g.targets.map(t=>t.id))).not.toContain(a.id);
+  await repo.undoWithdrawal(receipt,()=>true);
+  expect((await review.discoverGroups()).groups.flatMap(g=>g.targets.map(t=>t.id))).toContain(a.id);
+});

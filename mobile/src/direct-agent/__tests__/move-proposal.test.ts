@@ -53,6 +53,7 @@ test("9T2: preview uses authoritative active standard note + existing standard s
 });
 
 test.each([
+  ["withdrawn",{...entity,payload:{...entity.payload,persai_passage_use:null}},[from,to]],
   ["private note",{...entity,sensitivity:"secret"},[from,to]],
   ["private source",entity,[{...from,sensitivity:"secret"},to]],
   ["private destination",entity,[from,{...to,sensitivity:"sensitive"}]],

@@ -5,6 +5,7 @@
  * sends anything to a model. A future apply step must revalidate every
  * record/policy/dependency inside its own write transaction.
  */
+import { unrestrictedSQL } from "./passage-use";
 import type * as SQLite from "expo-sqlite";
 import { localMemorySessionUnlocked } from "./storage";
 import { withUnlockedTransaction } from "./transaction";
@@ -114,7 +115,7 @@ export async function discoverHygieneGroups(
   }>(`SELECT e.id,e.record_version,e.payload_json FROM memory_entities e
       JOIN memory_collections c ON c.id=e.collection_id
       WHERE e.record_status='active' AND c.sensitivity='standard'
-        AND e.sensitivity IN ('standard','inherit')
+        AND e.sensitivity IN ('standard','inherit') AND ${unrestrictedSQL()}
       ORDER BY e.updated_at DESC,e.id DESC LIMIT ?`,[limit+1]);
   ensureUnlocked();
   // No FTS, model inference or global JSON indexing. This small bounded

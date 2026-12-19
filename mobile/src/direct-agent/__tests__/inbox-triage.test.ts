@@ -185,3 +185,13 @@ test("S9-1a: concurrent reads cannot each consume the same one-turn budget", asy
   expect((await first).items.map(x=>x.noteId)).toEqual(["first"]);
   expect((await access.listForTurn("t",reader,{limit:1})).items).toEqual([]);
 });
+
+test("X006: inbox consent never restores a withdrawn title or handle",async()=>{
+  const access=createInboxTriageAccess("c",()=>true);
+  access.requestApproval(2);
+  access.approveFromUserTap("c");
+  expect(access.beginTurn("t")).toBe(true);
+  const items=await access.listForTurn("t",repo([note("a",{title:"Пробник",payload:{persai_passage_use:null}}),note("b")]),{limit:2});
+  expect(items.items.map(i=>i.noteId)).toEqual(["b"]);
+  expect(access.wasReadThisTurn("t","a",3)).toBe(false);
+});

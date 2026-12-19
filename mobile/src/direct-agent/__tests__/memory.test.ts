@@ -261,7 +261,7 @@ test.each([
 test("a unique standard person is linked by stable ID, not guessed name search",async()=>{
   const repo=fake();
   repo.entitiesByAlias.mockResolvedValue([
-    {id:"person-1",collection_id:"standard",sensitivity:"standard",record_status:"active",title:"Коллега Мария"},
+    {id:"person-1",collection_id:"standard",sensitivity:"standard",record_status:"active",title:"Коллега Мария",payload:{body:"Проект"}},
   ]);
   const saved=await saveApprovedNote("guest",{
     title:"Совещание",body:"Проект и сроки",person:"Мария",

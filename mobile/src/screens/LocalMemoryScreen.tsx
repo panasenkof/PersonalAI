@@ -13,6 +13,7 @@ import { localMemoryRepository } from "../local-memory/repository";
 import { purgeConfirmedTrash, trashPurgeCountLabel, type TrashPurgeSnapshot } from "../local-memory/trash-clear";
 import type { SqliteMemoryRepository } from "../local-memory/repository";
 import type { CollectionRecord, EntityRecord } from "../local-memory/types";
+import { restrictedPassages } from "../local-memory/passage-use";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { collectionPath, collectionTree, ensureSections, orderCollections } from "../local-memory/sections";
 import type { RootStackParams } from "../navigation";
@@ -94,7 +95,8 @@ export function LocalMemoryScreen() {
   const [notes, setNotes] = useState<EntityRecord[]>([]); const [more, setMore] = useState(false);
   const selectedNotes = contextNote ? [contextNote] : selectedIds.map(id => notes.find(n => n.id === id)).filter((note): note is EntityRecord => Boolean(note));
   const reviewNotes = suggestedReviewNotes ?? selectedNotes;
-  const mergePreview = mergeOpen ? mergeText(selectedNotes) : "";
+  const restrictedSelection=selectedNotes.some(n=>restrictedPassages(n.payload));
+  const mergePreview = mergeOpen && !restrictedSelection ? mergeText(selectedNotes) : "";
   const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
   const [error, setError] = useState(""); const [retry, setRetry] = useState(0);
   const [sectionOpen, setSectionOpen] = useState(false); const [sectionName, setSectionName] = useState("");
@@ -744,7 +746,9 @@ export function LocalMemoryScreen() {
             disabled={busy} onPress={() => void act(status === "archived" ? "unarchive" : "archive")} />
           <NebulaAction icon="folder" label="Перенести" disabled={busy}
             onPress={() => { setActionsOpen(false); setMoveOpen(true); }} />
-          {selectedNotes.length >= 2 && status === "active" ? <NebulaAction icon="git-merge"
+          {selectedNotes.length >= 2 && status === "active" && restrictedSelection ?
+            <Text style={{color:t.muted}}>Записи с ограничением использования нельзя объединить.</Text> : null}
+          {selectedNotes.length >= 2 && status === "active" && !restrictedSelection ? <NebulaAction icon="git-merge"
             label="Объединить записи" disabled={busy}
             onPress={() => { setActionsOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); setMergeOpen(true); }} /> : null}
           {selectedNotes.length >= 2 && status === "active" ? <NebulaAction icon="clipboard"
@@ -1022,7 +1026,7 @@ export function LocalMemoryScreen() {
         label={mergeExpanded ? "Свернуть предпросмотр" : "Проверить полный текст"}
         onPress={() => setMergeExpanded(value => !value)} />
       <NebulaAction icon="check" label="Подтвердить объединение" variant="primary"
-        disabled={busy || selectedNotes.length < 2 || mergePreview.length > 60000}
+        disabled={busy || restrictedSelection || selectedNotes.length < 2 || mergePreview.length > 60000}
         onPress={() => void act("merge")} />
       <NebulaAction icon="x" label="Отмена" disabled={busy}
         onPress={() => { setMergeOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); }} />

@@ -2,7 +2,7 @@
  * Original SQL/CAS/ACL checks and transaction boundaries; SQLCipher connection
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
-import { changedUse, restrictedPassages, withdrawalReason, type PassageTarget, type WithdrawalReceipt } from "../passage-use";
+import { changedUse, restrictedPassages, unrestrictedSQL, withdrawalReason, type PassageTarget, type WithdrawalReceipt } from "../passage-use";
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
@@ -369,13 +369,31 @@ export async function writeAliases(tx:SQL,entityId:string,aliases:string[]) {
 export async function entitiesByAlias(db: SQL, name: string, kind?: MemoryKind): Promise<EntityRecord[]> {
     const normalized = normalizeAlias(name);
     if (!normalized) return [];
+    // A masked title is absent from FTS. For identity decisions only, keep
+    // a local blocker so an old name cannot be mistaken for a new person.
+    // Never index or return these titles to an assistant.
+    let blocked:string|null=null;
+    if(kind==="person"){
+      let last:number|undefined;
+      for(;;){
+        const page:{pos:number;id:string;title:string}[]=await db.getAllAsync(
+          `SELECT e.rowid AS pos,e.id,e.title FROM memory_entities e
+           WHERE e.kind='person' AND e.record_status='active' AND e.title IS NOT NULL
+           AND NOT ${unrestrictedSQL()} ${last===undefined?"":"AND e.rowid>?"}
+           ORDER BY e.rowid LIMIT 64`,last===undefined?[]:[last]);
+        blocked=page.find(row=>normalizeAlias(row.title)===normalized)?.id??null;
+        if(blocked || page.length<64)break;
+        last=page[page.length-1].pos;
+      }
+    }
     const rows = await db.getAllAsync<Row>(
-      `SELECT e.* FROM memory_entities e WHERE e.record_status='active' ${kind ? "AND e.kind=?" : ""}
-       AND (e.id IN (SELECT entity_id FROM memory_aliases WHERE normalized=?)
+      `WITH named AS (SELECT entity_id FROM memory_aliases WHERE normalized=?)
+       SELECT e.*, e.id IN named AS matched_alias FROM memory_entities e
+       WHERE e.record_status='active' ${kind ? "AND e.kind=?" : ""}
+       AND (e.id=? OR e.id IN named
          OR e.id IN (SELECT entity_id FROM memory_search_fts WHERE memory_search_fts MATCH ?))
-       ORDER BY e.updated_at DESC, e.id LIMIT 50`,
-      [...(kind ? [checkedKind(kind)] : []), normalized, "title : " + ftsPhrase(normalized)],
+       ORDER BY (e.id=?) DESC,matched_alias DESC,e.updated_at DESC,e.id LIMIT 50`,
+      [normalized,...(kind ? [checkedKind(kind)] : []),blocked,"title : " + ftsPhrase(normalized),blocked],
     );
-    const named = new Set((await db.getAllAsync<Row>("SELECT entity_id FROM memory_aliases WHERE normalized=?", [normalized])).map(r => String(r.entity_id)));
-    return rows.filter(r => named.has(String(r.id)) || normalizeAlias(String(r.title ?? "")) === normalized).slice(0, 20).map(entityFrom);
+    return rows.filter(r => r.matched_alias || normalizeAlias(String(r.title ?? "")) === normalized).slice(0, 20).map(entityFrom);
   }

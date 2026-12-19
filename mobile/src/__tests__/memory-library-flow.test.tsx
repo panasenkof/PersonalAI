@@ -472,4 +472,16 @@ test("trash menu opens the read-only note and never bypasses restore", async () 
  expect(mockNavigate).toHaveBeenCalledWith("MemoryNote", { entityId: "deleted" });
 });
 
-
+test("X006: selection with a restricted record explains why merge is unavailable",async()=>{
+ const mixed={...notes[1],record_version:2,payload:{body:"Маркер",persai_passage_use:null}};
+ mockDb.searchNotes.mockResolvedValueOnce([notes[0],mixed]);
+ const v=render(<LocalMemoryScreen />);
+ await waitFor(()=>v.getByLabelText("Открыть заметку Первая"));
+ fireEvent.press(v.getByLabelText("Выбрать записи"));
+ fireEvent.press(v.getByLabelText("Выбрать заметку Первая"));
+ fireEvent.press(v.getByLabelText("Выбрать заметку Вторая"));
+ fireEvent.press(v.getByLabelText("Действия с выбранными записями"));
+ expect(v.queryByText("Объединить записи")).toBeNull();
+ expect(v.getByText(/с ограничением использования/)).toBeTruthy();
+ expect(v.getByText("В корзину")).toBeTruthy();
+});
