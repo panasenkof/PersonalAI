@@ -1,4 +1,6 @@
-import { shownNoteItems } from "../article-citations";
+import { checkedTotals,quantityEvidence,totalsField,type Quantity } from "../verified-quantities";
+import type { NoteReadOrigin } from "../article-read-coverage";
+import { resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { DirectAgentOptions } from "../engine";
 import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
@@ -77,22 +79,68 @@ export function memoryTools(
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
-  function cite(id:string,version:number){
+  const values=new Map<string,Quantity>();
+  let incompleteValues=false;
+  function cite(id:string,version:number,passage?:Record<string,unknown>){
     if(!options.verifyNotes || !turn.readNotes.has(id))return {};
     let slot=citations.findIndex(n=>n.id===id);
     if(slot<0 && citations.length<24)slot=citations.push({id,version})-1;
-    return citations[slot]?.version===version ? {citeAs:"N"+(slot+1)} : {};
+    if(citations[slot]?.version!==version)return {};
+    const citeAs="N"+(slot+1);
+    if(!passage || typeof passage.content!=="string")return {citeAs};
+    const matches=quantityEvidence({content:passage.content,offset:Number(passage.offset??0),
+      hasMore:passage.hasMore===true,origin:passage.origin as NoteReadOrigin|undefined});
+    const quantities=matches.map(q=>{
+      const at=citeAs+":"+q.startChar+"-"+q.endChar;
+      if(values.has(at) && values.get(at)!.literal!==q.literal || !values.has(at) && values.size>=24)
+        incompleteValues=true;
+      else values.set(at,q);
+      return {at,literal:q.literal};
+    });
+    if(matches.length>=12)incompleteValues=true;
+    return quantities.length ? {citeAs,quantities,limited:incompleteValues} : {citeAs};
   }
   let shownReply:string|undefined;
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
+  async function totals(args:Record<string,unknown>){
+    shownReply="Не удалось проверить все величины и их единицы. Подытог не рассчитан.";
+    if(!options.verifyNotes || incompleteValues || turn.usedSelectedArticleTool || turn.mixedArticleFilters ||
+       Object.keys(args).some(k=>k!=="totals" && args[k]!=null))return {error:"invalid_quantity_selection"};
+    const invalid={error:"invalid_quantity_selection"};
+    const items=args.totals;
+    if(!Array.isArray(items) || items.length>24 || items.some(n=>!n || typeof n!=="object"))return invalid;
+    const unmeasured=items.filter(n=>n.role==="unmeasured");
+    if(unmeasured.length>6 || new Set(items.map(n=>n.at)).size!==items.length)return invalid;
+    const observed=turn.articleCoverage.report(citations,"cited_note_reads");
+    const numeric=items.filter(n=>n.role!=="unmeasured");
+    const answer=unmeasured.length && !numeric.length && !values.size ?
+      "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values);
+    if(!answer)return invalid;
+    const extra:string[]=[];
+    for(const n of items){
+      const m=typeof n.at==="string" && /^N([1-9]\d?):(\d{1,7})-(\d{1,7})$/.exec(n.at);
+      if(!m)return invalid;
+      const ref=resolveArticleCitation(observed,{index:Number(m[1]),startChar:Number(m[2]),endChar:Number(m[3])});
+      if(!ref || !turn.readNotes.has(ref.id))return invalid;
+      if(n.role!=="unmeasured")continue;
+      const length=ref.endChar-ref.startChar;
+      if(n.target!==null || Object.keys(n).length!==3 || length>160)return invalid;
+      const excerpt=await turn.verifiedNoteRead({id:ref.id,version:ref.version},ref.startChar,length);
+      if(excerpt.content.length!==length || /[\[\]\r\n]/.test(excerpt.content))return invalid;
+      extra.push("Без измерения — «"+excerpt.content+"» [["+n.at+"]]");
+    }
+    await options.verifyNotes!(options.noteSources!);
+    shownReply=[answer,...extra].join("\n");
+    return {scope:"checked_note_quantities",contentIncluded:false};
+  }
   async function shown(args:Record<string,unknown>){
     const fail={error:"ambiguous_or_invalid_selection"};
     shownReply="Уточните, какой список и какие строки использовать.";
     const choice=args.shown as {exclude?:unknown;format?:unknown};
     if(!report || !last || turn.usedSelectedArticleTool || turn.persistedArticle || Object.keys(args).some(k=>
-        !["shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
+        !["totals","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
         !Array.isArray(choice.exclude) || choice.exclude.length>24 ||
@@ -155,7 +203,8 @@ export function memoryTools(
     ...(options.read ? [{
       definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
         type: "object", properties: {
-          id: { type: report?["string","null"]:"string" }, version: { type: report?["integer","null"]:"integer" },
+          id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
+          ...(options.verifyNotes?{totals:totalsField}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
@@ -165,10 +214,11 @@ export function memoryTools(
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[])], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(options.verifyNotes?["totals"]:[])], additionalProperties: false,
       } },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
+        if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
         const id = text(args.id, 128);
         const version = args.version;
@@ -196,14 +246,14 @@ export function memoryTools(
              new Set(chosen.map(n=>n.id)).size!==chosen.length)return {error:"invalid_memory_read_request"};
           const batch=await turn.verifiedBatch(chosen,0,perNote,
             period?{from:String(periodFrom),before:String(periodBefore)}:undefined);
-          batch.entries.forEach((row,i)=>Object.assign(row,cite(chosen[i].id,chosen[i].version)));
+          batch.entries.forEach((row,i)=>Object.assign(row,cite(chosen[i].id,chosen[i].version,row)));
           return {scope:"current_note_handles",checked:chosen.length,...batch};
         }
         const result=await turn.verifiedNoteRead({id,version:Number(version)},Number(offset),Number(budget));
-        return {...result,...cite(id,Number(version)),
+        return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => r.scope==="shown_note_items" && Number(r.selectedCount)>0
+      verify: (r: Record<string, unknown>) => (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
         typeof r.content === "string" &&

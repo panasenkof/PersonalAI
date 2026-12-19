@@ -1706,3 +1706,41 @@ test.each(connections)("X008 %s: two items from the same receipt survive a reloa
     for(const args of (readApprovedNote as jest.Mock).mock.calls)expect(args.slice(1,5)).toEqual([ref.id,2,6,5]);
   }finally{store.dispose();reopen.dispose();}
 });
+
+test.each(connections)("X007 %s: never publish, store or replay a rewritten total, including the next turn",async(provider,baseUrl,model)=>{
+  const raw="Чек 0,10 € и 0,20 €.";
+  const ref={id:"test-amount",version:2};
+  const items=["0,10 €","0,20 €"].map(n=>({role:"add",target:null,
+    at:"N1:"+raw.indexOf(n)+"-"+(raw.indexOf(n)+n.length)}));
+  const invalid="Итого 99 555 €.";
+  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+  const {store,records,transport}=fixture([
+    step(provider,"read_local_note",{...args,...ref,totals:null}),
+    step(provider,"read_local_note",{...args,totals:items}),
+    step(provider,undefined,{},invalid),
+    step(provider,undefined,{},"Оба платежа из одной квитанции."),
+  ]);
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({
+    id:ref.id,revision:ref.version,title:"Синтетика",content:raw,offset:0,totalChars:raw.length,hasMore:false,
+    evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:raw.length,coverage:"complete"}});
+  const updates:string[]=[];
+  try{
+    await store.initialize();
+    store.subscribe(()=>updates.push(JSON.stringify(store.getSnapshot().conversations)));
+    store.setQuestion("Сложи платежи из квитанции");
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    const saved=parseConversation(JSON.stringify(records.get(id)))!;
+    expect(saved.rows.at(-1)?.text).toContain("0,3 €");
+    expect(saved.rows.at(-1)?.articleReadReport?.entries[0]).toMatchObject(ref);
+    expect(saved.rows.at(-1)?.articlePage).toBeUndefined();
+    expect(transport.mock.calls[1][1].body).toContain("quantities");
+    expect(transport.mock.calls[2][1].body).toContain("checked_note_quantities");
+    store.setQuestion("Какой был источник?");
+    await store.send({...settings,baseUrl,provider,model});
+    expect(transport).toHaveBeenCalledTimes(4);
+    expect(transport.mock.calls[3][1].body).toContain("0,3 €");
+    expect(JSON.stringify([updates,records.get(id),transport.mock.calls])).not.toContain("99 555");
+  }finally{store.dispose();}
+});

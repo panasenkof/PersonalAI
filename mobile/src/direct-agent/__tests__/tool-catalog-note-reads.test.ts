@@ -265,3 +265,25 @@ test("GAP-2: no fallback to another list, guessed position, stale version or old
     expect(cat.memory()).toEqual([]);
   }
 });
+
+test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric result or source report",async()=>{
+  for(const kind of ["gap","invented","value","extra","stale","missing"]){
+    const ref={id:"price",version:2},content="105 ₽";
+    const read=jest.fn().mockResolvedValue({...ref,title:"Счёт",revision:2,content,offset:0,totalChars:content.length,
+      hasMore:false,evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
+    const verifyNotes=jest.fn().mockResolvedValue(undefined);
+    const cat=createToolCatalog({settings,prompt:"Проверь сумму",history:[],lookup:jest.fn(),read,
+      verifyNotes,propose:jest.fn()},[],[],[]);
+    const first=await cat.run("read_local_note",ref);
+    expect(first).toMatchObject({quantities:[{at:"N1:0-5",literal:content}]});
+    const value={at:kind==="gap"?"N1:1-5":kind==="invented"?"N2:0-5":"N1:0-5",role:"add",target:null,
+      ...(kind==="value"?{amount:999}:{})};
+    if(kind==="stale")verifyNotes.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("revoked"));
+    const result=await cat.run("read_local_note",{totals:kind==="missing"?[]:[value],...(kind==="extra"?ref:{})});
+    expect(result).toHaveProperty("error");
+    const text=cat.finalReply("Сумма 999 ₽");
+    expect(text).not.toContain("₽");
+    expect(cat.finish().articleReadReport).toBeUndefined();
+    expect(cat.memory()).toEqual([]);
+  }
+});

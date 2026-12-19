@@ -470,3 +470,71 @@ test.each([false,true])("X008: a shown order persists independently of the SQLit
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
   }finally{db.close();}
 });
+
+test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithmetic — %s",async scenario=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const harvest=scenario==="harvest";
+    const prompt=harvest?"Какой вес собрали на третьей грядке?":"Оплаты поездки по чекам";
+    const catalog=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
+    },[],[],[]);
+    const query=harvest?"Маяк":"Риф";
+    const page=await catalog.run("list_local_notes",{...params,query});
+    const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+    expect(keys(handles).sort()).toEqual(harvest?["D03",...ids("H",5)]:ids("P",7));
+    const facts=new Map<string,Array<{at:string;literal:string}>>();
+    const passages=new Map<string,{content:string;citeAs:string}>();
+    for(let i=0;i<handles.length;i+=6){
+      const [first,...additional]=handles.slice(i,i+6);
+      const result=await catalog.run("read_local_note",{...first,additional:additional.length?additional:null,offset:0,budget:500});
+      expect(result.outcome).toBe("read");
+      for(const row of (result.entries??[result]) as Array<{id:string;quantities?:{at:string;literal:string}[];content:string;citeAs:string}>){
+        passages.set(row.id,row);
+        facts.set(row.id,row.quantities??[]);
+      }
+    }
+    const at=(id:string,i=0)=>facts.get(id)![i].at;
+    const role=(id:string,role:string,i=0,target:string|null=null)=>({at:at(id,i),role,target});
+    const hotel=scenario==="trip";
+    const rows=harvest?[
+      role("H01","add"),role("H02","add"),role("H03","copy",0,at("H01")),role("H05","outside"),
+      {role:"unmeasured",at:passages.get("H04")!.citeAs+":0-"+passages.get("H04")!.content.length,target:null},
+    ]:[
+      role("P01",hotel?"add":"outside"),role("P01","add",1),
+      role("P02",hotel?"copy":"outside",0,hotel?at("P01"):null),
+      role("P03","cancelled"),role("P03","uncertain",1),role("P04","superseded",0,at("P05")),
+      role("P04","add",1),role("P05","add"),role("P05","superseded",1,at("P05")),
+      role("P06","add"),role("P07","uncertain"),
+    ];
+    expect(await catalog.run("read_local_note",{totals:rows})).toMatchObject({scope:"checked_note_quantities",outcome:"read"});
+    const text=catalog.finalReply("Совсем другой ошибочный итог 99999")!;
+    expect(text).not.toContain("99999");
+    const result=catalog.finish();
+    const included=keys(result.articleReadReport!.entries);
+    if(harvest){
+      expect(text).toContain("2 кг");
+      expect(included.sort()).toEqual(["H01","H02","H03","H04"]);
+      expect(text).toContain("две корзины");
+      expect(passages.get("H04")!.content).toContain("две корзины");
+    }else{
+      expect(text).toContain(hotel?"13 100 ₽ и 25 €":"4 700 ₽ и 25 €");
+      expect(text).toContain("12 €");
+      expect(text).toContain("300 ₽");
+      expect(text).toContain("до поправки 1600 ₽");
+      expect(included).toEqual(expect.arrayContaining(["P01","P04","P05","P06"]));
+      expect(included.includes("P02")).toBe(hotel);
+      if(!hotel)expect(text).not.toContain("8400");
+    }
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});
