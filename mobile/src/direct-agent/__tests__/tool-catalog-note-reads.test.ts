@@ -201,7 +201,7 @@ test.each([false,true])("X008: a list in a different visible order excludes its 
     const catalog=createToolCatalog({settings,prompt:exclude.length?"Убери вторую строку":"Теперь таблицей",
       history:[row],read,propose,lookup,verifyNotes},[],[],[]);
     const args={id:null,version:null,offset:null,budget:null,additional:null,periodFrom:null,periodBefore:null,
-      shown:{exclude,format:exclude.length?"numbered":"table"}};
+      ...(reversed?{correction:null}:{}),shown:{exclude,format:exclude.length?"numbered":"table"}};
     const result=await catalog.run("read_local_note",args);
     expect(result).toMatchObject({outcome:"read",selectedCount:9});
     expect(JSON.stringify(result)).not.toContain("Работа");
@@ -330,4 +330,24 @@ test("GAP-4: local completion checks all active guards after the call batch and 
       text:expect.stringContaining("105 ₽"),requests:2,noteSources:[expect.objectContaining(ref)]});
     else await expect(result).rejects.toThrow(/revoked|остановлен/);
   }
+});
+
+test.each(["same batch","unread","mixed","declined","out of range","forged"] as const)(
+  "R1: no proposal without a previously delivered range and a checked preview (%s)",async variant=>{
+  const id="synthetic",version=2,content="порт";
+  const previewCorrection=jest.fn().mockResolvedValue({change:{id:"other",version,startChar:0,endChar:4,original:content,replacement:"сад"}});
+  const catalog=createToolCatalog({settings,prompt:variant==="declined"?"Не сохраняй ничего.":"Исправь в заметке ошибку.",
+    history:[],lookup:jest.fn(),propose:jest.fn(),verifyNotes:jest.fn(),previewCorrection,
+    read:jest.fn().mockResolvedValue({id,revision:version,title:"Место",content,offset:0,totalChars:content.length,
+      hasMore:false,evidence:{recordId:id,recordVersion:version,startChar:0,endChar:4,coverage:"complete"}}),
+  },[],[],[]);
+  catalog.forRequest(4);
+  if(variant!=="unread")expect(await catalog.run("read_local_note",{id,version})).toMatchObject({citeAs:"N1"});
+  if(variant!=="same batch")catalog.forRequest(3);
+  const correction={kind:"error",at:variant==="out of range"?"N1:0-5":"N1:0-4",original:content,replacement:"сад"};
+  expect(await catalog.run("read_local_note",{correction,...(variant==="mixed"?{totals:[]}: {})}))
+    .toMatchObject({error:"unverified_correction"});
+  expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);
+  expect(catalog.finish().correctionProposal).toBeUndefined();
+  expect(catalog.finalReply("Изменения внесены.")).toContain("Ничего не изменено");
 });

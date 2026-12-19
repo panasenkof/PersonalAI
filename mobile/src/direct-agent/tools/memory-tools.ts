@@ -74,8 +74,8 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
-  options: DirectAgentOptions, turn: TurnState,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
+  options: DirectAgentOptions, turn: TurnState, correctionSlots=()=>0,
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly correction?:import("../note-correction").CorrectionProposal;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -127,6 +127,36 @@ export function memoryTools(
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
+  let correction:import("../note-correction").CorrectionProposal|undefined;
+  const canCorrect=()=>Boolean(correctionSlots() && options.verifyNotes && options.previewCorrection);
+  async function review(args:Record<string,unknown>){
+    const fail={error:"unverified_correction"};
+    shownReply="Не удалось проверить место правки. Откройте запись и проверьте текст. Ничего не изменено.";
+    if(!canCorrect() || !options.noteSources?.length || turn.usedSelectedArticleTool || turn.mixedArticleFilters ||
+       Object.keys(args).some(k=>k!=="correction" && args[k]!=null))return fail;
+    const value=args.correction as Record<string,unknown>;
+    if(!value || typeof value!=="object" || Object.keys(value).length!==4)return fail;
+    const {at,original,kind}=value;
+    if(typeof original!=="string" || (kind!=="error" && kind!=="transition"))return fail;
+    // A real change keeps the old assertion and the owner's actual words.
+    // Never let a generated point date or an extracted quote close a period.
+    if(kind==="transition" && (value.replacement!==options.prompt.trim() || options.attachments?.length))return fail;
+    const replacement=kind==="transition" ?
+      original+" (прежнее значение, изменение — «"+options.prompt.trim()+"»)" : value.replacement;
+    const m=typeof at==="string" && /^N([1-9]\d?):(\d{1,7})-(\d{1,7})$/.exec(at);
+    if(!m || Number(m[1])>correctionSlots() || typeof replacement!=="string")return fail;
+    const ref=resolveArticleCitation(turn.articleCoverage.report(citations,"cited_note_reads"),
+      {index:Number(m[1]),startChar:Number(m[2]),endChar:Number(m[3])});
+    if(!ref || !turn.readNotes.has(ref.id) || at!=="N"+ref.index+":"+ref.startChar+"-"+ref.endChar)return fail;
+    const {id,version,startChar,endChar}=ref;
+    const preview=await options.previewCorrection!({id,version,startChar,endChar,original,replacement},options.noteSources);
+    if(!preview || preview.change.id!==id || preview.change.version!==version ||
+       preview.change.startChar!==startChar || preview.change.endChar!==endChar ||
+       preview.change.original!==original || preview.change.replacement!==replacement)return fail;
+    correction=kind==="transition"?Object.freeze({...preview,transition:true}):preview;
+    shownReply="Проверьте фрагмент перед исправлением.";
+    return {scope:"correction_preview",saved:false,requiresUserTap:true};
+  }
   function canTotal(){
     return citations.length>0 && !incompleteValues && !turn.usedSelectedArticleTool && !turn.mixedArticleFilters;
   }
@@ -166,7 +196,7 @@ export function memoryTools(
     shownReply="Уточните, какой список и какие строки использовать.";
     const choice=args.shown as {exclude?:unknown;format?:unknown};
     if(!report || !last || turn.usedSelectedArticleTool || turn.persistedArticle || Object.keys(args).some(k=>
-        !["totals","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
+        !["totals","correction","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
         !Array.isArray(choice.exclude) || choice.exclude.length>24 ||
@@ -233,6 +263,10 @@ export function memoryTools(
         type: "object", properties: {
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(offerTotal?{totals:totalsField}:{}),
+          ...(canCorrect()?{correction:{type:["object","null"],
+            description:"Только просмотр правки собственной заметки. at по citeAs (N1:0-5, UTF-16), точный original. Для исходной ошибки kind=error, replacement — замена. Для явной смены того же свойства одного объекта kind=transition, replacement — вся реплика владельца дословно с его временем. Прежнее сохранится. Остальные поля null. Если значения совместимы или дата неизвестна, не закрывай прежнее автоматически. Уточни, только если это меняет решение. Для исправления ответа и обычного чтения correction=null.",
+            properties:{kind:{type:"string",enum:["error","transition"]},at:{type:"string"},original:{type:"string"},replacement:{type:"string"}},
+            required:["kind","at","original","replacement"],additionalProperties:false}}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
@@ -242,11 +276,12 @@ export function memoryTools(
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(offerTotal?["totals"]:[]),...(canCorrect()?["correction"]:[])], additionalProperties: false,
         } };
       },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
+        if(args.correction!=null)return review(args);
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
         const id = text(args.id, 128);
@@ -282,7 +317,8 @@ export function memoryTools(
         return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
+      verify: (r: Record<string, unknown>) => r.scope==="correction_preview" && r.saved===false && r.requiresUserTap===true ?
+        "pending_confirmation" as const : (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
         typeof r.content === "string" &&
@@ -383,5 +419,5 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get shownReply(){return shownReply;}};
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get correction(){return correction;},get shownReply(){return shownReply;}};
 }

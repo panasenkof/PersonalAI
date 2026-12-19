@@ -42,7 +42,7 @@ export function ProposalCard({ view, busy, working, onConfirm, onDismiss, onOpen
       <NebulaAction
         icon={view.confirmIcon as React.ComponentProps<typeof Feather>["name"]}
         variant={view.danger ? "danger" : "primary"}
-        label={working ? (move ? "Переношу…" : "Проверяю…") : view.confirmLabel}
+        label={working ? view.workingLabel ?? (move ? "Переношу…" : "Проверяю…") : view.confirmLabel}
         disabled={busy} onPress={onConfirm} />
       <NebulaAction icon="x" label="Отмена" size="compact"
         disabled={busy} onPress={onDismiss} />
@@ -115,7 +115,7 @@ export function ReceiptLine({ view, kind, busy, working, onUndo }: {
     <Text style={{ color: t.text, fontWeight: "700" }}>{heading}</Text>
     {details.map((line, index) => <Text key={index} style={{ color: t.muted }}>{line}</Text>)}
     {view.undoable && !view.undone ?
-      <NebulaAction icon="rotate-ccw" label={working ? "Отмена…" : kind==="inbox_triage" ? "Отменить разбор" : kind==="merge_notes" ? "Отменить объединение" : "Отменить перенос"}
+      <NebulaAction icon="rotate-ccw" label={working ? "Отмена…" : kind==="inbox_triage" ? "Отменить разбор" : kind==="merge_notes" ? "Отменить объединение" : kind==="correct_note" ? "Отменить правку" : "Отменить перенос"}
         size="compact" disabled={busy} onPress={onUndo} /> : null}
   </View>;
 }

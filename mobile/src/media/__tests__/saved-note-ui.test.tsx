@@ -6,7 +6,8 @@ import {pendingAttachmentText} from "../saved-text";
 
 const mockNote={id:"n",record_version:1,record_status:"active",collection_id:"c",domain:"notes",
   title:"Бронь",kind:"note",sensitivity:"sensitive",payload:{body:"Отпуск",source_file:"бронь.txt",source_unread_files:[0]}};
-const mockParams:{entityId:string;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
+const mockRevise=jest.fn();
+const mockParams:{entityId:string;edit?:boolean;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
 const mockCurrent=jest.fn();
 const mockSegment=jest.fn();
 jest.mock("../../local-memory/source-retrieval",()=>({
@@ -17,13 +18,13 @@ const mockObservation=jest.fn();
 const mockUnlocked=jest.fn(()=>true);
 let mockSession:(unlocked:boolean)=>void;
 const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
-jest.mock("@react-navigation/native",()=>({useNavigation:()=>({}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
+jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:jest.fn()}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
 jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:16})}));
 jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
-  observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:"sensitive"}],aliases:async()=>[],indexTerms:async()=>[]})}));
+  reviseEntity:mockRevise,observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:"sensitive"}],aliases:async()=>[],indexTerms:async()=>[]})}));
 jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
 jest.mock("../../local-memory/sections",()=>({SECTIONS:[],collectionTree:()=>[],ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:"sensitive"}]}));
 jest.mock("../../components/BottomSheet",()=>({BottomSheet:({visible,children}:any)=>visible?children:null}));
@@ -176,4 +177,26 @@ test.each(["page","time","unknown","revision","different","short","failure"])(
     expect(mockSegment).toHaveBeenCalledWith("guest","n",1,"a","r","s",1,3);
     expect(ui.queryByText(/Фрагмент из ответа · тпу/)).toBeNull();
   } finally {delete mockParams.eventSource;}
+});
+
+test.each(["title","body"])("R1: manual %s edit does not normalize other fields or replace private metadata",async field=>{
+  const original=mockNote.payload;
+  const full={...original,body:"  Строка  \n",extracted_text:"  МАРКЕР  \n",type:"custom",extra:{v:1}};
+  mockNote.payload=full;
+  mockParams.edit=true;
+  mockUnlocked.mockReturnValue(true);
+  mockRevise.mockReset().mockResolvedValue({...mockNote,record_version:2});
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  const screen=render(<MemoryNoteScreen/>);
+  try{
+    fireEvent.changeText(await screen.findByTestId("note-"+field+"-input"),"Правка");
+    fireEvent.press(screen.getByTestId("note-save-button"));
+    await waitFor(()=>expect(mockRevise).toHaveBeenCalledTimes(1));
+    const [id,version,payload,,collection,allow,files,metadata,guard]=mockRevise.mock.calls[0];
+    expect([id,version,collection,allow,files,metadata]).toEqual(["n",1,"c",false,undefined,undefined]);
+    expect(payload).toEqual({...full,[field]:"Правка"});
+    expect(guard.active()).toBe(true);
+    act(()=>mockSession(false));
+    expect(guard.active()).toBe(false);
+  }finally{screen.unmount();delete mockParams.edit;mockNote.payload=original;}
 });
