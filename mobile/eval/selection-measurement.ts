@@ -161,6 +161,18 @@ async function measure(db:NodeSqlite) {
   const event=await options.lookup("Петуния");
   const read=(id:string,offset=0,budget=6000,c=turn())=>c.run("read_local_note",{id,version:1,offset,budget});
   const head=await read("D04"),pdf=await read("D01"),audio=await read("D02");
+  const files=turn();
+  await read("D01",0,500,files);
+  await read("D02",0,500,files);
+  const pdfScope=files.finalReply("Я прочитал все страницы [[coverage:N1]]")!;
+  expect(pdfScope).toContain("8 из 18");
+  expect(pdfScope).toContain("9–18");
+  expect(pdfScope).not.toContain("прочитал все");
+  const audioScope=files.finalReply("[[coverage:N2]]")!;
+  expect(audioScope).toContain("№ 2");
+  expect(audioScope).not.toContain("ogg");
+  for(const marker of ["[[coverage:N3]]","[[coverage:N2]] [[coverage:N1]]","[[coverage:N2:0-77]]"])
+    expect(files.finalReply(marker)).toContain("Не удалось проверить");
   const long=turn(),spans=[];
   for(const offset of [0,12000,6000]){
     const r=await read("D03",offset,6000,long);
@@ -187,6 +199,30 @@ async function measure(db:NodeSqlite) {
       expect(r.content).toContain(corpus.find(n=>n.id===id)!.body);
     }
     afterReads.push({reads:wanted.length,wrong:c.finalReply(wrong)===wrong,correct:c.finalReply(correct)===correct});
+  }
+  // The chosen pairs are a scripted oracle. Validate actual source order
+  // separately from the semantic judgment, including the off-topic neighbour.
+  const comparisons=[];
+  for(const [prefix,subject,adjacent] of [["F","Большой аквариум","Малый аквариум"],["K","Печь А","Печь Б"]]){
+    const context=turn({prompt:subject+". Что было после каждой операции?"});
+    const excerpts:string[]=[];
+    for(const id of ids(prefix,5)){
+      const r=await read(id,0,500,context);
+      excerpts.push(String(r.content));
+    }
+    expect(excerpts[4]).toContain(adjacent);
+    expect(excerpts.slice(0,4).every(s=>s.includes(subject))).toBe(true);
+    const pairs=[[0,1],[2,3]];
+    const cite=(i:number)=>excerpts[i]+" [[N"+(i+1)+":0-"+excerpts[i].length+"]]";
+    const text=context.finalReply(pairs.map(([a,b])=>cite(a)+" Затем "+cite(b)).join("\n")+
+      "\nПричина по этим записям не установлена.")!;
+    const report=context.finish().articleReadReport!;
+    expect(keys(report.entries)).toEqual(ids(prefix,4));
+    expect(text).not.toContain(adjacent);
+    expect(text).not.toMatch(/20\d\d|из-за/);
+    for(let i=0;i<4;i++)expect(resolveArticleCitation(report,{index:i+1,startChar:0,
+      endChar:excerpts[i].length})?.id).toBe(ids(prefix,4)[i]);
+    comparisons.push({pairs:pairs.map(pair=>pair.map(i=>report.entries[i].id)),independentMeaning:"scripted_only"});
   }
   const replies=await protocolChecks(options);
   let granted=true;
@@ -215,7 +251,10 @@ async function measure(db:NodeSqlite) {
       pdf:pdf.readCoverage,pdfGapVisible:JSON.stringify(pdf).includes("missing_pages"),
       audio:audio.readCoverage,unreadFileVisible:JSON.stringify(audio).includes("source_unread_files"),spans,
       shown:keys(restored.memory??[]),dependencies:keys(restored.noteSources??[])},
-    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads};
+    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads,
+    structured:{pdfCountsFromSource:true,unreadFileIndex:true,comparisons},
+    unstructuredErrors:afterReads.filter(r=>r.wrong).length,
+    incorrectGeneralizationWithValidCitation:selected.incorrectWithCitation};
 }
 
 type Factory=(extra?:Partial<DirectAgentOptions>)=>ReturnType<typeof createToolCatalog>;
@@ -269,6 +308,10 @@ async function articles(turn:Factory,sql:CatalogDb){
     {index:selected.findIndex(n=>n.id===id)+1,startChar:0,endChar})?.id??null;
   const marker="[[S"+(selected.findIndex(n=>n.id==="A02")+1)+":0-10]]";
   const incorrect="Все исследования подтверждают эффект. "+marker;
+  const difference=use.finalReply("А — эффект обнаружен. "+marker+" Б — эффекта нет. [[S23:0-10]]")!;
+  expect(difference).toContain("эффекта нет");
+  expect(target("A03",10)).toBe("A03");
+  expect(rows(r.entries).map(n=>n.id)).toEqual(["A03","A02"]);
   const address=corpus.find(n=>n.id==="A01")!.body;
   const tail=turn({articleSelection:page});
   const single=await tail.run("read_selected_local_articles",{startIndex:0,count:1,charsPerNote:500});

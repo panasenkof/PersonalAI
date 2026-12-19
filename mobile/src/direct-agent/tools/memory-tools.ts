@@ -1,5 +1,5 @@
 import { checkedTotals,quantityEvidence,totalsField,type Quantity } from "../verified-quantities";
-import type { NoteReadOrigin } from "../article-read-coverage";
+import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
 import { resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { DirectAgentOptions } from "../engine";
 import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
@@ -75,13 +75,13 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
   const values=new Map<string,Quantity>();
   let incompleteValues=false;
-  function cite(id:string,version:number,passage?:Record<string,unknown>){
+  function cite(id:string,version:number,passage?:Record<string,unknown>):Record<string,unknown>&{citeAs?:string}{
     if(!options.verifyNotes || !turn.readNotes.has(id))return {};
     let slot=citations.findIndex(n=>n.id===id);
     if(slot<0 && citations.length<24)slot=citations.push({id,version})-1;
@@ -98,7 +98,30 @@ export function memoryTools(
       return {at,literal:q.literal};
     });
     if(matches.length>=12)incompleteValues=true;
-    return quantities.length ? {citeAs,quantities,limited:incompleteValues} : {citeAs};
+    const origin=passage.origin as NoteReadOrigin|undefined;
+    return {citeAs,...(quantities.length?{quantities,limited:incompleteValues}:{}),
+      ...(origin?.source_pdf_coverage || origin?.source_unread_files ?
+        {coverageReply:"Для ответа об охвате оригинала верни только [[coverage:"+citeAs+"]]. Приложение покажет подтверждённые границы."}:{})};
+  }
+  function coverageReply(raw:string){
+    const fail="Не удалось проверить охват исходного материала.";
+    const markers=[...raw.matchAll(/\[\[coverage:N([1-9]\d?)\]\]/g)];
+    if(markers.length!==1 || turn.usedSelectedArticleTool || turn.mixedArticleFilters)return fail;
+    const index=Number(markers[0][1]),handle=citations[index-1];
+    if(!handle || !turn.readNotes.has(handle.id))return fail;
+    const entry=turn.articleCoverage.summary([handle]).entries[0];
+    if(!("origin" in entry) || !entry.origin || !entry.ranges.length)return fail;
+    for(const range of entry.ranges){
+      for(const allowed of entry.origin.textRanges??[range]){
+        const start=Math.max(range.startChar,allowed.startChar);
+        const end=Math.min(range.endChar,allowed.endChar,start+6000);
+        if(end<=start)continue;
+        const scope=entry.status==="complete_saved_note_text"?
+          "Прочитан сохранённый текст целиком.":"Прочитана только часть сохранённого текста.";
+        return extractionSummary(entry.origin)+"\n"+scope+" [[N"+index+":"+start+"-"+end+"]]";
+      }
+    }
+    return fail;
   }
   let shownReply:string|undefined;
   const last=options.history.at(-1);
@@ -354,5 +377,5 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,get shownReply(){return shownReply;}};
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get shownReply(){return shownReply;}};
 }
