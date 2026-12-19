@@ -99,6 +99,7 @@ export interface MemoryRepository {
   /** Only an empty, custom ordinary section; revalidate in one SQLCipher write. */
   deleteEmptyCollection(id: string, expectedCreatedAt: string, expectedParentId: string | null): Promise<void>;
   entity(id: string): Promise<EntityRecord | null>;
+  allowedPassages?(note:EntityRecord):Promise<Record<string,unknown>|null>;
   /** Exactly one source-verified, user-only profile-person binding (not an inferred relation). */
   profileSelfIdentity(): Promise<ProfileSelfIdentity>;
   chooseProfileSelfIdentity(choice:ChooseProfileSelfIdentity): Promise<ProfileSelfIdentity>;

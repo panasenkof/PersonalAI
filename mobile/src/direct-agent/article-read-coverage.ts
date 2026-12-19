@@ -9,6 +9,7 @@ type PdfCoverage = {
   index:number; total_page_count:number|null; extracted_page_count:number; missing_pages:number[];
 };
 export type NoteReadOrigin = {
+  restricted?:true;
   kind:"link_only"|"comment"|"saved_text";
   original:"not_fetched"|"partial"|"unknown";
   source_pdf_coverage?:PdfCoverage[];
@@ -47,12 +48,13 @@ function fileGaps(payload:Record<string,unknown>): Pick<NoteReadOrigin,"source_p
 
 /** Called only after record and ancestor checks. Coordinates follow memoryText,
  * without changing the saved note, its index or the URL used for manual opening. */
-export function noteReadOrigin(payload:Record<string,unknown>,fields:string[]): NoteReadOrigin {
+export function noteReadOrigin(payload:Record<string,unknown>,fields:string[],restricted=false): NoteReadOrigin {
   const gaps=fileGaps(payload);
   const link=typeof payload.source_url==="string"&&!!payload.source_url.trim();
   const urlOnly=payload.source_text_coverage==="url_only";
   const ranges:VerifiedArticleSpan[]=[];
   let offset=0,hasAddress=link;
+  const excluded=restricted?/https?:\/\/\S+|█+/giu:/https?:\/\/\S+/giu;
   for(const field of fields){
     let start=0;
     const keep=(end:number)=>{
@@ -62,7 +64,7 @@ export function noteReadOrigin(payload:Record<string,unknown>,fields:string[]): 
       ranges.push({startChar:offset+start+part.length-part.trimStart().length,
         endChar:offset+start+part.trimEnd().length});
     };
-    for(const match of field.matchAll(/https?:\/\/\S+/giu)){
+    for(const match of field.matchAll(excluded)){
       hasAddress=true;
       keep(match.index!);
       start=match.index!+match[0].length;
@@ -72,7 +74,8 @@ export function noteReadOrigin(payload:Record<string,unknown>,fields:string[]): 
   }
   const linkOnly=hasAddress&&!ranges.length;
   return {kind:linkOnly?"link_only":urlOnly&&hasAddress?"comment":"saved_text",
-    original:gaps.source_pdf_coverage||gaps.source_unread_files?"partial":
+    ...(restricted?{restricted:true as const}:{}),
+    original:restricted||gaps.source_pdf_coverage||gaps.source_unread_files?"partial":
       linkOnly||urlOnly?"not_fetched":"unknown",...gaps,
     ...(hasAddress?{textRanges:ranges}:{})};
 }
@@ -151,13 +154,21 @@ export function createArticleReadCoverage(){
         verifiedChars:0,ranges:[] as VerifiedArticleSpan[]};
       const firstGap=nextUnread(read.ranges,read.totalChars);
       const complete=firstGap===null;
+      // Traversal includes the masked gaps so the reader advances. Evidence
+      // includes only the intersections that can still be cited after reload.
+      const verified=read.origin?.restricted ? read.ranges.flatMap(r=>
+        (read.origin?.textRanges??[]).map(t=>({startChar:Math.max(r.startChar,t.startChar),
+          endChar:Math.min(r.endChar,t.endChar)})).filter(t=>t.startChar<t.endChar)) : read.ranges;
+      if(read.origin?.restricted && !verified.length)return {selectedIndex,
+        status:"not_available_or_stale" as ArticleCoverageStatus,verifiedChars:0,ranges:[] as VerifiedArticleSpan[],
+        ...(!complete?{nextUnreadOffset:firstGap}:{})};
       const status:ArticleCoverageStatus=read.origin?.kind==="link_only"?"link_only":
-        !complete?"partial_saved_note":!read.sawContent?"empty_saved_note":"complete_saved_note_text";
+        !complete||read.origin?.restricted?"partial_saved_note":!read.sawContent?"empty_saved_note":"complete_saved_note_text";
       return {selectedIndex,status,totalChars:read.totalChars,
         ...(read.origin?{origin:read.origin}:{}),
         ...(read.title ? {title:read.title} : {}),
-        verifiedChars:read.ranges.reduce((sum,r)=>sum+r.endChar-r.startChar,0),
-        ranges:read.ranges.map(r=>({...r})),
+        verifiedChars:verified.reduce((sum,r)=>sum+r.endChar-r.startChar,0),
+        ranges:verified.map(r=>({...r})),
         ...(!complete?{nextUnreadOffset:firstGap}:{}),
       };
     });

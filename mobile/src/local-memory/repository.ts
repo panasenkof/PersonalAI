@@ -1,4 +1,5 @@
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
+import { allowedPassages } from "./passage-use";
 import type { NoteSource } from "./types";
 import { fingerprintExtractionSource } from "./extractions";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
@@ -45,6 +46,10 @@ import { CURRENT_MODEL_TERMS, AUTO_SEARCH_VERSION, enrichable, type EnrichmentSn
 import { now, uid, TEXT, type SQL, type Row } from "./repository/shared";
 export class SqliteMemoryRepository implements MemoryRepository {
   constructor(private readonly db: SQL) {}
+
+  allowedPassages(note:EntityRecord){
+    return allowedPassages(this.db,note.id,note.record_version,note.payload);
+  }
 
   /** One query for ordinary references. Only extraction references need
    * the additional manifest check, once per original in the same snapshot. */

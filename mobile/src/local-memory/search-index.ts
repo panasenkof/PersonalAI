@@ -2,6 +2,7 @@
  * chunk in `memory_search_fts`. It is always rebuilt from the record, its names
  * and index words, in the same transaction as the change, so search never
  * shows a stale version. Backups carry the records; the index is rebuilt. */
+import { allowedPassages, restrictedPassages } from "./passage-use";
 import type * as SQLite from "expo-sqlite";
 import { contentHash, foldText } from "./query";
 import { CURRENT_MODEL_TERMS } from "./enrichment-policy";
@@ -64,6 +65,7 @@ const chunkId = (entityId: string, ord: number) => entityId + ":" + ord;
 /** Keep the same UTF-16 projection for search, reading and historical links.
  * The generated URL suffix identifies a source, never its contents. */
 export function memoryTextParts(payload: Record<string, unknown>) {
+  if(restrictedPassages(payload))return {fields:[],text:""};
   const fields = [payload.body, payload.extracted_text]
     .filter((v): v is string => typeof v === "string" && Boolean(v.trim()));
   const content = fields.join("\n\n");
@@ -78,6 +80,7 @@ export function memoryText(payload: Record<string, unknown>): string {
 /** Explicit allowlist: never index an arbitrary payload JSON or diagnostic
  * metadata into human/agent search. Source file labels are user-owned data. */
 export function searchableStructuredText(payload: Record<string, unknown>): string {
+  if(restrictedPassages(payload))return "";
   const allowed = ["city", "date", "location", "source_file", "source_files"] as const;
   const structured = allowed.flatMap(key => {
     const value = payload[key];
@@ -91,17 +94,20 @@ export function searchableStructuredText(payload: Record<string, unknown>): stri
 /** Rebuilds the chunks and search rows of one record. Vectors of chunks whose
  * text changed are dropped (memory_vectors cascades) and rebuilt later. */
 export async function indexEntity(db: SQL, entityId: string, timestamp = new Date().toISOString()): Promise<void> {
-  const entity = await db.getFirstAsync<Row>("SELECT title, payload_json FROM memory_entities WHERE id=?", [entityId]);
+  const entity = await db.getFirstAsync<Row>("SELECT title, payload_json, record_version FROM memory_entities WHERE id=?", [entityId]);
   await db.runAsync("DELETE FROM memory_search_fts WHERE entity_id=?", [entityId]);
   if (!entity) { await db.runAsync("DELETE FROM memory_chunks WHERE entity_id=?", [entityId]); return; }
-  let body = "";
-  try {
-    const payload = JSON.parse(String(entity.payload_json)) as Record<string, unknown>;
-    body = [memoryText(payload), searchableStructuredText(payload)].filter(Boolean).join("\n");
-  } catch { /* an unreadable payload is still found by its title */ }
+  let payload:Record<string,unknown>;
+  try { payload=JSON.parse(String(entity.payload_json)); }
+  catch { payload={persai_passage_use:null}; }
+  const restricted=restrictedPassages(payload);
+  const view=restricted ? await allowedPassages(db,entityId,Number(entity.record_version),payload) : payload;
+  let body=view ? [memoryText(view),searchableStructuredText(view)].filter(Boolean).join("\n") : "";
+  // Drop old chunks and their vectors irrespective of a derived content hash.
+  if(restricted)await db.runAsync("DELETE FROM memory_chunks WHERE entity_id=?",[entityId]);
   // Only public/inherited observations enter the parent note's index; secret
   // observation text must never leak through a standard note's cloud scope.
-  const observations = await db.getAllAsync<Row>(
+  const observations = restricted ? [] : await db.getAllAsync<Row>(
     "SELECT payload_json FROM memory_observations WHERE entity_id=? AND sensitivity IN ('standard','inherit') ORDER BY occurred_at,id",
     [entityId]);
   const observationText = observations.flatMap(row => {
@@ -110,9 +116,9 @@ export async function indexEntity(db: SQL, entityId: string, timestamp = new Dat
       return [p.text, p.body].filter((v): v is string => typeof v === "string").map(v => v.slice(0, 4000));
     } catch { return []; }
   }).join("\n");
-  const files = await db.getAllAsync<Row>("SELECT name FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id", [entityId]);
+  const files = restricted ? [] : await db.getAllAsync<Row>("SELECT name FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id", [entityId]);
   body = [body, observationText, ...files.map(f => String(f.name).slice(0, 240))].filter(Boolean).join("\n");
-  const title = foldText(String(entity.title ?? ""));
+  const title = restricted ? "" : foldText(String(entity.title ?? ""));
   const texts = chunkText(body);
   if (!texts.length) texts.push("");
   const old = new Map((await db.getAllAsync<Row>("SELECT id, content_hash FROM memory_chunks WHERE entity_id=?", [entityId]))
@@ -127,13 +133,13 @@ export async function indexEntity(db: SQL, entityId: string, timestamp = new Dat
     old.delete(id);
   }
   for (const id of old.keys()) await db.runAsync("DELETE FROM memory_chunks WHERE id=?", [id]);
-  const terms = (await db.getAllAsync<Row>(
+  const terms = restricted ? "" : (await db.getAllAsync<Row>(
     `SELECT t.terms FROM memory_index_terms t JOIN memory_entities e ON e.id=t.entity_id
      JOIN memory_collections c ON c.id=e.collection_id
      WHERE t.entity_id=? AND (t.source NOT LIKE 'model:%' OR (${CURRENT_MODEL_TERMS}
        AND NOT (t.source='model:auto' AND ${LEGACY_MIXED_TERMS}))) ORDER BY t.source`, [entityId]))
     .map(r => String(r.terms)).join(" ");
-  const aliases = (await db.getAllAsync<Row>("SELECT alias FROM memory_aliases WHERE entity_id=? ORDER BY normalized", [entityId]))
+  const aliases = restricted ? "" : (await db.getAllAsync<Row>("SELECT alias FROM memory_aliases WHERE entity_id=? ORDER BY normalized", [entityId]))
     .map(r => String(r.alias)).join("; ");
   for (const [ord, text] of texts.entries()) {
     await db.runAsync("INSERT INTO memory_search_fts(entity_id,chunk_id,title,body,terms,aliases) VALUES (?,?,?,?,?,?)",

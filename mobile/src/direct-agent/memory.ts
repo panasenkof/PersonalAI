@@ -3,6 +3,7 @@ import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/r
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { contactExcerpt, contactIn, foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
+import { restrictedPassages } from "../local-memory/passage-use";
 import { isRecordedInstant, observationTime } from "../local-memory/temporal-claims";
 import type { EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
@@ -127,15 +128,18 @@ export async function searchApprovedNotes(
     const snippets:MemorySnippet[]=[];
     const ids=searchIdentifiers(query);
     for (const [index,{entity,chunk}] of allowed.entries()) {
-      const body=memoryText(entity.payload);
+      const restricted=restrictedPassages(entity.payload);
+      const view=restricted ? await db.allowedPassages?.(entity) : entity.payload;
+      if(!view)continue;
+      const body=memoryText(view);
       const original=chunk && body.includes(chunk) ? chunk : undefined;
-      const match=chunk && !original ? await matchingEvent(db,entity.id,chunk,query,owner) : undefined;
+      const match=!restricted && chunk && !original ? await matchingEvent(db,entity.id,chunk,query,owner) : undefined;
       const range=contactExcerpt(body,owner);
       if(range===null && !match)continue;
       const visible=range===undefined ? original||body : range ? body.slice(range.start,range.end) : "";
       remaining-=match?.eventText.length || 0;
       const available=Math.max(0,remaining-(allowed.length-index-1)*EXCERPT_CHARS);
-      const complete=range===undefined&&body.length<=FULL_NOTE_CHARS&&body.length<=available;
+      const complete=!restricted&&range===undefined&&body.length<=FULL_NOTE_CHARS&&body.length<=available;
       const at=complete ? -1 : evidenceOffset(visible,ids);
       const start=Math.max(0,at-240);
       const text=complete?body:visible.slice(start,start+Math.min(EXCERPT_CHARS,available));
@@ -147,7 +151,7 @@ export async function searchApprovedNotes(
       snippets.push({
         id:entity.id, ...match,
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
-        title:range!==undefined || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0,160),
+        title:restricted || range!==undefined || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0,160),
         body:text,
         ...(complete?{}:{excerptOnly:true,totalChars:body.length}),
         ...(sourceOffset>=0 ? {excerptStartChar:sourceOffset} : {}),
@@ -192,8 +196,11 @@ export async function readApprovedNote(
     }
     if (!standardCollectionIds(await db.listCollections()).has(entity.collection_id)) throw new Error("memory_read_not_available");
     if (entity.record_version !== expectedVersion) throw new Error("stale_memory_version");
-    const {fields, text:body} = memoryTextParts(entity.payload);
-    const origin = noteReadOrigin(entity.payload,fields);
+    const restricted=restrictedPassages(entity.payload);
+    const view=restricted ? await db.allowedPassages?.(entity) : entity.payload;
+    if(!view)throw new Error("memory_read_not_available");
+    const {fields, text:body} = memoryTextParts(view);
+    const origin = noteReadOrigin(view,fields,restricted);
     if (offset > body.length) throw new Error("invalid_memory_read_range");
     const count = Math.min(6000, requestedChars);
     const range=contactExcerpt(body,owner,offset);
@@ -202,10 +209,10 @@ export async function readApprovedNote(
     const nextOffset = offset + content.length;
     return {
       id: entity.id, revision: entity.record_version,...noteTimes(entity),
-      title: range || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0, 160),
+      title: restricted || range || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0, 160),
       origin, content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
-      source: { recordId: entity.id, sourceRef: range || contactIn(entity.source_ref||"") ? null : entity.source_ref, location: "unknown" },
+      source: { recordId: entity.id, sourceRef: restricted || range || contactIn(entity.source_ref||"") ? null : entity.source_ref, location: "unknown" },
       evidence: { recordId: entity.id, recordVersion: entity.record_version,
         startChar: offset, endChar: nextOffset,
         coverage: offset === 0 && nextOffset >= body.length ? "complete" : "excerpt",
