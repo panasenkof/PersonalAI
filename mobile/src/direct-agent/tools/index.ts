@@ -137,6 +137,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   let draftAttempted=false;
   let webRead = false;
   let operationFailed = false;
+  let callsInBatch=0;
   function facts(): ReplyFacts {
     return {
       draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
@@ -171,8 +172,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
         if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
           return "Не удалось проверить ссылку на прочитанный фрагмент.";
         citedReport=bound.report;
-        return memory.shownReply && operationFailed
-          ? bound.text+"\n\nЧасть действий выполнить не удалось." : bound.text;
+        return bound.text;
       }
       return answer;
     }
@@ -200,6 +200,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   }
   function forRequest(budget:number,publicOnly=false) {
     remaining=budget;
+    callsInBatch=0;
     // A later tool in the same response may lose access, never gain it.
     // Only citations delivered before this batch can be reviewed. Keep
     // ordinary requests free of the schema for a not-yet-possible action.
@@ -225,6 +226,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
     if (options.verifyHistory) await options.verifyHistory();
     if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
+    callsInBatch++;
     const canonical = name === "draft_local_note" ? FACT_TOOL_NAME : name;
     const spec = registry.get(canonical);
     options.diagnostic?.("llm.tool_requested", { name, argumentsChars: JSON.stringify(raw)?.length || 0 }, diagnosticToolArguments(canonical, raw));
@@ -316,7 +318,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       throw new Error("Запрос остановлен");
     const text=finalReply(memory.shownReply);
     if(!text)throw new Error("Не удалось проверить результат.");
-    return {text,requests,sources:[...urls].slice(0,8),memory:[],
+    const partial=callsInBatch<=1 ? "" : operationFailed
+      ? "\n\nЧасть действий выполнить не удалось." : "\n\nПоказан только один результат из нескольких действий.";
+    return {text:text+partial,requests,sources:[...urls].slice(0,8),memory:[],
       historySources:options.articleSources ?? historySources,...finish()};
   }
   return { forRequest, finalReply, checkedResult,

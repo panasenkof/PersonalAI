@@ -1797,32 +1797,34 @@ test.each(connections)("GAP-4 %s: report actual extraction coverage, never repla
   }finally{store.dispose();}
 });
 
-test.each(connections)("X007 %s: a blocked second action cannot disappear behind a checked subtotal",async(provider,baseUrl,model)=>{
-  const raw="100 ₽",ref={id:"synthetic-A",version:2};
-  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
-  const total=step(provider,"read_local_note",{...args,totals:[{at:"N1:0-5",role:"add",target:null}]});
-  const search=step(provider,"search_local_notes",{query:"маркер-Б"});
-  const calls=(data:any)=>data.output??data.content??data.choices[0].message.tool_calls;
-  const {store,records,transport,diagnostic}=fixture([
-    step(provider,"read_local_note",{...args,...ref}),
-    {...total,json:async()=>{const r=await total.json();calls(r).push(...calls(await search.json()));return r;}},
-    step(provider,undefined,{},"Тестовый ответ"),
-  ]);
-  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
-  (readApprovedNote as jest.Mock).mockResolvedValue({
-    id:ref.id,revision:ref.version,title:"Синтетика",content:raw,offset:0,totalChars:raw.length,hasMore:false,
-    evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:raw.length,coverage:"complete"}});
-  try {
-    await store.initialize();
-    store.setQuestion("Сложи платежи и поищи отдельно маркер-Б");
-    await store.send({...settings,baseUrl,provider,model});
-    const saved=parseConversation(JSON.stringify(records.get(store.getSnapshot().activeId!)))!;
-    expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({name:"search_local_notes",outcome:"failed"}));
-    expect(transport).toHaveBeenCalledTimes(2);
-    expect(saved.rows.at(-1)?.text).toContain("Часть действий");
-    expect(saved.rows.at(-1)?.text).toContain("100 ₽");
-    expect(saved.drafts).toEqual([]);
-  }finally{store.dispose();}
+test.each(connections)("X007 %s: a mixed batch never claims a complete reply, in either order",async(provider,baseUrl,model)=>{
+  for(const first of [true,false]){
+    const raw="100 ₽",ref={id:"synthetic-A",version:2};
+    const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+    const total=step(provider,"read_local_note",{...args,totals:[{at:"N1:0-5",role:"add",target:null}]});
+    const search=step(provider,"search_local_notes",{query:"маркер-Б"});
+    const calls=(data:any)=>data.output??data.content??data.choices[0].message.tool_calls;
+    const {store,records,transport,diagnostic}=fixture([
+      step(provider,"read_local_note",{...args,...ref}),
+      {...total,json:async()=>{const r=await total.json();calls(r)[first?"push":"unshift"](...calls(await search.json()));return r;}},
+      step(provider,undefined,{},"Тестовый ответ"),
+    ]);
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
+    (readApprovedNote as jest.Mock).mockResolvedValue({
+      id:ref.id,revision:ref.version,title:"Синтетика",content:raw,offset:0,totalChars:raw.length,hasMore:false,
+      evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:raw.length,coverage:"complete"}});
+    try {
+      await store.initialize();
+      store.setQuestion("Сложи платежи и поищи отдельно маркер-Б");
+      await store.send({...settings,baseUrl,provider,model});
+      const saved=parseConversation(JSON.stringify(records.get(store.getSnapshot().activeId!)))!;
+      expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({name:"search_local_notes",outcome:first?"failed":"found"}));
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(saved.rows.at(-1)?.text).toContain(first?"Часть действий":"Показан только один результат");
+      expect(saved.rows.at(-1)?.text).toContain("100 ₽");
+      expect(saved.drafts).toEqual([]);
+    }finally{store.dispose();}
+  }
 });
 
 test.each(connections)("R1 %s: preview only the second passage, approve once, undo after reload",async(provider,baseUrl,model)=>{
@@ -1914,7 +1916,17 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
   for(const [title,old,next,event] of [
     ["Теплица","плёнка","стекло","В июне заменил плёнку стеклом"],
     ["Коллекция","антресоль","склад","В июне перенёс коллекцию на склад"],
-  ])for(const kind of ["error","transition","forged"]){
+  ])for(const [kind,prompt,proposed,deny] of [
+    ["error","Я ошибся. "+title+" — всегда "+next,next,false],
+    ["transition",event,event,false],
+    ["transition",event,event+" 10 июня",true],
+    ["transition",event+". Найди МАРКЕР-Б",event+". Найди МАРКЕР-Б",true],
+    ["transition",event+". Найди МАРКЕР-Б",event+".",false],
+    ["transition","Где МАРКЕР-Б? "+event,event,false],
+    ["transition","Я не говорил, что "+event,event,true],
+    ["transition",event+". "+event+".",event+".",true],
+    ["transition","Не подтверждаю, что\n"+event,event,true],
+  ] as const){
     const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
     const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
     const c=await notes.createCollection({name:"Дом",slug:"house",sensitivity:"standard"});
@@ -1922,8 +1934,8 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
     const note=await notes.createEntity({collection_id:c.id,domain:"notes",title,source_kind:"user",source_ref:"device",payload:{body:raw}});
     const ref={id:note.id,version:1};
     const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
-    const correction={kind:kind==="forged"?"transition":kind,at:"N1:"+raw.indexOf(old)+"-"+(raw.length-1),
-      original:old,replacement:kind==="error"?next:kind==="transition"?event:event+" 10 июня"};
+    const correction={kind,at:"N1:"+raw.indexOf(old)+"-"+(raw.length-1),
+      original:old,replacement:proposed};
     const {store,transport}=fixture([
       step(provider,"read_local_note",{...args,...ref}),
       step(provider,"read_local_note",{...args,correction}),
@@ -1933,11 +1945,12 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
       (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title,body:raw}]);
       (readApprovedNote as jest.Mock).mockImplementation((p,id,v,from,limit)=>read(p,id,v,from,limit,notes));
       await store.initialize();
-      store.setQuestion(kind==="error"?"Я ошибся. "+title+" — всегда "+next:event);
+      store.setQuestion(prompt);
       await store.send({...settings,baseUrl,provider,model});
       expect(transport).toHaveBeenCalledTimes(2);
       const row=store.getSnapshot().conversations[0].rows.at(-1)!;
-      if(kind==="forged"){
+      expect((await notes.entity(note.id)).record_version).toBe(1);
+      if(deny){
         expect(row.correctionProposal).toBeUndefined();
         expect((await notes.entity(note.id)).record_version).toBe(1);
         continue;
@@ -1945,12 +1958,14 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
       expect(row.correctionProposal).toBeDefined();
       const view=require("../proposals").rowProposal(row,row.correctionProposal).handler.present(row.correctionProposal);
       expect(view.heading).toContain(kind==="transition"?"изменение":"ошибку");
+      expect(JSON.stringify(view)).not.toContain("МАРКЕР-Б");
       await store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
       const now=await read("guest",note.id,2,0,500,notes);
       if(kind==="error"){
         expect(now.content).toBe(title+" — "+next+".");
         expect(now.content).not.toContain(old);
       }else{
+        expect(now.content).not.toContain("МАРКЕР-Б");
         expect(now.content).toContain(old);
         expect(now.content).toContain(event);
         expect(now.content).not.toMatch(/\d/);
