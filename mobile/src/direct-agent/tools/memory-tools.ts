@@ -1,6 +1,6 @@
 import type { DirectAgentOptions } from "../engine";
 import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
-import { calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
+import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
 import type { ToolSpec, TurnState } from "./types";
@@ -99,8 +99,10 @@ export function memoryTools(
     ...(options.read ? [{
       definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
         type: "object", properties: { id: { type: "string" }, version: { type: "integer" },
+          periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
+          periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "offset", "budget"], additionalProperties: false,
+        required: ["id", "version", "periodFrom", "periodBefore", "offset", "budget"], additionalProperties: false,
       } },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
@@ -112,8 +114,13 @@ export function memoryTools(
             !Number.isSafeInteger(offset) || Number(offset) < 0 ||
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
           return { error: "invalid_memory_read_request" };
-        const handle={id,version:Number(version)};
-        return turn.verifiedNoteRead(handle,Number(offset),Number(budget));
+        const {periodFrom,periodBefore}=args;
+        const period=periodFrom!=null || periodBefore!=null;
+        if(period && (typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
+          !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
+          return {error:"invalid_memory_read_request"};
+        const result=await turn.verifiedNoteRead({id,version:Number(version)},Number(offset),Number(budget));
+        return period ? {...result,calendar:calendarMentions(result,String(periodFrom),String(periodBefore))} : result;
       },
       verify: (r: Record<string, unknown>) => typeof r.content === "string" &&
         typeof r.revision === "number" && typeof r.hasMore === "boolean" ? "read" as const : "failed" as const,
