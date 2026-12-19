@@ -72,3 +72,22 @@ export function articleCitationCounts(text:string,report:ChatArticleReadReport){
   }
   return {valid,invalid};
 }
+
+/** Ordinary reads get temporary N labels to prevent collisions with the
+ * selected-article numbering. Persist only the references in the final reply,
+ * in first appearance order. The existing renderer validates them again. */
+export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
+  {text:string;report?:ChatArticleReadReport} {
+  const entries:ChatArticleReadReport["entries"]=[];
+  const mixed=answer.includes("[[S");
+  const text=answer.replace(/\[\[N(\d{1,4}):(\d{1,9})-(\d{1,9})\]\]/g,(_,n,a,b)=>{
+    const pointer={index:Number(n),startChar:Number(a),endChar:Number(b)};
+    const row=source?.entries[pointer.index-1];
+    if(!row || mixed || !resolveArticleCitation(source,pointer) || pointer.endChar-pointer.startChar>6000)
+      return "〔источник не проверен〕";
+    let selectedIndex=entries.findIndex(e=>e.id===row.id);
+    if(selectedIndex<0)selectedIndex=entries.push({...row,selectedIndex:entries.length})-1;
+    return "[[S"+(selectedIndex+1)+":"+pointer.startChar+"-"+pointer.endChar+"]]";
+  });
+  return entries.length ? {text,report:{kind:"cited_note_reads",selectedCount:entries.length,entries}} : {text};
+}

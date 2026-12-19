@@ -75,7 +75,7 @@ export type ChatArticlePage = {
 /** Historical snapshot of canonical reads in one answer, NOT proof of current access.
  * Source text remains in versioned SQLCipher notes; links recheck ACL on opening. */
 export type ChatArticleReadReport = {
-  kind:"selected_saved_note_reads"; selectedCount:number;
+  kind:"selected_saved_note_reads"|"cited_note_reads"; selectedCount:number;
   entries:Array<{selectedIndex:number;id:string;version:number;status:ArticleCoverageStatus;
     verifiedChars:number;totalChars?:number;title?:string;
     /** Merged non-overlapping UTF-16 offsets from actual canonical reads.
@@ -200,17 +200,25 @@ export function parseConversation(json: string): SavedConversation | null {
     // Do not trust serialized report pointers/counts. A report is valid only if
     // it maps one-to-one onto the same assistant row's validated selection.
     const rr = r.articleReadReport;
+    const refs=r.role==="assistant" && "noteSources" in r ? parseNoteSources(r.noteSources):undefined;
+    const ordinary=rr?.kind==="cited_note_reads" && Array.isArray(rr.entries) &&
+      rr.entries.length>0 && rr.entries.length<=24 &&
+      new Set(rr.entries.map((e:any)=>e?.id)).size===rr.entries.length;
+    const handles=ordinary ? rr.entries.map((e:any)=>refs?.find(n=>!n.originRowId && !n.event && !n.segment &&
+      n.id===e?.id && n.version===e?.version)) :
+      rr?.kind==="selected_saved_note_reads" ? articlePage?.selected : undefined;
     const validStatuses = new Set<ArticleCoverageStatus>([
       "unread","partial_saved_note","complete_saved_note_text","link_only",
       "empty_saved_note","not_available_or_stale",
     ]);
     const validatedReportEntries: ChatArticleReadReport["entries"]|undefined =
-      r.role==="assistant" && articlePage?.selected?.length &&
-      rr?.kind==="selected_saved_note_reads" &&
-      Number.isSafeInteger(rr.selectedCount) && rr.selectedCount===articlePage.selected.length &&
+      r.role==="assistant" && handles?.length &&
+      Number.isSafeInteger(rr.selectedCount) && rr.selectedCount===handles.length &&
       Array.isArray(rr.entries) && rr.entries.length===rr.selectedCount &&
       rr.entries.every((e:any,i:number)=>{
-        const selectedHandle=articlePage.selected![i];
+        const selectedHandle=handles[i];
+        if(!selectedHandle || (ordinary && (!e?.ranges?.length ||
+          !["complete_saved_note_text","partial_saved_note"].includes(e.status))))return false;
         const full=e?.status==="complete_saved_note_text" ||
           e?.status==="empty_saved_note";
         const unknown=e?.status==="unread" || e?.status==="not_available_or_stale";
@@ -258,7 +266,7 @@ export function parseConversation(json: string): SavedConversation | null {
           }))} : {}),
         })) : undefined;
     const articleReadReport:ChatArticleReadReport|undefined = validatedReportEntries ?
-      {kind:"selected_saved_note_reads",selectedCount:rr.selectedCount,entries:validatedReportEntries} : undefined;
+      {kind:rr.kind,selectedCount:rr.selectedCount,entries:validatedReportEntries} : undefined;
     const d = r.dialogueSummary;
     const dialogueSummary: DialogueSummaryOrigin | undefined = r.role === "assistant" && d &&
       (d.scope === "all" || d.scope === "last10") &&
@@ -288,7 +296,7 @@ export function parseConversation(json: string): SavedConversation | null {
       ? {...r.inboxTriageReceipt} as InboxTriageReceipt : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       // Preserve the restriction even if every link is obsolete or malformed.
-      ...(r.role==="assistant" && "noteSources" in r ? {noteSources:parseNoteSources(r.noteSources)} : {}),
+      ...(refs ? {noteSources:refs} : {}),
       ...(r.role==="assistant" && "historySources" in r ?
         {historySources:Array.isArray(r.historySources) ? historyLinks(r.historySources) : []} : {}),
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&

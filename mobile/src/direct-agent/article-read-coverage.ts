@@ -1,3 +1,4 @@
+import type { ChatArticleReadReport } from "./conversations";
 import { MAX_ORIGINALS_PER_NOTE } from "../media/kinds";
 
 /** 9B: Derived evidence for ONE agent turn. No new persistence, RAG or user memory.
@@ -174,5 +175,29 @@ export function createArticleReadCoverage(){
       allSelectedHaveFullSavedNoteText:fullyReadCount===selected.length,
       originalWebPagesVerified:0, entries};
   };
-  return {record,unavailable,summary};
+  function report(selected:ArticleSelectionHandle[]|undefined,kind:ChatArticleReadReport["kind"]):ChatArticleReadReport|undefined {
+    const checked=selected && summary(selected);
+    // This is a historic, read-only answer annotation. It is NOT promoted into
+    // TaskState evidence and cannot authorize a future read or preserve source text.
+    return selected && checked && checked.checkedCount>0 ? {
+      kind,selectedCount:selected.length,
+      entries:checked.entries.map((entry,index)=>({
+        selectedIndex:index,id:selected[index].id,version:selected[index].version,
+        status:entry.status,verifiedChars:entry.verifiedChars,
+        ...("origin" in entry && entry.origin?.textRanges ?
+          {textRanges:entry.origin.textRanges.map(r=>({...r}))} : {}),
+        ...("totalChars" in entry && typeof entry.totalChars==="number" ?
+          {totalChars:entry.totalChars} : {}),
+        ...("title" in entry && typeof entry.title==="string" ?
+          {title:entry.title} : {}),
+        // Ranges are read-only source coordinates, not a copy of article text.
+        // Very fragmented notes retain aggregate coverage but lose inline links.
+        ...("ranges" in entry && Array.isArray(entry.ranges) && entry.ranges.length<=128 ?
+          {ranges:entry.ranges.filter(r=>r.endChar>r.startChar).map(r=>({
+            startChar:r.startChar,endChar:r.endChar,
+          }))} : {}),
+      })),
+    } : undefined;
+  }
+  return {record,unavailable,summary,report};
 }

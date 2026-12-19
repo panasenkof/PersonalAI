@@ -1630,7 +1630,7 @@ test.each(connections)("GAP-1 %s: batch payload binds the same request and redac
     owners.push(owner);
     return readers.readApprovedNote(profile,id,v,start,budget,repo,owner);
   });
-  const reply="Север переехал 1 мая, Юг — 2 мая.";
+  const reply="1. Север переехал 1 мая [[N2:0-5]]\n2. Юг переехал 2 мая [[N1:0-6]]";
   const {store,transport,records,diagnostic}=fixture([
     step(provider,"search_local_notes",{query:"Склады"}),
     step(provider,"read_local_note",{id:notes[1].id,version:4,offset:0,budget:400,
@@ -1648,7 +1648,11 @@ test.each(connections)("GAP-1 %s: batch payload binds the same request and redac
     for(const day of ["2024-05-01","2024-05-02"])expect(payload).toContain(day);
     expect(owners).toEqual([prompt,prompt]);
     const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
-    expect(row?.text).toBe(reply);
+    expect(payload).toContain("citeAs");
+    expect(row?.text).toBe("1. Север переехал 1 мая [[S1:0-5]]\n2. Юг переехал 2 мая [[S2:0-6]]");
+    expect(row?.articleReadReport).toMatchObject({kind:"cited_note_reads",selectedCount:2,
+      entries:[{id:notes[0].id,version:4},{id:notes[1].id,version:4}]});
+    expect(row?.articlePage).toBeUndefined();
     expect(row?.memory?.map(n=>n.id).sort()).toEqual(notes.slice(0,2).map(n=>n.id));
     expect(JSON.stringify(transport.mock.calls)).not.toContain("Сосед");
     expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);

@@ -72,9 +72,16 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[]} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[]} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
+  const citations:CatalogHandle[]=[];
+  function cite(id:string,version:number){
+    if(!options.verifyNotes || !turn.readNotes.has(id))return {};
+    let slot=citations.findIndex(n=>n.id===id);
+    if(slot<0 && citations.length<24)slot=citations.push({id,version})-1;
+    return citations[slot]?.version===version ? {citeAs:"N"+(slot+1)} : {};
+  }
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
       execute: async args => {
@@ -97,7 +104,7 @@ export function memoryTools(
   ];
   const readSpecs:ToolSpec[] = [
     ...(options.read ? [{
-      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
+      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
         type: "object", properties: { id: { type: "string" }, version: { type: "integer" },
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
@@ -134,10 +141,12 @@ export function memoryTools(
              new Set(chosen.map(n=>n.id)).size!==chosen.length)return {error:"invalid_memory_read_request"};
           const batch=await turn.verifiedBatch(chosen,0,perNote,
             period?{from:String(periodFrom),before:String(periodBefore)}:undefined);
+          batch.entries.forEach((row,i)=>Object.assign(row,cite(chosen[i].id,chosen[i].version)));
           return {scope:"current_note_handles",checked:chosen.length,...batch};
         }
         const result=await turn.verifiedNoteRead({id,version:Number(version)},Number(offset),Number(budget));
-        return period ? {...result,calendar:calendarMentions(result,String(periodFrom),String(periodBefore))} : result;
+        return {...result,...cite(id,Number(version)),
+          ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
       verify: (r: Record<string, unknown>) => r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
@@ -239,5 +248,5 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates};
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations};
 }
