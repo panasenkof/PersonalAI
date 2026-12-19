@@ -201,7 +201,7 @@ test.each([false,true])("X008: a list in a different visible order excludes its 
     const catalog=createToolCatalog({settings,prompt:exclude.length?"Убери вторую строку":"Теперь таблицей",
       history:[row],read,propose,lookup,verifyNotes},[],[],[]);
     const args={id:null,version:null,offset:null,budget:null,additional:null,periodFrom:null,periodBefore:null,
-      shown:{exclude,format:exclude.length?"numbered":"table"}};
+      ...(reversed?{correction:null}:{}),shown:{exclude,format:exclude.length?"numbered":"table"}};
     const result=await catalog.run("read_local_note",args);
     expect(result).toMatchObject({outcome:"read",selectedCount:9});
     expect(JSON.stringify(result)).not.toContain("Работа");
@@ -329,5 +329,55 @@ test("GAP-4: local completion checks all active guards after the call batch and 
     if(reason==="allowed")await expect(result).resolves.toMatchObject({
       text:expect.stringContaining("105 ₽"),requests:2,noteSources:[expect.objectContaining(ref)]});
     else await expect(result).rejects.toThrow(/revoked|остановлен/);
+  }
+});
+
+test.each(["same batch","unread","mixed","declined","out of range","forged"] as const)(
+  "R1: no proposal without a previously delivered range and a checked preview (%s)",async variant=>{
+  const id="synthetic",version=2,content="порт";
+  const previewCorrection=jest.fn().mockResolvedValue({change:{id:"other",version,startChar:0,endChar:4,original:content,replacement:"сад"}});
+  const catalog=createToolCatalog({settings,prompt:variant==="declined"?"Не сохраняй ничего.":"Исправь в заметке ошибку.",
+    history:[],lookup:jest.fn(),propose:jest.fn(),verifyNotes:jest.fn(),previewCorrection,
+    read:jest.fn().mockResolvedValue({id,revision:version,title:"Место",content,offset:0,totalChars:content.length,
+      hasMore:false,evidence:{recordId:id,recordVersion:version,startChar:0,endChar:4,coverage:"complete"}}),
+  },[],[],[]);
+  catalog.forRequest(4);
+  if(variant!=="unread")expect(await catalog.run("read_local_note",{id,version})).toMatchObject({citeAs:"N1"});
+  if(variant!=="same batch")catalog.forRequest(3);
+  const correction={kind:"error",at:variant==="out of range"?"N1:0-5":"N1:0-4",original:content,replacement:"сад"};
+  expect(await catalog.run("read_local_note",{correction,...(variant==="mixed"?{totals:[]}: {})}))
+    .toMatchObject({error:"unverified_correction"});
+  expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);
+  expect(catalog.finish().correctionProposal).toBeUndefined();
+  expect(catalog.finalReply("Изменения внесены.")).toContain("Ничего не изменено");
+});
+
+test("GAP-4: no second use of a measured or already cited range as an unmeasured position",async()=>{
+  for(const extra of [["5-16"],["0-6"],["05-16"],["5-13","9-16"]]){
+    const content="50 ₽ две корзины",ref={id:"weigh",version:2};
+    const read=jest.fn().mockImplementation(async(id,version,offset,budget)=>{
+      const part=content.slice(offset,offset+budget),end=offset+part.length;
+      return {id,title:"Рынок",revision:version,offset,content:part,totalChars:content.length,
+        hasMore:end<content.length,nextOffset:end,evidence:{recordId:id,recordVersion:version,
+          startChar:offset,endChar:end,coverage:!offset&&end===content.length?"complete":"excerpt"}};
+    });
+    const cat=createToolCatalog({settings,prompt:"Сравни цены",history:[],lookup:jest.fn(),read,
+      verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+    const one=await cat.run("read_local_note",ref);
+    expect(one).toMatchObject({quantities:[{at:"N1:0-4",literal:"50 ₽"}]});
+    const result=await cat.run("read_local_note",{totals:[{at:"N1:0-4",role:"add",target:null},
+      ...extra.map(at=>({at:"N1:"+at,role:"unmeasured",target:null}))]});
+    const text=cat.finalReply("Цена выросла на 80%")!;
+    expect(text).not.toContain("%");
+    if(extra[0]==="5-16"){
+      expect(text).toContain("две корзины");
+      expect(text).toContain("50 ₽");
+      expect(text).toContain("Подытог");
+      expect(result).toHaveProperty("scope","checked_note_quantities");
+    }else{
+      expect(result).toHaveProperty("error");
+      expect(text).not.toContain("50 ₽");
+      expect(cat.finish().articleReadReport).toBeUndefined();
+    }
   }
 });

@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 /**
  * №72.1/T1b: durable SQLCipher candidates; no user-facing fact approval yet.
  * This API never ends an older state or promotes model output to fact.
@@ -123,10 +124,8 @@ export async function isStandardTemporalReviewPair(
     "  AND ep.record_version=previous.source_record_version AND ep.record_status='active' " +
     "JOIN memory_entities ei ON ei.id=incoming.entity_id " +
     "  AND ei.record_version=incoming.source_record_version AND ei.record_status='active' " +
-    "JOIN memory_collections cp ON cp.id=ep.collection_id " +
-    "JOIN memory_collections ci ON ci.id=ei.collection_id " +
     "WHERE previous.id=? AND ep.collection_id=ei.collection_id " +
-    "AND cp.sensitivity='standard' AND ci.sensitivity='standard' " +
+    "AND ep.collection_id IN "+STANDARD_COLLECTIONS_SQL+" " +
     "AND ep.sensitivity IN ('standard','inherit') " +
     "AND ei.sensitivity IN ('standard','inherit') " +
     "AND EXISTS (SELECT 1 FROM memory_temporal_evidence witness " +
@@ -191,7 +190,7 @@ export type TemporalStagedReview = {
 const MAX_TEMPORAL_PREVIOUS = 32;
 
 type EligibleSource = {
-  collection_id: string; collection_sensitivity: string; entity_sensitivity: string;
+  collection_id: string; allowed: number; entity_sensitivity: string;
 };
 type ExistingReview = { id: string };
 type PreviousReviewCandidate = { id: string };
@@ -211,16 +210,15 @@ export async function stageTemporalCandidateWithReview(
         !candidate.subjectId || candidate.modality !== "asserted" ||
         candidate.negated || candidate.endConfirmed || candidate.evidence.origin !== "direct") return;
     const source = await tx.getFirstAsync<EligibleSource>(
-      "SELECT e.collection_id, col.sensitivity AS collection_sensitivity," +
+      "SELECT e.collection_id, e.collection_id IN "+STANDARD_COLLECTIONS_SQL+" AS allowed," +
       "e.sensitivity AS entity_sensitivity FROM memory_entities e " +
-      "JOIN memory_collections col ON col.id=e.collection_id " +
       "WHERE e.id=? AND e.record_version=? AND e.record_status='active'",
       [candidate.evidence.entityId,candidate.evidence.recordVersion],
     );
     if (!source) throw new Error("temporal_source_stale");
     // Deliberately avoid cross-collection and private/unclassified metadata
     // disclosure. A future user-scoped review API may support them separately.
-    if (source.collection_sensitivity !== "standard" ||
+    if (source.allowed !== 1 ||
         !["standard","inherit"].includes(source.entity_sensitivity)) {
       result.reviewScope = "skipped_privacy"; return;
     }
@@ -229,12 +227,11 @@ export async function stageTemporalCandidateWithReview(
       "SELECT c.id FROM memory_temporal_claims c " +
       "JOIN memory_entities e ON e.id=c.entity_id " +
       "AND e.record_version=c.source_record_version AND e.record_status='active' " +
-      "JOIN memory_collections col ON col.id=e.collection_id " +
       "WHERE c.subject_id=? AND c.predicate=? AND c.context=? " +
       "AND c.id<>? AND c.temporal_kind='state' AND c.modality='asserted' " +
       "AND c.negated=0 AND c.cardinality='single' AND c.end_confirmed=0 " +
       "AND c.knowledge_recorded_at<=? AND e.collection_id=? " +
-      "AND col.sensitivity='standard' AND e.sensitivity IN ('standard','inherit') " +
+      "AND e.sensitivity IN ('standard','inherit') " +
       "ORDER BY c.knowledge_recorded_at DESC,c.id DESC LIMIT ?",
       [candidate.subjectId,candidate.predicate,candidate.context,id,
        candidate.recordedAt,source.collection_id,MAX_TEMPORAL_PREVIOUS+1],
@@ -312,7 +309,7 @@ export async function listTemporalKnowledgeHistory(
     throw new Error("temporal_history_cursor_invalid");
   }
   const where=[
-    "c.subject_id=?", "e.collection_id=?", "col.sensitivity='standard'",
+    "c.subject_id=?", "e.collection_id=?", "e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "e.sensitivity IN ('standard','inherit')",
     "e.record_status='active'", "e.record_version=c.source_record_version",
   ];
@@ -329,7 +326,6 @@ export async function listTemporalKnowledgeHistory(
   const rows=await db.getAllAsync<ClaimRow>(
     "SELECT c.*, evidence.quote, evidence.origin FROM memory_temporal_claims c " +
     "JOIN memory_entities e ON e.id=c.entity_id " +
-    "JOIN memory_collections col ON col.id=e.collection_id " +
     "JOIN memory_temporal_evidence evidence ON evidence.id=(" +
     "SELECT ev.id FROM memory_temporal_evidence ev WHERE ev.claim_id=c.id " +
     "AND ev.entity_id=c.entity_id AND ev.source_record_version=c.source_record_version " +
@@ -486,7 +482,7 @@ export async function listTemporalStateCandidatesAtDate(
   const where=[
     "c.subject_id=?","c.predicate=?","c.context=?","c.temporal_kind='state'",
     "c.modality='asserted'","c.negated=0",
-    "e.collection_id=?","col.sensitivity='standard'",
+    "e.collection_id=?","e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "e.sensitivity IN ('standard','inherit')","e.record_status='active'",
     "e.record_version=c.source_record_version",
   ];
@@ -513,7 +509,6 @@ export async function listTemporalStateCandidatesAtDate(
   const rows=await db.getAllAsync<ClaimRow>(
     "SELECT c.*, ev.quote, ev.origin FROM memory_temporal_claims c "+
     "JOIN memory_entities e ON e.id=c.entity_id "+
-    "JOIN memory_collections col ON col.id=e.collection_id "+
     "JOIN memory_temporal_evidence ev ON ev.id=("+
     "SELECT witness.id FROM memory_temporal_evidence witness "+
     "WHERE witness.claim_id=c.id AND witness.entity_id=c.entity_id "+

@@ -39,6 +39,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+  correctionProposal?: import("./note-correction").CorrectionProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 export type WebRequest =
@@ -83,6 +84,8 @@ export type DirectAgentOptions = {
   signal?: AbortSignal;
   lookup: (query: string) => Promise<MemorySnippet[]>;
   /** Safe 9T2 read-only proposal; this callback NEVER writes a note. */
+  previewCorrection?: (request:import("./note-correction").CorrectionRequest,sources:readonly ChatNoteSource[])=>
+    Promise<import("./note-correction").CorrectionProposal|undefined>;
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;

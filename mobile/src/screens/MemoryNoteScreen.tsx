@@ -236,6 +236,9 @@ const [termsOpen, setTermsOpen] = useState(false);
   const save = () => run(async db => {
     if (voiceActive) throw new Error("Завершите диктовку перед сохранением.");
     if (!title.trim() && !body.trim()) throw new Error("Введите заголовок или текст записи.");
+    const lock=sourceLock.current,sequence=loadSequence.current;
+    const active=()=>alive.current && activeProfile.current===profile && repository.current===db &&
+      sequence===loadSequence.current && sourceLock.current===lock && localMemorySessionUnlocked();
     let collection = collectionId;
     if (!collection) {
       const all = await db.listCollections();
@@ -258,22 +261,31 @@ const [termsOpen, setTermsOpen] = useState(false);
        !fromChat || sourceAtOpen.current?.body !== fromChat.body))
       throw new Error("Исходный ответ или профиль изменился. Откройте ответ из диалога заново.");
     const finalTitle = title.trim() || body.trim().split("\n")[0].slice(0, 80);
-    const payload: Record<string,unknown> = { ...selected?.payload, type: "note", title: finalTitle,
+    const base=baseline.current;
+    const extractedChanged=extractedText!==String(selected?.payload.extracted_text||"");
+    const payload:Record<string,unknown>=selected ? {
+      ...selected.payload,
+      ...(title!==base.title?{title:finalTitle}:{}),
+      ...(body!==base.body?{body}:{}),
+      ...(extractedChanged?{extracted_text:extractedText}:{}),
+    } : { type: "note", title: finalTitle,
       // H-SAVE1a preserves Markdown and its trailing newlines exactly;
       // ordinary hand-written notes retain the established trim behavior.
       body: fromChat ? body : body.trim(), extracted_text: extractedText.trim(),
       ...(fromChat ? { chat_origin: { ...fromChat.provenance, label: fromChat.provenance.kind === "dialogue_summary" ? "Итог диалога" : "Ответ ИИ",
         savedAt: new Date().toISOString() } } : {}) };
-    const base = baseline.current;
     const cardFields = { kind, aliases: splitNames(namesForSave.current), userTerms: splitNames(terms) };
     if (selected) {
-      const textChanged = allowAgent || extractedText !== String(selected.payload.extracted_text || "") || title !== base.title || body !== base.body || collectionId !== base.collectionId;
+      const textChanged = allowAgent || extractedChanged || title !== base.title || body !== base.body || collectionId !== base.collectionId;
       const metadataChanged = kind !== base.kind || cardFields.aliases.join(",") !== splitNames(base.names).join(",") || terms.trim() !== base.terms.trim();
       if (textChanged || metadataChanged) {
         // One durable entity revision, aliases and user-owned terms. Failure rolls back all.
         await db.reviseEntity(selected.id, selected.record_version, payload,
           allowAgent ? "Разрешён доступ агенту" : beforeAi ? "Подтверждённая правка ИИ" : "Редактирование записи",
-          collection, allowAgent, undefined, cardFields);
+          collection, allowAgent, undefined, metadataChanged?cardFields:undefined,
+          {active,source:route.params?.eventSource ??
+            (route.params?.fromChat?{id:selected.id,version:selected.record_version}:undefined)});
+        if(!active())return;
       }
     } else {
       await db.createEntity({ collection_id: collection, domain: "notes", title: finalTitle, payload, kind,
