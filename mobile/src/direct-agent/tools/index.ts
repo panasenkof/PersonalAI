@@ -225,7 +225,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       if (!spec || !offered.includes(spec) || !permitted(spec))
         result = spec?.unavailable?.() ?? {error:"tool_not_allowed"};
       else if (!args) result = { error: "invalid_tool_args" };
-      else if(canonical==="read_local_note" && args.shown!=null &&
+      else if(canonical==="read_local_note" && (args.shown!=null || args.totals!=null) &&
         (draftAttempted || facts().draft || facts().otherPreview))result={error:"selection_requires_separate_turn"};
       else {
         result = await spec.execute(args);
@@ -280,7 +280,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
-        articleReadReport && options.articleSelection ?
+        articleReadReport?.kind==="selected_saved_note_reads" && options.articleSelection ?
           {articlePage:{...options.articleSelection,nextCursor:undefined,readOnly:true as const}} : {}),
       ...(articleReadReport ? {articleReadReport} : {}),
       ...attachmentState,
