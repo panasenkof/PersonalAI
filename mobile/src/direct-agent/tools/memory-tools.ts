@@ -127,9 +127,12 @@ export function memoryTools(
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
+  function canTotal(){
+    return citations.length>0 && !incompleteValues && !turn.usedSelectedArticleTool && !turn.mixedArticleFilters;
+  }
   async function totals(args:Record<string,unknown>){
     shownReply="Не удалось проверить все величины и их единицы. Подытог не рассчитан.";
-    if(!options.verifyNotes || incompleteValues || turn.usedSelectedArticleTool || turn.mixedArticleFilters ||
+    if(!options.verifyNotes || !canTotal() ||
        Object.keys(args).some(k=>k!=="totals" && args[k]!=null))return {error:"invalid_quantity_selection"};
     const invalid={error:"invalid_quantity_selection"};
     const items=args.totals;
@@ -224,10 +227,12 @@ export function memoryTools(
   ];
   const readSpecs:ToolSpec[] = [
     ...(options.read ? [{
-      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
+      get definition(){
+        const offerTotal=canTotal();
+        return { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
         type: "object", properties: {
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
-          ...(options.verifyNotes?{totals:totalsField}:{}),
+          ...(offerTotal?{totals:totalsField}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
@@ -237,8 +242,9 @@ export function memoryTools(
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(options.verifyNotes?["totals"]:[])], additionalProperties: false,
-      } },
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
+        } };
+      },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};

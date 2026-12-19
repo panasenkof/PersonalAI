@@ -170,7 +170,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
         if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
           return "Не удалось проверить ссылку на прочитанный фрагмент.";
         citedReport=bound.report;
-        return bound.text;
+        return memory.shownReply && operationFailed
+          ? bound.text+"\n\nЧасть действий выполнить не удалось." : bound.text;
       }
       return answer;
     }

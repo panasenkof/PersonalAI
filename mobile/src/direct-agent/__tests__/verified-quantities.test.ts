@@ -54,3 +54,9 @@ test("GAP-4: sums use issued references, never proposed amounts, repeated handle
   expect(unknown).toContain("Нет подтверждённых");
   expect(unknown).not.toContain("Подытог");
 });
+
+test("Only a complete number may be offered, not the tail of a decimal, quotient or range",()=>{
+  const literals=[".50 €","4⁄5 л","2∕3 кг","2…4 кг","7 ÷ 8 м",",50 ₽","9 ⁄ 10 г","4／5 л","A2—10 €","K2: 10 €"];
+  expect(read("Счёт 42\n10 €").map(q=>q.literal)).toEqual(["10 €"]);
+  expect(literals.flatMap(s=>read(s).map(q=>[s,q.literal]))).toEqual([]);
+});
