@@ -10,6 +10,8 @@ import { searchApprovedNotes, readApprovedNote, verifyNoteSources } from "./memo
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
+import { SqliteMemoryRepository } from "../local-memory/repository";
+import { inspectCorrection, expireCorrection } from "./note-correction";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
@@ -86,7 +88,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     return result;
   }
   const catalog=createCatalogGuard();
-  async function catalogRead<T>(read:(db:Parameters<typeof listAllowedNotes>[0])=>Promise<T>) {
+  async function catalogRead<T>(read:(db:ConstructorParameters<typeof SqliteMemoryRepository>[0])=>Promise<T>) {
     checkSession();
     let result!:T;
     await withLocalMemoryDatabase(profile,db=>withUnlockedTransaction(db,async tx=>{
@@ -141,6 +143,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return preview;
     },
+    previewCorrection: (request,sources)=>catalogRead(tx=>inspectCorrection(new SqliteMemoryRepository(tx),request,sources)),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -439,7 +442,8 @@ export const newConversation = (): LiveConversation => {
     rows: [], drafts: [], question: "", busy: false, progress: "" };
 };
 export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, setup, ...conversation }: LiveConversation): SavedConversation =>
-  ({ ...conversation, interrupted: busy && !accepting });
+  ({ ...conversation, interrupted: busy && !accepting,
+    rows:conversation.rows.map(expireCorrection) });
 
 
 /** Preserve the 60ms streaming throttle and Stop's final partial text.

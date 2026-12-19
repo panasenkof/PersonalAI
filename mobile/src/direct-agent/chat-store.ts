@@ -31,6 +31,7 @@ import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessi
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt, targetsInbox } from "./proposals";
+import { expireCorrection } from "./note-correction";
 import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
@@ -175,6 +176,8 @@ export class DirectChatStore {
           this.notePhotos.release();
           this.documents.clear();
           for (const chat of this.snapshot.conversations) {
+            if(chat.rows.some(row=>row.correctionProposal))
+              this.update(chat.id,{rows:chat.rows.map(expireCorrection)});
             if (chat.turnPhotos || chat.drafts.some(d=>d.photos)) this.update(chat.id, {turnPhotos:undefined});
           }
           this.inboxTriage.revokeAll();
@@ -768,7 +771,9 @@ export class DirectChatStore {
       }
       const receipt = handler.kind==="inbox_triage"
         ? await handler.confirm(this.profile, proposal, selectedInboxIds)
-        : await handler.confirm(this.profile, proposal);
+        : handler.kind==="correct_note"
+          ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
+          : await handler.confirm(this.profile, proposal);
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);
@@ -790,10 +795,23 @@ export class DirectChatStore {
       if (patch) await this.persist(patch);
       this.afterSave?.();
     } catch (error) {
+      if(handler.kind==="correct_note"){
+        const latest=this.snapshot.conversations.find(chat=>chat.id===c.id);
+        if(latest && !this.disposed)this.update(c.id,{rows:latest.rows.map(r=>r===row?expireCorrection(r):r)});
+      }
       this.publish({ error: memoryErrorMessage(error) + handler.confirmErrorSuffix });
     } finally {
       this.update(c.id, { movingRowId: undefined });
     }
+  }
+
+  private currentAction(chatId:string,row:LiveConversation["rows"][number]){
+    const epoch=this.transferEpoch;
+    return ()=>{
+      const chat=this.snapshot.conversations.find(c=>c.id===chatId);
+      return !this.disposed && epoch===this.transferEpoch && this.snapshot.activeId===chatId &&
+        !!chat && !chat.deleting && chat.movingRowId===row.id && chat.rows.includes(row);
+    };
   }
 
   /** Cancel changes only the existing SQLCipher conversation snapshot. */
@@ -828,7 +846,9 @@ export class DirectChatStore {
     const { handler, receipt } = selected;
     this.update(c.id, { movingRowId: rowId });
     try {
-      const reversed = await handler.undo!(this.profile, receipt);
+      const reversed = handler.kind==="correct_note"
+        ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!))
+        : await handler.undo!(this.profile, receipt);
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);

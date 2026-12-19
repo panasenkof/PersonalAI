@@ -2,8 +2,9 @@
  * actions. These handlers DO NOT write storage themselves: they reuse the
  * canonical SQLCipher move/section writers with their existing ACL/CAS guards.
  *
- * ChatRow fields and parseConversation's persisted format are unchanged.
+ * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
+import {applyCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
 import type { ChatRow } from "./conversations";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
 import { confirmInboxTriage, undoInboxTriage, type InboxTriageReceipt } from "./inbox-triage-actions";
@@ -12,7 +13,7 @@ import { confirmSectionAction, type ChatSectionProposal, type ChatSectionReceipt
 import { confirmDuplicateMerge, undoDuplicateMerge, type DuplicateMergeReceipt } from "./duplicate-merge-actions";
 import type { VerifiedDuplicateMergeRequest } from "./duplicate-merge-gate";
 
-export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes";
+export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note";
 export type ProposalCardView = {
   heading: string;
   lines: string[];
@@ -21,6 +22,7 @@ export type ProposalCardView = {
   confirmIcon: string;
   danger: boolean;
   openNoteId?: string;
+  workingLabel?: string;
 };
 export type ReceiptView = { text: string; undoable: boolean; undone: boolean };
 
@@ -30,8 +32,8 @@ export interface ProposalHandler<P, R> {
   receiptFromRow(row: ChatRow): R | undefined;
   present(proposal: P): ProposalCardView;
   presentReceipt(receipt: R): ReceiptView;
-  confirm(profile: string, proposal: P, selectedIds?: readonly string[]): Promise<R>;
-  undo?(profile: string, receipt: R): Promise<R>;
+  confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean): Promise<R>;
+  undo?(profile: string, receipt: R, active?:()=>boolean): Promise<R>;
   withReceipt(row: ChatRow, receipt: R): ChatRow;
   withoutProposal(row: ChatRow): ChatRow;
   /** The existing exact chat notice/error messages are owned by the handler. */
@@ -227,10 +229,35 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
   },
 };
 
+const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
+  kind:"correct_note",
+  fromRow:row=>row.role==="assistant"?row.correctionProposal:undefined,
+  receiptFromRow:row=>row.role==="assistant"?row.correctionReceipt:undefined,
+  present:({title,change:c})=>({
+    heading:"Исправить ошибку в заметке?",
+    lines:[title,"Было — "+c.left+"«"+c.original+"»"+c.right,
+      "Станет — "+c.left+"«"+c.replacement+"»"+c.right],
+    note:"Изменится только этот фрагмент, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
+    confirmLabel:"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
+  }),
+  presentReceipt:r=>({text:r.undone?"Правка отменена":"Фрагмент исправлен",
+    undoable:!r.undone,undone:Boolean(r.undone)}),
+  confirm:(profile,p,_selected,active)=>applyCorrection(profile,p,active),
+  undo:applyCorrection,
+  confirmNotice:()=>"Фрагмент заметки исправлен. Доступна отмена.",
+  dismissNotice:"Правка отклонена. Заметка не изменена.",
+  undoNotice:()=>"Правка отменена. Прежний текст восстановлен.",
+  confirmErrorSuffix:" Проверьте запись и её историю перед новой правкой.",
+  undoErrorSuffix:" Проверьте доступ и последнюю версию записи.",
+  withReceipt:({correctionProposal:_private,...row},receipt)=>({...row,correctionReceipt:receipt,
+    text:receipt.undone?"Правка отменена.":"Правка подтверждена."}),
+  withoutProposal:({correctionProposal:_private,...row})=>({...row,text:"Правка отклонена."}),
+};
+
 // Registry order is presentation order only. A live proposal/receipt object
 // is the identity of the rendered button. It is never accepted from the model.
 export const proposalHandlers: ProposalHandler<any, any>[] = [
-  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler,
+  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler,
 ];
 
 export function rowProposals(row:ChatRow) {
@@ -251,13 +278,13 @@ export function rowReceipts(row:ChatRow) {
 export function rowProposal(row:ChatRow, target?:object) {
   const actions=rowProposals(row);
   return target ? actions.find(a=>a.proposal===target)
-    : !row.inboxApproval && actions.length===1 ? actions[0] : undefined;
+    : !row.inboxApproval && !row.correctionProposal && actions.length===1 ? actions[0] : undefined;
 }
 
 export function rowReceipt(row:ChatRow, target?:object) {
   const receipts=rowReceipts(row);
   return target ? receipts.find(a=>a.receipt===target)
-    : receipts.length===1 ? receipts[0] : undefined;
+    : !row.correctionReceipt && receipts.length===1 ? receipts[0] : undefined;
 }
 
 export function targetsInbox(row:ChatRow, target?:object) {

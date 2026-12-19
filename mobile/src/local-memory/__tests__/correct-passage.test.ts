@@ -66,3 +66,35 @@ test("R1: revoke a parent, cancel after indexing, or race a manual edit without 
     expect(await repo.entity(item.id)).toMatchObject({record_version:2,payload:{body:"новее"}});
   }finally{db.close();}
 });
+
+test("R1: only authored text can be proposed, all supporting versions must still match in the transaction",async()=>{
+  const {inspectCorrection,validCorrectionReceipt}=require("../../direct-agent/note-correction");
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const create=(body:string,source_ref="device")=>repo.createEntity({collection_id:c.id,domain:"notes",
+      source_kind:"user",source_ref,payload:{body,extracted_text:"юг"}});
+    const note=await create("юг");
+    const other=await create("резерв");
+    const sources=[{id:note.id,version:1},{id:other.id,version:1}];
+    const req={...sources[0],startChar:0,endChar:2,original:"юг",replacement:"север"};
+    for(const delta of [{version:2},{startChar:4,endChar:6},{original:"Юг"},{replacement:"юг"},
+      {replacement:"  "},{replacement:"юг\u202eзапад"},{replacement:"a".repeat(401)}])
+      expect(await inspectCorrection(repo,{...req,...delta},sources)).toBeUndefined();
+    const imported=await create("юг","telegram-saved");
+    const repeated=await create("ф".repeat(90));
+    for(const [record,original,startChar] of [[imported,"юг",0],[repeated,"фф",34]] as const)
+      expect(await inspectCorrection(repo,{...req,id:record.id,original,startChar,endChar:startChar+2},
+        [{id:record.id,version:1}])).toBeUndefined();
+    const preview=await inspectCorrection(repo,req,sources);
+    expect(preview.change).toMatchObject(req);
+    await repo.reviseEntity(other.id,1,{body:"новый резерв"},"Изменено основание");
+    await expect(repo.correctNote(preview.change,()=>true,preview.sources)).rejects.toThrow();
+    expect((await repo.entity(note.id))?.record_version).toBe(1);
+    expect(await repo.revisions("entity",note.id)).toHaveLength(0);
+    const r={id:note.id,collectionId:c.id,version:2,undoRevision:"r"};
+    expect(validCorrectionReceipt(r)).toBe(true);
+    for(const delta of [{version:0},{undoRevision:""},{original:"юг"},{undone:false}])
+      expect(validCorrectionReceipt({...r,...delta})).toBe(false);
+  }finally{db.close();}
+});

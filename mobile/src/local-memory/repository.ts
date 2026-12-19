@@ -50,21 +50,22 @@ export class SqliteMemoryRepository implements MemoryRepository {
    * the additional manifest check, once per original in the same snapshot. */
   async noteSourcesCurrent(sources:readonly NoteSource[]):Promise<boolean> {
     if (!sources.length) return false;
-    const segments=sources.flatMap(s=>s.segment?[s.segment]:[]);
-    if(!segments.length)return this.referencesCurrent(sources);
+    if(!sources.some(s=>s.segment))return this.referencesCurrent(sources);
     let current=false;
-    await withUnlockedTransaction(this.db,async tx=>{
-      if(!await this.referencesCurrent(sources))return;
-      const seen=new Map<string,string>();
-      for(const s of segments) {
-        const version=seen.get(s.attachmentId) ??
-          await fingerprintExtractionSource(tx,s.attachmentId).catch(()=>null);
-        if(!version || version!==s.sourceVersion)return;
-        seen.set(s.attachmentId,version);
-      }
-      current=true;
-    });
+    await withUnlockedTransaction(this.db,async ()=>{current=await this.currentInTransaction(sources);});
     return current;
+  }
+  private async currentInTransaction(sources:readonly NoteSource[]){
+    if(!sources.length || !await this.referencesCurrent(sources))return false;
+    const seen=new Map<string,string>();
+    for(const {segment:s} of sources) {
+      if(!s)continue;
+      const version=seen.get(s.attachmentId) ??
+        await fingerprintExtractionSource(this.db,s.attachmentId).catch(()=>null);
+      if(!version || version!==s.sourceVersion)return false;
+      seen.set(s.attachmentId,version);
+    }
+    return true;
   }
   private async referencesCurrent(sources:readonly NoteSource[]) {
     const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
@@ -181,8 +182,8 @@ export class SqliteMemoryRepository implements MemoryRepository {
   createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
     return createEntity(this.db,item,writeAttachment,cardFields);
   }
-  correctNote(request:NoteCorrection,active:()=>boolean){
-    return correctNote(this.db,request,active);
+  correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
+    return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
   }
   reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
     return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields);

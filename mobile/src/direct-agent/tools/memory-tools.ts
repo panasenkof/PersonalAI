@@ -74,8 +74,8 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
-  options: DirectAgentOptions, turn: TurnState,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
+  options: DirectAgentOptions, turn: TurnState, correctionSlots=()=>0,
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly correction?:import("../note-correction").CorrectionProposal;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -124,6 +124,30 @@ export function memoryTools(
     return fail;
   }
   let shownReply:string|undefined;
+  let correction:import("../note-correction").CorrectionProposal|undefined;
+  const canCorrect=()=>Boolean(correctionSlots() && options.verifyNotes && options.previewCorrection);
+  async function review(args:Record<string,unknown>){
+    const fail={error:"unverified_correction"};
+    shownReply="Не удалось проверить место правки. Откройте запись и проверьте текст. Ничего не изменено.";
+    if(!canCorrect() || !options.noteSources?.length || turn.usedSelectedArticleTool || turn.mixedArticleFilters ||
+       Object.keys(args).some(k=>k!=="correction" && args[k]!=null))return fail;
+    const value=args.correction as Record<string,unknown>;
+    if(!value || typeof value!=="object" || Object.keys(value).length!==3)return fail;
+    const {at,original,replacement}=value;
+    const m=typeof at==="string" && /^N([1-9]\d?):(\d{1,7})-(\d{1,7})$/.exec(at);
+    if(!m || Number(m[1])>correctionSlots() || typeof original!=="string" || typeof replacement!=="string")return fail;
+    const ref=resolveArticleCitation(turn.articleCoverage.report(citations,"cited_note_reads"),
+      {index:Number(m[1]),startChar:Number(m[2]),endChar:Number(m[3])});
+    if(!ref || !turn.readNotes.has(ref.id) || at!=="N"+ref.index+":"+ref.startChar+"-"+ref.endChar)return fail;
+    const {id,version,startChar,endChar}=ref;
+    const preview=await options.previewCorrection!({id,version,startChar,endChar,original,replacement},options.noteSources);
+    if(!preview || preview.change.id!==id || preview.change.version!==version ||
+       preview.change.startChar!==startChar || preview.change.endChar!==endChar ||
+       preview.change.original!==original || preview.change.replacement!==replacement)return fail;
+    correction=preview;
+    shownReply="Проверьте фрагмент перед исправлением.";
+    return {scope:"correction_preview",saved:false,requiresUserTap:true};
+  }
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
@@ -230,10 +254,14 @@ export function memoryTools(
   ];
   const readSpecs:ToolSpec[] = [
     ...(options.read ? [{
-      definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
+      get definition(){return { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
         type: "object", properties: {
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(options.verifyNotes?{totals:totalsField}:{}),
+          ...(canCorrect()?{correction:{type:["object","null"],
+            description:"Только по просьбе исправить ошибку в собственной заметке. После чтения укажи at по citeAs (N1:0-5, UTF-16), точный original и replacement до 400 знаков. Остальные поля null. Это просмотр без записи. При неоднозначности уточни. Для смены состояния со временем, исправления ответа и обычного чтения correction=null.",
+            properties:{at:{type:"string"},original:{type:"string"},replacement:{type:"string"}},
+            required:["at","original","replacement"],additionalProperties:false}}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
@@ -243,10 +271,11 @@ export function memoryTools(
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(options.verifyNotes?["totals"]:[])], additionalProperties: false,
-      } },
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(options.verifyNotes?["totals"]:[]),...(canCorrect()?["correction"]:[])], additionalProperties: false,
+      } };},
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
+        if(args.correction!=null)return review(args);
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
         const id = text(args.id, 128);
@@ -282,7 +311,8 @@ export function memoryTools(
         return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
+      verify: (r: Record<string, unknown>) => r.scope==="correction_preview" && r.saved===false && r.requiresUserTap===true ?
+        "pending_confirmation" as const : (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
         typeof r.content === "string" &&
@@ -383,5 +413,5 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get shownReply(){return shownReply;}};
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get correction(){return correction;},get shownReply(){return shownReply;}};
 }

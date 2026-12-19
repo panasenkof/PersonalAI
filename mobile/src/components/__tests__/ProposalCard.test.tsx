@@ -28,3 +28,26 @@ test("mixed Inbox and move buttons send only the exact rendered object",()=>{
   expect(onConfirm.mock.calls[1][0]).toBe(inbox);
   expect(onUndo).not.toHaveBeenCalled();
 });
+
+test("R1: show the exact change and source, dismiss, check and undo without move labels",()=>{
+  const proposal={title:"Доставка",sources:[{id:"n",version:1}],change:{id:"n",version:1,collectionId:"c",
+    original:"юг",replacement:"запад",left:"Склад Б — ",right:".",startChar:10,endChar:12}};
+  const receipt={id:"n",version:2,collectionId:"c",undoRevision:"r"};
+  const callbacks={onConfirm:jest.fn(),onDismiss:jest.fn(),onOpenNote:jest.fn(),onUndo:jest.fn()};
+  const row={id:"a",role:"assistant" as const,text:"",correctionProposal:proposal};
+  const ui=render(<ChatProposalCards row={row} {...callbacks} busy={false} working={false}/>);
+  expect(ui.getByText("Было — Склад Б — «юг».")).toBeTruthy();
+  expect(ui.getByText("Станет — Склад Б — «запад».")).toBeTruthy();
+  fireEvent.press(ui.getByRole("link",{name:"Открыть запись Доставка"}));
+  expect(callbacks.onOpenNote).toHaveBeenCalledWith("n");
+  fireEvent.press(ui.getByText("Отмена"));
+  expect(callbacks.onDismiss.mock.calls[0][0]).toBe(proposal);
+  fireEvent.press(ui.getByText("Исправить"));
+  expect(callbacks.onConfirm.mock.calls[0][0]).toBe(proposal);
+  ui.rerender(<ChatProposalCards row={row} {...callbacks} busy working/>);
+  expect(ui.getByText("Проверяю…")).toBeTruthy();
+  ui.rerender(<ChatProposalCards row={{...row,correctionProposal:undefined,correctionReceipt:receipt}}
+    {...callbacks} busy={false} working={false}/>);
+  fireEvent.press(ui.getByText("Отменить правку"));
+  expect(callbacks.onUndo.mock.calls[0][0]).toBe(receipt);
+});

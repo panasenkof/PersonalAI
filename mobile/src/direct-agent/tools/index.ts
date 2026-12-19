@@ -46,7 +46,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     selectedArticleHandles} = turn;
   const photos = photoTools(options,turn);
   const creationLimit=noteCreationLimit(options.prompt);
-  const memory = memoryTools(options,turn);
+  let correctionSlots=0;
+  const memory = memoryTools(options,turn,()=>correctionSlots);
   const proposals = proposalTools(options,turn);
   const conversations = conversationTools(options,turn);
   const inbox = inboxTriageTools(options);
@@ -139,7 +140,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function facts(): ReplyFacts {
     return {
       draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
-      otherPreview: Boolean(turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
+      otherPreview: Boolean(memory.correction || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
         inbox.approval() || inbox.proposal()),
       photo: photos.state(),
       textFile: Boolean(options.attachments?.some(f=>f.kind==="text")),
@@ -199,10 +200,13 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function forRequest(budget:number,publicOnly=false) {
     remaining=budget;
     // A later tool in the same response may lose access, never gain it.
+    // Only citations delivered before this batch can be reviewed. Keep
+    // ordinary requests free of the schema for a not-yet-possible action.
+    correctionSlots=publicOnly || creationLimit==="declined" ? 0 : memory.citations.length;
     offered=publicOnly ? [] : activeSpecs.filter(permitted);
     let correction="";
     if (!publicOnly && !options.contextOnly && !options.skipLocalMemory) {
-      if (creationLimit==="edit") correction+=" Это правка существующего материала. Не создавай замену и не обещай обновление. Для изменения заметки предложи открыть исходную запись и отредактировать её.";
+      if (creationLimit==="edit") correction+=" Это правка существующего материала. Не создавай замену и не обещай обновление. Для ошибки в тексте после чтения предложи correction, если доступно. Иначе предложи открыть запись.";
       if (creationLimit==="declined") correction+=" Пользователь запретил запись. Не предлагай черновик.";
     }
     if (repair && repair!=="used" && !publicOnly) {
@@ -229,7 +233,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       if (!spec || !offered.includes(spec) || !permitted(spec))
         result = spec?.unavailable?.() ?? {error:"tool_not_allowed"};
       else if (!args) result = { error: "invalid_tool_args" };
-      else if(canonical==="read_local_note" && (args.shown!=null || args.totals!=null) &&
+      else if(canonical==="read_local_note" && (args.shown!=null || args.totals!=null || args.correction!=null) &&
         (draftAttempted || facts().draft || facts().otherPreview))result={error:"selection_requires_separate_turn"};
       else {
         result = await spec.execute(args);
@@ -246,6 +250,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // A coverage snapshot is valid ONLY for this model turn. Do not persist it
     // as task evidence that a later turn could mistake for a reauthorized read.
     if (outcome !== "state_updated" &&
+        !(canonical==="read_local_note" && args?.correction!=null) &&
         canonical !== "get_setup_status" &&
         canonical !== "search_conversation_history" &&
         canonical !== "list_inbox_for_triage" && // private text must never be persisted to TaskState
@@ -264,7 +269,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
-  function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(turn.askedForClarification && photos.state()==="available" && !proposalIds.size && !facts().otherPreview
         ? {awaitingClarification:true} : {}),
@@ -288,6 +293,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
           {articlePage:{...options.articleSelection,nextCursor:undefined,readOnly:true as const}} : {}),
       ...(articleReadReport ? {articleReadReport} : {}),
       ...attachmentState,
+      ...(memory.correction ? {correctionProposal:memory.correction} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),

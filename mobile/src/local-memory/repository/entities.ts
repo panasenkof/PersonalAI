@@ -162,16 +162,18 @@ async function correctedBody(tx:SQL,before:EntityRecord,request:NoteCorrection):
 }
 
 /** Only a locally reviewed body passage. Never update access, aliases or an extraction. */
-export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean){
+export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
   const change={...request};
   const fields="undoRevision" in change?["undoRevision"]:["startChar","endChar","original","replacement","left","right"];
   const allowed=["id","version","collectionId",...fields];
   if(!change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
      Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)))
     throw new MemoryConflictError("invalid_note_passage");
-  return commitRevision(db,change.id,change.version,
+  const revisionId=uid();
+  const entity=await commitRevision(db,change.id,change.version,
     "undoRevision" in change?"Отменено исправление фрагмента":correctionReason,
-    {change,active});
+    {change,active,current,revisionId});
+  return {...entity,revisionId};
 }
 
 export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
@@ -179,7 +181,7 @@ export async function reviseEntity(db: SQL, id: string, expectedVersion: number,
 }
 
 async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
-  {change:NoteCorrection;active:()=>boolean} |
+  {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
   {payload:Record<string,unknown>;collectionId?:string;allowAgent:boolean;
     writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>;cardFields?:NoteCardFields}):Promise<EntityRecord>{
     const {collectionId,allowAgent,writeAttachment,cardFields}="payload" in input?input:
@@ -195,6 +197,7 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
     let updated: EntityRecord | null = null;
     await withUnlockedTransaction(db, async tx => {
       available();
+      if(review?.current && !await review.current())throw new MemoryConflictError("stale_memory_version");
       const row = await tx.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id=?"+scope, [id]);
       if (!row) throw new MemoryAccessError("entity_not_found");
       const before = entityFrom(row);
@@ -230,7 +233,7 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
       await tx.runAsync(
         `INSERT INTO memory_revisions(id,record_type,entity_id,observation_id,version,
           reason,actor_kind,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [uid(), "entity", id, null, after.record_version, reason.trim(), "user",
+        [review?.revisionId ?? uid(), "entity", id, null, after.record_version, reason.trim(), "user",
           JSON.stringify(before), JSON.stringify(after), timestamp],
       );
       if (writeAttachment) await writeAttachment(tx, id);
