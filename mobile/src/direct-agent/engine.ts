@@ -120,6 +120,8 @@ export type DirectAgentOptions = {
   /** Persisted authorized article cursor from this conversation, not model text. */
   keepArticleScope?:boolean;
   articleContinuation?: ChatArticlePage;
+  /** Host-only link and verified row order. Never accepted from model arguments. */
+  articleAnchor?:{conversationId:string;rowId:string;prefix:CatalogHandle[]};
   /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
   articleSelection?: ChatArticlePage;
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */

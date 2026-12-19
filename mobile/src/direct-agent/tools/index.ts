@@ -30,7 +30,7 @@ export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions 
     history:[], attachments:[], previousSources:[], pendingNotes:[], localPhotoCount:0,
     approvedHistory:undefined, taskState:undefined, onTaskState:undefined, context:undefined,
     contextClassificationEnabled:options.contextOnly && options.contextClassificationEnabled,
-    articleContinuation:undefined, articleSelection:undefined, rewrite:false};
+    articleContinuation:undefined, articleAnchor:undefined, articleSelection:undefined, rewrite:false};
 }
 
 export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
@@ -288,7 +288,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
-        turn.usedSelectedArticleTool && options.articleSelection ? {articlePage:options.articleSelection} : {}),
+        articleReadReport && options.articleSelection ?
+          {articlePage:{...options.articleSelection,nextCursor:undefined,readOnly:true as const}} : {}),
       ...(articleReadReport ? {articleReadReport} : {}),
       ...attachmentState,
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),

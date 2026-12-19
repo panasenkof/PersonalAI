@@ -4,7 +4,7 @@ import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant }
 import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
 import type { ToolSpec, TurnState } from "./types";
-import { queryParameters, text } from "./helpers";
+import { checkedPage, queryParameters, text } from "./helpers";
 
 const optionalText={type:["string","null"]};
 const filterFields={
@@ -172,15 +172,13 @@ export function memoryTools(
         const prior=next?continuation?.records:undefined;
         continuation=undefined;
         const page=await options.list!(opts,prior);
-        if(page.scope==="standard_active_notes" && Array.isArray(page.records) &&
-           page.records.every(row=>row && typeof row==="object" &&
-             typeof row.id==="string" && Number.isSafeInteger(row.version) && row.version>0)) {
-          const records=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
-          records.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
-          const c=page.nextCursor as typeof opts|undefined;
-          if(page.hasMore && c?.beforeId && (scope.sortBySaved?c.beforeCreatedAt:c.beforeUpdatedAt))
-            continuation={filter,cursor:cursor(c),records:[...(prior||[]),...records]};
-        } else return {error:"invalid_catalog_result"};
+        const c=page.nextCursor as typeof opts|undefined;
+        const checked=page.scope==="standard_active_notes" && Array.isArray(page.records) &&
+          checkedPage(prior||[],page.records,page.hasMore as boolean,c?.beforeId);
+        if(!checked || (page.hasMore && !(scope.sortBySaved?c?.beforeCreatedAt:c?.beforeUpdatedAt)))
+          return {error:"invalid_catalog_result"};
+        checked.added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
+        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records};
         return page;
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.records) &&

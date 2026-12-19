@@ -15,6 +15,7 @@ import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
 import { selectSavedAiArticles } from "./article-selection";
 import type { ChatAttachment } from "./chat-attachments";
+import { articleOrder } from "./conversations";
 import type { ChatArticlePage, ChatDraft, SavedConversation } from "./conversations";
 import type { LiveConversation } from "./chat-store";
 import { checkedChatAttachments } from "./chat-attachments";
@@ -325,14 +326,21 @@ export function pendingTurnPatch(input: {
 /** Prefer the explicit cursor pinned to the clicked article page; never
  * resurrect an exhausted selection from an older page. */
 export function articleTurnContext(current: LiveConversation, articleRowId?: string) {
-  const pages=[...current.rows].reverse().filter(row=>row.role==="assistant" && row.articlePage);
+  const pages=[...current.rows].reverse().filter(row=>row.role==="assistant" && row.articlePage && !row.articlePage.readOnly);
   const pinned=articleRowId ? pages.find(row=>row.id===articleRowId && row.articlePage?.nextCursor) : undefined;
   const latest=pinned ?? pages[0];
   // Never replay protected filters implicitly or fall back to an older cursor.
-  const selected=pinned ?? pages.find(row=>row.articlePage?.selected?.length);
+  const page=latest?.articlePage;
+  const order=page && (pinned || !latest.historySources) ? articleOrder(current,latest) : undefined;
+  const extended=pages.some(r=>r.articlePage?.previous?.rowId===latest?.id);
+  const allowed=(pinned || !latest?.historySources) && !extended && !page?.partialOrder &&
+    (!page?.previous && !page?.selected?.length || order);
+  const continuation=allowed && page?.nextCursor ? page : undefined;
   return {
-    articleSelection:pinned || !selected?.historySources ? selected?.articlePage : undefined,
-    articleContinuation:(pinned || !latest?.historySources) && latest?.articlePage?.nextCursor ? latest.articlePage : undefined,
+    articleSelection:order ? order.first : undefined,
+    articleContinuation:continuation,
+    articleAnchor:continuation && order && !latest.historySources ?
+      {conversationId:current.id,rowId:latest.id,prefix:order.prefix}:undefined,
     pinned,
   };
 }

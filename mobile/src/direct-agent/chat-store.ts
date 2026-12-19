@@ -403,6 +403,7 @@ export class DirectChatStore {
     const id=this.snapshot.activeId;
     const current=this.snapshot.conversations.find(c=>c.id===id);
     if(!id||!current||current.busy||current.deleting||this.disposed||
+      !articleTurnContext(current,sourceRowId).articleContinuation ||
       !current.rows.some(r=>r.id===sourceRowId&&Boolean(r.articlePage?.nextCursor)))return;
     await this.send(settings,undefined,false,{
       prompt:"Покажи ещё сохранённые статьи из этой подборки",
@@ -496,7 +497,7 @@ export class DirectChatStore {
       if (!accepted || this.disposed) return;
       trace("turn.question_persisted");
       if (aborter.signal.aborted) throw new Error("aborted");
-      const { articleSelection, articleContinuation, pinned } = articleTurnContext(submitted, intent?.articleRowId);
+      const { articleSelection, articleContinuation, articleAnchor, pinned } = articleTurnContext(submitted, intent?.articleRowId);
       if (intent?.inboxApprovalRowId) {
         if (!this.inboxTriage.beginTurn(id,intent.inboxApprovalRowId,inboxTurnId))
           throw new Error("Разрешение на разбор «Входящих» истекло. Запросите его снова.");
@@ -536,6 +537,7 @@ export class DirectChatStore {
         update: (patch, save) => this.update(id, patch, save),
         persist: conversation => this.persist(conversation),
       });
+      if(articleAnchor)agentOptions.articleAnchor=articleAnchor;
       if (pinned?.historySources) {
         agentOptions.articleSources=pinned.historySources;
         agentOptions.verifyHistory=async()=>{
