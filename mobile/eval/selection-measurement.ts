@@ -365,3 +365,37 @@ test("X001: offline audit of literal date coverage across all ACL pages, without
     expect(inYear.filter(id=>evidence.get(id)?.includes("М7"))).toEqual(["G02","G07"]);
   } finally {db.close();}
 });
+
+test("X001: selected metadata can be read in bounded groups, including the unknown date",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const prompt="Какие работы были в теплице за май?";
+    const reader=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
+    },[],[],[]);
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const page=await reader.run("list_local_notes",{...params,query:"Теплица"});
+    const selected=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+    expect(keys(selected).sort()).toEqual([...ids("B",10),"G03"]);
+    const matches:string[]=[],undated:string[]=[];
+    for(const start of [0,6]){
+      const [first,...additional]=selected.slice(start,start+6);
+      const result=await reader.run("read_local_note",{...first,additional,offset:0,budget:300,
+        periodFrom:"2025-05-01",periodBefore:"2025-06-01"});
+      expect(result).toMatchObject({outcome:"read",checked:1+additional.length,unavailableCount:0,partialCount:0});
+      for(const row of result.entries as Array<{id:string;calendar:{mentions:{inWindow:boolean}[]}}>)
+        (row.calendar.mentions.some(m=>m.inWindow)?matches:undated).push(row.id);
+    }
+    expect(matches.sort()).toEqual(ids("B",10));
+    expect(undated).toEqual(["G03"]);
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});

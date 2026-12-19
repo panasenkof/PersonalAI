@@ -73,7 +73,7 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState,
 ): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[]} {
-  const {web, rememberSource, admitMoveHandle} = turn;
+  const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
@@ -89,7 +89,7 @@ export function memoryTools(
         const found=matchingSnippets(options.prompt,matches).slice(0,5);
         found.forEach(turn.trackNote);
         usedNotes(found, "assistant").forEach(rememberSource);
-        found.forEach(admitMoveHandle);
+        found.forEach(admitNoteHandle);
         web.addNotes(found);
         options.diagnostic?.("memory.tool_search", { queryChars: query.length, found: found.length, noteIds: found.map(n => n.id), excerptCount: found.filter(n => n.excerptOnly).length }, { query });
         return { notes: found };
@@ -99,10 +99,12 @@ export function memoryTools(
     ...(options.read ? [{
       definition: { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново.", parameters: {
         type: "object", properties: { id: { type: "string" }, version: { type: "integer" },
+          additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
+            items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "periodFrom", "periodBefore", "offset", "budget"], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget"], additionalProperties: false,
       } },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
@@ -119,10 +121,27 @@ export function memoryTools(
         if(period && (typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
           !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
           return {error:"invalid_memory_read_request"};
+        if(args.additional!=null){
+          const extra=args.additional;
+          if(!Array.isArray(extra)||!extra.length||extra.length>5||offset!==0||args.id!==id)
+            return {error:"invalid_memory_read_request"};
+          const perNote=Number(args.budget??Math.min(1800,Math.floor(6000/(1+extra.length))));
+          if(perNote<100||perNote>2200||perNote*(1+extra.length)>6000)
+            return {error:"invalid_memory_read_request"};
+          const chosen=[{id,version},...extra];
+          if(chosen.some(n=>!n || typeof n.id!=="string" || !Number.isSafeInteger(n.version) ||
+             Object.keys(n).length!==2 || turn.noteHandles.get(n.id)!==n.version) ||
+             new Set(chosen.map(n=>n.id)).size!==chosen.length)return {error:"invalid_memory_read_request"};
+          const batch=await turn.verifiedBatch(chosen,0,perNote,
+            period?{from:String(periodFrom),before:String(periodBefore)}:undefined);
+          return {scope:"current_note_handles",checked:chosen.length,...batch};
+        }
         const result=await turn.verifiedNoteRead({id,version:Number(version)},Number(offset),Number(budget));
         return period ? {...result,calendar:calendarMentions(result,String(periodFrom),String(periodBefore))} : result;
       },
-      verify: (r: Record<string, unknown>) => typeof r.content === "string" &&
+      verify: (r: Record<string, unknown>) => r.scope==="current_note_handles" && Array.isArray(r.entries) &&
+        r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
+        typeof r.content === "string" &&
         typeof r.revision === "number" && typeof r.hasMore === "boolean" ? "read" as const : "failed" as const,
     }] : []),
   ];
@@ -157,7 +176,7 @@ export function memoryTools(
            page.records.every(row=>row && typeof row==="object" &&
              typeof row.id==="string" && Number.isSafeInteger(row.version) && row.version>0)) {
           const records=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
-          records.forEach(n=>{turn.trackNote(n);admitMoveHandle(n);});
+          records.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
           const c=page.nextCursor as typeof opts|undefined;
           if(page.hasMore && c?.beforeId && (scope.sortBySaved?c.beforeCreatedAt:c.beforeUpdatedAt))
             continuation={filter,cursor:cursor(c),records:[...(prior||[]),...records]};

@@ -133,3 +133,52 @@ test("GAP-1: event window checks literal dates in the verified passage, never it
     invalid:true}});
   expect(await catalog.run("read_local_note",{id:"n",version:2})).not.toHaveProperty("calendar");
 });
+
+test("GAP-1: bounded note batches accept only current handles and preserve each actual read",async()=>{
+  const keys=Array.from({length:7},(_,i)=>({id:"ref"+i,version:i+1}));
+  const read=jest.fn().mockImplementation(async(id:string,v:number)=>{
+    if(id==="ref1")throw new Error("stale_memory_version");
+    const content="План на 2025-03-04.";
+    return {id,revision:v,title:"Работы",content,offset:0,totalChars:content.length,hasMore:false,
+      evidence:{recordId:id,recordVersion:v,startChar:0,endChar:content.length,coverage:"complete"}};
+  });
+  const catalog=createToolCatalog({settings,prompt:"Проверь подборку",history:[],
+    lookup:jest.fn(),read,propose:jest.fn(),
+    list:jest.fn().mockResolvedValue({scope:"standard_active_notes",records:keys,hasMore:false,contentIncluded:false}),
+  },[],[],[]);
+  const args={...keys[0],offset:0,budget:400,additional:keys.slice(1,3),
+    periodFrom:"2025-03-01",periodBefore:"2025-04-01"};
+  expect(await catalog.run("read_local_note",args)).toHaveProperty("error");
+  await catalog.run("list_local_notes",{});
+  for(const patch of [{additional:[keys[0]]},{additional:[keys[2],keys[2]]},{additional:keys.slice(1)},
+    {additional:[{id:"invented",version:1}]},{additional:[{...keys[3],version:99}]},
+    {additional:[{...keys[1],offset:3}]},{additional:"ref3"},{offset:4},{budget:2201},
+    {additional:keys.slice(1,6),budget:1001},{id:" ref0 "},{additional:[]},{additional:[null]}]){
+    expect(await catalog.run("read_local_note",{...args,...patch})).toHaveProperty("error");
+  }
+  expect(read).not.toHaveBeenCalled();
+  expect(await catalog.run("read_local_note",args)).toMatchObject({
+    outcome:"read",checked:3,readTextCount:2,unavailableCount:1,
+    entries:[{id:"ref0",status:"complete_saved_note_text",calendar:{mentions:[{inWindow:true}]}},
+      {id:"ref1",status:"not_available_or_stale"},{id:"ref2",version:3,selectedIndex:2}]});
+  expect(read.mock.calls).toEqual(keys.slice(0,3).map(k=>[k.id,k.version,0,400]));
+  expect(catalog.memory().map(n=>n.id).sort()).toEqual(["ref0","ref2"]);
+  expect(catalog.finish().articlePage).toBeUndefined();
+  read.mockClear().mockRejectedValue(new Error("memory_read_not_available"));
+  expect(await catalog.run("read_local_note",{...args,additional:keys.slice(1,6),budget:null}))
+    .toMatchObject({outcome:"empty",checked:6,unavailableCount:6,readTextCount:0});
+  expect(read.mock.calls).toEqual(keys.slice(0,6).map(k=>[k.id,k.version,0,1000]));
+  expect(catalog.memory()).toEqual([]);
+});
+
+test("GAP-1: cancellation inside the batch stops the remaining readers",async()=>{
+  const control=new AbortController();
+  const keys=[{id:"x",version:1},{id:"y",version:1}];
+  const read=jest.fn().mockImplementation(async()=>{control.abort();return {};});
+  const cat=createToolCatalog({settings,prompt:"Сравни",signal:control.signal,history:[],
+    lookup:jest.fn(),propose:jest.fn(),read},[],keys.map(n=>({...n,title:"План",body:"Описание"})),[]);
+  const run=cat.run("read_local_note",{...keys[0],budget:100,additional:[keys[1]]});
+  await expect(run).rejects.toThrow();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(cat.memory()).toEqual([]);
+});
