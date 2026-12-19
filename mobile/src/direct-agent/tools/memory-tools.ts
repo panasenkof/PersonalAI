@@ -142,6 +142,7 @@ export function memoryTools(
       "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values);
     if(!answer)return invalid;
     const extra:string[]=[];
+    const separate:{id:string;startChar:number;endChar:number}[]=[];
     for(const n of items){
       const m=typeof n.at==="string" && /^N([1-9]\d?):(\d{1,7})-(\d{1,7})$/.exec(n.at);
       if(!m)return invalid;
@@ -149,7 +150,12 @@ export function memoryTools(
       if(!ref || !turn.readNotes.has(ref.id))return invalid;
       if(n.role!=="unmeasured")continue;
       const length=ref.endChar-ref.startChar;
-      if(n.target!==null || Object.keys(n).length!==3 || length>160)return invalid;
+      if(n.target!==null || Object.keys(n).length!==3 || length>160 ||
+         n.at!=="N"+m[1]+":"+ref.startChar+"-"+ref.endChar)return invalid;
+      const overlaps=(r:{startChar:number;endChar:number})=>r.startChar<ref.endChar && ref.startChar<r.endChar;
+      if(separate.some(r=>r.id===ref.id && overlaps(r)) ||
+          [...values].some(([at,q])=>at.startsWith("N"+m[1]+":") && overlaps(q)))return invalid;
+      separate.push(ref);
       const excerpt=await turn.verifiedNoteRead({id:ref.id,version:ref.version},ref.startChar,length);
       if(excerpt.content.length!==length || /[\[\]\r\n]/.test(excerpt.content))return invalid;
       extra.push("Без измерения — «"+excerpt.content+"» [["+n.at+"]]");

@@ -26,7 +26,7 @@ export function quantityEvidence(passage:{
     if(origin?.textRanges && !origin.textRanges.some(r=>r.startChar<=startChar && r.endChar>=endChar))continue;
     const left=content.slice(0,pos),right=content.slice(end);
     if((offset && (!left.trim() || /^\s*\d+\s*$/.test(left))) || (passage.hasMore && !right.trim()) ||
-        /[+−–\/\-]\s*$/u.test(left) || /\d\s*—\s*$/.test(left) && !/[\p{L}]\d+\s+—\s+$/u.test(left) || /\d[.,:]\s*$/u.test(left) ||
+        /[.,]$/.test(left) || /[+−–…÷\/\-]\s*$/u.test(left) || /\d\s*—\s*$/.test(left) && !/[\p{L}]\d+\s+—\s+$/u.test(left) || /\d[.,:]\s*$/u.test(left) ||
         /(?:^|[^\p{L}\d_])\d+[ \u00a0\u202f]+$/u.test(left) ||
         /^\s*[/²³]/u.test(right) || /^[.,]\d/.test(right))continue;
     const unit=symbol.toLowerCase() as Unit;
@@ -34,7 +34,7 @@ export function quantityEvidence(passage:{
     const scale=units[unit][1];
     const integral=whole.replace(/\s/g,"");
     if(fraction.length>Math.min(scale,3) || integral.length+fraction.length>16 ||
-       literal.length>40 || (/^[12]\d{3}$/.test(integral) && unit==="г" && right.startsWith(".")))continue;
+       literal.length>40 || (/^[12]\d{3}$/.test(integral) && unit==="г"))continue;
     const value=Number(integral+fraction.padEnd(scale,"0"))*(/[-−]/.test(sign)?-1:1);
     if(!Number.isSafeInteger(value))continue;
     found.push({startChar,endChar,literal,unit,value});
@@ -62,11 +62,11 @@ export function exactSum(items:readonly Quantity[]):string|undefined {
   return (total<0?"−":"")+whole+(fraction?","+fraction:"")+" "+label;
 }
 
-const roles=["add","copy","superseded","uncertain","cancelled","plan","outside"] as const;
+const roles=["add","compare","copy","superseded","uncertain","cancelled","plan","outside"] as const;
 export type Operand={at:string;role:typeof roles[number];target:string|null};
 export const totalsField={
   type:["array","null"],maxItems:24,
-  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. add — учесть, copy и superseded — копия или заменённое значение с target на учитываемое at. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
+  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. add — сложить совместимые позиции. Для доли или разных периодов ставь compare, величины будут показаны отдельно без предположений о знаменателе. copy и superseded — копия или заменённое значение с target на учитываемое at. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
   items:{type:"object",properties:{at:{type:"string"},role:{type:"string",enum:[...roles,"unmeasured"]},target:{type:["string","null"]}},
     required:["at","role","target"],additionalProperties:false},
 };
@@ -82,6 +82,7 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
        (item.role==="copy" || item.role==="superseded" ? typeof item.target!=="string":item.target!==null))return;
     byKey.set(item.at,item);
   }
+  let comparison=false;
   const groups=new Map<string,Quantity[]>();
   const extra:string[]=[],lines:string[]=[];
   for(const [at,item] of byKey){
@@ -95,7 +96,8 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       continue;
     }
     if(item.role==="outside")continue;
-    if(item.role!=="add"){
+    if(item.role==="compare")comparison=true;
+    else if(item.role!=="add"){
       const reason=item.role==="uncertain"?"статус неизвестен":item.role==="cancelled"?"отменено":"план";
       extra.push(value.literal+" "+link+" ("+reason+")");
       continue;
@@ -108,9 +110,12 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
     lines.push((lines.length+1)+". "+value.literal+" "+link+
       (supports.length?" ("+supports.join(", ")+")":""));
   }
-  const totals=[...groups.values()].map(exactSum);
-  if(totals.some(t=>!t))return;
-  const result=totals.length ? "Подытог по выбранным позициям — "+totals.join(" и ")+"."
+  const totals=comparison ? [] : [...groups.values()].map(exactSum);
+  const result=comparison
+    ? "Значения показаны отдельно. Общее основание сравнения не подтверждено."+
+      ([...groups.values()].some(group=>group.some(q=>q.value===0))?" На нулевое значение делить нельзя.":"")
+    : totals.some(t=>!t) ? "Значения показаны отдельно. Слишком большие числа для точного расчёта."
+    : totals.length ? "Подытог по выбранным позициям — "+totals.join(" и ")+"."
     : "Нет подтверждённых величин для расчёта.";
   return [result,...lines,...(extra.length?["В расчёт не вошли "+extra.join(", ")+"."]:[])].join("\n");
 }

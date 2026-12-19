@@ -331,3 +331,33 @@ test("GAP-4: local completion checks all active guards after the call batch and 
     else await expect(result).rejects.toThrow(/revoked|остановлен/);
   }
 });
+
+test("GAP-4: no second use of a measured or already cited range as an unmeasured position",async()=>{
+  for(const extra of [["5-16"],["0-6"],["05-16"],["5-13","9-16"]]){
+    const content="50 ₽ две корзины",ref={id:"weigh",version:2};
+    const read=jest.fn().mockImplementation(async(id,version,offset,budget)=>{
+      const part=content.slice(offset,offset+budget),end=offset+part.length;
+      return {id,title:"Рынок",revision:version,offset,content:part,totalChars:content.length,
+        hasMore:end<content.length,nextOffset:end,evidence:{recordId:id,recordVersion:version,
+          startChar:offset,endChar:end,coverage:!offset&&end===content.length?"complete":"excerpt"}};
+    });
+    const cat=createToolCatalog({settings,prompt:"Сравни цены",history:[],lookup:jest.fn(),read,
+      verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+    const one=await cat.run("read_local_note",ref);
+    expect(one).toMatchObject({quantities:[{at:"N1:0-4",literal:"50 ₽"}]});
+    const result=await cat.run("read_local_note",{totals:[{at:"N1:0-4",role:"compare",target:null},
+      ...extra.map(at=>({at:"N1:"+at,role:"unmeasured",target:null}))]});
+    const text=cat.finalReply("Цена выросла на 80%")!;
+    expect(text).not.toContain("%");
+    if(extra[0]==="5-16"){
+      expect(text).toContain("две корзины");
+      expect(text).toContain("50 ₽");
+      expect(text).toContain("основание");
+      expect(result).toHaveProperty("scope","checked_note_quantities");
+    }else{
+      expect(result).toHaveProperty("error");
+      expect(text).not.toContain("50 ₽");
+      expect(cat.finish().articleReadReport).toBeUndefined();
+    }
+  }
+});

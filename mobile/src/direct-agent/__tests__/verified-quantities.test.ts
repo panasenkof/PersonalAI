@@ -54,3 +54,33 @@ test("GAP-4: sums use issued references, never proposed amounts, repeated handle
   expect(unknown).toContain("Нет подтверждённых");
   expect(unknown).not.toContain("Подытог");
 });
+
+test("A numeric suffix, interval or calendar year is not an exact measurement",()=>{
+  for(const s of [".50 €",",8 кг","Цена .25 €","−,2 кг","4−7 кг","2026 г","1998 г ","3e+8 ₽","≈.1 л",
+    "1÷2 кг","15:30 ₽","_0,3 кг","÷2 кг","2…4 кг","шт. 6–9 г","119.99.90 €","1.000,00 €"])
+    expect([s,read(s)]).toEqual([s,[]]);
+  expect(exactSum(read("Вход 100 ₽. Возврат −100 ₽."))).toBe("0 ₽");
+  expect(exactSum(read("Масса 500 г, 1 кг и -250 г"))).toBe("1,25 кг");
+  expect(read("Стоимость: 125 €")).toHaveLength(1);
+});
+
+test("Comparisons without a proven denominator and overflow retain separate cited values",()=>{
+  for(const [a,b,role,reason] of [
+    ["10 ₽","0 ₽","compare","нулев"],
+    ["0 ₽","10 ₽","compare","основан"],
+    ["10 ₽","20 €","compare","основан"],
+    ["10 ₽","20 ₽","compare","основан"],
+    ["90071992547409,91 ₽","0,01 ₽","add","точно"],
+  ]){
+    const values=new Map([a,b].map((s,i)=>["N"+(i+1)+":0-"+s.length,read(s)[0]] as const));
+    const rows=[...values.keys()].map(at=>({at,role,target:null}));
+    const output=checkedTotals(rows,values);
+    for(const [at,value] of values)expect(output).toContain(value.literal+" [["+at+"]]");
+    expect(output).toContain(reason);
+    expect(output).not.toMatch(/%|Подытог|NaN|Infinity/);
+    if(role==="compare"){
+      expect(checkedTotals([{...rows[0],role:"add"},rows[1]],values)).not.toMatch(/%|Подытог/);
+      expect(checkedTotals([{...rows[0],role:"uncertain"},rows[1]],values)).not.toMatch(/%|Подытог/);
+    }
+  }
+});
