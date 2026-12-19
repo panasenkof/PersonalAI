@@ -173,3 +173,27 @@ test("rephrasing and explicit retry cannot replace a requested identifier by a n
   expect(await catalog.run("search_local_notes",{query:"прибор"})).toMatchObject({notes:[]});
   expect(initial.used.map(n=>n.id)).not.toContain("near");
 });
+
+test("X008: a cited answer defers unrelated prefetch, without removing explicit search of history or notes",async()=>{
+  const prompt="Измени формат списка";
+  const lookup=jest.fn().mockResolvedValue([]),transport=jest.fn();
+  const approvedHistory=jest.fn().mockResolvedValue({rows:[],incomplete:false});
+  const ref={id:"note",version:2};
+  const input={...options(prompt,lookup,transport),rewrite:true,transferAvailable:()=>true,
+    history:[{role:"assistant" as const,content:"1. Вывод [[S1:0-2]]",noteSources:[ref],
+      articleReadReport:{kind:"cited_note_reads" as const,selectedCount:1,
+        entries:[{...ref,status:"complete_saved_note_text" as const,selectedIndex:0,totalChars:2,
+          verifiedChars:2,ranges:[{startChar:0,endChar:2}]}]}}],
+    approvedHistory,read:jest.fn(),verifyNotes:jest.fn()};
+  const result=await prepareDirectContext(input);
+  expect(result.context).not.toContain("Вложения без подписи");
+  expect(approvedHistory).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(transport).not.toHaveBeenCalled();
+  const catalog=createToolCatalog(result.protect!(),[],[],[]);
+  await catalog.run("search_local_notes",{query:"самолёт"});
+  expect(lookup).toHaveBeenCalledTimes(1);
+  await catalog.run("search_conversation_history",{query:prompt});
+  expect(approvedHistory).toHaveBeenCalledTimes(1);
+  expect(transport).not.toHaveBeenCalled();
+});

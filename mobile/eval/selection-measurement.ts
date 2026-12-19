@@ -415,3 +415,58 @@ test("X001: selected metadata can be read in bounded groups, including the unkno
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
   }finally{db.close();}
 });
+
+test.each([false,true])("X008: a shown order persists independently of the SQLite sort, swapped=%s",async swapped=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const turn=(prompt:string,history:DirectAgentOptions["history"])=>createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history,propose:()=>{throw Error("unexpected write");},lookup:async()=>{throw Error("unexpected search");},
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
+    },[],[],[]);
+    const display=(c:ReturnType<typeof turn>,raw:string)=>{
+      const text=c.finalReply(raw)!;
+      const row={...c.finish(),role:"assistant",id:"answer",text};
+      const saved=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[row]}))!.rows[0];
+      return {role:"assistant" as const,content:saved.text,articleReadReport:saved.articleReadReport,noteSources:saved.noteSources};
+    };
+    const catalog=turn("Только теплица без фото",[]);
+    const page=await catalog.run("list_local_notes",{...params,query:"Теплица"});
+    const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+    const original=new Map<string,{content:string;citeAs:string}>();
+    for(const start of [0,6]){
+      const [first,...additional]=handles.slice(start,start+6);
+      const result=await catalog.run("read_local_note",{...first,additional,offset:0,budget:300});
+      for(const row of result.entries as Array<{id:string;content:string;citeAs:string}>)original.set(row.id,row);
+    }
+    const order=ids("B",10);
+    if(swapped)[order[0],order[1]]=[order[1],order[0]];
+    const shown=display(catalog,order.map((id,i)=>{
+      const r=original.get(id)!;
+      return (i+1)+". "+r.content+" [["+r.citeAs+":0-"+r.content.length+"]]";
+    }).join("\n"));
+    expect(shown.articleReadReport?.entries.map(n=>n.id)).toEqual(order);
+    let last=shown;
+    const expected=order.filter((_,i)=>i!==1);
+    for(const format of ["numbered","table","numbered"]){
+      const exclude=last===shown?[2]:[];
+      const next=turn(exclude.length?"Убери вторую строку":format==="table"?"Теперь таблицей":"Верни список",[last]);
+      expect(await next.run("read_local_note",{shown:{exclude,format}}))
+        .toMatchObject({outcome:"read",selectedCount:9});
+      last=display(next,"Ошибочная подмена состава");
+      expect(last.articleReadReport?.entries.map(n=>n.id)).toEqual(expected);
+      expect(last.content).not.toContain(original.get(order[1])!.content);
+    }
+    const omitted=await readApprovedNote("eval",order[1],1,0,500,repo);
+    expect(omitted.content).toBe(original.get(order[1])!.content);
+    expect(shown.articleReadReport?.entries[1].id).toBe(swapped?"B01":"B02");
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});

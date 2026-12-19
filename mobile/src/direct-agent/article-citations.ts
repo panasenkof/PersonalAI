@@ -1,3 +1,4 @@
+import { parseMarkdown } from "../components/markdown-parse";
 import type { ChatArticleReadReport } from "./conversations";
 
 /** Model-side notation is never an authorization. A click becomes possible only
@@ -90,4 +91,53 @@ export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
     return "[[S"+(selectedIndex+1)+":"+pointer.startChar+"-"+pointer.endChar+"]]";
   });
   return entries.length ? {text,report:{kind:"cited_note_reads",selectedCount:entries.length,entries}} : {text};
+}
+
+/** Derive positions from the very same Markdown blocks the owner saw.
+ * Never infer a list from source order, unlinked prose or an old task draft. */
+export function shownNoteItems(text:string,report:ChatArticleReadReport) {
+  if(text.length>6000)return;
+  const items:Array<{label:string;refs:ResolvedArticleCitation[]}>=[];
+  let mode:"numbered"|"bullet"|"table"|undefined,ended=false;
+  const lines=parseMarkdown(text,true);
+  const seen=new Set<string>();
+  for(const block of lines){
+    const table=block.kind==="paragraph" && block.spans[0]?.text.trimStart().startsWith("|");
+    if(block.kind!=="numbered" && block.kind!=="bullet" && !table){
+      if("spans" in block && block.spans.some(span=>span.citation))return;
+      if(items.length && block.kind!=="blank")ended=true;
+      continue;
+    }
+    if(!("spans" in block) || ended || items.length>=24)return;
+    const kind=table?"table":block.kind;
+    if(kind!=="numbered" && kind!=="bullet" && kind!=="table")return;
+    if(mode && mode!==kind)return;
+    mode=kind;
+    if("depth" in block && block.depth!==0)return;
+    if(block.kind==="numbered" && Number(block.number)!==items.length+1)return;
+    const refs:ResolvedArticleCitation[]=[];
+    let label="";
+    for(const span of block.spans){
+      if(span.citation){
+        const ref=resolveArticleCitation(report,span.citation);
+        if(!ref || ref.endChar-ref.startChar>6000 || refs.length>=6)return;
+        const key=JSON.stringify([ref.id,ref.version,ref.startChar,ref.endChar]);
+        if(seen.has(key))return;
+        seen.add(key);
+        refs.push(ref);
+      }else{
+        if(span.code || span.url || span.text.includes("[[") || span.text.includes("〔источник не проверен〕"))return;
+        label+=span.text;
+      }
+    }
+    if(table){
+      if(!items.length && !refs.length && ["| № | Позиция |","| --- | --- |"].includes(label.trim()))continue;
+      const cells=label.trim().split("|");
+      if(cells.length!==4 || cells[0] || cells[3] || cells[1].trim()!==String(items.length+1))return;
+      label=cells[2];
+    }
+    if(!refs.length || !label.trim() || label.includes("|"))return;
+    items.push({label:label.trim(),refs});
+  }
+  return items.length?items:undefined;
 }

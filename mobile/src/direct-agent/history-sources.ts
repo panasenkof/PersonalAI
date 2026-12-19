@@ -56,7 +56,7 @@ export class HistoryAccessError extends Error {
 
 /** The host re-reads only the authorized rows, with current rights, on every
  * invocation. A turn cannot silently replace a citation or change recipients. */
-export async function readApprovedHistory(options:DirectAgentOptions,room:number) {
+export async function readApprovedHistory(options:DirectAgentOptions,room:number,prefetch=true) {
   const {provider,model,baseUrl,apiKey}=options.settings;
   const read=options.approvedHistory;
   const current=()=>!options.signal?.aborted && options.transferAvailable?.()===true &&
@@ -76,7 +76,7 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   const lastUser=options.history.filter(t=>t.role==="user").at(-1)?.content;
   const query=[options.prompt,options.taskState?.selection,options.taskState?.goal,lastUser?.slice(-500),
     ...options.attachments?.filter(a=>a.kind==="text").map(a=>a.data.slice(0,512))||[]].filter(Boolean).join(" ");
-  let evidence=await resolve(query);
+  let evidence=prefetch ? await resolve(query) : undefined;
   const guarded:DirectAgentOptions={...options};
   const protect=()=>{
     if (!evidence) return;
@@ -89,8 +89,10 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   };
   const attempted=new Set<string>();
   const key=(value:string)=>value.toLowerCase().trim().replace(/\s+/g," ");
-  attempted.add(key(query));
-  attempted.add(key(options.prompt));
+  if(prefetch){
+    attempted.add(key(query));
+    attempted.add(key(options.prompt));
+  }
   guarded.refineHistory=async value=>{
     const term=key(value);
     if (!attempted.has(term) && links.length<HISTORY_LIMIT) {
