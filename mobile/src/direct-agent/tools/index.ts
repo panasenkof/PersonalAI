@@ -1,3 +1,4 @@
+import { bindNoteCitations } from "../article-citations";
 import { replyMentions } from "../history-search";
 import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, verifiedReply, type ReplyFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
@@ -147,7 +148,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function proseForOwner(raw:string,partial=false) {
     return visibleProse(raw,partial,new Set([...used.values()].flatMap(n=>[n.id,...(n.segment?Object.values(n.segment):[])]).concat(notes.map(n=>n.id),[...proposalIds])));
   }
+  let citedReport:DirectResult["articleReadReport"];
   function finalReply(raw:string):string | undefined {
+    citedReport=undefined;
     const state=facts();
     const malformed=malformedToolText(raw);
     const answer=proseForOwner(raw).trim();
@@ -157,6 +160,12 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (!issue) {
       if (state.photo==="available" && !state.draft && !state.otherPreview && asksAboutAttachment(answer))
         turn.askedForClarification=true;
+      if(answer.includes("[[N")){
+        const bound=bindNoteCitations(answer,!turn.usedSelectedArticleTool && !turn.mixedArticleFilters ?
+          articleCoverage.report(memory.citations,"cited_note_reads") : undefined);
+        citedReport=bound.report;
+        return bound.text;
+      }
       return answer;
     }
     options.onText?.("");
@@ -262,28 +271,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       turn.state = { ...turn.state, turnStatus: "answered" }; emit();
     }
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
-    const checked = selected && articleCoverage.summary(selected);
-    // This is a historic, read-only answer annotation. It is NOT promoted into
-    // TaskState evidence and cannot authorize a future read or preserve source text.
-    const articleReadReport = selected && checked && checked.checkedCount>0 ? {
-      kind:"selected_saved_note_reads" as const,selectedCount:selected.length,
-      entries:checked.entries.map((entry,index)=>({
-        selectedIndex:index,id:selected[index].id,version:selected[index].version,
-        status:entry.status,verifiedChars:entry.verifiedChars,
-        ...("origin" in entry && entry.origin?.textRanges ?
-          {textRanges:entry.origin.textRanges.map(r=>({...r}))} : {}),
-        ...("totalChars" in entry && typeof entry.totalChars==="number" ?
-          {totalChars:entry.totalChars} : {}),
-        ...("title" in entry && typeof entry.title==="string" ?
-          {title:entry.title} : {}),
-        // Ranges are read-only source coordinates, not a copy of article text.
-        // Very fragmented notes retain aggregate coverage but lose inline links.
-        ...("ranges" in entry && Array.isArray(entry.ranges) && entry.ranges.length<=128 ?
-          {ranges:entry.ranges.filter(r=>r.endChar>r.startChar).map(r=>({
-            startChar:r.startChar,endChar:r.endChar,
-          }))} : {}),
-      })),
-    } : undefined;
+    const articleReadReport=articleCoverage.report(selected,"selected_saved_note_reads") ?? citedReport;
     return { ...(options.noteSources?.length ? {noteSources:options.noteSources} : {}),
       ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
@@ -303,7 +291,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   return { forRequest, finalReply,
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
-      const prose=proseForOwner(text,true);
+      const prose=proseForOwner(text,true).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
       options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
