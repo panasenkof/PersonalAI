@@ -1659,13 +1659,23 @@ test.each(connections)("GAP-1 %s: batch payload binds the same request and redac
   } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
 });
 
+// Prose accompanying a tool request must never replace or trail its verified result.
+function withProse(provider:string,response:ReturnType<typeof step>,text:string) {
+  return {...response,json:async()=>{
+    const body:any=await response.json();
+    if(provider==="openai")body.output.unshift({type:"message",content:[{type:"output_text",text}]});
+    else if(provider==="anthropic")body.content.unshift({type:"text",text});
+    else body.choices[0].message.content=text;
+    return body;
+  }};
+}
+
 test.each(connections)("X008 %s: two items from the same receipt survive a reload and exclusion by displayed position",async(provider,baseUrl,model)=>{
   const query={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
   const {store,repo,runner,records,transport}=fixture([
-    step(provider,"read_local_note",{...query,shown:{format:"numbered",exclude:[1]}}),
-    step(provider,undefined,{},"Сохранил всё в новую заметку."),
-    step(provider,"read_local_note",{...query,shown:{format:"table",exclude:[]}}),
-    step(provider,undefined,{},"Неверная подмена."),
+    withProse(provider,step(provider,"read_local_note",{...query,shown:{format:"numbered",exclude:[1]}}),
+      "Сохранил всё в новую заметку."),
+    withProse(provider,step(provider,"read_local_note",{...query,shown:{format:"table",exclude:[]}}),"Неверная подмена."),
   ]);
   const ref={id:"receipt-local",version:2};
   const original="1. Отель [[S1:0-5]]\n2. Билет [[S1:6-11]]";
@@ -1696,7 +1706,7 @@ test.each(connections)("X008 %s: two items from the same receipt survive a reloa
     const last=parseConversation(JSON.stringify(records.get("prior")))!;
     expect(last.rows.at(-1)?.text).toBe("| № | Позиция |\n| --- | --- |\n| 1 | Билет [[S1:6-11]] |");
     expect(last.drafts).toEqual([]);
-    expect(transport).toHaveBeenCalledTimes(4);
+    expect(transport).toHaveBeenCalledTimes(2);
     for(const [,init] of transport.mock.calls){
       expect(init.body).not.toContain("receipt-local");
       expect(init.body).not.toContain("cited_note_reads");
@@ -1715,9 +1725,8 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
   const invalid="Итого 99 555 €.";
   const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
   const {store,records,transport}=fixture([
-    step(provider,"read_local_note",{...args,...ref,totals:null}),
-    step(provider,"read_local_note",{...args,totals:items}),
-    step(provider,undefined,{},invalid),
+    step(provider,"read_local_note",{...args,...ref}),
+    withProse(provider,step(provider,"read_local_note",{...args,totals:items}),invalid),
     step(provider,undefined,{},"Оба платежа из одной квитанции."),
   ]);
   (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
@@ -1736,11 +1745,14 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
     expect(saved.rows.at(-1)?.articleReadReport?.entries[0]).toMatchObject(ref);
     expect(saved.rows.at(-1)?.articlePage).toBeUndefined();
     expect(transport.mock.calls[1][1].body).toContain("quantities");
-    expect(transport.mock.calls[2][1].body).toContain("checked_note_quantities");
+    expect(transport.mock.calls[0][1].body).not.toContain("\"totals\"");
+    expect(transport.mock.calls[1][1].body).toContain("\"totals\"");
+    expect(transport).toHaveBeenCalledTimes(2);
     store.setQuestion("Какой был источник?");
     await store.send({...settings,baseUrl,provider,model});
-    expect(transport).toHaveBeenCalledTimes(4);
-    expect(transport.mock.calls[3][1].body).toContain("0,3 €");
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][1].body).toContain("0,3 €");
+    expect(transport.mock.calls[2][1].body).not.toContain("checked_note_quantities");
     expect(JSON.stringify([updates,records.get(id),transport.mock.calls])).not.toContain("99 555");
   }finally{store.dispose();}
 });
@@ -1782,5 +1794,33 @@ test.each(connections)("GAP-4 %s: report actual extraction coverage, never repla
     expect(all).not.toContain(bad);
     expect(all).not.toContain("974 заявки");
     expect(transport).toHaveBeenCalledTimes(5);
+  }finally{store.dispose();}
+});
+
+test.each(connections)("X007 %s: a blocked second action cannot disappear behind a checked subtotal",async(provider,baseUrl,model)=>{
+  const raw="100 ₽",ref={id:"synthetic-A",version:2};
+  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+  const total=step(provider,"read_local_note",{...args,totals:[{at:"N1:0-5",role:"add",target:null}]});
+  const search=step(provider,"search_local_notes",{query:"маркер-Б"});
+  const calls=(data:any)=>data.output??data.content??data.choices[0].message.tool_calls;
+  const {store,records,transport,diagnostic}=fixture([
+    step(provider,"read_local_note",{...args,...ref}),
+    {...total,json:async()=>{const r=await total.json();calls(r).push(...calls(await search.json()));return r;}},
+    step(provider,undefined,{},"Тестовый ответ"),
+  ]);
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({
+    id:ref.id,revision:ref.version,title:"Синтетика",content:raw,offset:0,totalChars:raw.length,hasMore:false,
+    evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:raw.length,coverage:"complete"}});
+  try {
+    await store.initialize();
+    store.setQuestion("Сложи платежи и поищи отдельно маркер-Б");
+    await store.send({...settings,baseUrl,provider,model});
+    const saved=parseConversation(JSON.stringify(records.get(store.getSnapshot().activeId!)))!;
+    expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({name:"search_local_notes",outcome:"failed"}));
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(saved.rows.at(-1)?.text).toContain("Часть действий");
+    expect(saved.rows.at(-1)?.text).toContain("100 ₽");
+    expect(saved.drafts).toEqual([]);
   }finally{store.dispose();}
 });

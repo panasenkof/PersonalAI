@@ -26,7 +26,9 @@ export function quantityEvidence(passage:{
     if(origin?.textRanges && !origin.textRanges.some(r=>r.startChar<=startChar && r.endChar>=endChar))continue;
     const left=content.slice(0,pos),right=content.slice(end);
     if((offset && (!left.trim() || /^\s*\d+\s*$/.test(left))) || (passage.hasMore && !right.trim()) ||
-        /[+−–\/\-]\s*$/u.test(left) || /\d\s*—\s*$/.test(left) && !/[\p{L}]\d+\s+—\s+$/u.test(left) || /\d[.,:]\s*$/u.test(left) ||
+        // A decimal or expression suffix is not an independent operand.
+        /[.,]$|[+−–\/-]\s*$/u.test(left) || /\d[ \u00a0\u202f]*[\p{Sm}\p{Po}]\s*$/u.test(left) ||
+        /\d\s*—\s*$/.test(left) && !/[\p{L}]\d+\s+—\s+$/u.test(left) ||
         /(?:^|[^\p{L}\d_])\d+[ \u00a0\u202f]+$/u.test(left) ||
         /^\s*[/²³]/u.test(right) || /^[.,]\d/.test(right))continue;
     const unit=symbol.toLowerCase() as Unit;
