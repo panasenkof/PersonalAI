@@ -474,3 +474,45 @@ test("GAP-1: the metadata page cannot reintroduce a phone or email via a label",
     expect(db.sqlite.prepare("SELECT title FROM memory_entities WHERE id='known'").get().title).toContain("+39");
   } finally {db.sqlite.close();}
 });
+
+test("GAP-1: facts about a previous day are not necessarily known on that day",async()=>{
+  const db=new Db();
+  try {
+    const midnight=new Date(2026,2,7).getTime(),stamp=(ms:number)=>new Date(midnight+ms).toISOString();
+    const add=(id:string,created:number,updated=created,collection="c-standard")=>{
+      db.add(id,collection,"active","standard","Платеж за 5 марта",stamp(updated));
+      db.sqlite.prepare("UPDATE memory_entities SET created_at=? WHERE id=?").run(stamp(created),id);
+    };
+    add("earlier",-100);
+    add("cutoff",0);
+    add("correction",86400000);
+    add("hidden",-400,2,"c-secret");
+    const cat=dateCatalog(db),opts={knownBefore:"2026-03-07",query:"Платёж"};
+    expect(await cat.run("count_local_notes",opts)).toMatchObject({
+      count:1,knowledgeBefore:stamp(0),phraseScope:"current_index_only",historicalGaps:false});
+    expect(await cat.run("list_local_notes",opts)).toMatchObject({
+      records:[{id:"earlier"}],metadataCoverage:"complete_for_filter",historicalGaps:false});
+    add("later-edit",-200,0);
+    const partial=await cat.run("list_local_notes",opts);
+    expect(partial).toMatchObject({records:[{id:"earlier"}],metadataCoverage:"partial",
+      hasMore:false,historicalGaps:true});
+    expect(JSON.stringify(partial)).not.toContain("later-edit");
+    expect(await cat.run("count_local_notes",{...opts,query:"Изменено"})).toMatchObject({
+      count:0,historicalGaps:true});
+    expect(await cat.run("count_local_notes",{savedFrom:stamp(-1000),savedBefore:stamp(0)})).toMatchObject({count:2});
+    const guard=createCatalogGuard();
+    await countAllowedNotes(db as never,{knownBefore:stamp(0),query:"Изменено"},guard);
+    db.sqlite.prepare("UPDATE memory_entities SET record_status='trashed' WHERE id=?").run("later-edit");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test.each([{knownBefore:"2025-02-29"},{knownBefore:7},{knownBefore:"2026-03-07",unknownPublicationOnly:true},
+  {knownBefore:"2026-03-07",savedFrom:"2025-01-01",savedBefore:"2026-01-01"}])(
+  "GAP-1: invalid historical bounds must not fall through to a present-day list %#",async args=>{
+    const db=new Db();
+    try {
+      const cat=dateCatalog(db);
+      for(const tool of ["count_local_notes","list_local_notes"])expect(await cat.run(tool,args)).toHaveProperty("error");
+    } finally {db.sqlite.close();}
+  });
