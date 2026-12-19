@@ -16,7 +16,7 @@ import { withUnlockedTransaction } from "./transaction";
 import { temporalCandidatesAtDate, trashNoteCount, lastNoteOperation } from "./repository/misc";
 import { collectionNoteCounts, listCollections, createCollection, moveCollection, deleteEmptyCollection } from "./repository/collections";
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
-import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
+import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, enrichmentCurrent, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
 import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, correctNote, changePassageUse, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
@@ -296,6 +296,9 @@ export class SqliteMemoryRepository implements MemoryRepository {
   /** One unchanged SQLCipher transaction per source-specific update. */
   setIndexTerms(entityId: string,terms: string[],source: string): Promise<string[]> {
     return setIndexTerms(this.db,entityId,terms,source);
+  }
+  enrichmentCurrent(snapshot:EnrichmentSnapshot){
+    return enrichmentCurrent(this.db,snapshot);
   }
   /** One unchanged unlocked transaction for model index, hints and links. */
   applyIndexEnrichment(snapshot: EnrichmentSnapshot, terms: string[], people: string[], signal?: AbortSignal, metadata?: SearchMetadataSuggestion): Promise<boolean> {

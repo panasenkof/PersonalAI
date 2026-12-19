@@ -149,6 +149,7 @@ export interface MemoryRepository {
   entitiesByAlias(name: string, kind?: MemoryKind): Promise<EntityRecord[]>;
   indexTerms(entityId: string): Promise<Array<{ source: string; terms: string[] }>>;
   setIndexTerms(entityId: string, terms: string[], source: string): Promise<string[]>;
+  enrichmentCurrent(snapshot:EnrichmentSnapshot):Promise<boolean>;
   applyIndexEnrichment(snapshot: EnrichmentSnapshot, terms: string[], people: string[], signal?: AbortSignal, metadata?: SearchMetadataSuggestion): Promise<boolean>;
   staleIndexTerms(source: string, limit?: number): Promise<string[]>;
   indexTermsStatus(source: string): Promise<{ done: number; pending: number }>;

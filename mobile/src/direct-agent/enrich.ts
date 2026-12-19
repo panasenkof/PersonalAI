@@ -67,17 +67,21 @@ export type EnrichResult = "enriched" | "skipped";
  * People are only linked to existing person records: nothing new is created
  * without the user's confirmation. */
 export async function enrichEntity(repo: MemoryRepository, entityId: string, settings: DirectAgentSettings,
-  transport?: typeof fetch, signal?: AbortSignal): Promise<EnrichResult> {
+  transport?: typeof fetch, signal?: AbortSignal, verifyRecipient?:()=>Promise<void>): Promise<EnrichResult> {
   const entity = await repo.entity(entityId);
   if (!entity) return "skipped";
   const collections = await repo.listCollections();
   const collection = collections.find(c => c.id === entity.collection_id);
   if (!enrichable(entity, collections)) return "skipped";
   // The provider sees only saved readable text, never the original file bytes.
-  const observations = await repo.observations(entityId);
+  const observations = (await repo.observations(entityId)).filter(o=>o.sensitivity==="inherit"||o.sensitivity==="standard");
+  const snapshot={
+    entityId, recordVersion: entity.record_version, sensitivity: entity.sensitivity,
+    collectionId: collection!.id, collectionName: collection!.name, collectionSlug: collection!.slug,
+    observations:observations.map(o=>({id:o.id,version:o.record_version})),
+  };
   const readable = [entity.payload.body, entity.payload.extracted_text,
-    ...observations.filter(o=>o.sensitivity==="inherit"||o.sensitivity==="standard")
-      .flatMap(o=>[o.payload.text,o.payload.body])]
+    ...observations.flatMap(o=>[o.payload.text,o.payload.body])]
     .filter((v):v is string=>typeof v==="string"&&Boolean(v.trim())).join("\n\n");
   const title = String(entity.title || "");
   // A link is not a fetched article; do not label its unseen content from URL
@@ -87,15 +91,29 @@ export async function enrichEntity(repo: MemoryRepository, entityId: string, set
   const hasEvidence = substantive.length >= 8 ||
     (!linkOnly && title.trim().length >= 8 &&
       !/\.(?:png|jpe?g|pdf|mp4|webp|mp3|wav|txt)$/i.test(title.trim()));
-  const suggestion:IndexSuggestion = hasEvidence ? await suggestIndexTerms(settings, {
-    title,body:readable,section:collection!.name,
-  },transport,signal) : {terms:[],people:[],search:{topic:"",summary:"",
+  let suggestion:IndexSuggestion={terms:[],people:[],search:{topic:"",summary:"",
     titleHint:"",places:[],dates:[],people:[]}};
+  if(hasEvidence){
+    let stale=false;
+    const guarded:typeof fetch=async(url,options)=>{
+      await verifyRecipient?.();
+      if(!await repo.enrichmentCurrent(snapshot)){
+        stale=true;
+        throw new Error("Запись изменилась");
+      }
+      if(signal?.aborted || options?.signal?.aborted)throw new Error("Подбор слов остановлен");
+      return (transport ?? fetch)(url,options);
+    };
+    try{
+      suggestion=await suggestIndexTerms(settings,{title,body:readable,section:collection!.name},guarded,signal);
+      await verifyRecipient?.();
+    }catch(error){
+      if(stale)return "skipped";
+      throw error;
+    }
+  }
   if (signal?.aborted) throw new Error("Подбор слов остановлен");
-  const saved = await repo.applyIndexEnrichment({
-    entityId, recordVersion: entity.record_version, sensitivity: entity.sensitivity,
-    collectionId: collection!.id, collectionName: collection!.name, collectionSlug: collection!.slug,
-  }, [...suggestion.terms,...suggestion.people,
+  const saved = await repo.applyIndexEnrichment(snapshot, [...suggestion.terms,...suggestion.people,
       ...suggestion.search.places,...suggestion.search.dates,
       suggestion.search.topic,suggestion.search.summary,suggestion.search.titleHint],
       suggestion.people,signal,suggestion.search);
@@ -107,12 +125,12 @@ export type EnrichPass = { done: number; failed: number; error?: string };
  * a few at a time. Stops at the first network or model failure (the next pass
  * retries) and when the signal aborts, e.g. when the app is locked. */
 export async function enrichPending(repo: MemoryRepository, settings: DirectAgentSettings,
-  options: { limit?: number; signal?: AbortSignal; transport?: typeof fetch } = {}): Promise<EnrichPass> {
+  options: { limit?: number; signal?: AbortSignal; transport?: typeof fetch; verifyRecipient?:()=>Promise<void> } = {}): Promise<EnrichPass> {
   const pending = await repo.staleIndexTerms(MODEL_TERMS_SOURCE, options.limit ?? 20);
   const result: EnrichPass = { done: 0, failed: 0 };
   for (const id of pending) {
     if (options.signal?.aborted) break;
-    try { if (await enrichEntity(repo, id, settings, options.transport, options.signal) === "enriched") result.done++; }
+    try { if (await enrichEntity(repo, id, settings, options.transport, options.signal, options.verifyRecipient) === "enriched") result.done++; }
     catch (e) { result.failed++; result.error = String((e as Error)?.message || e); break; }
   }
   return result;

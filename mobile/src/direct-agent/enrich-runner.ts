@@ -86,19 +86,18 @@ async function run(profile: string): Promise<void> {
     if (!canEnrich(settings)) { publish({ error: "Нет подключения к модели: Настройки → Модели и подключения." }); return; }
     if(!await termsAccess(profile,settings) || aborter.signal.aborted)return;
     // The guard runs at every transfer, including a helper retry within a batch.
-    const transport:typeof fetch=async (url,options)=>{
+    const verifyRecipient=async()=>{
       const latest=await loadDirectConnections(profile,true);
       const active=latest.connections.find(c=>c.id===latest.activeId);
       if(!active || recipient(active)!==recipient(settings) || active.apiKey!==settings.apiKey ||
           !await termsAccess(profile,active) || !localMemorySessionUnlocked() || aborter.signal.aborted)
         throw new Error("Доступ к подбору слов изменился");
-      return fetch(url,options);
     };
     publish({ model: settings.name + " · " + indexTermsModel(settings).model });
     const repo = await localMemoryRepository(profile);
     for (let pass = 0; pass < 50 && !aborter.signal.aborted && state.enabled; pass++) {
       again = false;
-      const result = await enrichPending(repo, settings, { limit: 10, transport, signal: aborter.signal });
+      const result = await enrichPending(repo, settings, { limit: 10, verifyRecipient, signal: aborter.signal });
       if (aborter.signal.aborted) break;
       publish(await repo.indexTermsStatus(MODEL_TERMS_SOURCE));
       if (result.error) { if (!aborter.signal.aborted) publish({ error: result.error }); break; }

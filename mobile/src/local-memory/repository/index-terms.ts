@@ -1,3 +1,4 @@
+import { unrestrictedSQL } from "../passage-use";
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
 /** ARCH-6c: authoritative index-term operations moved from the SQLCipher facade.
  * The existing transaction writer and its cancellation/CAS guards remain intact.
@@ -52,7 +53,26 @@ export async function setIndexTerms(db:SQL, entityId: string, terms: string[], s
     return words.split(" ").filter(Boolean);
   }
 
-  /** Compare the request snapshot and commit words + inferred links together.
+const ELIGIBLE=`e.record_status='active' AND e.domain='notes' AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
+         AND e.sensitivity IN ('standard','inherit') AND COALESCE(json_extract(e.payload_json,'$.index_enrichment_opt_out'),0)=0
+         AND ${unrestrictedSQL()}`;
+
+/** Check the exact inputs before each POST and again inside the write.
+ * Observations have their own revisions independent of the parent. */
+export async function enrichmentCurrent(db:SQL,s:EnrichmentSnapshot){
+  const row=await db.getFirstAsync<Row>(
+    `SELECT e.id FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id
+     WHERE e.id=? AND e.record_version=? AND e.sensitivity=? AND c.id=? AND c.name=? AND c.slug=?
+       AND ${ELIGIBLE}
+       AND NOT EXISTS (SELECT 1 FROM json_each(?) j LEFT JOIN memory_observations o
+         ON o.id=json_extract(j.value,'$.id') AND o.entity_id=e.id
+         AND o.record_version=json_extract(j.value,'$.version') AND o.sensitivity IN ('standard','inherit')
+         WHERE o.id IS NULL)`,
+    [s.entityId,s.recordVersion,s.sensitivity,s.collectionId,s.collectionName,s.collectionSlug,JSON.stringify(s.observations)]);
+  return !!row;
+}
+
+/** Compare the request snapshot and commit words + inferred links together.
    * The database lease pins the profile. Abort is checked inside the transaction,
    * including after async indexing, so a lock/disable cannot leave half an answer. */
 export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot, terms: string[], people: string[], reads: IndexEnrichmentReads, signal?: AbortSignal, metadata?: SearchMetadataSuggestion): Promise<boolean> {
@@ -64,9 +84,7 @@ export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot,
       const entity = await lookupEntity(snapshot.entityId);
       const collections = await listCollections();
       const collection = collections.find(c => c.id === entity?.collection_id);
-      if (!entity || !enrichable(entity, collections) || entity.record_version !== snapshot.recordVersion ||
-          entity.sensitivity !== snapshot.sensitivity || entity.collection_id !== snapshot.collectionId ||
-          collection!.name !== snapshot.collectionName || collection!.slug !== snapshot.collectionSlug) return;
+      if (!entity || !collection || !enrichable(entity, collections) || !await enrichmentCurrent(tx,snapshot)) return;
       const source = "model:auto", timestamp = now();
       let storedVersion=entity.record_version;
       if (metadata) {
@@ -97,10 +115,9 @@ export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot,
       await tx.runAsync("DELETE FROM memory_relations WHERE source_entity_id=? AND source_kind=?", [entity.id, source]);
       for (const name of [...new Set(people)].slice(0, 8)) {
         checkCancelled();
-        const candidates = (await entitiesByAlias(name, "person")).filter(p =>
-          p.id !== entity.id && enrichable(p, collections));
+        const candidates = (await entitiesByAlias(name, "person")).filter(p => p.id !== entity.id);
         // Never choose an arbitrary namesake or a protected target.
-        if (candidates.length !== 1) continue;
+        if (candidates.length !== 1 || !enrichable(candidates[0], collections)) continue;
         const person = candidates[0];
         const existing = await tx.getFirstAsync<Row>(
           `SELECT id FROM memory_relations WHERE
@@ -128,8 +145,7 @@ export async function indexTermsStatus(db:SQL, source: string): Promise<{ done: 
               sum(CASE WHEN ${freshness} THEN 0 ELSE 1 END) AS pending
        FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id
        LEFT JOIN memory_index_terms t ON t.entity_id=e.id AND t.source=?
-       WHERE e.record_status='active' AND e.domain='notes' AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
-         AND e.sensitivity IN ('standard','inherit') AND COALESCE(json_extract(e.payload_json,'$.index_enrichment_opt_out'),0)=0`, [source]);
+       WHERE ${ELIGIBLE}`, [source]);
     return { done: Number(row?.done ?? 0), pending: Number(row?.pending ?? 0) };
   }
 
@@ -142,9 +158,7 @@ export async function staleIndexTerms(db:SQL, source: string, limit = 20): Promi
     const rows = await db.getAllAsync<Row>(
       `SELECT e.id FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id
        LEFT JOIN memory_index_terms t ON t.entity_id=e.id AND t.source=?
-       WHERE e.record_status='active' AND e.domain='notes' AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
-         AND e.sensitivity IN ('standard','inherit') AND COALESCE(json_extract(e.payload_json,'$.index_enrichment_opt_out'),0)=0 AND COALESCE(${freshness},0)=0
+       WHERE ${ELIGIBLE} AND COALESCE(${freshness},0)=0
        ORDER BY e.updated_at, e.id LIMIT ?`, [source, Math.min(200, Math.max(1, Math.trunc(limit)))]);
     return rows.map(r => String(r.id));
   }
-

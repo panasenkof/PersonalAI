@@ -300,3 +300,99 @@ test("SEARCH-META: explicit opt-out never sends user text and is not pending for
   expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).not.toContain(note.id);
   expect(transport).not.toHaveBeenCalled();
 });
+
+test("X006: withdrawal stops pending and direct enrichment, late results and inferred links",async()=>{
+  const {repo,car,about}=await setup();
+  const delayed=delayedReply();
+  const work=enrichEntity(repo,car.id,settings,delayed.transport);
+  await delayed.waiting;
+  const receipt=await repo.withdrawPassages([{id:car.id,collectionId:about.id,version:1,
+    spans:[{field:"body",original:"Шкода",startChar:0,endChar:5}]}],()=>true);
+  delayed.finish();
+  expect(await work).toBe("skipped");
+  const transport=jest.fn(async()=>reply('{"terms":["скрытое"],"people":["Аня"]}'));
+  expect(await enrichEntity(repo,car.id,settings,transport as unknown as typeof fetch)).toBe("skipped");
+  expect(transport).not.toHaveBeenCalled();
+  expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).not.toContain(car.id);
+  expect(await repo.indexTermsStatus(MODEL_TERMS_SOURCE)).toEqual({done:0,pending:2});
+  expect(await repo.applyIndexEnrichment({entityId:car.id,recordVersion:2,sensitivity:car.sensitivity,observations:[],
+    collectionId:about.id,collectionSlug:about.slug,collectionName:about.name},["скрытое"],["Аня"])).toBe(false);
+  expect(await repo.indexTerms(car.id)).toEqual([]);
+  expect(await repo.relationsForEntity(car.id)).toEqual([]);
+  await repo.undoWithdrawal(receipt,()=>true);
+  expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).toContain(car.id);
+});
+
+test.each(["before","retry"])("X006: check authority at the transport after withdrawal (%s)",async when=>{
+  const {repo,car,about}=await setup();
+  const withdraw=()=>repo.withdrawPassages([{id:car.id,collectionId:about.id,version:1,
+    spans:[{field:"body",original:"Шкода",startChar:0,endChar:5}]}],()=>true);
+  if(when==="before"){
+    const read=repo.observations.bind(repo);
+    jest.spyOn(repo,"observations").mockImplementationOnce(async id=>{
+      const observations=await read(id);
+      await withdraw();
+      return observations;
+    });
+  }
+  const sent:string[]=[];
+  const transport=async (_url:string,init:RequestInit)=>{
+    sent.push(String(init.body));
+    if(when==="retry" && sent.length===1){
+      await withdraw();
+      return {ok:true,status:200,json:async()=>({choices:[{message:{content:""},finish_reason:"length"}]})};
+    }
+    return reply('{"terms":["устаревшее"],"people":[]}');
+  };
+  expect(await enrichEntity(repo,car.id,settings,transport as unknown as typeof fetch)).toBe("skipped");
+  expect(sent).toHaveLength(when==="before"?0:1);
+  if(when==="retry")expect(sent[0]).toContain("Шкода");
+  expect(await repo.indexTerms(car.id)).toEqual([]);
+});
+
+test("X006: a withdrawn namesake cannot silently change who an inferred link points to",async()=>{
+  const {repo,car,anya,people}=await setup();
+  const twin=await repo.createEntity({collection_id:people.id,domain:"notes",title:"Аня",payload:{body:"Другая Аня"}});
+  await repo.setAliases(anya.id,["Аня"]);
+  await repo.withdrawPassages([{id:anya.id,collectionId:people.id,version:1,
+    spans:[{field:"body",original:"Младшая",startChar:0,endChar:7}]}],()=>true);
+  const transport=jest.fn(async()=>reply('{"terms":["авто"],"people":["Аня"]}'));
+  expect(await enrichEntity(repo,car.id,settings,transport as unknown as typeof fetch)).toBe("enriched");
+  expect(await repo.relationsForEntity(car.id)).toEqual([]);
+  expect(await repo.relationsForEntity(twin.id)).toEqual([]);
+});
+
+test("X006: changed observation invalidates a delayed result even when the parent version did not change",async()=>{
+  const {repo,car}=await setup();
+  const o=await repo.createObservation({entity_id:car.id,kind:"event",payload:{text:"Пробник787"},occurred_at:"2026-01-03"});
+  const delayed=delayedReply();
+  const work=enrichEntity(repo,car.id,settings,delayed.transport);
+  await delayed.waiting;
+  await repo.reviseObservation(o.id,1,{text:"Исправлено"},"Правка");
+  delayed.finish();
+  expect(await work).toBe("skipped");
+  expect(await repo.indexTerms(car.id)).toEqual([]);
+  expect((await repo.entity(car.id))?.record_version).toBe(1);
+});
+
+test.each(["before","after"])("recipient consent expires %s transfer, no index update",async when=>{
+  const {repo,car}=await setup();
+  const send=jest.fn(async()=>reply('{"terms":["приватно"],"people":[]}'));
+  const check=async()=>{
+    if(when==="before" || send.mock.calls.length)throw new Error("Получатель изменён");
+  };
+  await expect(enrichEntity(repo,car.id,settings,send as unknown as typeof fetch,undefined,check)).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(when==="before"?0:1);
+  expect(await repo.indexTerms(car.id)).toEqual([]);
+});
+
+test("revalidate the source after the recipient check even on the first attempt",async()=>{
+  const {repo,car,about}=await setup();
+  const send=jest.fn(async()=>reply('{"terms":["скрытое"],"people":[]}'));
+  const check=async()=>{
+    await repo.withdrawPassages([{id:car.id,collectionId:about.id,version:1,
+      spans:[{field:"body",original:"Шкода",startChar:0,endChar:5}]}],()=>true);
+  };
+  expect(await enrichEntity(repo,car.id,settings,send as unknown as typeof fetch,undefined,check)).toBe("skipped");
+  expect(send).not.toHaveBeenCalled();
+});

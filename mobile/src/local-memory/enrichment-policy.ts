@@ -1,3 +1,4 @@
+import { restrictedPassages } from "./passage-use";
 import { standardCollectionIds } from "./sections";
 import type { CollectionRecord, EntityRecord } from "./types";
 
@@ -6,7 +7,7 @@ export function enrichable(entity: EntityRecord, collections: CollectionRecord[]
   return standardCollectionIds(collections).has(entity.collection_id) &&
     entity.record_status === "active" && entity.domain === "notes" &&
     (entity.sensitivity === "standard" || entity.sensitivity === "inherit") &&
-    entity.payload.index_enrichment_opt_out !== true;
+    !restrictedPassages(entity.payload) && entity.payload.index_enrichment_opt_out !== true;
 }
 
 /** Aliases t/e/c refer to terms, entity, collection. NULL legacy versions are pending. */
@@ -16,6 +17,7 @@ export type EnrichmentSnapshot = {
   entityId: string; recordVersion: number;
   collectionId: string; collectionName: string; collectionSlug: string;
   sensitivity: EntityRecord["sensitivity"];
+  observations: {id:string;version:number}[];
 };
 
 // Search-only inferences: never author/date provenance, legal identity, verified
