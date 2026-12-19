@@ -9,12 +9,15 @@ import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplication
 import { searchApprovedNotes, readApprovedNote, verifyNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import { listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
+import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
+import { SqliteMemoryRepository } from "../local-memory/repository";
+import { inspectCorrection, expireCorrection } from "./note-correction";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
 import { selectSavedAiArticles } from "./article-selection";
 import type { ChatAttachment } from "./chat-attachments";
+import { articleOrder } from "./conversations";
 import type { ChatArticlePage, ChatDraft, SavedConversation } from "./conversations";
 import type { LiveConversation } from "./chat-store";
 import { checkedChatAttachments } from "./chat-attachments";
@@ -78,7 +81,14 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     if(signal.aborted || disposed() || !localMemorySessionUnlocked() || !getWritableConversation())
       throw new Error("Доступ к памяти изменился.");
   };
-  async function catalogRead<T>(read:(db:Parameters<typeof listAllowedNotes>[0])=>Promise<T>) {
+  async function checkedRead<T>(read:()=>Promise<T>) {
+    checkSession();
+    const result=await read();
+    checkSession();
+    return result;
+  }
+  const catalog=createCatalogGuard();
+  async function catalogRead<T>(read:(db:ConstructorParameters<typeof SqliteMemoryRepository>[0])=>Promise<T>) {
     checkSession();
     let result!:T;
     await withLocalMemoryDatabase(profile,db=>withUnlockedTransaction(db,async tx=>{
@@ -122,12 +132,8 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     }, rewrite: true, signal: signal, onText, context:currentChatOnly(prompt) ? undefined : current.context,
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
-    lookup: query => searchApprovedNotes(profile, query),
-    verifyNotes: async refs=>{
-      checkSession();
-      await verifyNoteSources(profile,refs);
-      checkSession();
-    },
+    lookup: query => checkedRead(()=>searchApprovedNotes(profile, query,undefined,undefined,prompt)),
+    verifyNotes: refs=>checkedRead(()=>verifyNoteSources(profile,refs)),
     previewSectionAction: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -137,6 +143,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return preview;
     },
+    previewCorrection: (request,sources)=>catalogRead(tx=>inspectCorrection(new SqliteMemoryRepository(tx),request,sources)),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -158,24 +165,16 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return found;
     },
-    read: async (id, version, offset, budget) => {
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
-      const evidence=await readApprovedNote(profile, id, version, offset, budget);
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
-      return { ...evidence };
-    },
-    searchSources: async (query, limit, offset) => ({
-      ...await searchLocalApprovedSourceSegments(profile, query, limit, offset),
-    }),
-    listSources: async (id, version, limit) => ({
-      ...await listLocalApprovedSourceSegments(profile, id, version, limit),
-    }),
-    readSource: async (id, version, attachmentId, extractionId, segmentId, offset, budget) => ({
-      ...await readLocalApprovedSourceSegment(profile, id, version,
-        attachmentId, extractionId, segmentId, offset, budget),
-    }),
-    list: (filters,previous) => catalogRead(db=>listAllowedNotes(db,filters,previous)),
-    count: filters => catalogRead(db=>countAllowedNotes(db,filters)),
+    read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget,undefined,prompt)),
+    searchSources: (query, limit, offset) => checkedRead(()=>searchLocalApprovedSourceSegments(profile,query,limit,offset)),
+    listSources: (id, version, limit) => checkedRead(()=>listLocalApprovedSourceSegments(profile,id,version,limit)),
+    readSource: (id, version, attachmentId, extractionId, segmentId, offset, budget) =>
+      checkedRead(()=>readLocalApprovedSourceSegment(profile,id,version,attachmentId,extractionId,segmentId,offset,budget)),
+    list: (filters,previous) => catalogRead(db=>listAllowedNotes(db,filters,previous,catalog)),
+    count: filters => catalogRead(db=>countAllowedNotes(db,filters,catalog)),
+    verifyCatalog: ()=>catalog.active() ? catalogRead(catalog.verify).catch(()=>{
+      throw new Error("Не удалось подтвердить состав записей. Результат может быть неполным. Повторите запрос.");
+    }) : undefined,
     // One approved standard-note catalogue, no separate search index or
     // write path. Stop, AppLock, and active profile switches fail closed.
     findDuplicates: async (kind,limit) => {
@@ -187,13 +186,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
          !getWritableConversation())throw new Error("application_locked");
       return page;
     },
-    selectArticles: async (intent, cursor) => {
-      // A mid-call lock, profile suspension or cancellation must not leak its result.
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
-      const page = await selectSavedAiArticles(profile, intent, undefined, cursor);
-      if (signal.aborted || !localMemorySessionUnlocked()) throw new Error("application_locked");
-      return page;
-    },
+    selectArticles: (intent,cursor)=>checkedRead(()=>selectSavedAiArticles(profile,intent,undefined,cursor,catalog)),
     notify: text => {
       trace("turn.notice", { chars: text.length }, { notice: text });
       const c = getConversation();
@@ -292,7 +285,11 @@ export function prepareTurnHistory(
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
         const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
         const noteSources=r.noteSources?.map(n=>({...n,originRowId:n.originRowId ?? r.id}));
-        return { role, content, ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
+        // Only the actual latest answer may supply an order. If authorization
+        // later removes this row there is no fallback to another list.
+        const report=!restricted && r===current.rows.at(-1) && role==="assistant" &&
+          noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
+        return { role, content, ...(report?{articleReadReport:report}:{}), ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;
@@ -336,14 +333,21 @@ export function pendingTurnPatch(input: {
 /** Prefer the explicit cursor pinned to the clicked article page; never
  * resurrect an exhausted selection from an older page. */
 export function articleTurnContext(current: LiveConversation, articleRowId?: string) {
-  const pages=[...current.rows].reverse().filter(row=>row.role==="assistant" && row.articlePage);
+  const pages=[...current.rows].reverse().filter(row=>row.role==="assistant" && row.articlePage && !row.articlePage.readOnly);
   const pinned=articleRowId ? pages.find(row=>row.id===articleRowId && row.articlePage?.nextCursor) : undefined;
   const latest=pinned ?? pages[0];
   // Never replay protected filters implicitly or fall back to an older cursor.
-  const selected=pinned ?? pages.find(row=>row.articlePage?.selected?.length);
+  const page=latest?.articlePage;
+  const order=page && (pinned || !latest.historySources) ? articleOrder(current,latest) : undefined;
+  const extended=pages.some(r=>r.articlePage?.previous?.rowId===latest?.id);
+  const allowed=(pinned || !latest?.historySources) && !extended && !page?.partialOrder &&
+    (!page?.previous && !page?.selected?.length || order);
+  const continuation=allowed && page?.nextCursor ? page : undefined;
   return {
-    articleSelection:pinned || !selected?.historySources ? selected?.articlePage : undefined,
-    articleContinuation:(pinned || !latest?.historySources) && latest?.articlePage?.nextCursor ? latest.articlePage : undefined,
+    articleSelection:order ? order.first : undefined,
+    articleContinuation:continuation,
+    articleAnchor:continuation && order && !latest.historySources ?
+      {conversationId:current.id,rowId:latest.id,prefix:order.prefix}:undefined,
     pinned,
   };
 }
@@ -438,7 +442,8 @@ export const newConversation = (): LiveConversation => {
     rows: [], drafts: [], question: "", busy: false, progress: "" };
 };
 export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, setup, ...conversation }: LiveConversation): SavedConversation =>
-  ({ ...conversation, interrupted: busy && !accepting });
+  ({ ...conversation, interrupted: busy && !accepting,
+    rows:conversation.rows.map(expireCorrection) });
 
 
 /** Preserve the 60ms streaming throttle and Stop's final partial text.

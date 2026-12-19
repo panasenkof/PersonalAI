@@ -483,7 +483,9 @@ test("read_local_note uses an OpenAI strict-compatible schema and nullable pagin
   await start({}, transport, { read });
   const tools = JSON.parse(transport.mock.calls[0][1].body).tools;
   const tool = tools.find((x: any) => x.name === "read_local_note");
-  expect(tool.parameters.required).toEqual(["id", "version", "offset", "budget"]);
+  expect(tool.parameters.required).toEqual(["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget"]);
+  expect(tool.parameters.properties.periodFrom.type).toEqual(["string","null"]);
+  expect(tool.parameters.properties.periodBefore.type).toEqual(["string","null"]);
   expect(tool.parameters.properties.offset.type).toEqual(["integer", "null"]);
   expect(read).toHaveBeenCalledWith("note-1", 2, 0, 4000);
 });
@@ -498,8 +500,17 @@ test("list/count schemas are strict OpenAI functions with nullable optional filt
   const tools = JSON.parse(transport.mock.calls[0][1].body).tools;
   const counts = tools.find((x: any) => x.name === "count_local_notes");
   const lists = tools.find((x: any) => x.name === "list_local_notes");
-  expect(counts.parameters.required).toEqual(["query", "collectionId"]);
-  expect(lists.parameters.required).toEqual(["query", "collectionId", "limit", "beforeUpdatedAt", "beforeId"]);
+  const filter=["query","collectionId","includeDescendants","knownBefore","savedFrom","savedBefore",
+    "publicationFrom","publicationBefore","unknownPublicationOnly"];
+  expect(counts.parameters.required).toEqual(filter);
+  expect(lists.parameters.required).toEqual([...filter,"limit","beforeUpdatedAt","beforeCreatedAt","beforeId"]);
+  for(const tool of [counts,lists]){
+    expect(tool.strict).toBe(true);
+    expect(tool.parameters.additionalProperties).toBe(false);
+    expect(Object.keys(tool.parameters.properties)).toEqual(tool.parameters.required);
+    for(const key of ["query","collectionId","knownBefore","savedFrom","savedBefore","publicationFrom","publicationBefore"])
+      expect(tool.parameters.properties[key].type).toEqual(["string","null"]);
+  }
   expect(count).toHaveBeenCalledWith({});
 });
 
@@ -719,4 +730,18 @@ test("late memory lookup cannot reach native web, even as replay in a mixed resp
   expect(JSON.stringify(combined)).toContain(privateText);
   expect(JSON.stringify(combined)).toContain("Розница 11235");
   expect(combined.tools).toHaveLength(0);
+});
+
+test.each(["before","after"])("GAP-1: withhold the count when the catalogue changes %s transport",async phase=>{
+  let active=false,checks=0;
+  const verifyCatalog=jest.fn(()=>active ? (async()=>{
+    if(++checks===(phase==="before"?1:2))throw new Error("Состав записей изменился");
+  })() : undefined);
+  const transport=jest.fn().mockResolvedValueOnce(toolResponse("count_local_notes",{query:null,collectionId:null}))
+    .mockResolvedValueOnce(final("Записей нет"));
+  const count=async()=>{active=true;return {count:0,scope:"standard_active_notes"};};
+  const onText=jest.fn();
+  await expect(start({},transport,{count,verifyCatalog,onText})).rejects.toThrow("Состав записей изменился");
+  expect(transport).toHaveBeenCalledTimes(phase==="before"?1:2);
+  expect(onText).not.toHaveBeenCalled();
 });

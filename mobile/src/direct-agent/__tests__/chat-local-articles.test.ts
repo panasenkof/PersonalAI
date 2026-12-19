@@ -1,7 +1,7 @@
 import * as connections from "../settings";
 import { DirectChatStore } from "../chat-store";
 import { selectSavedAiArticles } from "../article-selection";
-import { parseConversation, type ConversationRepository, type SavedConversation,
+import { articleOrder, parseConversation, type ConversationRepository, type SavedConversation,
   type ChatArticlePage } from "../conversations";
 import { waitForApplicationSession } from "../../local-memory/storage";
 
@@ -182,4 +182,42 @@ test("provider failure is never replaced by an unapproved local article result",
   expect(selection).not.toHaveBeenCalled();
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.role).toBe("info");
   store.dispose();
+});
+
+test.each([23,24,25])("GAP-2: %i handles retain the original second across reload",async count=>{
+  const all=Array.from({length:count},(_,i)=>({id:"item-"+(count-i),version:i+1}));
+  const first={...page,selected:all.slice(0,24),nextCursor:count>24
+    ? {...page.nextCursor!,beforeId:all[23].id}:undefined};
+  const firstRow={id:"r1",role:"assistant",text:"Список",articlePage:first};
+  const next={...page,nextCursor:undefined,selected:all.slice(24),
+    previous:{version:1,conversationId:"c",rowId:"r1",offset:24}};
+  const rows=[firstRow,...(count>24?[{id:"r2",role:"assistant",text:"Ещё",articlePage:next}]:[])];
+  const saved=parseConversation(JSON.stringify({id:"c",createdAt:"now",updatedAt:"now",rows}))!;
+  const order=articleOrder(saved,saved.rows.at(-1)!)!;
+  expect(order.first.selected?.[1]).toEqual(all[1]);
+  expect(order.prefix).toEqual(all);
+  const {repo,records,runner}=fixture();
+  records.set(saved.id,saved);
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  try{
+    await store.continueArticlesWithAgent(settings,"r1");
+    expect(runner).not.toHaveBeenCalled();
+    store.setQuestion("Открой вторую статью первой подборки");
+    await store.send(settings);
+    expect(runner.mock.calls[0][0].articleSelection.selected[1]).toEqual(all[1]);
+    expect(runner.mock.calls[0][0].articleContinuation).toBeUndefined();
+  }finally{store.dispose();}
+});
+
+test("GAP-2: no renumbering after broken order, crossed chats, missing root, repeated handles or a scope change",()=>{
+  const link={version:1,conversationId:"c",rowId:"r1",offset:2};
+  const next={...page,previous:link,selected:[{id:"tail",version:1}],nextCursor:undefined};
+  const root={id:"r1",role:"assistant",text:"Список",articlePage:page};
+  for(const patch of [{previous:{...link,version:2}},{previous:{...link,conversationId:"other"}},
+    {previous:{...link,offset:1}},{previous:{...link,rowId:"missing"}},{previous:{...link,rowId:"r2"}},
+    {selected:page.selected},{dateMode:"saved"},{selected:[{id:"bad",version:0}]}]){
+    const rows=[root,{id:"r2",role:"assistant",text:"Дальше",articlePage:{...next,...patch}}];
+    const saved=parseConversation(JSON.stringify({id:"c",createdAt:"now",updatedAt:"now",rows}))!;
+    expect(articleOrder(saved,saved.rows[1])).toBeUndefined();
+  }
 });

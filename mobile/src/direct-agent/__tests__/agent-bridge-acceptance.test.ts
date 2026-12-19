@@ -18,6 +18,10 @@ import { localMemorySessionUnlocked,waitForApplicationSession } from "../../loca
 import { searchLocalPhotosFromChat83 } from "../../media/vision-chat-search";
 import type { ChatAttachment } from "../chat-attachments";
 
+jest.mock("../../local-memory/source-retrieval",()=>({
+  ...jest.requireActual("../../local-memory/source-retrieval"),
+  listLocalApprovedSourceSegments:jest.fn(),readLocalApprovedSourceSegment:jest.fn(),
+}));
 jest.mock("../../local-memory/storage",()=>({
   waitForApplicationSession:jest.fn(async()=>{}),withLocalMemoryDatabase:jest.fn(),
   localMemorySessionUnlocked:jest.fn(()=>true),onLocalMemorySessionChange:jest.fn(()=>()=>{}),
@@ -35,7 +39,10 @@ jest.mock("../move-proposal",()=>({
 jest.mock("../../media/vision-chat-search",()=>({
   searchLocalPhotosFromChat83:jest.fn(),
 }));
-jest.mock("expo-crypto",()=>({randomUUID:()=>
+jest.mock("expo-crypto",()=>({
+  CryptoDigestAlgorithm:{SHA256:"SHA-256"},
+  digestStringAsync:async(_algorithm:string,text:string)=>require("node:crypto").createHash("sha256").update(text).digest("hex"),
+  randomUUID:()=>
   "id-"+Math.random().toString(36).slice(2)}));
 jest.mock("../agent-preferences",()=>({loadModelCallLimit:jest.fn(async()=>6)}));
 const settings={provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",
@@ -210,7 +217,8 @@ test("9T3-C1: exact search → read → LLM proposal → user confirm → real r
   await store.send(settings);
   expect(runner).toHaveBeenCalledTimes(1);
   expect(transport).toHaveBeenCalledTimes(4);
-  expect(readApprovedNote).toHaveBeenCalledWith("guest",move.noteId,4,0,4000);
+  expect(readApprovedNote).toHaveBeenCalledWith("guest",move.noteId,4,0,4000,undefined,
+    "Найди мою лазанью, прочитай и предложи перенести в Рецепты");
   expect(previewMove).toHaveBeenCalledWith("guest",moveArgs);
   expect(confirmMove).not.toHaveBeenCalled();
   const proposalRow=store.getSnapshot().conversations[0].rows.at(-1)!;
@@ -1501,4 +1509,496 @@ test.each(["Только здесь продают билеты. Поищи в �
   expect(transport.mock.calls[0][1].body).toContain('"name":"search_local_notes"');
   expect(searchApprovedNotes).toHaveBeenCalled();
   store.dispose();
+});
+
+test.each(connections)("GAP-3 %s: the answer preserves the approved segment without copying its contents",async(provider,baseUrl,model)=>{
+  const {listLocalApprovedSourceSegments:list,readLocalApprovedSourceSegment:read}=require("../../local-memory/source-retrieval");
+  const marker="Лист 553";
+  const segment={attachmentId:"doc",extractionId:"run",segmentId:"fragment",sourceVersion:"d".repeat(64)};
+  const location={kind:"page",page:5};
+  const source={...segment,location,sourceCheck:"part_manifest_revision",locationConfidence:"producer_reported",
+    status:"partial",coverage:"partial",recordId:move.noteId,recordVersion:4};
+  list.mockResolvedValueOnce({scope:"standard_active_notes",metadataOnly:true,
+    recordId:move.noteId,recordVersion:4,segments:[{...source,preview:"first"}]});
+  read.mockResolvedValueOnce({...source,content:marker,offset:2,totalChars:2+marker.length,hasMore:false});
+  const args={id:move.noteId,version:4};
+  const {store,transport,records,diagnostic}=fixture([
+    step(provider,"list_local_sources",{...args,limit:10}),
+    step(provider,"read_local_source_segment",{...args,attachmentId:"doc",extractionId:"run",segmentId:"fragment",
+      offset:2,budget:90}),step(provider,undefined,{},"Проверил часть документа."),
+  ]);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  try {
+    store.setQuestion("Проверь фрагмент вложения в рецепте лазаньи");
+    await store.send({...settings,baseUrl,provider,model});
+    expect(read).toHaveBeenCalledWith("guest",move.noteId,4,"doc","run","fragment",2,90);
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][1].body).toContain(marker);
+    const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
+    expect(row?.noteSources).toContainEqual({...args,segment});
+    expect(row?.memory?.[0]).toMatchObject({...args,segment,range:{startChar:2,endChar:2+marker.length}});
+    expect(JSON.stringify([records.get(id),diagnostic.mock.calls])).not.toContain(marker);
+  } finally {store.dispose();}
+});
+
+test.each(connections)("GAP-1 %s: a changed empty set must not reach the chat even when no note handle exists",async(provider,baseUrl,model)=>{
+  const {withLocalMemoryDatabase}=require("../../local-memory/storage");
+  const sql=new (require("node:sqlite").DatabaseSync)(":memory:");
+  sql.exec(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+  sql.exec("INSERT INTO memory_collections(id,name,slug,sensitivity,created_at) VALUES ('m','Тест','m','standard','2026-01-01')");
+  const db={
+    execAsync:async(q:string)=>sql.exec(q),
+    getFirstAsync:async(q:string,args:unknown[]=[])=>sql.prepare(q).get(...args),
+    getAllAsync:async(q:string,args:unknown[]=[])=>sql.prepare(q).all(...args),
+  };
+  withLocalMemoryDatabase.mockImplementation(async(_profile:string,read:Function)=>read(db));
+  const stale="Контрольный ответ о пустом каталоге";
+  const answer=step(provider,undefined,{},stale);
+  const {store,transport,diagnostic,records}=fixture([
+    step(provider,"count_local_notes",{query:null,collectionId:null}),
+    {...answer,json:async()=>{
+      expect(sql.isTransaction).toBe(false);
+      sql.exec("INSERT INTO memory_entities(id,collection_id,domain,title,payload_json,record_status,sensitivity,created_at,updated_at,record_version,kind) "+
+        "VALUES ('tail','m','notes','private-tail-title','{}','active','standard','2026-01-01','2026-01-01',1,'note')");
+      return answer.json();
+    }},
+  ]);
+  try {
+    await store.initialize();
+    store.setQuestion("Сколько записей у меня в памяти?");
+    await store.send({...settings,baseUrl,provider,model});
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(transport.mock.calls[1][1].body).toContain("standard_active_notes");
+    const id=store.getSnapshot().activeId!;
+    const rows=store.getSnapshot().conversations.find(c=>c.id===id)!.rows;
+    expect(rows.at(-1)).toMatchObject({role:"info",error:true});
+    expect(rows.at(-1)?.text).toContain("состав записей");
+    const exposed=JSON.stringify([records.get(id),rows,transport.mock.calls,diagnostic.mock.calls]);
+    expect(exposed).not.toContain(stale);
+    expect(exposed).not.toContain("private-tail-title");
+  } finally {store.dispose();withLocalMemoryDatabase.mockReset();sql.close();}
+});
+
+test.each(connections)("GAP-1 %s: only the authorized range crosses prefetch, tool search, read and stored source label",async(provider,baseUrl,model)=>{
+  const marker="+34 625 321 098";
+  const useful="Склад. 17.05.2024 переехал на север.";
+  const body=useful+" Телефон "+marker+".";
+  const entity={id:move.noteId,record_version:4,domain:"notes",record_status:"active",sensitivity:"standard",
+    collection_id:"standard",title:"Адрес "+marker,payload:{body},source_ref:marker};
+  const repo={listCollections:async()=>[{id:"standard",sensitivity:"standard"}],
+    searchMemory:async()=>[{entity,chunk:body}],entity:async()=>entity};
+  const readers=jest.requireActual("../memory");
+  const lookup=searchApprovedNotes as jest.Mock,read=readApprovedNote as jest.Mock;
+  const oldLookup=lookup.getMockImplementation(),oldRead=read.getMockImplementation();
+  lookup.mockImplementation((profile,q,_r,_embed,owner)=>readers.searchApprovedNotes(profile,q,repo,undefined,owner));
+  read.mockImplementation((profile,id,v,start,budget,_r,owner)=>readers.readApprovedNote(profile,id,v,start,budget,repo,owner));
+  const {store,transport,records,diagnostic}=fixture([
+    step(provider,"search_local_notes",{query:"Телефон склада"}),
+    step(provider,"read_local_note",{id:move.noteId,version:4,offset:0,budget:1500}),
+    step(provider,undefined,{},"Склад переехал на север."),
+  ]);
+  try {
+    await store.initialize();
+    store.setQuestion("Когда переехал склад?");
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    expect(transport).toHaveBeenCalledTimes(3);
+    for(const [,init] of transport.mock.calls)expect(init.body).toContain(useful);
+    const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
+    expect(row?.text).toBe("Склад переехал на север.");
+    expect(row?.memory?.[0]).toMatchObject({title:"Запись",range:{startChar:0,endChar:useful.length}});
+    expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
+  } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
+});
+
+test.each(connections)("GAP-1 %s: batch payload binds the same request and redacts unrelated contacts",async(provider,baseUrl,model)=>{
+  const marker="+34 625 321 098";
+  const prompt="Когда переезжали склады?";
+  const notes=["Север","Юг","Сосед"].map((title,i)=>({id:"store_"+i,record_version:4,domain:"notes",
+    record_status:"active",sensitivity:"standard",collection_id:"standard",title,
+    payload:{body:(i===2?"Офис ":"Склад ")+title+". Переезд 0"+(i+1)+".05.2024. Телефон "+marker+"."},source_ref:marker}));
+  const repo={listCollections:async()=>[{id:"standard",sensitivity:"standard"}],
+    searchMemory:async()=>notes.map(entity=>({entity,chunk:entity.payload.body})),
+    entity:async(id:string)=>notes.find(n=>n.id===id)};
+  const readers=jest.requireActual("../memory");
+  const lookup=searchApprovedNotes as jest.Mock,read=readApprovedNote as jest.Mock;
+  const oldLookup=lookup.getMockImplementation(),oldRead=read.getMockImplementation();
+  lookup.mockImplementation((profile,q,_r,_embed,owner)=>readers.searchApprovedNotes(profile,q,repo,undefined,owner));
+  const owners:string[]=[];
+  read.mockImplementation((profile,id,v,start,budget,_r,owner)=>{
+    owners.push(owner);
+    return readers.readApprovedNote(profile,id,v,start,budget,repo,owner);
+  });
+  const reply="1. Север переехал 1 мая [[N2:0-5]]\n2. Юг переехал 2 мая [[N1:0-6]]";
+  const {store,transport,records,diagnostic}=fixture([
+    step(provider,"search_local_notes",{query:"Склады"}),
+    step(provider,"read_local_note",{id:notes[1].id,version:4,offset:0,budget:400,
+      additional:[{id:notes[0].id,version:4}],periodFrom:"2024-05-01",periodBefore:"2024-06-01"}),
+    step(provider,undefined,{},reply),
+  ]);
+  try {
+    await store.initialize();
+    store.setQuestion(prompt);
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    expect(transport).toHaveBeenCalledTimes(3);
+    const payload=transport.mock.calls[2][1].body;
+    expect(payload).toContain("current_note_handles");
+    for(const day of ["2024-05-01","2024-05-02"])expect(payload).toContain(day);
+    expect(owners).toEqual([prompt,prompt]);
+    const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
+    expect(payload).toContain("citeAs");
+    expect(row?.text).toBe("1. Север переехал 1 мая [[S1:0-5]]\n2. Юг переехал 2 мая [[S2:0-6]]");
+    expect(row?.articleReadReport).toMatchObject({kind:"cited_note_reads",selectedCount:2,
+      entries:[{id:notes[0].id,version:4},{id:notes[1].id,version:4}]});
+    expect(row?.articlePage).toBeUndefined();
+    expect(row?.memory?.map(n=>n.id).sort()).toEqual(notes.slice(0,2).map(n=>n.id));
+    expect(JSON.stringify(transport.mock.calls)).not.toContain("Сосед");
+    expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
+  } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
+});
+
+// Prose accompanying a tool request must never replace or trail its verified result.
+function withProse(provider:string,response:ReturnType<typeof step>,text:string) {
+  return {...response,json:async()=>{
+    const body:any=await response.json();
+    if(provider==="openai")body.output.unshift({type:"message",content:[{type:"output_text",text}]});
+    else if(provider==="anthropic")body.content.unshift({type:"text",text});
+    else body.choices[0].message.content=text;
+    return body;
+  }};
+}
+
+test.each(connections)("X008 %s: two items from the same receipt survive a reload and exclusion by displayed position",async(provider,baseUrl,model)=>{
+  const query={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+  const {store,repo,runner,records,transport}=fixture([
+    withProse(provider,step(provider,"read_local_note",{...query,shown:{format:"numbered",exclude:[1]}}),
+      "Сохранил всё в новую заметку."),
+    withProse(provider,step(provider,"read_local_note",{...query,shown:{format:"table",exclude:[]}}),"Неверная подмена."),
+  ]);
+  const ref={id:"receipt-local",version:2};
+  const original="1. Отель [[S1:0-5]]\n2. Билет [[S1:6-11]]";
+  const entry={...ref,selectedIndex:0,status:"complete_saved_note_text" as const,totalChars:11,
+    verifiedChars:11,ranges:[{startChar:0,endChar:11}]};
+  records.set("prior",{id:"prior",title:"Контроль",createdAt:"now",updatedAt:"now",question:"",drafts:[],
+    rows:[{id:"list",role:"assistant",text:original,noteSources:[ref],
+      articleReadReport:{kind:"cited_note_reads",selectedCount:1,entries:[entry]}}]});
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({
+    id:ref.id,revision:2,title:"Квитанция",content:"Билет",offset:6,totalChars:11,hasMore:false,
+    evidence:{recordId:ref.id,recordVersion:2,startChar:6,endChar:11,coverage:"excerpt"}});
+  const reopen=new DirectChatStore("guest",repo,runner);
+  try{
+    await store.initialize();
+    store.setQuestion("Убери первую строку из списка");
+    await store.send({...settings,baseUrl,provider,model});
+    const saved=parseConversation(JSON.stringify(records.get("prior")))!;
+    expect(saved.rows.at(-1)?.text).toBe("1. Билет [[S1:6-11]]");
+    expect(saved.rows[0].text).toBe(original);
+    expect(saved.rows.at(-1)?.articleReadReport?.entries[0].ranges).toEqual([{startChar:6,endChar:11}]);
+    expect(saved.drafts).toEqual([]);
+    store.dispose();
+    records.set("prior",saved);
+    await reopen.initialize();
+    reopen.setQuestion("Теперь сделай таблицу");
+    await reopen.send({...settings,baseUrl,provider,model});
+    const last=parseConversation(JSON.stringify(records.get("prior")))!;
+    expect(last.rows.at(-1)?.text).toBe("| № | Позиция |\n| --- | --- |\n| 1 | Билет [[S1:6-11]] |");
+    expect(last.drafts).toEqual([]);
+    expect(transport).toHaveBeenCalledTimes(2);
+    for(const [,init] of transport.mock.calls){
+      expect(init.body).not.toContain("receipt-local");
+      expect(init.body).not.toContain("cited_note_reads");
+    }
+    expect(readApprovedNote).toHaveBeenCalledTimes(2);
+    expect(searchApprovedNotes).not.toHaveBeenCalled();
+    for(const args of (readApprovedNote as jest.Mock).mock.calls)expect(args.slice(1,5)).toEqual([ref.id,2,6,5]);
+  }finally{store.dispose();reopen.dispose();}
+});
+
+test.each(connections)("X007 %s: never publish, store or replay a rewritten total, including the next turn",async(provider,baseUrl,model)=>{
+  const raw="Чек 0,10 € и 0,20 €.";
+  const ref={id:"test-amount",version:2};
+  const items=["0,10 €","0,20 €"].map(n=>({role:"add",target:null,
+    at:"N1:"+raw.indexOf(n)+"-"+(raw.indexOf(n)+n.length)}));
+  const invalid="Итого 99 555 €.";
+  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+  const {store,records,transport}=fixture([
+    step(provider,"read_local_note",{...args,...ref}),
+    withProse(provider,step(provider,"read_local_note",{...args,totals:items}),invalid),
+    step(provider,undefined,{},"Оба платежа из одной квитанции."),
+  ]);
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({
+    id:ref.id,revision:ref.version,title:"Синтетика",content:raw,offset:0,totalChars:raw.length,hasMore:false,
+    evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:raw.length,coverage:"complete"}});
+  const updates:string[]=[];
+  try{
+    await store.initialize();
+    store.subscribe(()=>updates.push(JSON.stringify(store.getSnapshot().conversations)));
+    store.setQuestion("Сложи платежи из квитанции");
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    const saved=parseConversation(JSON.stringify(records.get(id)))!;
+    expect(saved.rows.at(-1)?.text).toContain("0,3 €");
+    expect(saved.rows.at(-1)?.articleReadReport?.entries[0]).toMatchObject(ref);
+    expect(saved.rows.at(-1)?.articlePage).toBeUndefined();
+    expect(transport.mock.calls[1][1].body).toContain("quantities");
+    expect(transport.mock.calls[0][1].body).not.toContain("\"totals\"");
+    expect(transport.mock.calls[1][1].body).toContain("\"totals\"");
+    expect(transport).toHaveBeenCalledTimes(2);
+    store.setQuestion("Какой был источник?");
+    await store.send({...settings,baseUrl,provider,model});
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][1].body).toContain("0,3 €");
+    expect(transport.mock.calls[2][1].body).not.toContain("checked_note_quantities");
+    expect(JSON.stringify([updates,records.get(id),transport.mock.calls])).not.toContain("99 555");
+  }finally{store.dispose();}
+});
+
+test.each(connections)("GAP-4 %s: report actual extraction coverage, never replay a false page claim or an unread range",async(provider,baseUrl,model)=>{
+  const ref={id:"doc-loc",version:2},content="Начало дневника";
+  const bad="Я прочитал все восемнадцать страниц";
+  const {store,transport,records}=fixture([
+    step(provider,"read_local_note",ref),
+    step(provider,undefined,{},bad+" [[coverage:N1]]"),
+    step(provider,"read_local_note",ref),
+    step(provider,undefined,{},"Указано 974 заявки [[N1:0-90]]"),
+    step(provider,undefined,{},"Спасибо."),
+  ]);
+  const origin={kind:"saved_text",original:"partial",source_pdf_coverage:[{index:0,total_page_count:18,
+    extracted_page_count:8,missing_pages:Array.from({length:10},(_,i)=>9+i)}]};
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:content}]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({id:ref.id,revision:ref.version,title:"Дневник",content,
+    offset:0,totalChars:content.length,hasMore:false,origin,evidence:{recordId:ref.id,recordVersion:2,
+      startChar:0,endChar:content.length,coverage:"complete"}});
+  const updates:string[]=[];
+  try{
+    await store.initialize();
+    store.subscribe(()=>updates.push(JSON.stringify(store.getSnapshot().conversations)));
+    const ask=async(prompt:string)=>{
+      store.setQuestion(prompt);
+      await store.send({...settings,baseUrl,provider,model});
+      return parseConversation(JSON.stringify(records.get(store.getSnapshot().activeId!)))!.rows.at(-1)!;
+    };
+    const first=await ask("Сколько страниц доступно в дневнике?");
+    expect(first.text).toContain("8 из 18");
+    expect(first.text).toContain("9–18");
+    expect(first.articleReadReport?.entries[0]).toMatchObject(ref);
+    const second=await ask("Сколько в нём заявок?");
+    expect(second.text).toContain("проверить");
+    expect(second.articleReadReport).toBeUndefined();
+    await ask("А этот ответ?");
+    const all=JSON.stringify([updates,[...records.values()],transport.mock.calls]);
+    expect(all).not.toContain(bad);
+    expect(all).not.toContain("974 заявки");
+    expect(transport).toHaveBeenCalledTimes(5);
+  }finally{store.dispose();}
+});
+
+test.each(connections)("X007 %s: a mixed batch never claims a complete reply, in either order",async(provider,baseUrl,model)=>{
+  for(const first of [true,false]){
+    const raw="100 ₽",ref={id:"synthetic-A",version:2};
+    const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+    const total=step(provider,"read_local_note",{...args,totals:[{at:"N1:0-5",role:"add",target:null}]});
+    const search=step(provider,"search_local_notes",{query:"маркер-Б"});
+    const calls=(data:any)=>data.output??data.content??data.choices[0].message.tool_calls;
+    const {store,records,transport,diagnostic}=fixture([
+      step(provider,"read_local_note",{...args,...ref}),
+      {...total,json:async()=>{const r=await total.json();calls(r)[first?"push":"unshift"](...calls(await search.json()));return r;}},
+      step(provider,undefined,{},"Тестовый ответ"),
+    ]);
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:raw}]);
+    (readApprovedNote as jest.Mock).mockResolvedValue({
+      id:ref.id,revision:ref.version,title:"Синтетика",content:raw,offset:0,totalChars:raw.length,hasMore:false,
+      evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:raw.length,coverage:"complete"}});
+    try {
+      await store.initialize();
+      store.setQuestion("Сложи платежи и поищи отдельно маркер-Б");
+      await store.send({...settings,baseUrl,provider,model});
+      const saved=parseConversation(JSON.stringify(records.get(store.getSnapshot().activeId!)))!;
+      expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({name:"search_local_notes",outcome:first?"failed":"found"}));
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(saved.rows.at(-1)?.text).toContain(first?"Часть действий":"Показан только один результат");
+      expect(saved.rows.at(-1)?.text).toContain("100 ₽");
+      expect(saved.drafts).toEqual([]);
+    }finally{store.dispose();}
+  }
+});
+
+test.each(connections)("R1 %s: preview only the second passage, approve once, undo after reload",async(provider,baseUrl,model)=>{
+  const {NodeSqlite}=require("../../../eval/evaluate");
+  const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+  const local=require("../../local-memory/storage").withLocalMemoryDatabase as jest.Mock;
+  const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
+  const c=await notes.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+  const raw="Склад А — юг. Склад Б — юг.";
+  const item=await notes.createEntity({collection_id:c.id,domain:"notes",title:"Адреса",source_kind:"user",source_ref:"device",payload:{body:raw}});
+  const ref={id:item.id,version:1};
+  const startChar=raw.lastIndexOf("юг");
+  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
+  const correction={kind:"error",at:"N1:"+startChar+"-"+(startChar+2),original:"юг",replacement:"запад"};
+  const read=()=>step(provider,"read_local_note",{...args,...ref});
+  const edit=(changes={})=>withProse(provider,step(provider,"read_local_note",{...args,correction:{...correction,...changes}}),"Всё уже исправлено.");
+  const {store,repo,runner,records,transport}=fixture([read(),edit()]);
+  const reopen=new DirectChatStore("guest",repo,runner);
+  local.mockImplementation(async(_profile,fn)=>fn(db));
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Адреса",body:raw}]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({id:ref.id,revision:1,title:"Адреса",content:raw,offset:0,
+    totalChars:raw.length,hasMore:false,evidence:{recordId:ref.id,recordVersion:1,startChar:0,endChar:raw.length,coverage:"complete"}});
+  try{
+    await store.initialize();
+    store.setQuestion("Исправь в заметке про склад Б ошибку. Там запад.");
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    const row=store.getSnapshot().conversations[0].rows.at(-1)!;
+    expect(transport.mock.calls[0][1].body).not.toContain('"correction":{');
+    expect(transport.mock.calls[1][1].body).toContain('"correction":{');
+    expect(row.correctionProposal?.change).toMatchObject({...ref,startChar,original:"юг",replacement:"запад"});
+    expect(row.text).not.toContain("уже исправлено");
+    expect(JSON.stringify(records.get(id))).not.toContain("correctionProposal");
+    expect((await notes.entity(ref.id)).record_version).toBe(1);
+    await store.confirmProposal(row.id);
+    await store.confirmProposal(row.id,undefined,undefined,{...row.correctionProposal});
+    expect((await notes.entity(ref.id)).record_version).toBe(1);
+    const confirm=()=>store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
+    await Promise.all([confirm(),confirm()]);
+    expect(await notes.entity(ref.id)).toMatchObject({record_version:2,payload:{body:"Склад А — юг. Склад Б — запад."}});
+    const saved=parseConversation(JSON.stringify(records.get(id)))!;
+    const receipt=saved.rows.find(r=>r.id===row.id)?.correctionReceipt;
+    expect(receipt).toMatchObject({...ref,version:2});
+    expect(JSON.stringify(receipt)).not.toContain("запад");
+    store.dispose();
+    records.set(id,saved);
+    await reopen.initialize();
+    const button=reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)!.correctionReceipt!;
+    await reopen.undoProposal(row.id,button);
+    expect(await notes.entity(ref.id)).toMatchObject({record_version:3,payload:{body:raw}});
+    await reopen.undoProposal(row.id,button);
+    expect(await notes.revisions("entity",ref.id)).toHaveLength(2);
+    expect(transport).toHaveBeenCalledTimes(2);
+  }finally{local.mockReset();store.dispose();reopen.dispose();db.close();}
+});
+
+test.each(["dismiss","revoked","lock","lock in flight"])("R1: invalidate a private preview on %s",async mode=>{
+  const sources=[{id:"synthetic",version:2}];
+  const correctionProposal={title:"Проект",sources,change:{...sources[0],collectionId:"c",startChar:0,endChar:1,
+    original:"X",replacement:"Y",left:"",right:"PRIVATE-CONTEXT"}};
+  const {store,runner,records}=fixture([]);
+  const storage=require("../../local-memory/storage");
+  const lock=()=>storage.onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
+  runner.mockResolvedValueOnce({text:"Проверьте фрагмент.",requests:1,sources:[],noteSources:sources,correctionProposal});
+  try{
+    await store.initialize();
+    store.setQuestion("Исправь в заметке опечатку");
+    await store.send(settings);
+    const current=()=>store.getSnapshot().conversations[0];
+    const row=current().rows.at(-1)!;
+    expect(row.correctionProposal).toBe(correctionProposal);
+    expect(JSON.stringify([...records.values()])).not.toContain("PRIVATE-CONTEXT");
+    if(mode==="dismiss")store.dismissProposal(row.id,correctionProposal);
+    if(mode==="lock")lock();
+    if(mode==="revoked")(verifyNoteSources as jest.Mock).mockRejectedValueOnce(new Error("revoked"));
+    if(mode==="lock in flight")(verifyNoteSources as jest.Mock).mockImplementationOnce(async()=>lock());
+    await store.confirmProposal(row.id,undefined,undefined,correctionProposal);
+    expect(current().rows.find(r=>r.id===row.id)?.correctionProposal).toBeUndefined();
+    expect(JSON.stringify(current())).not.toContain("PRIVATE-CONTEXT");
+    expect(storage.withLocalMemoryDatabase).not.toHaveBeenCalled();
+    expect(runner).toHaveBeenCalledTimes(1);
+  }finally{store.dispose();}
+});
+
+test.each(connections)("X005 %s: same source, original error vs later change, exact owner words through SQLite",async(provider,baseUrl,model)=>{
+  const {NodeSqlite}=require("../../../eval/evaluate");
+  const {readApprovedNote:read}=jest.requireActual("../memory");
+  const local=require("../../local-memory/storage").withLocalMemoryDatabase as jest.Mock;
+  for(const [title,old,next,event] of [
+    ["Теплица","плёнка","стекло","В июне заменил плёнку стеклом"],
+    ["Коллекция","антресоль","склад","В июне перенёс коллекцию на склад"],
+  ])for(const [kind,prompt,proposed,deny] of [
+    ["error","Я ошибся. "+title+" — всегда "+next,next,false],
+    ["transition",event,event,false],
+    ["transition",event,event+" 10 июня",true],
+    ["transition",event+". Найди МАРКЕР-Б",event+". Найди МАРКЕР-Б",true],
+    ["transition",event+". Найди МАРКЕР-Б",event+".",false],
+    ["transition","Где МАРКЕР-Б? "+event,event,false],
+    ["transition","Я не говорил, что "+event,event,true],
+    ["transition",event+". "+event+".",event+".",true],
+    ["transition","Не подтверждаю, что\n"+event,event,true],
+  ] as const){
+    const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+    const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
+    const c=await notes.createCollection({name:"Дом",slug:"house",sensitivity:"standard"});
+    const raw=title+" — "+old+".";
+    const note=await notes.createEntity({collection_id:c.id,domain:"notes",title,source_kind:"user",source_ref:"device",payload:{body:raw}});
+    const ref={id:note.id,version:1};
+    const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
+    const correction={kind,at:"N1:"+raw.indexOf(old)+"-"+(raw.length-1),
+      original:old,replacement:proposed};
+    const {store,transport}=fixture([
+      step(provider,"read_local_note",{...args,...ref}),
+      step(provider,"read_local_note",{...args,correction}),
+    ]);
+    try{
+      local.mockImplementation(async(_profile,fn)=>fn(db));
+      (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title,body:raw}]);
+      (readApprovedNote as jest.Mock).mockImplementation((p,id,v,from,limit)=>read(p,id,v,from,limit,notes));
+      await store.initialize();
+      store.setQuestion(prompt);
+      await store.send({...settings,baseUrl,provider,model});
+      expect(transport).toHaveBeenCalledTimes(2);
+      const row=store.getSnapshot().conversations[0].rows.at(-1)!;
+      expect((await notes.entity(note.id)).record_version).toBe(1);
+      if(deny){
+        expect(row.correctionProposal).toBeUndefined();
+        expect((await notes.entity(note.id)).record_version).toBe(1);
+        continue;
+      }
+      expect(row.correctionProposal).toBeDefined();
+      const view=require("../proposals").rowProposal(row,row.correctionProposal).handler.present(row.correctionProposal);
+      expect(view.heading).toContain(kind==="transition"?"изменение":"ошибку");
+      expect(JSON.stringify(view)).not.toContain("МАРКЕР-Б");
+      await store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
+      const now=await read("guest",note.id,2,0,500,notes);
+      if(kind==="error"){
+        expect(now.content).toBe(title+" — "+next+".");
+        expect(now.content).not.toContain(old);
+      }else{
+        expect(now.content).not.toContain("МАРКЕР-Б");
+        expect(now.content).toContain(old);
+        expect(now.content).toContain(event);
+        expect(now.content).not.toMatch(/\d/);
+      }
+      expect((await notes.revisions("entity",note.id))[0].before_state.payload.body).toBe(raw);
+    }finally{local.mockReset();store.dispose();db.close();}
+  }
+});
+
+test.each(connections)("S08 %s: conflicting evidence, independent objects and answer-only correction leave memory intact",async(provider,baseUrl,model)=>{
+  for(const [question,raw,answer] of [
+    ["Какой телефон у поставщика?","Был A. С 5 ноября B. C без даты.","B указан с 5 ноября. Для C дата неизвестна, порядок не подтверждён."],
+    ["У меня появилась и вторая машина","Машина А в гараже.","Первая машина остаётся у вас?"],
+    ["Исправь только свой ответ","Отгрузка в среду.","Отгрузка в среду."],
+  ]){
+    const ref={id:"evidence",version:1};
+    const {store,transport,records}=fixture([step(provider,"read_local_note",ref),
+      step(provider,undefined,{},answer+" [[N1:0-"+raw.length+"]]")]);
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Сведения",body:raw}]);
+    (readApprovedNote as jest.Mock).mockResolvedValue({id:ref.id,revision:1,title:"Сведения",content:raw,offset:0,
+      totalChars:raw.length,hasMore:false,evidence:{recordId:ref.id,recordVersion:1,startChar:0,endChar:raw.length,coverage:"complete"}});
+    try{
+      await store.initialize();store.setQuestion(question);
+      await store.send({...settings,baseUrl,provider,model});
+      expect(transport).toHaveBeenCalledTimes(2);
+      const chat=store.getSnapshot().conversations[0],row=chat.rows.at(-1)!;
+      expect(row.text).toBe(answer+" [[S1:0-"+raw.length+"]]");
+      expect(row.articleReadReport?.entries[0]).toMatchObject(ref);
+      expect(row.correctionProposal).toBeUndefined();
+      expect(chat.drafts).toEqual([]);
+      expect(JSON.stringify(records.get(chat.id))).not.toContain("correctionReceipt");
+      expect(saveApprovedNote).not.toHaveBeenCalled();
+      expect(require("../../local-memory/storage").withLocalMemoryDatabase).not.toHaveBeenCalled();
+    }finally{store.dispose();}
+  }
 });

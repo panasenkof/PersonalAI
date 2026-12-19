@@ -80,46 +80,13 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
             !Number.isSafeInteger(budget)||Number(budget)<100||Number(budget)>2200)
           return {error:"invalid_selected_article_args"};
         const chosen=selected.slice(Number(start),Number(start)+Number(count));
-        const entries:Array<Record<string,unknown>>=[];
-        for(const [localIndex,handle] of chosen.entries()){
-          const selectedIndex=Number(start)+localIndex;
-          if(options.signal?.aborted)throw new Error("aborted");
-          try {
-            const result=await turn.verifiedNoteRead(handle,0,Number(budget));
-            const evidence=result.evidence;
-            const content=result.content, total=result.totalChars;
-            const status=!content.trim() && !result.hasMore ? "empty_saved_note" :
-              !result.hasMore && /^https?:\/\/\S+$/iu.test(content.trim()) ? "link_only" :
-              result.hasMore ? "partial_saved_note" : "complete_saved_note_text";
-            entries.push({selectedIndex,id:handle.id,version:handle.version,status,
-              title:result.title.slice(0,160),content,
-              totalChars:total,hasMore:result.hasMore,evidence});
-            if(status==="partial_saved_note"||status==="complete_saved_note_text"){
-              turn.used.set(handle.id,{id:handle.id,title:result.title.slice(0,160),via:"assistant"});
-              turn.readNotes.add(handle.id);
-            }
-          }catch(e){
-            if(options.signal?.aborted)throw e;
-            const message=(e as Error)?.message;
-            if(message==="memory_read_not_available" || message==="stale_memory_version" ||
-                message==="memory_read_not_available_or_stale"){
-              turn.articleCoverage.unavailable(handle);
-              turn.used.delete(handle.id); turn.readNotes.delete(handle.id);
-              entries.push({selectedIndex,id:handle.id,version:handle.version,status:"not_available_or_stale"});
-            }else throw e; // AppLock, damaged evidence and cancellation fail closed.
-          }
-        }
+        const batch=await turn.verifiedBatch(chosen,Number(start),Number(budget));
         const nextIndex=Number(start)+chosen.length;
         return {scope:"standard_active_article_selection",contentIncluded:true,
-          selectedCount:selected.length,checked:entries.length,startIndex:Number(start),
+          selectedCount:selected.length,checked:batch.entries.length,startIndex:Number(start),
           hasMore:nextIndex<selected.length,
           ...(nextIndex<selected.length?{nextIndex}:{}),
-          readTextCount:entries.filter(n=>n.status==="partial_saved_note"||
-              n.status==="complete_saved_note_text").length,
-          partialCount:entries.filter(n=>n.status==="partial_saved_note").length,
-          linkOnlyCount:entries.filter(n=>n.status==="link_only").length,
-          unavailableCount:entries.filter(n=>n.status==="not_available_or_stale").length,
-          entries};
+          ...batch};
       },
       verify:(r:Record<string,unknown>)=>r.scope==="standard_active_article_selection" &&
         r.contentIncluded===true && Array.isArray(r.entries) &&
@@ -151,16 +118,11 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
         try{
           const result=await turn.verifiedNoteRead(handle,Number(offset),Number(budget));
           const isSingleFullRead=Number(offset)===0 && !result.hasMore;
-          const status=!result.content.trim() && isSingleFullRead ? "empty_saved_note" :
-            isSingleFullRead && /^https?:\/\/\S+$/iu.test(result.content.trim())
-              ? "link_only" : "saved_note_chunk";
-          if(status==="saved_note_chunk" && result.content.trim()){
-            turn.used.set(handle.id,{id:handle.id,title:result.title.slice(0,160),via:"assistant"});
-            turn.readNotes.add(handle.id);
-          }
+          const status=result.readCoverage==="link_only"||result.readCoverage==="empty_saved_note"
+            ? result.readCoverage : "saved_note_chunk";
           return {scope:"standard_active_article_selection",selectedIndex:Number(index),
             id:handle.id,version:handle.version,title:result.title.slice(0,160),
-            status,contentIncluded:true,content:result.content,
+            status,origin:result.origin,readCoverage:result.readCoverage,contentIncluded:true,content:result.content,
             offset:result.offset,totalChars:result.totalChars,hasMore:result.hasMore,
             ...(result.hasMore?{nextOffset:result.nextOffset}:{}),
             evidence:result.evidence,sourceCoverage:"verified_chunk_only",

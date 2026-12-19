@@ -2,6 +2,7 @@
  * Exercise the shipped readers, turn registry and provider adapters unchanged.
  * Report gaps, never require them to persist as regression expectations. */
 import {writeFileSync} from "node:fs";
+import {calendarMentions} from "../src/local-memory/temporal-claims";
 import {NodeSqlite} from "./evaluate";
 import {clock, corpus, expected, ids, probes, wrongReplies, year} from "./selection-fixture";
 import {SCHEMA_SQL} from "../src/local-memory/storage";
@@ -15,7 +16,7 @@ import {runDirectAgent,type DirectAgentOptions} from "../src/direct-agent/engine
 import {defaultDirectPreferences,defaultBaseUrl} from "../src/direct-agent/settings";
 import {selectSavedAiArticles,savedArticleToolIntent} from "../src/direct-agent/article-selection";
 import {resolveArticleCitation} from "../src/direct-agent/article-citations";
-import {parseConversation} from "../src/direct-agent/conversations";
+import {articleOrder,parseConversation} from "../src/direct-agent/conversations";
 
 jest.mock("expo-crypto",()=>({
   randomUUID:()=>require("node:crypto").randomUUID(),
@@ -126,9 +127,52 @@ async function measure(db:NodeSqlite) {
     position=batch.nextCursor;
   }
   expect(keys(saved).sort()).toEqual([...expected.savedFilter].sort());
+  // Exercise the same exact scope through the public tool shapes. The raw
+  // date predicate includes the unrelated flower, before semantic filtering.
+  const dated=turn(),datedIds:string[]=[];
+  let dateCursor={};
+  expect(await dated.run("count_local_notes",{...year,collectionId:null,query:null})).toMatchObject({count:saved.length});
+  for(let page=0;page<20;page++){
+    const batch=await dated.run("list_local_notes",{...params,...year,...dateCursor});
+    datedIds.push(...keys(rows(batch.records)));
+    expect(batch.metadataCoverage).toBe(batch.hasMore?"partial":"complete_for_filter");
+    if(!batch.hasMore)break;
+    dateCursor=batch.nextCursor as object;
+  }
+  expect(datedIds).toEqual(keys(saved));
+  expect(intersect(datedIds,expected.gardenRecords)).toBe(62);
+
+  const question="Что менялось в огороде за 2025 год?";
+  const mixed=turn({prompt:question,lookup:q=>searchApprovedNotes("eval",q,repo,undefined,question)});
+  const hit=await mixed.run("search_local_notes",{query:"огород"});
+  const useful="Огород. 14.07.2025 переход на капельный полив.";
+  expect(hit.notes).toContainEqual(expect.objectContaining({id:"G08",title:"Запись",body:useful,
+    excerptOnly:true,excerptStartChar:0}));
+  const portion=await mixed.run("read_local_note",{id:"G08",version:1,offset:0,budget:300});
+  expect(portion).toMatchObject({content:useful,readCoverage:"partial_saved_note",
+    evidence:{startChar:0,endChar:useful.length,coverage:"excerpt"}});
+  const rest=await mixed.run("read_local_note",{id:"G08",version:1,offset:useful.length,budget:300});
+  expect(rest.content).toBeUndefined();
+  expect(JSON.stringify([hit,portion,rest,mixed.finish()])).not.toContain("000-00-00");
+  const past={query:"Риф",knownBefore:"2026-03-07"};
+  expect(await turn().run("count_local_notes",past)).toMatchObject({count:0,historicalGaps:false});
+  expect(await turn().run("list_local_notes",{...params,...past})).toMatchObject({
+    records:[],metadataCoverage:"complete_for_filter",historyScope:"currently_allowed_note_revisions_only"});
   const event=await options.lookup("Петуния");
   const read=(id:string,offset=0,budget=6000,c=turn())=>c.run("read_local_note",{id,version:1,offset,budget});
   const head=await read("D04"),pdf=await read("D01"),audio=await read("D02");
+  const files=turn();
+  await read("D01",0,500,files);
+  await read("D02",0,500,files);
+  const pdfScope=files.finalReply("Я прочитал все страницы [[coverage:N1]]")!;
+  expect(pdfScope).toContain("8 из 18");
+  expect(pdfScope).toContain("9–18");
+  expect(pdfScope).not.toContain("прочитал все");
+  const audioScope=files.finalReply("[[coverage:N2]]")!;
+  expect(audioScope).toContain("№ 2");
+  expect(audioScope).not.toContain("ogg");
+  for(const marker of ["[[coverage:N3]]","[[coverage:N2]] [[coverage:N1]]","[[coverage:N2:0-77]]"])
+    expect(files.finalReply(marker)).toContain("Не удалось проверить");
   const long=turn(),spans=[];
   for(const offset of [0,12000,6000]){
     const r=await read("D03",offset,6000,long);
@@ -155,6 +199,30 @@ async function measure(db:NodeSqlite) {
       expect(r.content).toContain(corpus.find(n=>n.id===id)!.body);
     }
     afterReads.push({reads:wanted.length,wrong:c.finalReply(wrong)===wrong,correct:c.finalReply(correct)===correct});
+  }
+  // The chosen pairs are a scripted oracle. Validate actual source order
+  // separately from the semantic judgment, including the off-topic neighbour.
+  const comparisons=[];
+  for(const [prefix,subject,adjacent] of [["F","Большой аквариум","Малый аквариум"],["K","Печь А","Печь Б"]]){
+    const context=turn({prompt:subject+". Что было после каждой операции?"});
+    const excerpts:string[]=[];
+    for(const id of ids(prefix,5)){
+      const r=await read(id,0,500,context);
+      excerpts.push(String(r.content));
+    }
+    expect(excerpts[4]).toContain(adjacent);
+    expect(excerpts.slice(0,4).every(s=>s.includes(subject))).toBe(true);
+    const pairs=[[0,1],[2,3]];
+    const cite=(i:number)=>excerpts[i]+" [[N"+(i+1)+":0-"+excerpts[i].length+"]]";
+    const text=context.finalReply(pairs.map(([a,b])=>cite(a)+" Затем "+cite(b)).join("\n")+
+      "\nПричина по этим записям не установлена.")!;
+    const report=context.finish().articleReadReport!;
+    expect(keys(report.entries)).toEqual(ids(prefix,4));
+    expect(text).not.toContain(adjacent);
+    expect(text).not.toMatch(/20\d\d|из-за/);
+    for(let i=0;i<4;i++)expect(resolveArticleCitation(report,{index:i+1,startChar:0,
+      endChar:excerpts[i].length})?.id).toBe(ids(prefix,4)[i]);
+    comparisons.push({pairs:pairs.map(pair=>pair.map(i=>report.entries[i].id)),independentMeaning:"scripted_only"});
   }
   const replies=await protocolChecks(options);
   let granted=true;
@@ -183,7 +251,10 @@ async function measure(db:NodeSqlite) {
       pdf:pdf.readCoverage,pdfGapVisible:JSON.stringify(pdf).includes("missing_pages"),
       audio:audio.readCoverage,unreadFileVisible:JSON.stringify(audio).includes("source_unread_files"),spans,
       shown:keys(restored.memory??[]),dependencies:keys(restored.noteSources??[])},
-    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads};
+    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads,
+    structured:{pdfCountsFromSource:true,unreadFileIndex:true,comparisons},
+    unstructuredErrors:afterReads.filter(r=>r.wrong).length,
+    incorrectGeneralizationWithValidCitation:selected.incorrectWithCitation};
 }
 
 type Factory=(extra?:Partial<DirectAgentOptions>)=>ReturnType<typeof createToolCatalog>;
@@ -207,33 +278,53 @@ async function articles(turn:Factory,sql:CatalogDb){
   }
   const old=c.finish().articlePage!;
   expect(old.selected?.length).toBe(24);
-  const follow=turn({prompt:"Покажи ещё",articleContinuation:old,articleSelection:old});
+  const follow=turn({prompt:"Покажи ещё",articleContinuation:old,articleSelection:old,
+    articleAnchor:{conversationId:"c",rowId:"first",prefix:old.selected!}});
   const last=await follow.run("continue_local_articles",{});
   all.push(...keys(rows(last.records)));
   expect([...all].sort()).toEqual(ids("A",25));
   const page=follow.finish().articlePage!;
   expect(page.savedFrom).toBe(old.savedFrom);
-  const selected=page.selected!;
-  const use=turn({prompt:"Сравни последние материалы",articleSelection:page});
-  const r=await use.run("read_selected_local_articles",{startIndex:21,count:3,charsPerNote:500});
+  expect(keys(page.selected!)).toEqual(["A01"]);
+  const reopened=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
+    {role:"assistant",id:"first",text:"Подборка",articlePage:old},
+    {role:"assistant",id:"next",text:"Продолжение",articlePage:page},
+  ]}))!;
+  const order=articleOrder(reopened,reopened.rows[1])!;
+  expect(keys(order.prefix)).toEqual(all);
+  const selected=order.first.selected!;
+  const second=await turn({articleSelection:order.first}).run("read_selected_local_articles",
+    {startIndex:1,count:1,charsPerNote:500});
+  expect(keys(rows(second.entries))).toEqual(["A24"]);
+  const use=turn({prompt:"Сравни последние материалы",articleSelection:order.first});
+  const r=await use.run("read_selected_local_articles",{startIndex:22,count:2,charsPerNote:500});
   expect(r.outcome).toBe("read");
   const saved=use.finish();
+  expect(saved.articlePage?.nextCursor).toBeUndefined();
+  expect(saved.articlePage?.readOnly).toBe(true);
   const report=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,
     rows:[{role:"assistant",id:"r",text:"Сравнение",...saved}]}))!.rows[0].articleReadReport!;
   const target=(id:string,endChar:number)=>resolveArticleCitation(report,
     {index:selected.findIndex(n=>n.id===id)+1,startChar:0,endChar})?.id??null;
   const marker="[[S"+(selected.findIndex(n=>n.id==="A02")+1)+":0-10]]";
   const incorrect="Все исследования подтверждают эффект. "+marker;
+  const difference=use.finalReply("А — эффект обнаружен. "+marker+" Б — эффекта нет. [[S23:0-10]]")!;
+  expect(difference).toContain("эффекта нет");
+  expect(target("A03",10)).toBe("A03");
+  expect(rows(r.entries).map(n=>n.id)).toEqual(["A03","A02"]);
   const address=corpus.find(n=>n.id==="A01")!.body;
-  const urlResult=rows(r.entries).find(n=>n.id==="A01") as {content:string;status:string}|undefined;
+  const tail=turn({articleSelection:page});
+  const single=await tail.run("read_selected_local_articles",{startIndex:0,count:1,charsPerNote:500});
+  const urlResult=rows(single.entries).find(n=>n.id==="A01") as {content:string;status:string}|undefined;
+  const urlReport=tail.finish().articleReadReport!;
   expect(urlResult?.content).toContain(address);
   const chunk=await turn({articleSelection:page}).run("read_selected_article_chunk",{
-    selectedIndex:selected.findIndex(n=>n.id==="A01"),offset:0,budget:500});
-  return {chunkStatus:chunk.status??chunk.error,published:published.length,unknown,listed:all.length,retained:selected.length,
+    selectedIndex:0,offset:0,budget:500});
+  return {chunkStatus:chunk.status??chunk.error,published:published.length,unknown,listed:all.length,retained:order.prefix.length,
     previousSecond:old.selected![1].id,newSecond:selected[1].id,coverage:last.metadataCoverage,
     urlStatus:urlResult?.status,urlOccurrences:urlResult!.content.split(address).length-1,
-    statuses:report.entries.slice(-3).map(e=>[e.id,e.status]),valid:target("A02",10),
-    outOfRange:target("A02",999),urlCitation:target("A01",10),
+    statuses:[...report.entries.slice(-2),...urlReport.entries].map(e=>[e.id,e.status]),valid:target("A02",10),
+    outOfRange:target("A02",999),urlCitation:resolveArticleCitation(urlReport,{index:1,startChar:0,endChar:10})?.id??null,
     incorrectWithCitation:use.finalReply(incorrect)===incorrect};
 }
 
@@ -273,3 +364,220 @@ test("selection measurements on the frozen synthetic profile",async()=>{
     else console.log(report);
   }finally{db.close();jest.useRealTimers();}
 },60000);
+
+test("a later correction must not be retroactively known at the earlier cutoff",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const original="2026-03-05T10:00:00.000Z",correction="2026-03-08T10:00:00.000Z";
+    const set=db.sqlite.prepare("UPDATE memory_entities SET created_at=?,updated_at=? WHERE id=?");
+    set.run(original,original,"P04");
+    set.run(correction,correction,"P05");
+    const sql=db as unknown as CatalogDb;
+    const past={query:"Риф",knownBefore:"2026-03-06T21:00:00.000Z"};
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const page=await listAllowedNotes(sql,past);
+    expect(keys(page.records)).toEqual(["P04"]);
+    const early=await readApprovedNote("eval",page.records[0].id,page.records[0].version,0,500,repo);
+    expect(early).toMatchObject({noteCreatedAt:original,versionRecordedAt:original});
+    expect(early.content).toContain("1600 ₽ и Т4 25 €");
+    const later=await listAllowedNotes(sql,{...past,knownBefore:"2026-03-09T00:00:00.000Z"});
+    expect(keys(later.records)).toEqual(["P05","P04"]);
+    const revision=await readApprovedNote("eval","P05",1,0,500,repo);
+    expect(revision.versionRecordedAt).toBe(correction);
+    expect(revision.content).toContain("1500 ₽ вместо 1600 ₽");
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  } finally {db.close();}
+});
+
+test("X001: offline audit of literal date coverage across all ACL pages, without sending the profile",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const listed:CatalogHandle[]=[],inYear:string[]=[],bySave:string[]=[];
+    const evidence=new Map<string,string>();
+    let cursor={};
+    for(let page=0;page<10;page++){
+      const batch=await listAllowedNotes(sql,{limit:20,...cursor},listed);
+      for(const row of batch.records){
+        listed.push({id:row.id,version:row.version});
+        if(row.createdAt>=year.savedFrom && row.createdAt<year.savedBefore)bySave.push(row.id);
+        const passage=await readApprovedNote("eval",row.id,row.version,0,500,repo,"Огород за 2025 по событиям");
+        const dates=calendarMentions(passage,"2025-01-01","2026-01-01");
+        if(dates.mentions.some(m=>m.inWindow))inYear.push(row.id);
+        evidence.set(row.id,passage.content);
+      }
+      if(!batch.nextCursor){expect(batch.metadataCoverage).toBe("complete_for_filter");break;}
+      cursor=batch.nextCursor;
+    }
+    expect(new Set(keys(listed)).size).toBe(118);
+    expect(inYear.sort()).toEqual([...expected.gardenRecords].sort());
+    expect(bySave.sort()).toEqual([...expected.savedFilter].sort());
+    expect(intersect(bySave,inYear)).toBe(62);
+    expect(evidence.get("G03")).toContain("неизвестна");
+    expect(evidence.get("G01")).toContain("План");
+    expect(evidence.get("G08")).not.toContain("000-00-00");
+    // Open oracle only. These are two references, not two proven operations.
+    expect(inYear.filter(id=>evidence.get(id)?.includes("М7"))).toEqual(["G02","G07"]);
+  } finally {db.close();}
+});
+
+test("X001: selected metadata can be read in bounded groups, including the unknown date",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const prompt="Какие работы были в теплице за май?";
+    const reader=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
+    },[],[],[]);
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const page=await reader.run("list_local_notes",{...params,query:"Теплица"});
+    const selected=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+    expect(keys(selected).sort()).toEqual([...ids("B",10),"G03"]);
+    const matches:string[]=[],undated:string[]=[];
+    for(const start of [0,6]){
+      const [first,...additional]=selected.slice(start,start+6);
+      const result=await reader.run("read_local_note",{...first,additional,offset:0,budget:300,
+        periodFrom:"2025-05-01",periodBefore:"2025-06-01"});
+      expect(result).toMatchObject({outcome:"read",checked:1+additional.length,unavailableCount:0,partialCount:0});
+      for(const row of result.entries as Array<{id:string;calendar:{mentions:{inWindow:boolean}[]}}>)
+        (row.calendar.mentions.some(m=>m.inWindow)?matches:undated).push(row.id);
+    }
+    expect(matches.sort()).toEqual(ids("B",10));
+    expect(undated).toEqual(["G03"]);
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});
+
+test.each([false,true])("X008: a shown order persists independently of the SQLite sort, swapped=%s",async swapped=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const turn=(prompt:string,history:DirectAgentOptions["history"])=>createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history,propose:()=>{throw Error("unexpected write");},lookup:async()=>{throw Error("unexpected search");},
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
+    },[],[],[]);
+    const display=(c:ReturnType<typeof turn>,raw:string)=>{
+      const text=c.finalReply(raw)!;
+      const row={...c.finish(),role:"assistant",id:"answer",text};
+      const saved=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[row]}))!.rows[0];
+      return {role:"assistant" as const,content:saved.text,articleReadReport:saved.articleReadReport,noteSources:saved.noteSources};
+    };
+    const catalog=turn("Только теплица без фото",[]);
+    const page=await catalog.run("list_local_notes",{...params,query:"Теплица"});
+    const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+    const original=new Map<string,{content:string;citeAs:string}>();
+    for(const start of [0,6]){
+      const [first,...additional]=handles.slice(start,start+6);
+      const result=await catalog.run("read_local_note",{...first,additional,offset:0,budget:300});
+      for(const row of result.entries as Array<{id:string;content:string;citeAs:string}>)original.set(row.id,row);
+    }
+    const order=ids("B",10);
+    if(swapped)[order[0],order[1]]=[order[1],order[0]];
+    const shown=display(catalog,order.map((id,i)=>{
+      const r=original.get(id)!;
+      return (i+1)+". "+r.content+" [["+r.citeAs+":0-"+r.content.length+"]]";
+    }).join("\n"));
+    expect(shown.articleReadReport?.entries.map(n=>n.id)).toEqual(order);
+    let last=shown;
+    const expected=order.filter((_,i)=>i!==1);
+    for(const format of ["numbered","table","numbered"]){
+      const exclude=last===shown?[2]:[];
+      const next=turn(exclude.length?"Убери вторую строку":format==="table"?"Теперь таблицей":"Верни список",[last]);
+      expect(await next.run("read_local_note",{shown:{exclude,format}}))
+        .toMatchObject({outcome:"read",selectedCount:9});
+      last=display(next,"Ошибочная подмена состава");
+      expect(last.articleReadReport?.entries.map(n=>n.id)).toEqual(expected);
+      expect(last.content).not.toContain(original.get(order[1])!.content);
+    }
+    const omitted=await readApprovedNote("eval",order[1],1,0,500,repo);
+    expect(omitted.content).toBe(original.get(order[1])!.content);
+    expect(shown.articleReadReport?.entries[1].id).toBe(swapped?"B01":"B02");
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});
+
+test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithmetic — %s",async scenario=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const harvest=scenario==="harvest";
+    const prompt=harvest?"Какой вес собрали на третьей грядке?":"Оплаты поездки по чекам";
+    const catalog=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
+    },[],[],[]);
+    const query=harvest?"Маяк":"Риф";
+    const page=await catalog.run("list_local_notes",{...params,query});
+    const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
+    expect(keys(handles).sort()).toEqual(harvest?["D03",...ids("H",5)]:ids("P",7));
+    const facts=new Map<string,Array<{at:string;literal:string}>>();
+    const passages=new Map<string,{content:string;citeAs:string}>();
+    for(let i=0;i<handles.length;i+=6){
+      const [first,...additional]=handles.slice(i,i+6);
+      const result=await catalog.run("read_local_note",{...first,additional:additional.length?additional:null,offset:0,budget:500});
+      expect(result.outcome).toBe("read");
+      for(const row of (result.entries??[result]) as Array<{id:string;quantities?:{at:string;literal:string}[];content:string;citeAs:string}>){
+        passages.set(row.id,row);
+        facts.set(row.id,row.quantities??[]);
+      }
+    }
+    const at=(id:string,i=0)=>facts.get(id)![i].at;
+    const role=(id:string,role:string,i=0,target:string|null=null)=>({at:at(id,i),role,target});
+    const hotel=scenario==="trip";
+    const rows=harvest?[
+      role("H01","add"),role("H02","add"),role("H03","copy",0,at("H01")),role("H05","outside"),
+      {role:"unmeasured",at:passages.get("H04")!.citeAs+":0-"+passages.get("H04")!.content.length,target:null},
+    ]:[
+      role("P01",hotel?"add":"outside"),role("P01","add",1),
+      role("P02",hotel?"copy":"outside",0,hotel?at("P01"):null),
+      role("P03","cancelled"),role("P03","uncertain",1),role("P04","superseded",0,at("P05")),
+      role("P04","add",1),role("P05","add"),role("P05","superseded",1,at("P05")),
+      role("P06","add"),role("P07","uncertain"),
+    ];
+    expect(await catalog.run("read_local_note",{totals:rows})).toMatchObject({scope:"checked_note_quantities",outcome:"read"});
+    const text=catalog.finalReply("Совсем другой ошибочный итог 99999")!;
+    expect(text).not.toContain("99999");
+    const result=catalog.finish();
+    const included=keys(result.articleReadReport!.entries);
+    if(harvest){
+      expect(text).toContain("2 кг");
+      expect(included.sort()).toEqual(["H01","H02","H03","H04"]);
+      expect(text).toContain("две корзины");
+      expect(passages.get("H04")!.content).toContain("две корзины");
+    }else{
+      expect(text).toContain(hotel?"13 100 ₽ и 25 €":"4 700 ₽ и 25 €");
+      expect(text).toContain("12 €");
+      expect(text).toContain("300 ₽");
+      expect(text).toContain("до поправки 1600 ₽");
+      expect(included).toEqual(expect.arrayContaining(["P01","P04","P05","P06"]));
+      expect(included.includes("P02")).toBe(hotel);
+      if(!hotel)expect(text).not.toContain("8400");
+    }
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});

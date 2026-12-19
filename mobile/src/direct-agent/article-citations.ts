@@ -1,3 +1,4 @@
+import { parseMarkdown } from "../components/markdown-parse";
 import type { ChatArticleReadReport } from "./conversations";
 
 /** Model-side notation is never an authorization. A click becomes possible only
@@ -20,6 +21,7 @@ export const ARTICLE_SYNTHESIS_GUIDE =
   "и противоречащие друг другу утверждения: не выдавай мнение одного источника " +
   "за общий факт и не усредняй противоречия без основания. Отдельно показывай " +
   "разные позиции и ссылки на реально прочитанные фрагменты каждого источника. " +
+  "В origin учитывай пропуски оригинала и границы textRanges. comment — комментарий к ссылке, не текст сайта. " +
   "Если часть выбранных материалов не прочитана, доступ отозван, сохранена лишь " +
   "ссылка без текста или исчерпан лимит запросов, считай сводку ЧАСТИЧНОЙ и " +
   "укажи количество и тип пропусков из selected_article_read_coverage. " +
@@ -50,6 +52,8 @@ export function resolveArticleCitation(
   if(!entry || entry.selectedIndex!==citation.index-1 ||
     (entry.status!=="complete_saved_note_text" &&
      entry.status!=="partial_saved_note") ||
+    (entry.textRanges && !entry.textRanges.some(range=>
+      range.startChar<=citation.startChar && range.endChar>=citation.endChar)) ||
     !entry.ranges || !entry.ranges.some(range=>
       range.startChar<=citation.startChar && range.endChar>=citation.endChar))
     return null;
@@ -68,4 +72,72 @@ export function articleCitationCounts(text:string,report:ChatArticleReadReport){
     else invalid++;
   }
   return {valid,invalid};
+}
+
+/** Ordinary reads get temporary N labels to prevent collisions with the
+ * selected-article numbering. Persist only the references in the final reply,
+ * in first appearance order. The existing renderer validates them again. */
+export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
+  {text:string;report?:ChatArticleReadReport} {
+  const entries:ChatArticleReadReport["entries"]=[];
+  const mixed=answer.includes("[[S");
+  const text=answer.replace(/\[\[N(\d{1,4}):(\d{1,9})-(\d{1,9})\]\]/g,(_,n,a,b)=>{
+    const pointer={index:Number(n),startChar:Number(a),endChar:Number(b)};
+    const row=source?.entries[pointer.index-1];
+    if(!row || mixed || !resolveArticleCitation(source,pointer) || pointer.endChar-pointer.startChar>6000)
+      return "〔источник не проверен〕";
+    let selectedIndex=entries.findIndex(e=>e.id===row.id);
+    if(selectedIndex<0)selectedIndex=entries.push({...row,selectedIndex:entries.length})-1;
+    return "[[S"+(selectedIndex+1)+":"+pointer.startChar+"-"+pointer.endChar+"]]";
+  });
+  return entries.length ? {text,report:{kind:"cited_note_reads",selectedCount:entries.length,entries}} : {text};
+}
+
+/** Derive positions from the very same Markdown blocks the owner saw.
+ * Never infer a list from source order, unlinked prose or an old task draft. */
+export function shownNoteItems(text:string,report:ChatArticleReadReport) {
+  if(text.length>6000)return;
+  const items:Array<{label:string;refs:ResolvedArticleCitation[]}>=[];
+  let mode:"numbered"|"bullet"|"table"|undefined,ended=false;
+  const lines=parseMarkdown(text,true);
+  const seen=new Set<string>();
+  for(const block of lines){
+    const table=block.kind==="paragraph" && block.spans[0]?.text.trimStart().startsWith("|");
+    if(block.kind!=="numbered" && block.kind!=="bullet" && !table){
+      if("spans" in block && block.spans.some(span=>span.citation))return;
+      if(items.length && block.kind!=="blank")ended=true;
+      continue;
+    }
+    if(!("spans" in block) || ended || items.length>=24)return;
+    const kind=table?"table":block.kind;
+    if(kind!=="numbered" && kind!=="bullet" && kind!=="table")return;
+    if(mode && mode!==kind)return;
+    mode=kind;
+    if("depth" in block && block.depth!==0)return;
+    if(block.kind==="numbered" && Number(block.number)!==items.length+1)return;
+    const refs:ResolvedArticleCitation[]=[];
+    let label="";
+    for(const span of block.spans){
+      if(span.citation){
+        const ref=resolveArticleCitation(report,span.citation);
+        if(!ref || ref.endChar-ref.startChar>6000 || refs.length>=6)return;
+        const key=JSON.stringify([ref.id,ref.version,ref.startChar,ref.endChar]);
+        if(seen.has(key))return;
+        seen.add(key);
+        refs.push(ref);
+      }else{
+        if(span.code || span.url || span.text.includes("[[") || span.text.includes("〔источник не проверен〕"))return;
+        label+=span.text;
+      }
+    }
+    if(table){
+      if(!items.length && !refs.length && ["| № | Позиция |","| --- | --- |"].includes(label.trim()))continue;
+      const cells=label.trim().split("|");
+      if(cells.length!==4 || cells[0] || cells[3] || cells[1].trim()!==String(items.length+1))return;
+      label=cells[2];
+    }
+    if(!refs.length || !label.trim() || label.includes("|"))return;
+    items.push({label:label.trim(),refs});
+  }
+  return items.length?items:undefined;
 }

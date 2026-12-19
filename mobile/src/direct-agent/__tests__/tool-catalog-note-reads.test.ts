@@ -40,3 +40,344 @@ test("stale/mismatched read response cannot be claimed as a used note",async()=>
   await catalog.run("read_local_note",{id:"expected",version:7,offset:0,budget:4000});
   expect(catalog.memory()).toEqual([]);
 });
+
+const picked={attachmentId:"doc",extractionId:"run",segmentId:"s",sourceVersion:"a".repeat(64)};
+const coordinates={...picked,recordId:"n",recordVersion:2,location:{kind:"page",page:3},
+  sourceCheck:"part_manifest_revision",locationConfidence:"producer_reported",status:"partial",coverage:"partial"};
+const sourceArgs={id:"n",version:2,attachmentId:"doc",extractionId:"run",segmentId:"s",offset:1,budget:3};
+function segments(patch:Record<string,unknown>={}) {
+  const readSource=jest.fn().mockResolvedValue({...coordinates,offset:1,content:"ABC",
+    totalChars:6,hasMore:true,nextOffset:4,...patch});
+  const listSources=jest.fn().mockResolvedValue({metadataOnly:true,scope:"standard_active_notes",
+    recordId:"n",recordVersion:2,segments:[{...coordinates,preview:"first"}]});
+  const catalog=createToolCatalog({settings,prompt:"Проверь документ",history:[],lookup:jest.fn(),
+    propose:jest.fn(),readSource,listSources,verifyNotes:jest.fn().mockResolvedValue(undefined)},[],[],[]);
+  return {catalog,readSource};
+}
+
+test("segment coordinates cannot be guessed, spliced or truncated",async()=>{
+  const {catalog,readSource}=segments();
+  expect(await catalog.run("read_local_source_segment",sourceArgs)).toHaveProperty("error");
+  await catalog.run("list_local_sources",{id:"n",version:2});
+  for(const delta of [{version:1},{id:"other"},{attachmentId:"doc2"},{extractionId:"new"},
+    {segmentId:"s2"},{id:"n".padEnd(130," ")}]){
+    expect(await catalog.run("read_local_source_segment",{...sourceArgs,...delta})).toHaveProperty("error");
+  }
+  expect(readSource).not.toHaveBeenCalled();
+  expect(catalog.memory()).toEqual([]);
+});
+
+test.each([{recordId:"another"},{recordVersion:3},{attachmentId:"b"},{extractionId:"r"},
+  {segmentId:"other"},{sourceVersion:"b".repeat(64)},{offset:0},{totalChars:3},
+  {hasMore:false},{nextOffset:6},{content:"ABCD"},{sourceCheck:"unchecked"},
+  {location:{kind:"page",page:-1}},{location:{kind:"time",startMs:150,endMs:90}}])(
+  "a mismatched source read cannot authorize a fragment %#",async patch=>{
+    const {catalog}=segments(patch);
+    await catalog.run("list_local_sources",{id:"n",version:2});
+    const result=await catalog.run("read_local_source_segment",sourceArgs);
+    expect(result).toHaveProperty("error");
+    expect(result).not.toHaveProperty("content");
+    expect(catalog.memory()).toEqual([]);
+  });
+
+test("only coordinates of the read segment survive chat reload and malformed ones fail closed",async()=>{
+  const {catalog}=segments();
+  await catalog.run("list_local_sources",{id:"n",version:2});
+  expect(await catalog.run("read_local_source_segment",sourceArgs)).toMatchObject({outcome:"read",content:"ABC"});
+  const ref={id:"n",version:2,segment:picked};
+  const link={...ref,range:{startChar:1,endChar:4}};
+  expect(catalog.memory()).toMatchObject([link]);
+  const {parseConversation}=require("../conversations");
+  const persisted=(segment:object)=>parseConversation(JSON.stringify({id:"c",createdAt:"now",updatedAt:"now",
+    rows:[{id:"r",role:"assistant",text:"Итог",...catalog.finish(),
+      memory:catalog.memory().map(m=>({...m,segment})),
+      noteSources:catalog.finish().noteSources?.map(n=>({...n,segment}))}]})).rows[0];
+  const row=persisted({...picked,privateText:"PRIVATE"});
+  expect(row.memory).toMatchObject([link]);
+  expect(row.noteSources).toEqual([ref]);
+  expect(JSON.stringify(row)).not.toMatch(/PRIVATE|ABC|first/);
+  const damaged=persisted({...picked,sourceVersion:"bad"});
+  expect(damaged.noteSources).toEqual([]);
+  expect(damaged).not.toHaveProperty("memory");
+});
+
+test("search can supply two disjoint pieces of the same original without merging their ranges",async()=>{
+  const readSource=jest.fn().mockImplementation(async(_id,_v,_a,_r,_s,offset)=>({
+    ...coordinates,offset,content:"АБ",totalChars:6,hasMore:offset<4,...(offset<4?{nextOffset:offset+2}:{})}));
+  const searchSources=jest.fn().mockResolvedValue({scope:"standard_active_notes",matchMode:"exact_fts_phrase",
+    segments:[{...coordinates,preview:"first"}]});
+  const catalog=createToolCatalog({settings,prompt:"Проверь документ",history:[],lookup:jest.fn(),
+    propose:jest.fn(),readSource,searchSources,verifyNotes:jest.fn().mockResolvedValue(undefined)},[],[],[]);
+  await catalog.run("search_local_source_segments",{query:"first"});
+  for(const offset of [0,4])expect(await catalog.run("read_local_source_segment",
+    {...sourceArgs,offset,budget:2})).toMatchObject({outcome:"read"});
+  expect(catalog.memory().map(link=>link.range)).toEqual([{startChar:4,endChar:6},{startChar:0,endChar:2}]);
+  expect(catalog.finish().noteSources).toEqual([{id:"n",version:2,segment:picked}]);
+});
+
+test("GAP-1: event window checks literal dates in the verified passage, never its creation time",async()=>{
+  const content="08.03.2026 уточнение за 2026-03-05. Сумма 42. Ошибка 31.02.2026.";
+  const read=jest.fn().mockResolvedValue({id:"n",revision:2,offset:0,content,totalChars:content.length,
+    title:"Тариф",noteCreatedAt:"2026-03-05T00:00:00.000Z",hasMore:false,
+    evidence:{recordId:"n",recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
+  const catalog=createToolCatalog({settings,prompt:"Уточни оплату",history:[],lookup:jest.fn(),propose:jest.fn(),read},[],[],[]);
+  const args={id:"n",version:2,periodFrom:"2026-03-05",periodBefore:"2026-03-06"};
+  for(const periodBefore of [null,"2026-03-04","2026-02-31",7]){
+    expect(await catalog.run("read_local_note",{...args,periodBefore})).toHaveProperty("error");
+  }
+  expect(read).not.toHaveBeenCalled();
+  const result=await catalog.run("read_local_note",args);
+  expect(result).toMatchObject({content,calendar:{scope:"date_mentions_only",
+    mentions:[{day:"2026-03-08",startChar:0,endChar:10,inWindow:false},
+      {day:"2026-03-05",startChar:content.indexOf("2026-03"),endChar:content.indexOf("2026-03")+10,inWindow:true}],
+    invalid:true}});
+  expect(await catalog.run("read_local_note",{id:"n",version:2})).not.toHaveProperty("calendar");
+});
+
+test("GAP-1: bounded note batches accept only current handles and preserve each actual read",async()=>{
+  const keys=Array.from({length:7},(_,i)=>({id:"ref"+i,version:i+1}));
+  const read=jest.fn().mockImplementation(async(id:string,v:number)=>{
+    if(id==="ref1")throw new Error("stale_memory_version");
+    const content="План на 2025-03-04.";
+    return {id,revision:v,title:"Работы",content,offset:0,totalChars:content.length,hasMore:false,
+      evidence:{recordId:id,recordVersion:v,startChar:0,endChar:content.length,coverage:"complete"}};
+  });
+  const catalog=createToolCatalog({settings,prompt:"Проверь подборку",history:[],
+    lookup:jest.fn(),read,propose:jest.fn(),
+    list:jest.fn().mockResolvedValue({scope:"standard_active_notes",records:keys,hasMore:false,contentIncluded:false}),
+  },[],[],[]);
+  const args={...keys[0],offset:0,budget:400,additional:keys.slice(1,3),
+    periodFrom:"2025-03-01",periodBefore:"2025-04-01"};
+  expect(await catalog.run("read_local_note",args)).toHaveProperty("error");
+  await catalog.run("list_local_notes",{});
+  for(const patch of [{additional:[keys[0]]},{additional:[keys[2],keys[2]]},{additional:keys.slice(1)},
+    {additional:[{id:"invented",version:1}]},{additional:[{...keys[3],version:99}]},
+    {additional:[{...keys[1],offset:3}]},{additional:"ref3"},{offset:4},{budget:2201},
+    {additional:keys.slice(1,6),budget:1001},{id:" ref0 "},{additional:[]},{additional:[null]}]){
+    expect(await catalog.run("read_local_note",{...args,...patch})).toHaveProperty("error");
+  }
+  expect(read).not.toHaveBeenCalled();
+  expect(await catalog.run("read_local_note",args)).toMatchObject({
+    outcome:"read",checked:3,readTextCount:2,unavailableCount:1,
+    entries:[{id:"ref0",status:"complete_saved_note_text",calendar:{mentions:[{inWindow:true}]}},
+      {id:"ref1",status:"not_available_or_stale"},{id:"ref2",version:3,selectedIndex:2}]});
+  expect(read.mock.calls).toEqual(keys.slice(0,3).map(k=>[k.id,k.version,0,400]));
+  expect(catalog.memory().map(n=>n.id).sort()).toEqual(["ref0","ref2"]);
+  expect(catalog.finish().articlePage).toBeUndefined();
+  read.mockClear().mockRejectedValue(new Error("memory_read_not_available"));
+  expect(await catalog.run("read_local_note",{...args,additional:keys.slice(1,6),budget:null}))
+    .toMatchObject({outcome:"empty",checked:6,unavailableCount:6,readTextCount:0});
+  expect(read.mock.calls).toEqual(keys.slice(0,6).map(k=>[k.id,k.version,0,1000]));
+  expect(catalog.memory()).toEqual([]);
+});
+
+test("GAP-1: cancellation inside the batch stops the remaining readers",async()=>{
+  const control=new AbortController();
+  const keys=[{id:"x",version:1},{id:"y",version:1}];
+  const read=jest.fn().mockImplementation(async()=>{control.abort();return {};});
+  const cat=createToolCatalog({settings,prompt:"Сравни",signal:control.signal,history:[],
+    lookup:jest.fn(),propose:jest.fn(),read},[],keys.map(n=>({...n,title:"План",body:"Описание"})),[]);
+  const run=cat.run("read_local_note",{...keys[0],budget:100,additional:[keys[1]]});
+  await expect(run).rejects.toThrow();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(cat.memory()).toEqual([]);
+});
+
+test.each([false,true])("X008: a list in a different visible order excludes its own second, then stays fixed in a table (%s)",async reversed=>{
+  const refs=Array.from({length:10},(_,i)=>({id:"plot-"+(i+1),version:1}));
+  const lines=refs.map((_,i)=>({text:"Работа "+(i+1),n:i+1}));
+  if(reversed)[lines[0],lines[1]]=[lines[1],lines[0]];
+  const dropped=lines[1],remain=lines.filter(x=>x!==dropped);
+  const initial=lines.map((l,i)=>(i+1)+". "+l.text+" [[S"+l.n+":0-4]]").join("\n");
+  const articleReadReport={kind:"cited_note_reads" as const,selectedCount:10,
+    entries:refs.map((n,i)=>({...n,selectedIndex:i,status:"complete_saved_note_text" as const,
+      verifiedChars:4,totalChars:4,ranges:[{startChar:0,endChar:4}]}))};
+  const propose=jest.fn(),lookup=jest.fn(),verifyNotes=jest.fn().mockResolvedValue(undefined);
+  const read=jest.fn().mockImplementation(async(id,version)=>({id,revision:version,title:"Контроль",
+    content:"тест",offset:0,totalChars:4,hasMore:false,evidence:{recordId:id,recordVersion:version,
+      startChar:0,endChar:4,coverage:"complete"}}));
+  const run=async(content:string,report:typeof articleReadReport|undefined,exclude:number[])=>{
+    const row={role:"assistant" as const,content,articleReadReport:report,noteSources:refs};
+    const catalog=createToolCatalog({settings,prompt:exclude.length?"Убери вторую строку":"Теперь таблицей",
+      history:[row],read,propose,lookup,verifyNotes},[],[],[]);
+    const args={id:null,version:null,offset:null,budget:null,additional:null,periodFrom:null,periodBefore:null,
+      ...(reversed?{correction:null}:{}),shown:{exclude,format:exclude.length?"numbered":"table"}};
+    const result=await catalog.run("read_local_note",args);
+    expect(result).toMatchObject({outcome:"read",selectedCount:9});
+    expect(JSON.stringify(result)).not.toContain("Работа");
+    expect(await catalog.run("search_local_notes",{query:"Другие"})).toHaveProperty("error");
+    const text=catalog.finalReply("Сохранил десять строк и старый список.")!;
+    expect(text).not.toContain("Сохранил");
+    expect(text).not.toContain(dropped.text+" [[");
+    const saved=catalog.finish();
+    expect(saved.articleReadReport?.entries.map(e=>e.id)).toEqual(remain.map(l=>"plot-"+l.n));
+    expect(saved.articlePage).toBeUndefined();
+    return {text,report:saved.articleReadReport};
+  };
+  const page=await run(initial,articleReadReport,[2]);
+  expect(page.text.split("\n").filter(l=>l.match(/^\d+\./))).toHaveLength(9);
+  const table=await run(page.text,page.report as typeof articleReadReport,[]);
+  expect(table.text.split("\n").filter(l=>l.startsWith("|") && l.includes("[[S"))).toHaveLength(9);
+  expect(read).toHaveBeenCalledTimes(18);
+  expect(propose).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(verifyNotes).toHaveBeenCalled();
+  expect(initial).toContain(dropped.text+" [[");
+});
+
+test("GAP-2: no fallback to another list, guessed position, stale version or old permission",async()=>{
+  const ref={id:"source",version:4};
+  const report={kind:"cited_note_reads" as const,selectedCount:1,
+    entries:[{...ref,selectedIndex:0,status:"complete_saved_note_text" as const,
+      verifiedChars:8,totalChars:8,ranges:[{startChar:0,endChar:8}]}]};
+  const content="1. Январь [[S1:0-4]]\n2. Март [[S1:4-8]]";
+  for(const [text,exclude] of [[content,[1,1]],[content,[1,2]],[content,[3]],[content,[0]],
+    [content,[0.5]],[content,["1"]],[content+"\nДругой список\n"+content,[]],
+    [content+"\n3. Без ссылки",[]],[content.replace("4-8","4-9"),[]],
+    [content.replace("2.","1."),[]],[content.replace("4-8","0-4"),[]],
+    [content.replace("2.","  2."),[]],["Только пересказ",[]]] as const){
+    const read=jest.fn(),propose=jest.fn();
+    const cat=createToolCatalog({settings,prompt:"Убери вторую",lookup:jest.fn(),read,propose,
+      verifyNotes:jest.fn(),history:[{role:"assistant",content:text,noteSources:[ref],articleReadReport:report}]},[],[],[]);
+    expect(await cat.run("read_local_note",{shown:{format:"numbered",exclude}})).toHaveProperty("error");
+    expect(cat.finalReply("Удалено")).toContain("Уточните");
+    expect(read).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
+    expect(cat.finish().articleReadReport).toBeUndefined();
+  }
+  for(const kind of ["stale","revoked","cancel"]){
+    const abort=new AbortController();
+    const verifyNotes=jest.fn().mockResolvedValue(undefined);
+    const read=jest.fn().mockImplementation(async()=>{
+      if(kind==="cancel")abort.abort();
+      if(kind==="stale")throw new Error("stale_memory_version");
+      verifyNotes.mockRejectedValue(new Error("locked"));
+      return {id:ref.id,revision:4,title:"t",content:"test",offset:0,totalChars:8,hasMore:true,nextOffset:4,
+        evidence:{recordId:ref.id,recordVersion:4,startChar:0,endChar:4,coverage:"excerpt"}};
+    });
+    const cat=createToolCatalog({settings,prompt:"Первую оставь",signal:abort.signal,lookup:jest.fn(),read,propose:jest.fn(),
+      verifyNotes,history:[{role:"assistant",content,noteSources:[ref],articleReadReport:report}]},[],[],[]);
+    const run=cat.run("read_local_note",{shown:{format:"numbered",exclude:[2]}});
+    if(kind==="cancel")await expect(run).rejects.toThrow();
+    else expect(await run).toHaveProperty("error");
+    expect(cat.finalReply(content)).not.toContain("Январь");
+    expect(cat.finish().articleReadReport).toBeUndefined();
+    expect(cat.memory()).toEqual([]);
+  }
+});
+
+test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric result or source report",async()=>{
+  for(const kind of ["gap","invented","value","extra","stale","missing"]){
+    const ref={id:"price",version:2},content="105 ₽";
+    const read=jest.fn().mockResolvedValue({...ref,title:"Счёт",revision:2,content,offset:0,totalChars:content.length,
+      hasMore:false,evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
+    const verifyNotes=jest.fn().mockResolvedValue(undefined);
+    const cat=createToolCatalog({settings,prompt:"Проверь сумму",history:[],lookup:jest.fn(),read,
+      verifyNotes,propose:jest.fn()},[],[],[]);
+    const first=await cat.run("read_local_note",ref);
+    expect(first).toMatchObject({quantities:[{at:"N1:0-5",literal:content}]});
+    const value={at:kind==="gap"?"N1:1-5":kind==="invented"?"N2:0-5":"N1:0-5",role:"add",target:null,
+      ...(kind==="value"?{amount:999}:{})};
+    if(kind==="stale")verifyNotes.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("revoked"));
+    const result=await cat.run("read_local_note",{totals:kind==="missing"?[]:[value],...(kind==="extra"?ref:{})});
+    expect(result).toHaveProperty("error");
+    const text=cat.finalReply("Сумма 999 ₽");
+    expect(text).not.toContain("₽");
+    expect(cat.finish().articleReadReport).toBeUndefined();
+    expect(cat.memory()).toEqual([]);
+  }
+});
+
+test("GAP-4: extraction with unknown total and partial reading never implies an original was fully read",async()=>{
+  const read=jest.fn().mockResolvedValue({id:"pdf",title:"Скан",revision:1,offset:0,content:"Текст",
+    hasMore:true,totalChars:20,nextOffset:5,
+    evidence:{recordId:"pdf",recordVersion:1,startChar:0,endChar:5,coverage:"excerpt"},
+    origin:{kind:"saved_text",original:"partial",source_pdf_coverage:[{index:1,total_page_count:null,
+      extracted_page_count:3,missing_pages:[]}],source_unread_files:[0]}});
+  const cat=createToolCatalog({settings,prompt:"Сколько удалось прочитать?",history:[],lookup:jest.fn(),
+    read,verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+  expect(await cat.run("read_local_note",{id:"pdf",version:1})).toMatchObject({
+    coverageReply:expect.stringContaining("[[coverage:N1]]")});
+  const text=cat.finalReply("Извлечены все 16 страниц. [[coverage:N1]]")!;
+  expect(text).toContain("3 (всего неизвестно)");
+  expect(text).toContain("№ 1");
+  expect(text).toContain("только часть");
+  expect(text).not.toContain("16");
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+test("GAP-4: local completion checks all active guards after the call batch and stops on a late cancellation",async()=>{
+  for(const reason of ["allowed","notes","history","catalog","aborted","profile"]){
+    const ref={id:"price",version:2},content="105 ₽",controller=new AbortController();
+    const read=jest.fn().mockResolvedValue({...ref,title:"Счёт",revision:2,content,offset:0,totalChars:content.length,
+      hasMore:false,evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
+    let finished=false;
+    const guard=async(name:string)=>{
+      if(finished && reason===name)throw new Error("revoked");
+      if(finished && name==="catalog" && reason==="aborted")controller.abort();
+    };
+    const cat=createToolCatalog({settings,prompt:"Сложи",history:[],lookup:jest.fn(),read,
+      signal:controller.signal,verifyNotes:()=>guard("notes"),verifyCatalog:()=>guard("catalog"),
+      verifyHistory:()=>guard("history"),transferAvailable:()=>!finished || reason!=="profile",
+      propose:jest.fn()},[],[],[]);
+    await cat.run("read_local_note",ref);
+    expect(await cat.checkedResult(1,undefined)).toBeUndefined();
+    expect(await cat.run("read_local_note",{totals:[{at:"N1:0-5",role:"add",target:null}]}))
+      .toHaveProperty("scope","checked_note_quantities");
+    finished=true;
+    const result=cat.checkedResult(2,undefined);
+    if(reason==="allowed")await expect(result).resolves.toMatchObject({
+      text:expect.stringContaining("105 ₽"),requests:2,noteSources:[expect.objectContaining(ref)]});
+    else await expect(result).rejects.toThrow(/revoked|остановлен/);
+  }
+});
+
+test.each(["same batch","unread","mixed","declined","out of range","forged"] as const)(
+  "R1: no proposal without a previously delivered range and a checked preview (%s)",async variant=>{
+  const id="synthetic",version=2,content="порт";
+  const previewCorrection=jest.fn().mockResolvedValue({change:{id:"other",version,startChar:0,endChar:4,original:content,replacement:"сад"}});
+  const catalog=createToolCatalog({settings,prompt:variant==="declined"?"Не сохраняй ничего.":"Исправь в заметке ошибку.",
+    history:[],lookup:jest.fn(),propose:jest.fn(),verifyNotes:jest.fn(),previewCorrection,
+    read:jest.fn().mockResolvedValue({id,revision:version,title:"Место",content,offset:0,totalChars:content.length,
+      hasMore:false,evidence:{recordId:id,recordVersion:version,startChar:0,endChar:4,coverage:"complete"}}),
+  },[],[],[]);
+  catalog.forRequest(4);
+  if(variant!=="unread")expect(await catalog.run("read_local_note",{id,version})).toMatchObject({citeAs:"N1"});
+  if(variant!=="same batch")catalog.forRequest(3);
+  const correction={kind:"error",at:variant==="out of range"?"N1:0-5":"N1:0-4",original:content,replacement:"сад"};
+  expect(await catalog.run("read_local_note",{correction,...(variant==="mixed"?{totals:[]}: {})}))
+    .toMatchObject({error:"unverified_correction"});
+  expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);
+  expect(catalog.finish().correctionProposal).toBeUndefined();
+  expect(catalog.finalReply("Изменения внесены.")).toContain("Ничего не изменено");
+});
+
+test("GAP-4: no second use of a measured or already cited range as an unmeasured position",async()=>{
+  for(const extra of [["5-16"],["0-6"],["05-16"],["5-13","9-16"]]){
+    const content="50 ₽ две корзины",ref={id:"weigh",version:2};
+    const read=jest.fn().mockImplementation(async(id,version,offset,budget)=>{
+      const part=content.slice(offset,offset+budget),end=offset+part.length;
+      return {id,title:"Рынок",revision:version,offset,content:part,totalChars:content.length,
+        hasMore:end<content.length,nextOffset:end,evidence:{recordId:id,recordVersion:version,
+          startChar:offset,endChar:end,coverage:!offset&&end===content.length?"complete":"excerpt"}};
+    });
+    const cat=createToolCatalog({settings,prompt:"Сравни цены",history:[],lookup:jest.fn(),read,
+      verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+    const one=await cat.run("read_local_note",ref);
+    expect(one).toMatchObject({quantities:[{at:"N1:0-4",literal:"50 ₽"}]});
+    const result=await cat.run("read_local_note",{totals:[{at:"N1:0-4",role:"add",target:null},
+      ...extra.map(at=>({at:"N1:"+at,role:"unmeasured",target:null}))]});
+    const text=cat.finalReply("Цена выросла на 80%")!;
+    expect(text).not.toContain("%");
+    if(extra[0]==="5-16"){
+      expect(text).toContain("две корзины");
+      expect(text).toContain("50 ₽");
+      expect(text).toContain("Подытог");
+      expect(result).toHaveProperty("scope","checked_note_quantities");
+    }else{
+      expect(result).toHaveProperty("error");
+      expect(text).not.toContain("50 ₽");
+      expect(cat.finish().articleReadReport).toBeUndefined();
+    }
+  }
+});

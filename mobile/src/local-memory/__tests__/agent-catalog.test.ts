@@ -1,5 +1,12 @@
+import { selectSavedAiArticles,savedArticleToolIntent } from "../../direct-agent/article-selection";
+import * as calendar from "../temporal-claims";
 import { standardCollectionIds } from "../sections";
-import { countAllowedNotes, listAllowedNotes } from "../agent-catalog";
+import { countAllowedNotes, listAllowedNotes, createCatalogGuard } from "../agent-catalog";
+jest.mock("expo-crypto",()=>({
+  CryptoDigestAlgorithm:{SHA256:"SHA-256"},
+  digestStringAsync:async(_algorithm:string,text:string)=>
+    require("node:crypto").createHash("sha256").update(text).digest("hex"),
+}));
 const { DatabaseSync } = require("node:sqlite");
 const { SCHEMA_SQL } = require("../storage");
 class Db {
@@ -272,3 +279,240 @@ test("coverage rechecks the exact prefix even at equal timestamps and equal coun
   await expect(listAllowedNotes(db as never,next,first.records)).rejects.toThrow("catalog_changed");
   await expect(listAllowedNotes(db as never,{collectionId:"c-secret"})).rejects.toThrow("catalog_scope_unavailable");
 });
+
+function dateCatalog(db:Db) {
+  const {createToolCatalog}=require("../../direct-agent/tool-catalog") as typeof import("../../direct-agent/tool-catalog");
+  return createToolCatalog({settings:{provider:"openai",model:"offline",baseUrl:"https://api.openai.com/v1",
+    apiKey:"example",webSearchKey:"",allowWeb:false},prompt:"Проверь сохранённое за период",
+    history:[],lookup:jest.fn(),propose:jest.fn(),
+    list:(options,prior)=>listAllowedNotes(db as never,options,prior),
+    count:options=>countAllowedNotes(db as never,options),
+  },[],[],[]);
+}
+
+test("GAP-1: the same local calendar and scope constrain counting, paging and continuation",async()=>{
+  const db=new Db();
+  try {
+    const midnight=new Date(2026,1,1).getTime(),next=new Date(2026,2,1).getTime();
+    for(const [id,ms] of [["early",midnight-1],["start",midnight],["finish",next-1],
+      ["end",next],["closed",midnight+9]] as const) {
+      db.add(id,id==="closed"?"c-secret":"c-standard","active","standard","Остров",new Date(next-ms+midnight).toISOString());
+      db.sqlite.prepare("UPDATE memory_entities SET created_at=? WHERE id=?").run(new Date(ms).toISOString(),id);
+    }
+    const cat=dateCatalog(db);
+    const filter={query:null,collectionId:null,savedFrom:"2026-02-01",savedBefore:"2026-03-01"};
+    expect(await cat.run("count_local_notes",filter)).toMatchObject({count:2});
+    const page=await cat.run("list_local_notes",{...filter,limit:1});
+    expect(page).toMatchObject({records:[{id:"finish"}],metadataCoverage:"partial",hasMore:true,
+      nextCursor:{beforeId:"finish",beforeCreatedAt:new Date(next-1).toISOString()}});
+    const rest={...filter,...page.nextCursor as object,limit:1};
+    expect(await cat.run("list_local_notes",{...rest,savedBefore:"2026-03-02"})).toHaveProperty("error");
+    expect(await cat.run("list_local_notes",rest)).toMatchObject({
+      records:[{id:"start"}],metadataCoverage:"complete_for_filter",hasMore:false});
+    expect(await cat.run("list_local_notes",rest)).toHaveProperty("error");
+    const utc={savedFrom:new Date(midnight).toISOString(),savedBefore:new Date(next).toISOString()};
+    expect(await cat.run("count_local_notes",utc)).toMatchObject({count:2});
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: publication claims, untrusted dates and ordinary notes do not collapse into one period",async()=>{
+  const db=new Db();
+  try {
+    for(const [id,date] of [["known","2026-02-16"],["unknown",""],["other","2026-03-01"],["bad","2026-02-30"],["plain",""]] as const){
+      db.add(id,"c-standard","active","standard","Уход",new Date(2026,2,5).toISOString());
+      if(id!=="plain")db.sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify({
+        source_url:"https://example.test/"+id,source_publication_date:date,
+        source_publication_evidence:"html_meta",source_publication_attribute:"datePublished"}),id);
+    }
+    const cat=dateCatalog(db);
+    for(const [opts,expected] of [
+      [{publicationFrom:"2026-02-01",publicationBefore:"2026-03-01"},["known"]],
+      [{unknownPublicationOnly:true},["bad","unknown"]],
+    ] as const){
+      expect(await cat.run("count_local_notes",opts)).toMatchObject({count:expected.length});
+      const result=await cat.run("list_local_notes",opts);
+      expect((result.records as Array<{id:string}>).map(r=>r.id).sort()).toEqual(expected);
+    }
+  } finally {db.sqlite.close();}
+});
+
+test.each([
+  {savedFrom:"2026-02-30T00:00:00.000Z",savedBefore:"2026-04-01T00:00:00.000Z"},
+  {savedFrom:"2026-02-01",savedBefore:"2026-02-01"},
+  {savedFrom:"2026-01-01",savedBefore:"2026-01-05T00:00:00.000Z"},
+  {publicationFrom:"2026-01-01"},{unknownPublicationOnly:true,savedFrom:"2026-01-01",savedBefore:"2026-02-01"},
+  {query:7},{query:"  "},{includeDescendants:true},{beforeId:"guessed"},{eventFrom:"2026-03-01"},
+])("GAP-1: a bad or incompatible constraint cannot broaden scope %#",async filter=>{
+  const db=new Db();
+  try {
+    const cat=dateCatalog(db);
+    for(const name of ["list_local_notes","count_local_notes"])
+      expect(await cat.run(name,filter)).toHaveProperty("error");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: both strict tool schemas advertise every filter, allow an unfiltered call and reject extra fields",async()=>{
+  const db=new Db();
+  try {
+    const cat=dateCatalog(db);
+    for(const name of ["list_local_notes","count_local_notes"]){
+      const params=cat.definitions.find(d=>d.name===name)!.parameters as {
+        properties:Record<string,{type:string|string[]}>;required:string[];additionalProperties:boolean};
+      expect(params.additionalProperties).toBe(false);
+      expect([...params.required].sort()).toEqual(Object.keys(params.properties).sort());
+      const all=Object.fromEntries(Object.entries(params.properties).map(([k,v])=>[k,v.type==="boolean"?false:null]));
+      expect(await cat.run(name,all)).toHaveProperty("scope","standard_active_notes");
+      expect(await cat.run(name,{...all,unexpected:true})).toHaveProperty("error");
+    }
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: the saved interval survives a change of time zone between count and list",async()=>{
+  const db=new Db();
+  const boundary=jest.spyOn(calendar,"calendarBoundary");
+  try {
+    const filter={savedFrom:"2026-03-08",savedBefore:"2026-03-09"};
+    db.add("late","c-standard","active","standard","Дом","2026-03-08T23:59:59.999Z");
+    db.sqlite.prepare("UPDATE memory_entities SET created_at=?").run(new Date(2026,2,8,23,59).toISOString());
+    const cat=dateCatalog(db);
+    expect(await cat.run("count_local_notes",filter)).toMatchObject({count:1});
+    boundary.mockImplementation(day=>new Date(new Date(day+"T00:00:00").getTime()-60*60*1000));
+    expect(await cat.run("list_local_notes",filter)).toMatchObject({records:[{id:"late"}]});
+    expect(boundary).toHaveBeenCalledTimes(2);
+    expect(await dateCatalog(db).run("list_local_notes",filter)).toMatchObject({records:[]});
+  } finally {boundary.mockRestore();db.sqlite.close();}
+});
+
+test.each(["replace","insert","change version","withdraw"])("GAP-1: unchanged visible prefix cannot certify a changed tail (%s)",async change=>{
+  const db=new Db();
+  try {
+    for(let i=0;i<271;i++)db.add("n"+String(i).padStart(3,"0"),"c-standard","active","standard","Родник","2026-03-08T10:00:00.000Z");
+    const guard=createCatalogGuard(),opts={query:"Родник",limit:2};
+    const first=await listAllowedNotes(db as never,opts,undefined,guard);
+    expect(first.records.map(n=>n.id)).toEqual(["n270","n269"]);
+    expect(first.metadataCoverage).toBe("partial");
+    expect(JSON.stringify(first)).not.toContain("n268");
+    const update=(sql:string)=>db.sqlite.exec("UPDATE memory_entities SET "+sql+" WHERE id='n263'");
+    if(change==="insert")db.add("n220x","c-standard","active","standard","Родник","2026-03-08T10:00:00.000Z");
+    if(change==="replace"){
+      update("record_status='trashed'");
+      db.add("n222y","c-standard","active","standard","Родник","2026-03-08T10:00:00.000Z");
+      expect((await countAllowedNotes(db as never,opts)).count).toBe(271);
+    }
+    if(change==="change version")update("record_version=record_version+1");
+    if(change==="withdraw")update("sensitivity='secret'");
+    const next={...opts,...first.nextCursor};
+    await expect(listAllowedNotes(db as never,next,first.records,guard)).rejects.toThrow("catalog_changed");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: an empty exact count is protected and unrelated changes do not invalidate it",async()=>{
+  const db=new Db();
+  try {
+    const guard=createCatalogGuard(),opts={query:"Смета"};
+    expect(guard.active()).toBe(false);
+    const count=await countAllowedNotes(db as never,opts,guard);
+    expect(count).toEqual({count:0,scope:"standard_active_notes",matchMode:"exact_fts_phrase"});
+    expect(guard.active()).toBe(true);
+    db.add("outside","c-standard","active","standard","Платёж","2026-05-01");
+    db.add("hidden","c-secret","active","standard","Смета","2026-05-01");
+    await guard.verify(db as never);
+    expect(await listAllowedNotes(db as never,opts,undefined,guard)).toMatchObject({metadataCoverage:"complete_for_filter",records:[]});
+    db.add("new","c-standard","active","standard","Смета","2026-05-01");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: unchanged pages reuse the check, a fresh connection with equal counters must prove membership again",async()=>{
+  const db=new Db(),other=new Db();
+  try {
+    for(const [connection,last] of [[db,"a"],[other,"b"]] as const){
+      for(const id of ["c",last])connection.add(id,"c-standard","active","standard","Список","2026-03-08T10:00:00.000Z");
+    }
+    const guard=createCatalogGuard();
+    const reads=jest.spyOn(db,"getAllAsync");
+    const count=await countAllowedNotes(db as never,{},guard);
+    const first=await listAllowedNotes(db as never,{limit:1},undefined,guard);
+    const last=await listAllowedNotes(db as never,{limit:1,...first.nextCursor},first.records,guard);
+    expect([...first.records,...last.records].map(r=>r.id)).toEqual(["c","a"]);
+    expect(last.metadataCoverage).toBe("complete_for_filter");
+    expect(count.count).toBe(2);
+    await guard.verify(db as never);
+    expect(reads.mock.calls.filter(([sql])=>sql.includes("ORDER BY e.id LIMIT"))).toHaveLength(1);
+    await expect(guard.verify(other as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();other.sqlite.close();}
+});
+
+test("GAP-1: the saved article adapter also protects the unknown publication group",async()=>{
+  const db=new Db();
+  try {
+    const guard=createCatalogGuard(),intent=savedArticleToolIntent("Груша","last7days","published",new Date(2026,3,7))!;
+    const link=(id:string,date:string)=>{
+      db.add(id,"c-standard","active","standard","Груша","2026-04-04T10:00:00.000Z");
+      db.sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify({
+        source_url:"https://example.test/"+id,source_publication_date:date,
+        source_publication_evidence:"html_meta",source_publication_attribute:"datePublished"}),id);
+    };
+    link("p","2026-04-05");
+    const page=await selectSavedAiArticles("guest",intent,db as never,undefined,guard);
+    expect(page).toMatchObject({count:1,unknownPublicationCount:0,records:[{id:"p"}]});
+    link("q","2026-01-03");
+    await guard.verify(db as never);
+    link("r","unknown");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: the metadata page cannot reintroduce a phone or email via a label",async()=>{
+  const db=new Db();
+  try {
+    db.add("known","c-standard","active","standard","Позвонить +39 345 111 22 33","2026-03-08T10:00:00.000Z");
+    db.sqlite.exec("UPDATE memory_collections SET name='mail@example.test' WHERE id='c-standard'");
+    const page=await listAllowedNotes(db as never);
+    expect(page.records).toMatchObject([{id:"known",title:"Запись",section:"Раздел"}]);
+    expect(db.sqlite.prepare("SELECT title FROM memory_entities WHERE id='known'").get().title).toContain("+39");
+  } finally {db.sqlite.close();}
+});
+
+test("GAP-1: facts about a previous day are not necessarily known on that day",async()=>{
+  const db=new Db();
+  try {
+    const midnight=new Date(2026,2,7).getTime(),stamp=(ms:number)=>new Date(midnight+ms).toISOString();
+    const add=(id:string,created:number,updated=created,collection="c-standard")=>{
+      db.add(id,collection,"active","standard","Платеж за 5 марта",stamp(updated));
+      db.sqlite.prepare("UPDATE memory_entities SET created_at=? WHERE id=?").run(stamp(created),id);
+    };
+    add("earlier",-100);
+    add("cutoff",0);
+    add("correction",86400000);
+    add("hidden",-400,2,"c-secret");
+    const cat=dateCatalog(db),opts={knownBefore:"2026-03-07",query:"Платёж"};
+    expect(await cat.run("count_local_notes",opts)).toMatchObject({
+      count:1,knowledgeBefore:stamp(0),phraseScope:"current_index_only",historicalGaps:false});
+    expect(await cat.run("list_local_notes",opts)).toMatchObject({
+      records:[{id:"earlier"}],metadataCoverage:"complete_for_filter",historicalGaps:false});
+    add("later-edit",-200,0);
+    const partial=await cat.run("list_local_notes",opts);
+    expect(partial).toMatchObject({records:[{id:"earlier"}],metadataCoverage:"partial",
+      hasMore:false,historicalGaps:true});
+    expect(JSON.stringify(partial)).not.toContain("later-edit");
+    expect(await cat.run("count_local_notes",{...opts,query:"Изменено"})).toMatchObject({
+      count:0,historicalGaps:true});
+    expect(await cat.run("count_local_notes",{savedFrom:stamp(-1000),savedBefore:stamp(0)})).toMatchObject({count:2});
+    const guard=createCatalogGuard();
+    await countAllowedNotes(db as never,{knownBefore:stamp(0),query:"Изменено"},guard);
+    db.sqlite.prepare("UPDATE memory_entities SET record_status='trashed' WHERE id=?").run("later-edit");
+    await expect(guard.verify(db as never)).rejects.toThrow("catalog_changed");
+  } finally {db.sqlite.close();}
+});
+
+test.each([{knownBefore:"2025-02-29"},{knownBefore:7},{knownBefore:"2026-03-07",unknownPublicationOnly:true},
+  {knownBefore:"2026-03-07",savedFrom:"2025-01-01",savedBefore:"2026-01-01"}])(
+  "GAP-1: invalid historical bounds must not fall through to a present-day list %#",async args=>{
+    const db=new Db();
+    try {
+      const cat=dateCatalog(db);
+      for(const tool of ["count_local_notes","list_local_notes"])expect(await cat.run(tool,args)).toHaveProperty("error");
+    } finally {db.sqlite.close();}
+  });

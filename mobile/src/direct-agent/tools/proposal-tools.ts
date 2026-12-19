@@ -29,7 +29,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
            typeof to!=="string"|| !/^[a-z0-9_-]{1,80}$/.test(to) ||
            typeof reason!=="string"||reason.trim().length<5||reason.length>240)
           return {error:"invalid_move_arguments"};
-        if(turn.moveHandles.get(id)!==version)
+        if(turn.noteHandles.get(id)!==version)
           return {error:"note_not_selected_for_move"};
         if(options.signal?.aborted)throw new Error("Запрос остановлен");
         options.status?.("Проверяю предложение переноса");

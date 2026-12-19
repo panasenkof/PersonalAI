@@ -1,4 +1,5 @@
 /** Read-only, device-local shortlist of saved articles. */
+import { calendarBoundary, localDay } from "../local-memory/temporal-claims";
 import { type CatalogHandle, countAllowedNotes, listAllowedNotes } from "../local-memory/agent-catalog";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
@@ -40,11 +41,9 @@ export function savedAiArticlePageIntent(page: {
     ? {topic:page.topic,queryTerms:page.queryTerms}
     : {topic:"ai",queryTerms:AI_TERMS};
   const dateMode=page.dateMode==="published" ? "published" as const : "saved" as const;
-  return {dateMode,...terms,...(dateMode==="published" ? {publicationFrom:page.startLocal,publicationBefore:localDay(new Date(Number(page.endLocal.slice(0,4)),Number(page.endLocal.slice(5,7))-1,Number(page.endLocal.slice(8,10))+1))} : {}),savedFrom:page.savedFrom,
+  return {dateMode,...terms,...(dateMode==="published" ? {publicationFrom:page.startLocal,publicationBefore:localDay(calendarBoundary(page.endLocal,true))} : {}),savedFrom:page.savedFrom,
     savedBefore:page.savedBefore,startLocal:page.startLocal,endLocal:page.endLocal};
 }
-
-const localDay = (d: Date) => `${String(d.getFullYear()).padStart(4,"0")}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 
 /** Use the tool fields directly. Calendar days are local, while the
  * encrypted catalogue stores save instants in UTC. */
@@ -75,7 +74,8 @@ export type SavedArticleShortlist = {
 
 /** The count and first page share a single unlocked SQLCipher snapshot. */
 export async function selectSavedAiArticles(profile: string, intent: SavedArticleIntent,
-  db?: ArticleDb, cursor?: {beforeCreatedAt:string;beforeId:string;previous?:CatalogHandle[]}): Promise<SavedArticleShortlist> {
+  db?: ArticleDb, cursor?: {beforeCreatedAt:string;beforeId:string;previous?:CatalogHandle[]},
+  guard?:Parameters<typeof countAllowedNotes>[2]): Promise<SavedArticleShortlist> {
   if(intent.dateMode==="published" && (!intent.publicationFrom || !intent.publicationBefore))
     throw new Error("invalid_catalog_publication_window");
   const run = async (reader: ArticleDb): Promise<SavedArticleShortlist> => {
@@ -83,11 +83,11 @@ export async function selectSavedAiArticles(profile: string, intent: SavedArticl
       ...(intent.dateMode==="published"
         ? {publicationFrom:intent.publicationFrom,publicationBefore:intent.publicationBefore}
         : {savedFrom:intent.savedFrom,savedBefore:intent.savedBefore}) };
-    const counted = await countAllowedNotes(reader,filters);
+    const counted = await countAllowedNotes(reader,filters,guard);
     const {previous,...position}=cursor||{};
-    const page = await listAllowedNotes(reader,{...filters,...position,limit:8},previous);
+    const page = await listAllowedNotes(reader,{...filters,...position,limit:8},previous,guard);
     const unknownPublicationCount=intent.dateMode==="published" ?
-      (await countAllowedNotes(reader,{queryTerms:intent.queryTerms,linkedOnly:true,unknownPublicationOnly:true})).count : undefined;
+      (await countAllowedNotes(reader,{queryTerms:intent.queryTerms,linkedOnly:true,unknownPublicationOnly:true},guard)).count : undefined;
     return { count:counted.count,metadataCoverage:page.metadataCoverage,records:page.records.map(({id,version,title,section,createdAt,publicationDay,duplicateCount})=>({
       id,version,title,section,createdAt,...(publicationDay ? {publicationDay} : {}),
       ...(duplicateCount !== undefined ? {duplicateCount} : {}),

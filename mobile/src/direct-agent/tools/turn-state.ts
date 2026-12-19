@@ -1,3 +1,5 @@
+import { checkedPage } from "./helpers";
+import { calendarMentions } from "../../local-memory/temporal-claims";
 import type { DirectAgentOptions } from "../engine";
 import type { UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
@@ -8,7 +10,7 @@ import type { DuplicateCandidateGroup } from "../../local-memory/agent-catalog";
 import type { VerifiedDuplicateMergeRequest } from "../duplicate-merge-gate";
 import type { ContextCandidate } from "../conversation-context";
 import type { SavedArticleIntent } from "../article-selection";
-import { createArticleReadCoverage } from "../article-read-coverage";
+import { createArticleReadCoverage, type NoteReadOrigin } from "../article-read-coverage";
 import { createWebTools } from "../web-tools";
 import { beginTask,recordEvidence } from "../task-state";
 import type { TaskState,TaskEvidence } from "../task-state";
@@ -29,29 +31,38 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     }
     const refs=options.noteSources ??= [];
     const prior=refs.find(r=>r.id===n.id && r.version===n.version &&
-      r.event?.id===n.event?.id && r.event?.version===n.event?.version);
+      r.event?.id===n.event?.id && r.event?.version===n.event?.version &&
+      r.segment?.segmentId===n.segment?.segmentId && r.segment?.extractionId===n.segment?.extractionId &&
+      r.segment?.attachmentId===n.segment?.attachmentId && r.segment?.sourceVersion===n.segment?.sourceVersion);
     if(prior) {
       // A fresh read in this turn renews the reference. Repeating an
       // earlier answer alone must not extend the history window.
       if(!n.originRowId) delete prior.originRowId;
       return;
     }
-    refs.push({id:n.id,version:n.version,...(n.event?{event:n.event}:{}),
+    refs.push({id:n.id,version:n.version,...(n.event?{event:n.event}:{}),...(n.segment?{segment:n.segment}:{}),
       ...(n.originRowId?{originRowId:n.originRowId}:{})});
   }
   for(const row of options.history) row.noteSources?.forEach(trackNote);
   notes.forEach(trackNote);
   const web = createWebTools(options, sources, notes);
   const used = new Map(initialUsed.map(n => [n.id, n]));
+  // The event is not part of the parent body. A second read of that same
+  // revision may refresh its title but must not replace the event locator.
+  function rememberSource(note:UsedNote) {
+    const prior=used.get(note.id);
+    used.set(note.id,!note.event && prior?.event && prior.version===note.version
+      ? {...prior,title:note.title,via:note.via} : note);
+  }
   // IDs/versions are admitted ONLY from verified current-turn memory readers.
   // The model cannot invent a record ID and submit it directly to a move tool.
-  const moveHandles = new Map<string,number>();
-  function admitMoveHandle(n:{id:string;version?:number}) {
+  const noteHandles = new Map<string,number>();
+  function admitNoteHandle(n:{id:string;version?:number}) {
     if(typeof n.id==="string" && /^[A-Za-z0-9:_-]{1,128}$/.test(n.id) &&
        Number.isSafeInteger(n.version) && (n.version??0)>0)
-      moveHandles.set(n.id,n.version!);
+      noteHandles.set(n.id,n.version!);
   }
-  notes.forEach(admitMoveHandle);
+  notes.forEach(admitNoteHandle);
   let movePreview:ChatMoveProposal|undefined;
   const duplicateGroups:DuplicateCandidateGroup[]=[];
   let duplicateMergePreview:VerifiedDuplicateMergeRequest|undefined;
@@ -78,6 +89,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   // Retain the checked window and cursor in the encrypted conversation.
   let persistedArticle: ChatArticlePage | undefined;
   let articleFilterKey: string | undefined;
+  let articlePrefix:{id:string;version:number}[]|undefined;
   let mixedArticleFilters = false;
   let usedSelectedArticleTool = false;
   async function readArticleSelection(
@@ -88,17 +100,25 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     if (articleRequests.has(key)) return { error:"article_page_already_requested" };
     articleRequests.add(key);
     options.status?.("Выбираю сохранённые статьи");
-    const prior=persistedArticle || options.articleContinuation;
-    const previous=cursor && prior?.nextCursor?.beforeId===cursor.beforeId &&
-      prior.nextCursor.beforeCreatedAt===cursor.beforeCreatedAt ? prior.selected : undefined;
-    // Older chats can lack handles; a retained tail of 24 cannot prove a prefix.
-    const page = await options.selectArticles!(intent,cursor && previous?.length && previous.length<24
-      ? {...cursor,previous} : cursor);
-    if (page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
-        !Number.isSafeInteger(page.count) || page.count<0 || typeof page.hasMore!=="boolean" ||
-        (page.hasMore && !page.nextCursor)) return { error:"invalid_article_reader_result" };
-    page.records.slice(0,8).forEach(trackNote);
     const filterKey=JSON.stringify([intent.topic,intent.dateMode,intent.savedFrom,intent.savedBefore]);
+    const prior=persistedArticle || options.articleContinuation;
+    if(cursor && (!prior || !prior.nextCursor || prior.nextCursor.beforeId!==cursor.beforeId ||
+        prior.nextCursor.beforeCreatedAt!==cursor.beforeCreatedAt ||
+        JSON.stringify([prior.topic||"ai",prior.dateMode||"saved",prior.savedFrom,prior.savedBefore])!==filterKey))
+      return {error:"invalid_article_cursor"};
+    const anchor=cursor && !persistedArticle ? options.articleAnchor : undefined;
+    const initialPrefix=anchor?.prefix ?? (prior?.previous || prior?.partialOrder ? undefined : prior?.selected);
+    const previous=cursor ? (persistedArticle ? articlePrefix : initialPrefix) : undefined;
+    const page=await options.selectArticles!(intent,cursor && previous?.length ? {...cursor,previous}:cursor);
+    if(page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
+       page.records.length>8 || !Number.isSafeInteger(page.count) || page.count<page.records.length)
+      return {error:"invalid_article_reader_result"};
+    const checked=checkedPage(previous||[],page.records,page.hasMore,page.nextCursor?.beforeId,true);
+    if(!checked || (page.hasMore && page.nextCursor?.beforeCreatedAt!==checked.fresh.at(-1)?.createdAt))
+      return {error:"invalid_article_page_order"};
+    checked.added.forEach(trackNote);
+    const partialOrder=cursor && (persistedArticle ? persistedArticle.partialOrder : !anchor);
+    articlePrefix=partialOrder ? undefined : checked.records;
     if (articleFilterKey !== undefined && articleFilterKey !== filterKey) mixedArticleFilters=true;
     articleFilterKey=filterKey;
     if (!mixedArticleFilters) {
@@ -109,19 +129,14 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         savedFrom:intent.savedFrom,savedBefore:intent.savedBefore,
         startLocal:intent.startLocal,endLocal:intent.endLocal,
         ...(page.nextCursor ? {nextCursor:page.nextCursor} : {}),
-        selected:[...(persistedArticle && articleFilterKey===filterKey ? persistedArticle.selected||[] :
-          options.articleContinuation && !persistedArticle &&
-          JSON.stringify([options.articleContinuation.topic||"ai",
-            options.articleContinuation.dateMode||"saved",
-            options.articleContinuation.savedFrom,
-            options.articleContinuation.savedBefore])===filterKey
-            ? options.articleContinuation.selected||[] : []),
-          ...page.records.map(n=>({id:n.id,version:n.version}))]
-          .filter((n,i,all)=>all.findIndex(m=>m.id===n.id)===i).slice(-24),
+        ...(partialOrder?{partialOrder:true as const}:anchor?{
+          previous:{version:1 as const,conversationId:anchor.conversationId,rowId:anchor.rowId,offset:anchor.prefix.length}
+        }:cursor && persistedArticle?.previous?{previous:persistedArticle.previous}:{}),
+        selected:cursor && persistedArticle?.selected ? [...persistedArticle.selected,...checked.added] : checked.added,
       };
     } else persistedArticle=undefined;
-    return {scope:page.scope,matchMode:page.matchMode,count:page.count,metadataCoverage:page.metadataCoverage||"partial",
-      records:page.records.slice(0,8).map(n=>({
+    return {scope:page.scope,matchMode:page.matchMode,count:page.count,metadataCoverage:partialOrder || checked.fresh.length!==page.records.length ? "partial" : page.metadataCoverage||"partial",
+      records:checked.fresh.map(n=>({
         id:n.id,version:n.version,title:n.title.slice(0,160),
         section:n.section.slice(0,80),createdAt:n.createdAt,
         ...(n.publicationDay ? {publicationDay:n.publicationDay} : {}),
@@ -170,21 +185,70 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         !evidence || evidence.recordId!==handle.id ||
         evidence.recordVersion!==handle.version ||
         evidence.startChar!==offset || evidence.endChar!==end ||
-        (evidence.coverage!=="complete"&&evidence.coverage!=="excerpt"))
+        evidence.coverage!==(offset===0&&end===total?"complete":"excerpt"))
       throw new Error("invalid_note_read_evidence");
     // Narrow unknown fields only AFTER the complete source/evidence contract passed.
     const verified = result as typeof result & {
       id:string;revision:number;title:string;content:string;offset:number;
       totalChars:number;hasMore:boolean;nextOffset?:number;
-      evidence:Record<string,unknown>;
+      evidence:Record<string,unknown>;origin?:NoteReadOrigin;
+      noteCreatedAt?:unknown;versionRecordedAt?:unknown;
     };
     trackNote(handle);
-    articleCoverage.record(handle,{offset:verified.offset,content:verified.content,
+    articleCoverage.record(handle,{origin:verified.origin,offset:verified.offset,content:verified.content,
       totalChars:verified.totalChars,hasMore:verified.hasMore,title:verified.title});
-    return verified;
+    const readCoverage=articleCoverage.summary([handle]).entries[0].status;
+    const readable=readCoverage!=="link_only"&&readCoverage!=="empty_saved_note";
+    const containsText=verified.origin?.textRanges?.some(r=>r.startChar<end&&r.endChar>offset)??true;
+    if(readable && containsText && content.trim()){
+      const range=offset>0||verified.hasMore ? {startChar:offset,endChar:end} : undefined;
+      rememberSource({...handle,title:verified.title.slice(0,160),via:"assistant",
+        ...(range?{range}:{})});
+      readNotes.add(handle.id);
+    }
+    return {...verified,readCoverage};
   };
+  // Only the two authorized selectors supply handles. Every individual read
+  // has the same ACL, version, cancellation and evidence checks as a single note.
+  async function verifiedBatch(chosen:{id:string;version:number}[],start:number,budget:number,
+    window?:{from:string;before:string}) {
+    const entries:Array<Record<string,unknown>>=[];
+    for(const [localIndex,handle] of chosen.entries()){
+      const selectedIndex=start+localIndex;
+      if(options.signal?.aborted)throw new Error("aborted");
+      try {
+        const result=await verifiedNoteRead(handle,0,budget);
+        const evidence=result.evidence;
+        const content=result.content, total=result.totalChars;
+        const status=result.readCoverage;
+        entries.push({selectedIndex,id:handle.id,version:handle.version,status,
+          title:result.title.slice(0,160),content,origin:result.origin,
+          totalChars:total,hasMore:result.hasMore,evidence,
+          ...(window?{calendar:calendarMentions(result,window.from,window.before)}:{}),
+          ...(window && typeof result.noteCreatedAt==="string"?{noteCreatedAt:result.noteCreatedAt}:{}),
+          ...(window && typeof result.versionRecordedAt==="string"?{versionRecordedAt:result.versionRecordedAt}:{}),
+          ...(result.hasMore?{nextOffset:result.nextOffset}:{})});
+      }catch(e){
+        if(options.signal?.aborted)throw e;
+        const message=(e as Error)?.message;
+        if(message==="memory_read_not_available" || message==="stale_memory_version" ||
+            message==="memory_read_not_available_or_stale"){
+          articleCoverage.unavailable(handle);
+          used.delete(handle.id); readNotes.delete(handle.id);
+          entries.push({selectedIndex,id:handle.id,version:handle.version,status:"not_available_or_stale"});
+        }else throw e; // AppLock, damaged evidence and cancellation fail closed.
+      }
+    }
+    return {
+      readTextCount:entries.filter(n=>n.status==="partial_saved_note"||
+          n.status==="complete_saved_note_text").length,
+      partialCount:entries.filter(n=>n.status==="partial_saved_note").length,
+      linkOnlyCount:entries.filter(n=>n.status==="link_only").length,
+      unavailableCount:entries.filter(n=>n.status==="not_available_or_stale").length,
+      entries};
+  }
   return {
-    web,used,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
+    verifiedBatch,web,used,rememberSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedNoteRead,
@@ -203,9 +267,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     get state(){return state;},
     set state(v:TaskState){state=v;},
     get persistedArticle(){return persistedArticle;},
-    set persistedArticle(v:ChatArticlePage|undefined){persistedArticle=v;},
-    get articleFilterKey(){return articleFilterKey;},
-    set articleFilterKey(v:string|undefined){articleFilterKey=v;},
     get mixedArticleFilters(){return mixedArticleFilters;},
     set mixedArticleFilters(v:boolean){mixedArticleFilters=v;},
     get usedSelectedArticleTool(){return usedSelectedArticleTool;},

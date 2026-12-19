@@ -1,10 +1,11 @@
-import type { NoteSource } from "../local-memory/types";
+import { segmentSource, type NoteSource } from "../local-memory/types";
 import { HISTORY_CHARS, HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
+import { validCorrectionReceipt, type CorrectionProposal, type CorrectionReceipt } from "./note-correction";
 import type { NoteProposal } from "./memory";
 import { parseTaskState } from "./task-state";
 import type { TaskState } from "./task-state";
@@ -42,16 +43,17 @@ function parseNoteSources(raw:unknown):ChatNoteSource[] {
     if(!item || typeof item.id!=="string" || !item.id || item.id.length>128 ||
       !Number.isSafeInteger(item.version) || item.version<1) return [];
     const event=eventLink(item.event);
-    if("event" in item && !event) return [];
+    const segment=segmentSource(item.segment);
+    if(("event" in item && !event) || ("segment" in item && (!segment || event))) return [];
     const origin=item.originRowId;
     if(origin!==undefined && (typeof origin!=="string" || !origin || origin.length>128)) return [];
-    result.push({id:item.id,version:item.version,...(event?{event}:{}),...(origin?{originRowId:origin}:{})});
+    result.push({id:item.id,version:item.version,...(event?{event}:{}),...(segment?{segment}:{}),...(origin?{originRowId:origin}:{})});
   }
   return result;
 }
 
 /** `memory`: records the answer used, with how each was found («Из памяти»). */
-export type ChatMemoryRef = { version?:number;event?:import("../local-memory/types").EventSource; range?:import("../local-memory/types").NoteRange; id: string; title: string; section?: string; via: "search" | "rewrite" | "assistant"; photo?: boolean; photoAttachmentId?: string };
+export type ChatMemoryRef = Partial<NoteSource> & { id: string; title: string; section?: string; via: "search" | "rewrite" | "assistant"; photo?: boolean; photoAttachmentId?: string };
 export type DialogueSummaryOrigin = {
   scope: "last10" | "all"; includedRows: number; totalRows: number;
   omittedAttachments: number; sourceChars: number; parts: number;
@@ -62,23 +64,31 @@ export type ChatArticlePage = {
   kind: "saved_ai_links" | "saved_topic_links"; dateMode?: "saved" | "published"; topic?: string; queryTerms?: string[]; savedFrom: string; savedBefore: string;
   startLocal: string; endLocal: string;
   nextCursor?: {beforeCreatedAt:string;beforeId:string};
+  /** A bounded continuation links to the answer it extended. No prior text or grants. */
+  previous?:{version:1;conversationId:string;rowId:string;offset:number};
+  /** A lost or damaged prefix is never silently treated as a new first page. */
+  partialOrder?:true;
+  /** Coverage annotation only. It must not reissue an older cursor. */
+  readOnly?:true;
   /** Actual IDs and revisions displayed by the canonical article reader; no copied article text. */
   selected?: Array<{id:string;version:number}>;
 };
 /** Historical snapshot of canonical reads in one answer, NOT proof of current access.
  * Source text remains in versioned SQLCipher notes; links recheck ACL on opening. */
 export type ChatArticleReadReport = {
-  kind:"selected_saved_note_reads"; selectedCount:number;
+  kind:"selected_saved_note_reads"|"cited_note_reads"; selectedCount:number;
   entries:Array<{selectedIndex:number;id:string;version:number;status:ArticleCoverageStatus;
     verifiedChars:number;totalChars?:number;title?:string;
     /** Merged non-overlapping UTF-16 offsets from actual canonical reads.
      * Older answer reports may lack ranges and therefore cannot make inline links. */
+    textRanges?:Array<{startChar:number;endChar:number}>;
     ranges?:Array<{startChar:number;endChar:number}>}>;
 };
 export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   /** A proposal answer has its own save action, including after reload. */
   memoryProposal?: boolean;
   /** Independent cards may coexist. Recheck the selected object and current rights at the click. */
+  correctionProposal?: CorrectionProposal; correctionReceipt?: CorrectionReceipt;
   moveProposal?: ChatMoveProposal; moveReceipt?: ChatMoveReceipt;
   sectionProposal?: ChatSectionProposal; sectionReceipt?: ChatSectionReceipt; inboxApproval?: InboxTriageApproval;
   /** Permission and suggestion cards are in-memory; only the undo receipt survives reload. */
@@ -143,8 +153,12 @@ export function parseConversation(json: string): SavedConversation | null {
     if (r.role==="info" && !r.error && r.text===HISTORY_PARTIAL) return [];
     const sources = Array.isArray(r.sources) ? r.sources.filter((url: unknown) => typeof url === "string" && url.startsWith("https://")) : undefined;
     const memory = Array.isArray(r.memory) ? r.memory.filter((m: any) => m && typeof m.id === "string" && typeof m.title === "string" && VIA.has(m.via))
+      .filter((m:any)=>!("segment" in m) || (segmentSource(m.segment) && !m.event && !m.photo &&
+        Number.isSafeInteger(m.version) && m.version>0 && noteRange(m.range) &&
+        m.range.endChar<=6000 && m.range.endChar-m.range.startChar<=4000))
       .slice(0, r.memory.some((m: any) => m?.photo === true) ? 40 : 8).map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via,
           ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(eventLink(m.event)?{event:eventLink(m.event)}:noteRange(m.range)?{range:noteRange(m.range)}:{})} : {}),
+          ...(m.segment ? {segment:segmentSource(m.segment)} : {}),
           ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
     const ap = r.articlePage;
     const iso = (v:unknown) => typeof v === "string" &&
@@ -173,22 +187,42 @@ export function parseConversation(json: string): SavedConversation | null {
       new Set(ap.selected.map((n:any)=>n.id)).size===ap.selected.length
       ? (ap.selected as Array<{id:string;version:number}>).map(n=>({id:n.id,version:n.version})) : undefined;
     if(articlePage && selected?.length)articlePage.selected=selected;
+    if(articlePage){
+      if(ap.readOnly===true){articlePage.readOnly=true;delete articlePage.nextCursor;}
+      const p=ap.previous;
+      if(ap.partialOrder!==undefined || (ap.selected!==undefined && !selected))articlePage.partialOrder=true;
+      else if(p!==undefined){
+        if(p?.version===1 && p.conversationId===value.id && typeof p.rowId==="string" &&
+           /^[A-Za-z0-9:_-]{1,128}$/.test(p.rowId) && p.rowId!==r.id &&
+           Number.isSafeInteger(p.offset) && p.offset>0 && selected?.length)
+          articlePage.previous={version:1,conversationId:value.id,rowId:p.rowId,offset:p.offset};
+        else articlePage.partialOrder=true;
+      }
+    }
     // Do not trust serialized report pointers/counts. A report is valid only if
     // it maps one-to-one onto the same assistant row's validated selection.
     const rr = r.articleReadReport;
+    const refs=r.role==="assistant" && "noteSources" in r ? parseNoteSources(r.noteSources):undefined;
+    const ordinary=rr?.kind==="cited_note_reads" && Array.isArray(rr.entries) &&
+      rr.entries.length>0 && rr.entries.length<=24 &&
+      new Set(rr.entries.map((e:any)=>e?.id)).size===rr.entries.length;
+    const handles=ordinary ? rr.entries.map((e:any)=>refs?.find(n=>!n.originRowId && !n.event && !n.segment &&
+      n.id===e?.id && n.version===e?.version)) :
+      rr?.kind==="selected_saved_note_reads" ? articlePage?.selected : undefined;
     const validStatuses = new Set<ArticleCoverageStatus>([
       "unread","partial_saved_note","complete_saved_note_text","link_only",
       "empty_saved_note","not_available_or_stale",
     ]);
     const validatedReportEntries: ChatArticleReadReport["entries"]|undefined =
-      r.role==="assistant" && articlePage?.selected?.length &&
-      rr?.kind==="selected_saved_note_reads" &&
-      Number.isSafeInteger(rr.selectedCount) && rr.selectedCount===articlePage.selected.length &&
+      r.role==="assistant" && handles?.length &&
+      Number.isSafeInteger(rr.selectedCount) && rr.selectedCount===handles.length &&
       Array.isArray(rr.entries) && rr.entries.length===rr.selectedCount &&
       rr.entries.every((e:any,i:number)=>{
-        const selectedHandle=articlePage.selected![i];
+        const selectedHandle=handles[i];
+        if(!selectedHandle || (ordinary && (!e?.ranges?.length ||
+          !["complete_saved_note_text","partial_saved_note"].includes(e.status))))return false;
         const full=e?.status==="complete_saved_note_text" ||
-          e?.status==="link_only" || e?.status==="empty_saved_note";
+          e?.status==="empty_saved_note";
         const unknown=e?.status==="unread" || e?.status==="not_available_or_stale";
         const rs=e?.ranges;
         const rangesValid=rs===undefined || (
@@ -203,7 +237,13 @@ export function parseConversation(json: string): SavedConversation | null {
           (!full || (e.totalChars===0 ? rs.length===0 :
             rs.length===1 && rs[0].startChar===0 && rs[0].endChar===e.totalChars))
         );
-        return e && rangesValid && e.selectedIndex===i && e.id===selectedHandle.id &&
+        const text=e?.textRanges;
+        const textValid=text===undefined || (!unknown && Number.isSafeInteger(e.totalChars) &&
+          Array.isArray(text) && text.length<=128 && text.every((s:any,j:number)=>
+            s && Number.isSafeInteger(s.startChar) && Number.isSafeInteger(s.endChar) &&
+            s.startChar>=0 && s.startChar<s.endChar && s.endChar<=e.totalChars &&
+            (j===0||text[j-1].endChar<s.startChar)));
+        return e && rangesValid && textValid && e.selectedIndex===i && e.id===selectedHandle.id &&
           e.version===selectedHandle.version && validStatuses.has(e.status) &&
           Number.isSafeInteger(e.verifiedChars) && e.verifiedChars>=0 &&
           e.verifiedChars<=2_000_000 &&
@@ -211,6 +251,7 @@ export function parseConversation(json: string): SavedConversation | null {
             e.totalChars>=0 && e.totalChars<=2_000_000)) &&
           (!unknown || (e.verifiedChars===0 && e.totalChars===undefined)) &&
           (!full || (e.totalChars!==undefined && e.verifiedChars===e.totalChars)) &&
+          (e.status!=="link_only" || (e.verifiedChars>0 && e.totalChars!==undefined && e.verifiedChars<=e.totalChars)) &&
           (e.status!=="partial_saved_note" || (e.totalChars!==undefined &&
             e.verifiedChars>0 && e.verifiedChars<e.totalChars)) &&
           (e.title===undefined || (typeof e.title==="string" && e.title.length<=160));
@@ -219,12 +260,15 @@ export function parseConversation(json: string): SavedConversation | null {
           status:e.status,verifiedChars:e.verifiedChars,
           ...(e.totalChars!==undefined?{totalChars:e.totalChars}:{}),
           ...(e.title?{title:e.title}:{}),
+          ...(e.textRanges!==undefined ? {textRanges:e.textRanges.map((range:any)=>({
+            startChar:range.startChar,endChar:range.endChar,
+          }))} : {}),
           ...(e.ranges!==undefined ? {ranges:e.ranges.map((range:any)=>({
             startChar:range.startChar,endChar:range.endChar,
           }))} : {}),
         })) : undefined;
     const articleReadReport:ChatArticleReadReport|undefined = validatedReportEntries ?
-      {kind:"selected_saved_note_reads",selectedCount:rr.selectedCount,entries:validatedReportEntries} : undefined;
+      {kind:rr.kind,selectedCount:rr.selectedCount,entries:validatedReportEntries} : undefined;
     const d = r.dialogueSummary;
     const dialogueSummary: DialogueSummaryOrigin | undefined = r.role === "assistant" && d &&
       (d.scope === "all" || d.scope === "last10") &&
@@ -254,12 +298,13 @@ export function parseConversation(json: string): SavedConversation | null {
       ? {...r.inboxTriageReceipt} as InboxTriageReceipt : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       // Preserve the restriction even if every link is obsolete or malformed.
-      ...(r.role==="assistant" && "noteSources" in r ? {noteSources:parseNoteSources(r.noteSources)} : {}),
+      ...(refs ? {noteSources:refs} : {}),
       ...(r.role==="assistant" && "historySources" in r ?
         {historySources:Array.isArray(r.historySources) ? historyLinks(r.historySources) : []} : {}),
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
       ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
+      ...(r.role==="assistant" && validCorrectionReceipt(r.correctionReceipt)?{correctionReceipt:{...r.correctionReceipt}}:{}),
       ...(moveProposal?{moveProposal}:{}),...(moveReceipt?{moveReceipt}:{}),
       ...(sectionProposal?{sectionProposal}:{}),...(sectionReceipt?{sectionReceipt}:{}),
       ...(inboxTriageReceipt?{inboxTriageReceipt}:{}),
@@ -426,4 +471,39 @@ export function conversationRepository(profile: string, onSkipped?: (count: numb
       await db.runAsync("DELETE FROM direct_conversations WHERE id=?", [id]);
     }),
   } satisfies ConversationRepository;
+}
+
+/** Traverse earlier rows of this conversation only. A pointer is not a permission.
+ * A fresh catalogue lookup verifies the whole prefix in one ACL snapshot.
+ * Explicitly pinned protected pages are authorized separately by the host. */
+export function articleOrder(current:Pick<SavedConversation,"id"|"rows">, row:ChatRow) {
+  const page=row.articlePage;
+  if(!page || page.partialOrder || page.readOnly || !page.selected?.length)return;
+  const scope=(p:ChatArticlePage)=>JSON.stringify([p.kind,p.topic,p.dateMode||"saved",
+    p.savedFrom,p.savedBefore,p.startLocal,p.endLocal]);
+  const byId=new Map<string,number>();
+  for(const [i,r] of current.rows.entries()){
+    if(byId.has(r.id))return;
+    byId.set(r.id,i);
+  }
+  let index=byId.get(row.id);
+  if(index===undefined || current.rows[index]!==row)return;
+  const parts=[page];
+  let child=page;
+  while(child.previous){
+    const link=child.previous;
+    const pos=byId.get(link.rowId);
+    if(link.version!==1 || link.conversationId!==current.id || pos===undefined || pos>=index)return;
+    const prior=current.rows[pos],parent=prior.articlePage;
+    if(prior.role!=="assistant" || prior.historySources || !parent || parent.partialOrder ||
+        !parent.selected?.length || !parent.nextCursor || scope(parent)!==scope(page) ||
+        parent.nextCursor.beforeId!==parent.selected.at(-1)?.id ||
+        (parent.previous?.offset??0)+parent.selected.length!==link.offset)return;
+    parts.push(parent);
+    child=parent;
+    index=pos;
+  }
+  const prefix=parts.reverse().flatMap(p=>p.selected!);
+  if(new Set(prefix.map(n=>n.id)).size!==prefix.length)return;
+  return {first:parts[0],prefix};
 }

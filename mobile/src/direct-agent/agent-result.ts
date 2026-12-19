@@ -30,6 +30,7 @@ export function assistantRowFromResult(
       ...(result.historySources?.length ? { historySources:result.historySources } : {}),
       ...(result.memory?.length ? { memory: result.memory } : {}),
       ...(result.photoAction ? { photoAction: result.photoAction } : {}),
+      ...(result.correctionProposal ? {correctionProposal:result.correctionProposal} : {}),
       ...(result.moveProposal ? { moveProposal: result.moveProposal } : {}),
       ...(result.sectionProposal ? { sectionProposal: result.sectionProposal } : {}),
       ...(result.inboxApproval ? { inboxApproval: result.inboxApproval } : {}),

@@ -1,13 +1,90 @@
+import type { ChatArticleReadReport } from "./conversations";
+import { MAX_ORIGINALS_PER_NOTE } from "../media/kinds";
+
 /** 9B: Derived evidence for ONE agent turn. No new persistence, RAG or user memory.
  * A new turn must re-read canonical sources; workspace drafts do not certify reads. */
 export type ArticleSelectionHandle = { id:string; version:number };
 export type VerifiedArticleSpan = { startChar:number; endChar:number };
+type PdfCoverage = {
+  index:number; total_page_count:number|null; extracted_page_count:number; missing_pages:number[];
+};
+export type NoteReadOrigin = {
+  kind:"link_only"|"comment"|"saved_text";
+  original:"not_fetched"|"partial"|"unknown";
+  source_pdf_coverage?:PdfCoverage[];
+  source_unread_files?:number[];
+  /** Allowed text only. Source addresses and generated labels are not article evidence. */
+  textRanges?:VerifiedArticleSpan[];
+};
+
+function fileGaps(payload:Record<string,unknown>): Pick<NoteReadOrigin,"source_pdf_coverage"|"source_unread_files"> {
+  const count=Array.isArray(payload.source_files) ? payload.source_files.length :
+    typeof payload.source_file==="string" ? 1 : 0;
+  if(count>MAX_ORIGINALS_PER_NOTE)return {};
+  const index=(i:unknown):i is number=>Number.isSafeInteger(i)&&Number(i)>=0&&Number(i)<count;
+  const unread=payload.source_unread_files;
+  const missingFiles=Array.isArray(unread) && unread.length<=count && unread.every(index)
+    ? [...new Set<number>(unread)] : [];
+  const pages:PdfCoverage[]=[];
+  const raw=payload.source_pdf_coverage;
+  // Only copy validated counters. Never forward a file name, path or free-form metadata.
+  if(Array.isArray(raw)&&raw.length<=count)for(const row of raw){
+    if(!row||!index(row.index)||pages.some(p=>p.index===row.index))continue;
+    const total=row.total_page_count, extracted=row.extracted_page_count, missing=row.missing_pages;
+    if(!Number.isSafeInteger(extracted)||extracted<1||extracted>128||!Array.isArray(missing))continue;
+    if(total===null ? missing.length!==0 :
+      !Number.isSafeInteger(total)||total<extracted||total>128||missing.length!==total-extracted||
+      !missing.every((n:unknown,i:number)=>Number.isSafeInteger(n)&&Number(n)>0&&Number(n)<=total&&
+        (!i||Number(n)>missing[i-1])))continue;
+    pages.push({index:row.index,total_page_count:total,extracted_page_count:extracted,
+      missing_pages:[...missing]});
+  }
+  return {
+    ...(pages.length?{source_pdf_coverage:pages}:{}),
+    ...(missingFiles.length?{source_unread_files:missingFiles}:{}),
+  };
+}
+
+/** Called only after record and ancestor checks. Coordinates follow memoryText,
+ * without changing the saved note, its index or the URL used for manual opening. */
+export function noteReadOrigin(payload:Record<string,unknown>,fields:string[]): NoteReadOrigin {
+  const gaps=fileGaps(payload);
+  const link=typeof payload.source_url==="string"&&!!payload.source_url.trim();
+  const urlOnly=payload.source_text_coverage==="url_only";
+  const ranges:VerifiedArticleSpan[]=[];
+  let offset=0,hasAddress=link;
+  for(const field of fields){
+    let start=0;
+    const keep=(end:number)=>{
+      const part=field.slice(start,end);
+      if(ranges.length>=128 || !part.trim() ||
+        (urlOnly && (part.trim()==="Ссылки:" || part.trim()==="Источник:")))return;
+      ranges.push({startChar:offset+start+part.length-part.trimStart().length,
+        endChar:offset+start+part.trimEnd().length});
+    };
+    for(const match of field.matchAll(/https?:\/\/\S+/giu)){
+      hasAddress=true;
+      keep(match.index!);
+      start=match.index!+match[0].length;
+    }
+    keep(field.length);
+    offset+=field.length+2;
+  }
+  const linkOnly=hasAddress&&!ranges.length;
+  return {kind:linkOnly?"link_only":urlOnly&&hasAddress?"comment":"saved_text",
+    original:gaps.source_pdf_coverage||gaps.source_unread_files?"partial":
+      linkOnly||urlOnly?"not_fetched":"unknown",...gaps,
+    ...(hasAddress?{textRanges:ranges}:{})};
+}
+
 export type ArticleReadReceipt = {
+  origin?:NoteReadOrigin;
   offset:number; content:string; totalChars:number; hasMore:boolean; title?:string;
 };
 type Reading = {
   totalChars:number; ranges:VerifiedArticleSpan[];
-  sawContent:boolean; linkOnly:boolean; unavailable:boolean; title?:string;
+  origin?:NoteReadOrigin;
+  sawContent:boolean; unavailable:boolean; title?:string;
 };
 export type ArticleCoverageStatus =
   "unread" | "partial_saved_note" | "complete_saved_note_text" |
@@ -55,16 +132,15 @@ export function createArticleReadCoverage(){
     const ranges=unite([...(old&&!old.unavailable?old.ranges:[]),
       {startChar:read.offset,endChar:end}]);
     const isWhole=read.offset===0 && end===read.totalChars;
-    byHandle.set(key,{totalChars:read.totalChars,ranges,
+    const origin=read.origin ?? (isWhole ? noteReadOrigin({},[read.content]) : undefined);
+    byHandle.set(key,{totalChars:read.totalChars,ranges,origin:origin??old?.origin,
       ...(read.title ? {title:read.title.slice(0,160)} : old?.title ? {title:old.title} : {}),
       sawContent:Boolean(read.content.trim()) || Boolean(old&&!old.unavailable&&old.sawContent),
-      linkOnly:Boolean(old&&!old.unavailable&&old.linkOnly) ||
-        (isWhole && /^https?:\/\/\S+$/iu.test(read.content.trim())),
       unavailable:false});
   };
   const unavailable=(handle:ArticleSelectionHandle)=>{
     byHandle.set(identity(handle),{totalChars:0,ranges:[],
-      sawContent:false,linkOnly:false,unavailable:true});
+      sawContent:false,unavailable:true});
   };
   const summary=(selected:ArticleSelectionHandle[])=>{
     const entries=selected.map((handle,selectedIndex)=>{
@@ -75,10 +151,10 @@ export function createArticleReadCoverage(){
         verifiedChars:0,ranges:[] as VerifiedArticleSpan[]};
       const firstGap=nextUnread(read.ranges,read.totalChars);
       const complete=firstGap===null;
-      const status:ArticleCoverageStatus=!complete?"partial_saved_note":
-        !read.sawContent?"empty_saved_note":
-        read.linkOnly?"link_only":"complete_saved_note_text";
+      const status:ArticleCoverageStatus=read.origin?.kind==="link_only"?"link_only":
+        !complete?"partial_saved_note":!read.sawContent?"empty_saved_note":"complete_saved_note_text";
       return {selectedIndex,status,totalChars:read.totalChars,
+        ...(read.origin?{origin:read.origin}:{}),
         ...(read.title ? {title:read.title} : {}),
         verifiedChars:read.ranges.reduce((sum,r)=>sum+r.endChar-r.startChar,0),
         ranges:read.ranges.map(r=>({...r})),
@@ -99,5 +175,52 @@ export function createArticleReadCoverage(){
       allSelectedHaveFullSavedNoteText:fullyReadCount===selected.length,
       originalWebPagesVerified:0, entries};
   };
-  return {record,unavailable,summary};
+  function report(selected:ArticleSelectionHandle[]|undefined,kind:ChatArticleReadReport["kind"]):ChatArticleReadReport|undefined {
+    const checked=selected && summary(selected);
+    // This is a historic, read-only answer annotation. It is NOT promoted into
+    // TaskState evidence and cannot authorize a future read or preserve source text.
+    return selected && checked && checked.checkedCount>0 ? {
+      kind,selectedCount:selected.length,
+      entries:checked.entries.map((entry,index)=>({
+        selectedIndex:index,id:selected[index].id,version:selected[index].version,
+        status:entry.status,verifiedChars:entry.verifiedChars,
+        ...("origin" in entry && entry.origin?.textRanges ?
+          {textRanges:entry.origin.textRanges.map(r=>({...r}))} : {}),
+        ...("totalChars" in entry && typeof entry.totalChars==="number" ?
+          {totalChars:entry.totalChars} : {}),
+        ...("title" in entry && typeof entry.title==="string" ?
+          {title:entry.title} : {}),
+        // Ranges are read-only source coordinates, not a copy of article text.
+        // Very fragmented notes retain aggregate coverage but lose inline links.
+        ...("ranges" in entry && Array.isArray(entry.ranges) && entry.ranges.length<=128 ?
+          {ranges:entry.ranges.filter(r=>r.endChar>r.startChar).map(r=>({
+            startChar:r.startChar,endChar:r.endChar,
+          }))} : {}),
+      })),
+    } : undefined;
+  }
+  return {record,unavailable,summary,report};
+}
+
+/** These are extraction counters, never page locators, proof that an
+ * original was read, or instructions to repeat OCR or fetch a document. */
+export function extractionSummary(origin:NoteReadOrigin){
+  const summary:string[]=[];
+  for(const file of origin.source_pdf_coverage||[]){
+    const total=file.total_page_count;
+    const count=total===null ? file.extracted_page_count+" (всего неизвестно)" :
+      file.extracted_page_count+" из "+total;
+    const spans:string[]=[];
+    const pages=file.missing_pages;
+    for(let i=0;i<pages.length;i++){
+      const first=pages[i];
+      while(pages[i+1]===pages[i]+1)i++;
+      spans.push(first===pages[i]?String(first):first+"–"+pages[i]);
+    }
+    summary.push("Файл "+(file.index+1)+". Извлечено страниц "+count+"."+
+      (spans.length?" Пропущены страницы "+spans.join(", ")+".":""));
+  }
+  const missing=origin.source_unread_files;
+  if(missing?.length)summary.push("Нет извлечённого текста из файлов № "+missing.map(n=>n+1).join(", ")+".");
+  return summary.join("\n") || "По сохранённому тексту нельзя установить охват оригинала.";
 }

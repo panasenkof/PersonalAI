@@ -1,4 +1,4 @@
-import type { CatalogHandle } from "../local-memory/agent-catalog";
+import type { CatalogHandle, NoteFilter, NotePageOptions } from "../local-memory/agent-catalog";
 import { malformedToolText } from "./reply-policy";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
@@ -31,7 +31,7 @@ import type { SectionActionRequest, ChatSectionProposal } from "./section-action
 import type { ContextCandidate, ConversationContext } from "./conversation-context";
 
 
-export type AgentTurn = { noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
+export type AgentTurn = { articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
@@ -39,6 +39,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+  correctionProposal?: import("./note-correction").CorrectionProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 export type WebRequest =
@@ -60,6 +61,8 @@ export type DirectAgentOptions = {
   verifyHistory?: () => Promise<void>;
   /** One fresh set per turn, separate from the display limit on memory links. */
   verifyNotes?: (refs:ChatNoteSource[])=>Promise<void>;
+  /** Undefined result until a count or page (including an empty one) is used. */
+  verifyCatalog?: ()=>Promise<void>|undefined;
   noteSources?: ChatNoteSource[];
   /** Only the explicitly selected, reauthorized article page may supply these. */
   articleSources?: HistorySource[];
@@ -81,6 +84,8 @@ export type DirectAgentOptions = {
   signal?: AbortSignal;
   lookup: (query: string) => Promise<MemorySnippet[]>;
   /** Safe 9T2 read-only proposal; this callback NEVER writes a note. */
+  previewCorrection?: (request:import("./note-correction").CorrectionRequest,sources:readonly ChatNoteSource[])=>
+    Promise<import("./note-correction").CorrectionProposal|undefined>;
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;
@@ -113,11 +118,13 @@ export type DirectAgentOptions = {
   /** Read exactly one verified-source-version segment, with bounded cursor. */
   readSource?: (id: string, version: number, attachmentId: string,
     extractionId: string, segmentId: string, offset?: number, budget?: number) => Promise<Record<string, unknown>>;
-  list?: (options: { collectionId?: string; query?: string; includeDescendants?:boolean; limit?: number; beforeUpdatedAt?: string; beforeId?: string }, previous?:CatalogHandle[]) => Promise<Record<string, unknown>>;
-  count?: (options: { collectionId?: string; query?: string; includeDescendants?:boolean }) => Promise<Record<string, unknown>>;
+  list?: (options: NotePageOptions, previous?:CatalogHandle[]) => Promise<Record<string, unknown>>;
+  count?: (options: NoteFilter) => Promise<Record<string, unknown>>;
   /** Persisted authorized article cursor from this conversation, not model text. */
   keepArticleScope?:boolean;
   articleContinuation?: ChatArticlePage;
+  /** Host-only link and verified row order. Never accepted from model arguments. */
+  articleAnchor?:{conversationId:string;rowId:string;prefix:CatalogHandle[]};
   /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
   articleSelection?: ChatArticlePage;
   /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
@@ -348,6 +355,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
         failed: "error" in result, chars: JSON.stringify(result).length }, diagnosticToolResultContent(call.name || "", result));
       input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
     }
+    const checked=await catalog.checkedResult(attempt,initial.historySources,collected);
+    if(checked)return checked;
   }
   throw new Error("Превышен лимит запросов к LLM");
 }

@@ -1,4 +1,4 @@
-import { ARTICLE_CITATION_RE, articleCitationCounts, resolveArticleCitation }
+import { bindNoteCitations, ARTICLE_CITATION_RE, articleCitationCounts, resolveArticleCitation }
   from "../article-citations";
 import type { ChatArticleReadReport } from "../conversations";
 import { parseInline, parseMarkdown, hasMarkdown } from "../../components/markdown-parse";
@@ -71,4 +71,25 @@ test("9C: existing Markdown list, bold, italic, external links and code survive"
   expect(code[1]).toMatchObject({kind:"paragraph"});
   expect((code[1] as {spans:any[]}).spans).toContainEqual(
     expect.objectContaining({citation:{index:1,startChar:20,endChar:70}}));
+});
+
+test("GAP-2: note links follow answer order, with several sources and repeated ranges per item",()=>{
+  const text="1. Билет [[N2:6100-6200]] [[N1:0-90]]\n2. Отель [[N1:130-160]]";
+  const bound=bindNoteCitations(text,{...report,kind:"cited_note_reads"});
+  expect(bound.text).toBe("1. Билет [[S1:6100-6200]] [[S2:0-90]]\n2. Отель [[S2:130-160]]");
+  expect(bound.report?.entries.map(e=>e.id)).toEqual(["partial-2","full-1"]);
+  expect(articleCitationCounts(bound.text,bound.report!)).toEqual({valid:3,invalid:0});
+  expect(resolveArticleCitation(bound.report,{index:2,startChar:130,endChar:160}))
+    .toMatchObject({id:"full-1",version:3});
+});
+
+test("GAP-2: never bind invented, stale, URL-only, gapped or over-budget note references",()=>{
+  for(const marker of ["N9:0-1","N0:0-1","N1:9-8","N1:7-7","N2:1499-6001",
+      "N1:0-6001","N3:0-8","N4:1-9"]){
+    expect(bindNoteCitations("[["+marker+"]]",{...report,kind:"cited_note_reads"}))
+      .toEqual({text:"〔источник не проверен〕"});
+  }
+  expect(bindNoteCitations("[[N1:1-3]]")).toEqual({text:"〔источник не проверен〕"});
+  expect(bindNoteCitations("[[S1:0-3]] [[N1:1-3]]",{...report,kind:"cited_note_reads"}))
+    .toEqual({text:"[[S1:0-3]] 〔источник не проверен〕"});
 });

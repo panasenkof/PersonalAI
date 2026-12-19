@@ -23,9 +23,10 @@ import { MemoryConflictError } from "../local-memory/types";
 import { noteHistoryLabel } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord, RevisionRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
+import { noteSourcePassage } from "./noteSourcePassage";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { collectionTree, ensureSections } from "../local-memory/sections";
-import { MEMORY_KINDS, defaultKind, memoryText } from "../local-memory/search-index";
+import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import { KIND_NAMES } from "../direct-agent/fact-tool";
 import { scheduleIndexTerms } from "../direct-agent/enrich-runner";
@@ -83,7 +84,8 @@ export function MemoryNoteScreen() {
     start: () => void;
   }>(null);
   const [repeatMessage, setRepeatMessage] = useState<string | null>(null);
-  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]); setConfirmKind(null); } }); return () => { off(); extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckSequence.current++; }; }, []);
+  const sourceLock = useRef(0);
+  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { sourceLock.current++; extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]); setConfirmKind(null); } }); return () => { off(); extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckSequence.current++; }; }, []);
   const repository = useRef<SqliteMemoryRepository | null>(null); const alive = useRef(true); const pending = useRef(false);
   const loadSequence = useRef(0);
   const [editing, setEditing] = useState(!route.params?.entityId || route.params?.edit === true);
@@ -166,7 +168,8 @@ const [termsOpen, setTermsOpen] = useState(false);
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
     const sequence = ++loadSequence.current;
-    setLinkedSource(undefined);
+    const openedAtLock=sourceLock.current;
+    setSelected(null); setLinkedSource(undefined);
     const stillCurrent = () => alive.current && loadSequence.current === sequence && activeProfile.current === profile;
     alive.current = true; sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); setLoading(true); setAiField(null); setError(""); setMetadataOpen(false); setFileContentOpen(false); setTermsOpen(false); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]);
     void (async () => {
@@ -183,32 +186,7 @@ const [termsOpen, setTermsOpen] = useState(false);
         ? await chatStore.prepareReplyNote(route.params.chatReply)
         : null;
       if (!stillCurrent()) return;
-      sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
-      setReadingTask(note && task?.version===note.record_version ? task : undefined);
-      repository.current = db; setCollections(sections); setSelected(note); setExtractedText(String(note?.payload.extracted_text || "")); setAllowAgent(false);
       const link=route.params?.eventSource;
-      if(link?.event && note) {
-        const ref=link.event;
-        const event=await db.observation(ref.id);
-        const value=event?.payload[ref.field];
-        // The note and the event may change independently during navigation.
-        // Recheck both and the entire folder path in a single database read.
-        const current=note.id===link.id && note.record_version===link.version &&
-          event?.entity_id===note.id && event.record_version===ref.version &&
-          await db.noteSourcesCurrent([link]);
-        if(!stillCurrent()) return;
-        if(current && ["text","body"].includes(ref.field) && typeof value==="string" &&
-           ref.startChar>=0 && ref.endChar>ref.startChar && ref.endChar<=value.length)
-          setLinkedSource(value.slice(ref.startChar,ref.endChar));
-      } else if (link?.range && note && note.id===link.id && note.record_version===link.version) {
-        const {startChar,endChar}=link.range;
-        const text=memoryText(note.payload);
-        if(Number.isSafeInteger(startChar) && Number.isSafeInteger(endChar) && startChar>=0 &&
-          endChar>startChar && endChar<=text.length && await db.noteSourcesCurrent([link])) {
-          if(!stillCurrent()) return;
-          setLinkedSource(text.slice(startChar,Math.min(endChar,startChar+900))+(endChar-startChar>900?"…":""));
-        }
-      }
       const initialTitle = note?.title || fromChat?.title || "";
       const initialBody = note ? String(note.payload.body || "") : fromChat?.body || "";
       const initialCollection = note?.collection_id || route.params?.collectionId ||
@@ -218,6 +196,19 @@ const [termsOpen, setTermsOpen] = useState(false);
       const indexTerms = note ? await db.indexTerms(note.id) : [];
       const initialTerms = (indexTerms.find(x => x.source === "user")?.terms || []).join(", ");
       if (!stillCurrent()) return;
+      // Publish neither the parent nor its actions while a source is being
+      // resolved. Check both versions and the folder path after all awaits.
+      if (link) {
+        const excerpt=await noteSourcePassage(profile,db,note,link);
+        if (!stillCurrent()) return;
+        if (sourceLock.current!==openedAtLock || !localMemorySessionUnlocked())
+          throw new Error(link.event ? "Событие изменилось или больше недоступно." :
+            link.range ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
+        setLinkedSource(excerpt);
+      }
+      sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
+      setReadingTask(note && task?.version===note.record_version ? task : undefined);
+      repository.current = db; setCollections(sections); setSelected(note); setExtractedText(String(note?.payload.extracted_text || "")); setAllowAgent(false);
       baseline.current = { title: initialTitle, body: initialBody, collectionId: initialCollection, kind: initialKind, names: initialNames, terms: initialTerms };
       setTerms(initialTerms); setModelTerms(indexTerms.filter(x => x.source.startsWith("model:")).flatMap(x => x.terms));
       kindTouched.current = false;
@@ -245,6 +236,9 @@ const [termsOpen, setTermsOpen] = useState(false);
   const save = () => run(async db => {
     if (voiceActive) throw new Error("Завершите диктовку перед сохранением.");
     if (!title.trim() && !body.trim()) throw new Error("Введите заголовок или текст записи.");
+    const lock=sourceLock.current,sequence=loadSequence.current;
+    const active=()=>alive.current && activeProfile.current===profile && repository.current===db &&
+      sequence===loadSequence.current && sourceLock.current===lock && localMemorySessionUnlocked();
     let collection = collectionId;
     if (!collection) {
       const all = await db.listCollections();
@@ -267,22 +261,31 @@ const [termsOpen, setTermsOpen] = useState(false);
        !fromChat || sourceAtOpen.current?.body !== fromChat.body))
       throw new Error("Исходный ответ или профиль изменился. Откройте ответ из диалога заново.");
     const finalTitle = title.trim() || body.trim().split("\n")[0].slice(0, 80);
-    const payload: Record<string,unknown> = { ...selected?.payload, type: "note", title: finalTitle,
+    const base=baseline.current;
+    const extractedChanged=extractedText!==String(selected?.payload.extracted_text||"");
+    const payload:Record<string,unknown>=selected ? {
+      ...selected.payload,
+      ...(title!==base.title?{title:finalTitle}:{}),
+      ...(body!==base.body?{body}:{}),
+      ...(extractedChanged?{extracted_text:extractedText}:{}),
+    } : { type: "note", title: finalTitle,
       // H-SAVE1a preserves Markdown and its trailing newlines exactly;
       // ordinary hand-written notes retain the established trim behavior.
       body: fromChat ? body : body.trim(), extracted_text: extractedText.trim(),
       ...(fromChat ? { chat_origin: { ...fromChat.provenance, label: fromChat.provenance.kind === "dialogue_summary" ? "Итог диалога" : "Ответ ИИ",
         savedAt: new Date().toISOString() } } : {}) };
-    const base = baseline.current;
     const cardFields = { kind, aliases: splitNames(namesForSave.current), userTerms: splitNames(terms) };
     if (selected) {
-      const textChanged = allowAgent || extractedText !== String(selected.payload.extracted_text || "") || title !== base.title || body !== base.body || collectionId !== base.collectionId;
+      const textChanged = allowAgent || extractedChanged || title !== base.title || body !== base.body || collectionId !== base.collectionId;
       const metadataChanged = kind !== base.kind || cardFields.aliases.join(",") !== splitNames(base.names).join(",") || terms.trim() !== base.terms.trim();
       if (textChanged || metadataChanged) {
         // One durable entity revision, aliases and user-owned terms. Failure rolls back all.
         await db.reviseEntity(selected.id, selected.record_version, payload,
           allowAgent ? "Разрешён доступ агенту" : beforeAi ? "Подтверждённая правка ИИ" : "Редактирование записи",
-          collection, allowAgent, undefined, cardFields);
+          collection, allowAgent, undefined, metadataChanged?cardFields:undefined,
+          {active,source:route.params?.eventSource ??
+            (route.params?.fromChat?{id:selected.id,version:selected.record_version}:undefined)});
+        if(!active())return;
       }
     } else {
       await db.createEntity({ collection_id: collection, domain: "notes", title: finalTitle, payload, kind,
@@ -520,10 +523,10 @@ const [termsOpen, setTermsOpen] = useState(false);
       {!loading && repository.current ? <>
         {!editing ? <>
           {selected && route.params?.fromChat && <Hint id="source"/>}
-          {selected && route.params?.eventSource ? <Text selectable style={{color:t.text}}>
+          {selected && (route.params?.eventSource?.range || route.params?.eventSource?.event) ? <Text selectable style={{color:t.text}}>
             {route.params.eventSource.range
-              ? linkedSource ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."
-              : linkedSource ? "Событие из ответа ИИ · "+linkedSource : "Событие изменилось или больше недоступно."}
+              ? selected.record_version===route.params.eventSource.version && linkedSource ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."
+              : selected.record_version===route.params.eventSource.version && linkedSource ? "Событие из ответа ИИ · "+linkedSource : "Событие изменилось или больше недоступно."}
           </Text> : null}
           {selected && profile && route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading} key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} onRecognize={!editing && !busy && !reading && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
           {profile && selected && !route.params?.verifiedOriginal && !route.params?.photoAttachmentId && memoryNoteHasPhoto(selected) ? <Pressable
@@ -789,4 +792,3 @@ const [termsOpen, setTermsOpen] = useState(false);
       }} />
   </KeyboardAvoidingView>;
 }
-

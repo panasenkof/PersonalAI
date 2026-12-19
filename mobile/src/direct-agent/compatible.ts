@@ -143,6 +143,8 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
           content: JSON.stringify(toolResult) });
       }
     }
+    const checked=await catalog.checkedResult(attempt,search.historySources);
+    if(checked)return checked;
   }
   throw new Error("Превышен лимит запросов к LLM");
 }

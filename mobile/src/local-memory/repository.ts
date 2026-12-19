@@ -1,5 +1,6 @@
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import type { NoteSource } from "./types";
+import { fingerprintExtractionSource } from "./extractions";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
 import { readTrashPurgeSnapshot } from "./trash-clear";
 import { MemoryHygieneService } from "./hygiene";
@@ -15,7 +16,7 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, correctNote, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteCardFields } from "./repository/entities";
 import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
@@ -45,16 +46,44 @@ import { now, uid, TEXT, type SQL, type Row } from "./repository/shared";
 export class SqliteMemoryRepository implements MemoryRepository {
   constructor(private readonly db: SQL) {}
 
-  /** One snapshot and one SQL round trip, even for paged model calls.
-   * Do not retrieve bodies or trust a precomputed list of allowed IDs. */
+  /** One query for ordinary references. Only extraction references need
+   * the additional manifest check, once per original in the same snapshot. */
   async noteSourcesCurrent(sources:readonly NoteSource[]):Promise<boolean> {
     if (!sources.length) return false;
+    if(!sources.some(s=>s.segment))return this.referencesCurrent(sources);
+    let current=false;
+    await withUnlockedTransaction(this.db,async ()=>{current=await this.currentInTransaction(sources);});
+    return current;
+  }
+  private async currentInTransaction(sources:readonly NoteSource[]){
+    if(!sources.length || !await this.referencesCurrent(sources))return false;
+    const seen=new Map<string,string>();
+    for(const {segment:s} of sources) {
+      if(!s)continue;
+      const version=seen.get(s.attachmentId) ??
+        await fingerprintExtractionSource(this.db,s.attachmentId).catch(()=>null);
+      if(!version || version!==s.sourceVersion)return false;
+      seen.set(s.attachmentId,version);
+    }
+    return true;
+  }
+  private async referencesCurrent(sources:readonly NoteSource[]) {
     const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
       FROM json_each(?) s JOIN memory_entities e ON e.id=json_extract(s.value,'$.id')
       LEFT JOIN memory_observations o ON o.id=json_extract(s.value,'$.event.id') AND o.entity_id=e.id
       WHERE e.record_version=json_extract(s.value,'$.version') AND e.record_status='active'
         AND e.domain='notes' AND e.sensitivity IN ('standard','inherit')
         AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
+        AND (json_type(s.value,'$.segment') IS NULL OR
+          (json_type(s.value,'$.event') IS NULL AND EXISTS (
+            SELECT 1 FROM memory_extraction_segments g
+              JOIN memory_extractions r ON r.id=g.extraction_id
+              JOIN memory_attachments a ON a.id=r.attachment_id
+            WHERE g.id=json_extract(s.value,'$.segment.segmentId')
+              AND r.id=json_extract(s.value,'$.segment.extractionId')
+              AND a.id=json_extract(s.value,'$.segment.attachmentId') AND a.entity_id=e.id
+              AND r.source_version=json_extract(s.value,'$.segment.sourceVersion')
+              AND r.status IN ('complete','partial'))))
         AND (json_type(s.value,'$.event') IS NULL OR
           (o.sensitivity IN ('standard','inherit') AND o.record_version=json_extract(s.value,'$.event.version')))`,
       [JSON.stringify(sources)]);
@@ -153,8 +182,15 @@ export class SqliteMemoryRepository implements MemoryRepository {
   createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
     return createEntity(this.db,item,writeAttachment,cardFields);
   }
-  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
-    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields);
+  correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
+    return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
+  }
+  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+    editor?:{active:()=>boolean;source?:NoteSource}): Promise<EntityRecord> {
+    const source=editor?.source;
+    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields,
+      editor && {active:editor.active,current:source?async()=>source.id===id && source.version===expectedVersion &&
+        this.currentInTransaction([source]):undefined});
   }
   setEntityStatus(id: string, expectedVersion: number, status: "active"|"archived"): Promise<EntityRecord> {
     return setEntityStatus(this.db,id,expectedVersion,status);

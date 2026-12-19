@@ -343,3 +343,19 @@ test("X017: a link is local to the profile, author and complete original, includ
   expect(await open()).toBeUndefined();
   db.close();
 });
+
+test("GAP-2: ordinary inline links survive reload only with current-turn note dependencies",()=>{
+  const entry={id:"n",version:4,selectedIndex:0,status:"partial_saved_note",totalChars:10,verifiedChars:3,
+    ranges:[{startChar:2,endChar:5}]};
+  const source={id:"n",version:4};
+  const read=(noteSources:unknown,entries:unknown[]=[entry])=>parseConversation(JSON.stringify({
+    id:"c",createdAt:"now",updatedAt:"now",rows:[{id:"r",role:"assistant",text:"1. Факт [[S1:2-5]]",
+    noteSources,articleReadReport:{kind:"cited_note_reads",selectedCount:entries.length,entries}}]}))!.rows[0];
+  expect(read([source]).articleReadReport?.entries).toEqual([entry]);
+  for(const refs of [undefined,[],[{...source,originRowId:"other"}],[{...source,version:5}],
+      [{...source,id:"another"}],[source,null],[{...source,event:{id:"event",version:2,field:"body",startChar:0,endChar:1}}]])
+    expect(read(refs).articleReadReport).toBeUndefined();
+  for(const entries of [[{...entry,verifiedChars:4}],[entry,{...entry,selectedIndex:1}],
+    [{...entry,status:"link_only"}],[{...entry,ranges:undefined}],[]])
+    expect(read([source],entries).articleReadReport).toBeUndefined();
+});
