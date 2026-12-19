@@ -7,7 +7,7 @@ import { standardCollectionIds } from "../local-memory/sections";
 
 type Passage=Extract<NoteCorrection,{original:string}>;
 export type CorrectionRequest=Omit<Passage,"collectionId"|"left"|"right">;
-export type CorrectionProposal={title:string;change:Passage;sources:readonly NoteSource[]};
+export type CorrectionProposal={transition?:true;title:string;change:Passage;sources:readonly NoteSource[]};
 export type CorrectionReceipt=Extract<NoteCorrection,{undoRevision:string}> & {undone?:boolean};
 
 export function validCorrectionReceipt(raw:unknown):raw is CorrectionReceipt{
@@ -30,7 +30,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
   if(!await repo.noteSourcesCurrent([{id,version}]))return;
   const note=await repo.entity(id);
   if(!note || note.record_version!==version || note.domain!=="notes" || note.record_status!=="active" ||
-     note.source_kind!=="user" || !["device","device-approved-agent"].includes(note.source_ref??"") ||
+     note.payload.chat_origin!=null || note.source_kind!=="user" || !["device","device-approved-agent"].includes(note.source_ref??"") ||
      !["standard","inherit"].includes(note.sensitivity) ||
      !standardCollectionIds(await repo.listCollections()).has(note.collection_id))return;
   const body=note.payload.body;

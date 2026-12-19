@@ -374,7 +374,7 @@ test.each(["same batch","unread","mixed","declined","out of range","forged"] as 
   catalog.forRequest(4);
   if(variant!=="unread")expect(await catalog.run("read_local_note",{id,version})).toMatchObject({citeAs:"N1"});
   if(variant!=="same batch")catalog.forRequest(3);
-  const correction={at:variant==="out of range"?"N1:0-5":"N1:0-4",original:content,replacement:"сад"};
+  const correction={kind:"error",at:variant==="out of range"?"N1:0-5":"N1:0-4",original:content,replacement:"сад"};
   expect(await catalog.run("read_local_note",{correction,...(variant==="mixed"?{totals:[]}: {})}))
     .toMatchObject({error:"unverified_correction"});
   expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);

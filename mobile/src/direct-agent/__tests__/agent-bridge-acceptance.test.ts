@@ -1806,7 +1806,7 @@ test.each(connections)("R1 %s: preview only the second passage, approve once, un
   const ref={id:item.id,version:1};
   const startChar=raw.lastIndexOf("юг");
   const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
-  const correction={at:"N1:"+startChar+"-"+(startChar+2),original:"юг",replacement:"запад"};
+  const correction={kind:"error",at:"N1:"+startChar+"-"+(startChar+2),original:"юг",replacement:"запад"};
   const read=()=>step(provider,"read_local_note",{...args,...ref});
   const edit=(changes={})=>withProse(provider,step(provider,"read_local_note",{...args,correction:{...correction,...changes}}),"Всё уже исправлено.");
   const {store,repo,runner,records,transport}=fixture([read(),edit()]);
@@ -1875,4 +1875,85 @@ test.each(["dismiss","revoked","lock","lock in flight"])("R1: invalidate a priva
     expect(storage.withLocalMemoryDatabase).not.toHaveBeenCalled();
     expect(runner).toHaveBeenCalledTimes(1);
   }finally{store.dispose();}
+});
+
+test.each(connections)("X005 %s: same source, original error vs later change, exact owner words through SQLite",async(provider,baseUrl,model)=>{
+  const {NodeSqlite}=require("../../../eval/evaluate");
+  const {readApprovedNote:read}=jest.requireActual("../memory");
+  const local=require("../../local-memory/storage").withLocalMemoryDatabase as jest.Mock;
+  for(const [title,old,next,event] of [
+    ["Теплица","плёнка","стекло","В июне заменил плёнку стеклом"],
+    ["Коллекция","антресоль","склад","В июне перенёс коллекцию на склад"],
+  ])for(const kind of ["error","transition","forged"]){
+    const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+    const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
+    const c=await notes.createCollection({name:"Дом",slug:"house",sensitivity:"standard"});
+    const raw=title+" — "+old+".";
+    const note=await notes.createEntity({collection_id:c.id,domain:"notes",title,source_kind:"user",source_ref:"device",payload:{body:raw}});
+    const ref={id:note.id,version:1};
+    const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
+    const correction={kind:kind==="forged"?"transition":kind,at:"N1:"+raw.indexOf(old)+"-"+(raw.length-1),
+      original:old,replacement:kind==="error"?next:kind==="transition"?event:event+" 10 июня"};
+    const {store,transport}=fixture([
+      step(provider,"read_local_note",{...args,...ref}),
+      step(provider,"read_local_note",{...args,correction}),
+    ]);
+    try{
+      local.mockImplementation(async(_profile,fn)=>fn(db));
+      (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title,body:raw}]);
+      (readApprovedNote as jest.Mock).mockImplementation((p,id,v,from,limit)=>read(p,id,v,from,limit,notes));
+      await store.initialize();
+      store.setQuestion(kind==="error"?"Я ошибся. "+title+" — всегда "+next:event);
+      await store.send({...settings,baseUrl,provider,model});
+      expect(transport).toHaveBeenCalledTimes(2);
+      const row=store.getSnapshot().conversations[0].rows.at(-1)!;
+      if(kind==="forged"){
+        expect(row.correctionProposal).toBeUndefined();
+        expect((await notes.entity(note.id)).record_version).toBe(1);
+        continue;
+      }
+      expect(row.correctionProposal).toBeDefined();
+      const view=require("../proposals").rowProposal(row,row.correctionProposal).handler.present(row.correctionProposal);
+      expect(view.heading).toContain(kind==="transition"?"изменение":"ошибку");
+      await store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
+      const now=await read("guest",note.id,2,0,500,notes);
+      if(kind==="error"){
+        expect(now.content).toBe(title+" — "+next+".");
+        expect(now.content).not.toContain(old);
+      }else{
+        expect(now.content).toContain(old);
+        expect(now.content).toContain(event);
+        expect(now.content).not.toMatch(/\d/);
+      }
+      expect((await notes.revisions("entity",note.id))[0].before_state.payload.body).toBe(raw);
+    }finally{local.mockReset();store.dispose();db.close();}
+  }
+});
+
+test.each(connections)("S08 %s: conflicting evidence, independent objects and answer-only correction leave memory intact",async(provider,baseUrl,model)=>{
+  for(const [question,raw,answer] of [
+    ["Какой телефон у поставщика?","Был A. С 5 ноября B. C без даты.","B указан с 5 ноября. Для C дата неизвестна, порядок не подтверждён."],
+    ["У меня появилась и вторая машина","Машина А в гараже.","Первая машина остаётся у вас?"],
+    ["Исправь только свой ответ","Отгрузка в среду.","Отгрузка в среду."],
+  ]){
+    const ref={id:"evidence",version:1};
+    const {store,transport,records}=fixture([step(provider,"read_local_note",ref),
+      step(provider,undefined,{},answer+" [[N1:0-"+raw.length+"]]")]);
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Сведения",body:raw}]);
+    (readApprovedNote as jest.Mock).mockResolvedValue({id:ref.id,revision:1,title:"Сведения",content:raw,offset:0,
+      totalChars:raw.length,hasMore:false,evidence:{recordId:ref.id,recordVersion:1,startChar:0,endChar:raw.length,coverage:"complete"}});
+    try{
+      await store.initialize();store.setQuestion(question);
+      await store.send({...settings,baseUrl,provider,model});
+      expect(transport).toHaveBeenCalledTimes(2);
+      const chat=store.getSnapshot().conversations[0],row=chat.rows.at(-1)!;
+      expect(row.text).toBe(answer+" [[S1:0-"+raw.length+"]]");
+      expect(row.articleReadReport?.entries[0]).toMatchObject(ref);
+      expect(row.correctionProposal).toBeUndefined();
+      expect(chat.drafts).toEqual([]);
+      expect(JSON.stringify(records.get(chat.id))).not.toContain("correctionReceipt");
+      expect(saveApprovedNote).not.toHaveBeenCalled();
+      expect(require("../../local-memory/storage").withLocalMemoryDatabase).not.toHaveBeenCalled();
+    }finally{store.dispose();}
+  }
 });

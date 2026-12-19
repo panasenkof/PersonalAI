@@ -233,12 +233,13 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   kind:"correct_note",
   fromRow:row=>row.role==="assistant"?row.correctionProposal:undefined,
   receiptFromRow:row=>row.role==="assistant"?row.correctionReceipt:undefined,
-  present:({title,change:c})=>({
-    heading:"Исправить ошибку в заметке?",
+  present:({title,change:c,transition})=>({
+    heading:transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
     lines:[title,"Было — "+c.left+"«"+c.original+"»"+c.right,
       "Станет — "+c.left+"«"+c.replacement+"»"+c.right],
-    note:"Изменится только этот фрагмент, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
-    confirmLabel:"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
+    note:transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
+      "Изменится только этот фрагмент, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
+    confirmLabel:transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
   }),
   presentReceipt:r=>({text:r.undone?"Правка отменена":"Фрагмент исправлен",
     undoable:!r.undone,undone:Boolean(r.undone)}),

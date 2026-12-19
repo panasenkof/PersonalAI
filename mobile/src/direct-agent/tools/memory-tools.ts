@@ -132,10 +132,16 @@ export function memoryTools(
     if(!canCorrect() || !options.noteSources?.length || turn.usedSelectedArticleTool || turn.mixedArticleFilters ||
        Object.keys(args).some(k=>k!=="correction" && args[k]!=null))return fail;
     const value=args.correction as Record<string,unknown>;
-    if(!value || typeof value!=="object" || Object.keys(value).length!==3)return fail;
-    const {at,original,replacement}=value;
+    if(!value || typeof value!=="object" || Object.keys(value).length!==4)return fail;
+    const {at,original,kind}=value;
+    if(typeof original!=="string" || (kind!=="error" && kind!=="transition"))return fail;
+    // A real change keeps the old assertion and the owner's actual words.
+    // Never let a generated point date or an extracted quote close a period.
+    if(kind==="transition" && (value.replacement!==options.prompt.trim() || options.attachments?.length))return fail;
+    const replacement=kind==="transition" ?
+      original+" (прежнее значение, изменение — «"+options.prompt.trim()+"»)" : value.replacement;
     const m=typeof at==="string" && /^N([1-9]\d?):(\d{1,7})-(\d{1,7})$/.exec(at);
-    if(!m || Number(m[1])>correctionSlots() || typeof original!=="string" || typeof replacement!=="string")return fail;
+    if(!m || Number(m[1])>correctionSlots() || typeof replacement!=="string")return fail;
     const ref=resolveArticleCitation(turn.articleCoverage.report(citations,"cited_note_reads"),
       {index:Number(m[1]),startChar:Number(m[2]),endChar:Number(m[3])});
     if(!ref || !turn.readNotes.has(ref.id) || at!=="N"+ref.index+":"+ref.startChar+"-"+ref.endChar)return fail;
@@ -144,7 +150,7 @@ export function memoryTools(
     if(!preview || preview.change.id!==id || preview.change.version!==version ||
        preview.change.startChar!==startChar || preview.change.endChar!==endChar ||
        preview.change.original!==original || preview.change.replacement!==replacement)return fail;
-    correction=preview;
+    correction=kind==="transition"?Object.freeze({...preview,transition:true}):preview;
     shownReply="Проверьте фрагмент перед исправлением.";
     return {scope:"correction_preview",saved:false,requiresUserTap:true};
   }
@@ -259,9 +265,9 @@ export function memoryTools(
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(options.verifyNotes?{totals:totalsField}:{}),
           ...(canCorrect()?{correction:{type:["object","null"],
-            description:"Только по просьбе исправить ошибку в собственной заметке. После чтения укажи at по citeAs (N1:0-5, UTF-16), точный original и replacement до 400 знаков. Остальные поля null. Это просмотр без записи. При неоднозначности уточни. Для смены состояния со временем, исправления ответа и обычного чтения correction=null.",
-            properties:{at:{type:"string"},original:{type:"string"},replacement:{type:"string"}},
-            required:["at","original","replacement"],additionalProperties:false}}:{}),
+            description:"Только просмотр правки собственной заметки. at по citeAs (N1:0-5, UTF-16), точный original. Для исходной ошибки kind=error, replacement — замена. Для явной смены того же свойства одного объекта kind=transition, replacement — вся реплика владельца дословно с его временем. Прежнее сохранится. Остальные поля null. Если значения совместимы или дата неизвестна, не закрывай прежнее автоматически. Уточни, только если это меняет решение. Для исправления ответа и обычного чтения correction=null.",
+            properties:{kind:{type:"string",enum:["error","transition"]},at:{type:"string"},original:{type:"string"},replacement:{type:"string"}},
+            required:["kind","at","original","replacement"],additionalProperties:false}}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
