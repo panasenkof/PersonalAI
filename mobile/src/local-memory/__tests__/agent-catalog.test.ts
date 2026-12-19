@@ -439,7 +439,7 @@ test("GAP-1: unchanged pages reuse the check, a fresh connection with equal coun
     expect(last.metadataCoverage).toBe("complete_for_filter");
     expect(count.count).toBe(2);
     await guard.verify(db as never);
-    expect(reads.mock.calls.filter(([sql])=>sql.includes("ORDER BY e.id LIMIT"))).toHaveLength(1);
+    expect(reads.mock.calls.filter(([sql])=>sql.includes("ORDER BY e.rowid LIMIT"))).toHaveLength(1);
     await expect(guard.verify(other as never)).rejects.toThrow("catalog_changed");
   } finally {db.sqlite.close();other.sqlite.close();}
 });
@@ -516,3 +516,36 @@ test.each([{knownBefore:"2025-02-29"},{knownBefore:7},{knownBefore:"2026-03-07",
       for(const tool of ["count_local_notes","list_local_notes"])expect(await cat.run(tool,args)).toHaveProperty("error");
     } finally {db.sqlite.close();}
   });
+
+test("Only a previously issued prefix in the same live predicate and order skips the SQL prefix read",async()=>{
+  const db=new Db();
+  try{
+    const stamp="2026-03-08T10:00:00.000Z";
+    for(const id of ["c","b","a"])db.add(id,"c-standard","active","standard","Перец",stamp);
+    db.sqlite.prepare("UPDATE memory_entities SET created_at=?").run(stamp);
+    const guard=createCatalogGuard(),opts={limit:2};
+    const reads=jest.spyOn(db,"getAllAsync");
+    const count=()=>reads.mock.calls.filter(([sql])=>sql.startsWith("SELECT e.id,e.record_version,e.created_at,e.updated_at ")).length;
+    const first=await listAllowedNotes(db as never,opts,undefined,guard);
+    const next={...opts,...first.nextCursor};
+    const prior=first.records.map(({id,version})=>({id,version}));
+    for(const wrong of [[...prior].reverse(),prior.slice(1),[{...prior[0],version:5},prior[1]]])
+      await expect(listAllowedNotes(db as never,next,wrong,guard)).rejects.toThrow("catalog_changed");
+    await expect(listAllowedNotes(db as never,{...next,beforeId:"a"},prior,guard)).rejects.toThrow("catalog_changed");
+    await expect(listAllowedNotes(db as never,{...next,beforeUpdatedAt:"2026-03-07T10:00:00.000Z"},prior,guard))
+      .rejects.toThrow("catalog_changed");
+    const before=count();
+    expect((await listAllowedNotes(db as never,next,prior,guard)).records.map(n=>n.id)).toEqual(["a"]);
+    expect(count()).toBe(before);
+    await listAllowedNotes(db as never,next,prior);
+    await listAllowedNotes(db as never,{...next,query:"Перец"},prior,guard);
+    await listAllowedNotes(db as never,{sortBySaved:true,beforeCreatedAt:stamp,beforeId:"b"},prior,guard);
+    expect(count()).toBe(before+3);
+    await listAllowedNotes(db as never,opts,undefined,guard);
+    db.add("hidden","c-secret","active","standard","Перец",stamp);
+    await listAllowedNotes(db as never,next,prior,guard);
+    expect(count()).toBe(before+4);
+    db.sqlite.exec("UPDATE memory_entities SET record_version=4 WHERE id='a'");
+    await expect(listAllowedNotes(db as never,next,prior,guard)).rejects.toThrow("catalog_changed");
+  }finally{db.sqlite.close();}
+});

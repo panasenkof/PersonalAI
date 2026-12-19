@@ -159,8 +159,8 @@ const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collect
  * digest and predicate survive the read, never the tail or a database lease. */
 export function createCatalogGuard() {
   type Stamp={writes:number;external:number};
-  type Member=Pick<Row,"id"|"record_version"|"created_at"|"updated_at"> & {collection_id:string};
-  const scopes=new Map<string,{options:AllowedListOptions;digest:string;connection:Db;stamp:Stamp;gaps:boolean}>();
+  type Member=Pick<Row,"id"|"record_version"|"created_at"|"updated_at"> & {collection_id:string;pos:number};
+  const scopes=new Map<string,{options:AllowedListOptions;digest:string;connection:Db;stamp:Stamp;gaps:boolean;page:{signature?:string}}>();
   async function observe(db:Db,options:AllowedListOptions,gaps=false) {
     const {where,params}=filters(options,false,gaps);
     const key=JSON.stringify([where,params]);
@@ -171,13 +171,17 @@ export function createCatalogGuard() {
       "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version");
     if(!stamp || !Number.isSafeInteger(stamp.writes) || !Number.isSafeInteger(stamp.external))
       throw new Error("catalog_changed");
-    if(old && old.connection===db && old.stamp.writes===stamp.writes && old.stamp.external===stamp.external)return;
+    if(old && old.connection===db && old.stamp.writes===stamp.writes && old.stamp.external===stamp.external)return old.page;
     await checkScope(db,options);
-    let digest="",last:string|undefined;
+    // Scan the table once, in rowid order, not a fresh collection sort for
+    // every block. The internal cursor is confined to this transaction.
+    // The fingerprint still contains logical IDs and versions, never rowid.
+    let digest="",last:number|undefined;
     for(;;) {
       const rows:Member[]=await db.getAllAsync<Member>(
-        "SELECT e.id,e.record_version,e.created_at,e.updated_at,e.collection_id "+FROM+" WHERE "+where+
-        (last===undefined?"":" AND e.id>?")+" ORDER BY e.id LIMIT 256",
+        "SELECT e.id,e.record_version,e.created_at,e.updated_at,e.collection_id,e.rowid AS pos "+
+        "FROM memory_entities e NOT INDEXED WHERE "+where+
+        (last===undefined?"":" AND e.rowid>?")+" ORDER BY e.rowid LIMIT 256",
         last===undefined?params:[...params,last]);
       if(rows.length){
         digest=await FINGERPRINT(digest+JSON.stringify(rows.map(r=>
@@ -185,13 +189,15 @@ export function createCatalogGuard() {
         if(!digest)throw new Error("catalog_changed");
       }
       if(rows.length<256)break;
-      const next:string=rows[rows.length-1].id;
-      if(!next || next===last)throw new Error("catalog_changed");
+      const next:number=rows[rows.length-1].pos;
+      if(!Number.isSafeInteger(next) || last!==undefined && next<=last)throw new Error("catalog_changed");
       last=next;
     }
     if(old && old.digest!==digest)throw new Error("catalog_changed");
     const frozen=old?.options ?? {...options,queryTerms:options.queryTerms?.slice()};
-    scopes.set(key,{options:frozen,digest,connection:db,stamp,gaps});
+    const page:{signature?:string}={};
+    scopes.set(key,{options:frozen,digest,connection:db,stamp,gaps,page});
+    return page;
   }
   return {observe,active:()=>scopes.size>0,async verify(db:Db){
     for(const entry of scopes.values())await observe(db,entry.options,entry.gaps);
@@ -200,15 +206,15 @@ export function createCatalogGuard() {
 type CatalogGuard=ReturnType<typeof createCatalogGuard>;
 
 async function knowledgeScope(db:Db,options:AllowedListOptions,guard?:CatalogGuard) {
-  await guard?.observe(db,options);
-  if(!options.knownBefore)return;
+  const page=await guard?.observe(db,options);
+  if(!options.knownBefore)return {page};
   const q=filters(options,false,true);
   await guard?.observe(db,options,true);
   const missing=await db.getFirstAsync<{n:number}>("SELECT 1 AS n "+FROM+" WHERE "+q.where+" LIMIT 1",q.params);
-  return {knowledgeBefore:options.knownBefore,historicalGaps:!!missing,
+  return {page,knowledge:{knowledgeBefore:options.knownBefore,historicalGaps:!!missing,
     historyScope:"currently_allowed_note_revisions_only" as const,
     // Observations, aliases and generated terms can have changed independently.
-    ...(options.query?{phraseScope:"current_index_only" as const}:{})};
+    ...(options.query?{phraseScope:"current_index_only" as const}:{})}};
 }
 
 /** This count is *exact FTS phrase* and only the permitted scope, never all
@@ -216,7 +222,7 @@ async function knowledgeScope(db:Db,options:AllowedListOptions,guard?:CatalogGua
 export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {},guard?:CatalogGuard) {
   const q = filters(options, false);
   await checkScope(db,options);
-  const knowledge=await knowledgeScope(db,options,guard);
+  const {knowledge}=await knowledgeScope(db,options,guard);
   const row = await db.getFirstAsync<{ n: number }>(
     "SELECT count(*) AS n " + FROM + " WHERE " + q.where, q.params);
   if (!row || !Number.isSafeInteger(row.n) || row.n < 0) throw new Error("invalid_catalog_count");
@@ -232,13 +238,23 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {},
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("invalid_catalog_limit");
   const q = filters(options, true);
   await checkScope(db,options);
-  const knowledge=await knowledgeScope(db,options,guard);
+  const {page,knowledge}=await knowledgeScope(db,options,guard);
   const order=options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC" : " ORDER BY e.updated_at DESC,e.id DESC";
   // A continuation only proves coverage when the current permitted prefix
   // is the exact sequence already seen. The caller holds one unlocked snapshot.
   // Never send the prefix (or a count of unavailable records) to a provider.
+  // This one digest belongs to the exact predicate, connection and SQLite
+  // counters above. Reopen, writes or an unrelated cursor use the SQL proof.
+  const signature=(at:string,items:readonly CatalogHandle[])=>FINGERPRINT(
+    JSON.stringify([!!options.sortBySaved,at,items.map(r=>[r.id,r.version])]));
   let verified=!options.beforeId;
-  if(options.beforeId && previous?.length) {
+  if(page?.signature && options.beforeId && previous?.length &&
+     previous.at(-1)?.id===options.beforeId &&
+     previous.every(r=>typeof r.id==="string" && Number.isSafeInteger(r.version))){
+    const at=options.sortBySaved?options.beforeCreatedAt:options.beforeUpdatedAt;
+    verified=!!at && await signature(at,previous)===page.signature;
+  }
+  if(!verified && previous?.length) {
     const all=filters(options,false);
     const rows=await db.getAllAsync<Row>(
       "SELECT e.id,e.record_version,e.created_at,e.updated_at "+FROM+" WHERE "+all.where+order+" LIMIT ?",
@@ -266,6 +282,11 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {},
   );
   const visible = rows.slice(0, limit);
   const last = visible[visible.length - 1];
+  if(page && verified && rows.length>limit && last){
+    const issued=visible.map(r=>({id:r.id,version:r.record_version}));
+    page.signature=await signature(options.sortBySaved?last.created_at:last.updated_at,
+      options.beforeId && previous?[...previous,...issued]:issued);
+  }
   return {
     records: visible.map(row => ({ id: row.id, version: row.record_version,
       title: contactIn(row.title||"") ? "Запись" : row.title || "",
