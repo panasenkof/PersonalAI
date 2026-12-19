@@ -193,7 +193,7 @@ export function memoryTools(
     shownReply="Уточните, какой список и какие строки использовать.";
     const choice=args.shown as {exclude?:unknown;format?:unknown};
     if(!report || !last || turn.usedSelectedArticleTool || turn.persistedArticle || Object.keys(args).some(k=>
-        !["totals","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
+        !["totals","correction","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
         !Array.isArray(choice.exclude) || choice.exclude.length>24 ||

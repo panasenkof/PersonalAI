@@ -201,7 +201,7 @@ test.each([false,true])("X008: a list in a different visible order excludes its 
     const catalog=createToolCatalog({settings,prompt:exclude.length?"Убери вторую строку":"Теперь таблицей",
       history:[row],read,propose,lookup,verifyNotes},[],[],[]);
     const args={id:null,version:null,offset:null,budget:null,additional:null,periodFrom:null,periodBefore:null,
-      shown:{exclude,format:exclude.length?"numbered":"table"}};
+      ...(reversed?{correction:null}:{}),shown:{exclude,format:exclude.length?"numbered":"table"}};
     const result=await catalog.run("read_local_note",args);
     expect(result).toMatchObject({outcome:"read",selectedCount:9});
     expect(JSON.stringify(result)).not.toContain("Работа");
