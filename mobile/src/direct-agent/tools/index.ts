@@ -109,6 +109,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   let offered=activeSpecs;
   function availability(spec:ToolSpec):ToolAvailability {
     const name=spec.definition.name;
+    if (memory.shownReply)return "exhausted";
     if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
     if(name==="get_setup_status" && turn.protectedTurn())return "forbidden";
     if (onlineTools.has(name) && !photos.canProposeWeb()) return "unavailable";
@@ -151,6 +152,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   let citedReport:DirectResult["articleReadReport"];
   function finalReply(raw:string):string | undefined {
     citedReport=undefined;
+    if(memory.shownReply)raw=memory.shownReply;
     const state=facts();
     const malformed=malformedToolText(raw);
     const answer=proseForOwner(raw).trim();
@@ -223,6 +225,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       if (!spec || !offered.includes(spec) || !permitted(spec))
         result = spec?.unavailable?.() ?? {error:"tool_not_allowed"};
       else if (!args) result = { error: "invalid_tool_args" };
+      else if(canonical==="read_local_note" && args.shown!=null &&
+        (draftAttempted || facts().draft || facts().otherPreview))result={error:"selection_requires_separate_turn"};
       else {
         result = await spec.execute(args);
         if (options.signal?.aborted) throw new Error("Запрос остановлен");
@@ -291,6 +295,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   return { forRequest, finalReply,
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
+      if(memory.shownReply)return;
       const prose=proseForOwner(text,true).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
       options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
     }),
@@ -298,6 +303,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     get guidance(){return describe(offered.filter(permitted)).guidance;},
     run, finish, observeSources, takePhotos: photos.takePhotos,
     memory: (answer?:string) => {
+      if(memory.shownReply)return []; // Only the checked inline links belong to this projection.
       const mentions=answer && replyMentions(answer);
       const visible=(item:UsedNote)=>{
         if (!mentions || item.via==="assistant") return true;

@@ -1658,3 +1658,51 @@ test.each(connections)("GAP-1 %s: batch payload binds the same request and redac
     expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
   } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
 });
+
+test.each(connections)("X008 %s: two items from the same receipt survive a reload and exclusion by displayed position",async(provider,baseUrl,model)=>{
+  const query={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+  const {store,repo,runner,records,transport}=fixture([
+    step(provider,"read_local_note",{...query,shown:{format:"numbered",exclude:[1]}}),
+    step(provider,undefined,{},"Сохранил всё в новую заметку."),
+    step(provider,"read_local_note",{...query,shown:{format:"table",exclude:[]}}),
+    step(provider,undefined,{},"Неверная подмена."),
+  ]);
+  const ref={id:"receipt-local",version:2};
+  const original="1. Отель [[S1:0-5]]\n2. Билет [[S1:6-11]]";
+  const entry={...ref,selectedIndex:0,status:"complete_saved_note_text" as const,totalChars:11,
+    verifiedChars:11,ranges:[{startChar:0,endChar:11}]};
+  records.set("prior",{id:"prior",title:"Контроль",createdAt:"now",updatedAt:"now",question:"",drafts:[],
+    rows:[{id:"list",role:"assistant",text:original,noteSources:[ref],
+      articleReadReport:{kind:"cited_note_reads",selectedCount:1,entries:[entry]}}]});
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({
+    id:ref.id,revision:2,title:"Квитанция",content:"Билет",offset:6,totalChars:11,hasMore:false,
+    evidence:{recordId:ref.id,recordVersion:2,startChar:6,endChar:11,coverage:"excerpt"}});
+  const reopen=new DirectChatStore("guest",repo,runner);
+  try{
+    await store.initialize();
+    store.setQuestion("Убери первую строку из списка");
+    await store.send({...settings,baseUrl,provider,model});
+    const saved=parseConversation(JSON.stringify(records.get("prior")))!;
+    expect(saved.rows.at(-1)?.text).toBe("1. Билет [[S1:6-11]]");
+    expect(saved.rows[0].text).toBe(original);
+    expect(saved.rows.at(-1)?.articleReadReport?.entries[0].ranges).toEqual([{startChar:6,endChar:11}]);
+    expect(saved.drafts).toEqual([]);
+    store.dispose();
+    records.set("prior",saved);
+    await reopen.initialize();
+    reopen.setQuestion("Теперь сделай таблицу");
+    await reopen.send({...settings,baseUrl,provider,model});
+    const last=parseConversation(JSON.stringify(records.get("prior")))!;
+    expect(last.rows.at(-1)?.text).toBe("| № | Позиция |\n| --- | --- |\n| 1 | Билет [[S1:6-11]] |");
+    expect(last.drafts).toEqual([]);
+    expect(transport).toHaveBeenCalledTimes(4);
+    for(const [,init] of transport.mock.calls){
+      expect(init.body).not.toContain("receipt-local");
+      expect(init.body).not.toContain("cited_note_reads");
+    }
+    expect(readApprovedNote).toHaveBeenCalledTimes(2);
+    expect(searchApprovedNotes).not.toHaveBeenCalled();
+    for(const args of (readApprovedNote as jest.Mock).mock.calls)expect(args.slice(1,5)).toEqual([ref.id,2,6,5]);
+  }finally{store.dispose();reopen.dispose();}
+});

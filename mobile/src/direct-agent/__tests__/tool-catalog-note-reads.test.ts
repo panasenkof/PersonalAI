@@ -182,3 +182,86 @@ test("GAP-1: cancellation inside the batch stops the remaining readers",async()=
   expect(read).toHaveBeenCalledTimes(1);
   expect(cat.memory()).toEqual([]);
 });
+
+test.each([false,true])("X008: a list in a different visible order excludes its own second, then stays fixed in a table (%s)",async reversed=>{
+  const refs=Array.from({length:10},(_,i)=>({id:"plot-"+(i+1),version:1}));
+  const lines=refs.map((_,i)=>({text:"Работа "+(i+1),n:i+1}));
+  if(reversed)[lines[0],lines[1]]=[lines[1],lines[0]];
+  const dropped=lines[1],remain=lines.filter(x=>x!==dropped);
+  const initial=lines.map((l,i)=>(i+1)+". "+l.text+" [[S"+l.n+":0-4]]").join("\n");
+  const articleReadReport={kind:"cited_note_reads" as const,selectedCount:10,
+    entries:refs.map((n,i)=>({...n,selectedIndex:i,status:"complete_saved_note_text" as const,
+      verifiedChars:4,totalChars:4,ranges:[{startChar:0,endChar:4}]}))};
+  const propose=jest.fn(),lookup=jest.fn(),verifyNotes=jest.fn().mockResolvedValue(undefined);
+  const read=jest.fn().mockImplementation(async(id,version)=>({id,revision:version,title:"Контроль",
+    content:"тест",offset:0,totalChars:4,hasMore:false,evidence:{recordId:id,recordVersion:version,
+      startChar:0,endChar:4,coverage:"complete"}}));
+  const run=async(content:string,report:typeof articleReadReport|undefined,exclude:number[])=>{
+    const row={role:"assistant" as const,content,articleReadReport:report,noteSources:refs};
+    const catalog=createToolCatalog({settings,prompt:exclude.length?"Убери вторую строку":"Теперь таблицей",
+      history:[row],read,propose,lookup,verifyNotes},[],[],[]);
+    const args={id:null,version:null,offset:null,budget:null,additional:null,periodFrom:null,periodBefore:null,
+      shown:{exclude,format:exclude.length?"numbered":"table"}};
+    const result=await catalog.run("read_local_note",args);
+    expect(result).toMatchObject({outcome:"read",selectedCount:9});
+    expect(JSON.stringify(result)).not.toContain("Работа");
+    expect(await catalog.run("search_local_notes",{query:"Другие"})).toHaveProperty("error");
+    const text=catalog.finalReply("Сохранил десять строк и старый список.")!;
+    expect(text).not.toContain("Сохранил");
+    expect(text).not.toContain(dropped.text+" [[");
+    const saved=catalog.finish();
+    expect(saved.articleReadReport?.entries.map(e=>e.id)).toEqual(remain.map(l=>"plot-"+l.n));
+    expect(saved.articlePage).toBeUndefined();
+    return {text,report:saved.articleReadReport};
+  };
+  const page=await run(initial,articleReadReport,[2]);
+  expect(page.text.split("\n").filter(l=>l.match(/^\d+\./))).toHaveLength(9);
+  const table=await run(page.text,page.report as typeof articleReadReport,[]);
+  expect(table.text.split("\n").filter(l=>l.startsWith("|") && l.includes("[[S"))).toHaveLength(9);
+  expect(read).toHaveBeenCalledTimes(18);
+  expect(propose).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(verifyNotes).toHaveBeenCalled();
+  expect(initial).toContain(dropped.text+" [[");
+});
+
+test("GAP-2: no fallback to another list, guessed position, stale version or old permission",async()=>{
+  const ref={id:"source",version:4};
+  const report={kind:"cited_note_reads" as const,selectedCount:1,
+    entries:[{...ref,selectedIndex:0,status:"complete_saved_note_text" as const,
+      verifiedChars:8,totalChars:8,ranges:[{startChar:0,endChar:8}]}]};
+  const content="1. Январь [[S1:0-4]]\n2. Март [[S1:4-8]]";
+  for(const [text,exclude] of [[content,[1,1]],[content,[1,2]],[content,[3]],[content,[0]],
+    [content,[0.5]],[content,["1"]],[content+"\nДругой список\n"+content,[]],
+    [content+"\n3. Без ссылки",[]],[content.replace("4-8","4-9"),[]],
+    [content.replace("2.","1."),[]],[content.replace("4-8","0-4"),[]],
+    [content.replace("2.","  2."),[]],["Только пересказ",[]]] as const){
+    const read=jest.fn(),propose=jest.fn();
+    const cat=createToolCatalog({settings,prompt:"Убери вторую",lookup:jest.fn(),read,propose,
+      verifyNotes:jest.fn(),history:[{role:"assistant",content:text,noteSources:[ref],articleReadReport:report}]},[],[],[]);
+    expect(await cat.run("read_local_note",{shown:{format:"numbered",exclude}})).toHaveProperty("error");
+    expect(cat.finalReply("Удалено")).toContain("Уточните");
+    expect(read).not.toHaveBeenCalled();
+    expect(propose).not.toHaveBeenCalled();
+    expect(cat.finish().articleReadReport).toBeUndefined();
+  }
+  for(const kind of ["stale","revoked","cancel"]){
+    const abort=new AbortController();
+    const verifyNotes=jest.fn().mockResolvedValue(undefined);
+    const read=jest.fn().mockImplementation(async()=>{
+      if(kind==="cancel")abort.abort();
+      if(kind==="stale")throw new Error("stale_memory_version");
+      verifyNotes.mockRejectedValue(new Error("locked"));
+      return {id:ref.id,revision:4,title:"t",content:"test",offset:0,totalChars:8,hasMore:true,nextOffset:4,
+        evidence:{recordId:ref.id,recordVersion:4,startChar:0,endChar:4,coverage:"excerpt"}};
+    });
+    const cat=createToolCatalog({settings,prompt:"Первую оставь",signal:abort.signal,lookup:jest.fn(),read,propose:jest.fn(),
+      verifyNotes,history:[{role:"assistant",content,noteSources:[ref],articleReadReport:report}]},[],[],[]);
+    const run=cat.run("read_local_note",{shown:{format:"numbered",exclude:[2]}});
+    if(kind==="cancel")await expect(run).rejects.toThrow();
+    else expect(await run).toHaveProperty("error");
+    expect(cat.finalReply(content)).not.toContain("Январь");
+    expect(cat.finish().articleReadReport).toBeUndefined();
+    expect(cat.memory()).toEqual([]);
+  }
+});

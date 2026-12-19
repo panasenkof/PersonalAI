@@ -31,7 +31,7 @@ import type { SectionActionRequest, ChatSectionProposal } from "./section-action
 import type { ContextCandidate, ConversationContext } from "./conversation-context";
 
 
-export type AgentTurn = { noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
+export type AgentTurn = { articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;

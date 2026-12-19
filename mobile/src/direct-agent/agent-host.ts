@@ -282,7 +282,11 @@ export function prepareTurnHistory(
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
         const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
         const noteSources=r.noteSources?.map(n=>({...n,originRowId:n.originRowId ?? r.id}));
-        return { role, content, ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
+        // Only the actual latest answer may supply an order. If authorization
+        // later removes this row there is no fallback to another list.
+        const report=!restricted && r===current.rows.at(-1) && role==="assistant" &&
+          noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
+        return { role, content, ...(report?{articleReadReport:report}:{}), ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;
