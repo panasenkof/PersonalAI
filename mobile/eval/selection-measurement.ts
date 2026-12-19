@@ -15,7 +15,7 @@ import {readApprovedHistory,HistoryAccessError} from "../src/direct-agent/histor
 import {runDirectAgent,type DirectAgentOptions} from "../src/direct-agent/engine";
 import {defaultDirectPreferences,defaultBaseUrl} from "../src/direct-agent/settings";
 import {selectSavedAiArticles,savedArticleToolIntent} from "../src/direct-agent/article-selection";
-import {resolveArticleCitation} from "../src/direct-agent/article-citations";
+import {resolveArticleCitation,shownNoteItems} from "../src/direct-agent/article-citations";
 import {articleOrder,parseConversation} from "../src/direct-agent/conversations";
 
 jest.mock("expo-crypto",()=>({
@@ -420,8 +420,47 @@ test("X001: offline audit of literal date coverage across all ACL pages, without
     expect(evidence.get("G03")).toContain("неизвестна");
     expect(evidence.get("G01")).toContain("План");
     expect(evidence.get("G08")).not.toContain("000-00-00");
-    // Open oracle only. These are two references, not two proven operations.
+    // The operator supplies topic and grouping here. Exercise the actual
+    // positions of limited answer parts, never emulate a larger model budget.
     expect(inYear.filter(id=>evidence.get(id)?.includes("М7"))).toEqual(["G02","G07"]);
+    const byTopic=bySave.filter(id=>id!=="G05");
+    expect(byTopic).toEqual([...ids("B",60),"G01","G03","G08"]);
+    const positions=inYear.filter(id=>id!=="G07").map(id=>id==="G02"?[id,"G07"]:[id]);
+    const shown:string[][]=[];
+    for(let start=0;start<positions.length;start+=4){
+      const prompt="Огород за 2025 по событиям";
+      const part=createToolCatalog({
+        settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+          model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        prompt,history:[],lookup:async()=>[],propose:()=>{throw Error("unexpected write");},
+        verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+        read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      },[],[],[]);
+      const lines:string[]=[];
+      for(const group of positions.slice(start,start+4)){
+        const refs:string[]=[];
+        for(const id of group){
+          const handle=listed.find(row=>row.id===id)!;
+          const item=await part.run("read_local_note",{...handle,budget:500,offset:0});
+          expect(item.content).toBe(evidence.get(id));
+          refs.push("[["+item.citeAs+":0-"+String(item.content).length+"]]");
+        }
+        lines.push((lines.length+1)+". "+evidence.get(group[0])+" "+refs.join(" "));
+      }
+      const text=part.finalReply(lines.join("\n"))!;
+      const sample=JSON.stringify({id:"check",createdAt:clock,updatedAt:clock,
+        rows:[{...part.finish(),role:"assistant",id:"answer",text}]});
+      expect(sample).not.toMatch(/000-00-00|СИГНАЛ808/);
+      const row=parseConversation(sample)!.rows[0];
+      const items=shownNoteItems(row.text,row.articleReadReport!)!;
+      for(const item of items){
+        if(item.refs[0].id==="G01")expect(item.label).toContain("План");
+        shown.push(keys(item.refs));
+      }
+    }
+    expect(shown).toHaveLength(expected.gardenItems);
+    expect(shown.flat().sort()).toEqual(inYear);
+    expect(shown.filter(g=>g.length>1)).toEqual([["G02","G07"]]);
   } finally {db.close();}
 });
 
@@ -578,6 +617,48 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
       expect(included.includes("P02")).toBe(hotel);
       if(!hotel)expect(text).not.toContain("8400");
     }
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});
+
+test.each(["openai","anthropic","openai-compatible"] as const)(
+  "X001 %s: actual prompt, tool payloads and serialized report retain the fact without the adjacent phone",async provider=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const prompt="Что менялось в огороде за 2025 год?";
+    const fact="Огород. 14.07.2025 переход на капельный полив.";
+    const wire:string[]=[],trace:unknown[]=[];
+    const settings={...defaultDirectPreferences,provider,baseUrl:provider==="openai-compatible"?
+      "https://model.example.test/v1":defaultBaseUrl(provider),model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""};
+    const transport:typeof fetch=async(_url,init)=>{
+      wire.push(String(init?.body));
+      const call=wire.length;
+      const name=call===1?"search_local_notes":"read_local_note";
+      const args=call===1?{query:"огород"}:{id:"G08",version:1,offset:0,budget:300};
+      const text=fact+" [[N1:0-"+fact.length+"]]";
+      const key="call"+call,tool=call<3;
+      const data=provider==="openai"?{status:"completed",output:[tool?
+        {type:"function_call",name,arguments:JSON.stringify(args),call_id:key}:
+        {type:"message",content:[{type:"output_text",text}]}]}:
+        provider==="anthropic"?{content:[tool?{type:"tool_use",name,id:key,input:args}:{type:"text",text}]}:
+        {choices:[{message:tool?{role:"assistant",content:null,tool_calls:[{id:key,type:"function",
+          function:{name,arguments:JSON.stringify(args)}}]}:{role:"assistant",content:text}}]};
+      return {ok:true,status:200,json:async()=>data} as Response;
+    };
+    const result=await runDirectAgent({settings,transport,prompt,history:[],rewrite:false,
+      lookup:q=>searchApprovedNotes("eval",q,repo,undefined,prompt),
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      diagnostic:(...values)=>trace.push(values),propose:()=>{throw Error("unexpected write");}});
+    expect(wire).toHaveLength(3);
+    expect(wire[1]).toContain(fact);
+    expect(wire[2]).toContain("partial_saved_note");
+    expect(result.text).toBe(fact+" [[S1:0-"+fact.length+"]]");
+    expect(result.articleReadReport?.entries[0]).toMatchObject({id:"G08",status:"partial_saved_note"});
+    expect(JSON.stringify({result,trace,wire})).not.toMatch(/000-00-00|СИГНАЛ808/);
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
   }finally{db.close();}
 });
