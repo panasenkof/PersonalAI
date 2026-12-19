@@ -2,6 +2,7 @@
  * Original SQL/CAS/ACL checks and transaction boundaries; SQLCipher connection
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
+import { changedUse, restrictedPassages, withdrawalReason, type PassageTarget, type WithdrawalReceipt } from "../passage-use";
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
@@ -182,7 +183,34 @@ export async function reviseEntity(db: SQL, id: string, expectedVersion: number,
       active:guard?.active,current:guard?.current});
 }
 
+/** One SQLCipher transaction owns all participants, including revisions and
+ * both FTS and chunk invalidation. The receipt contains no text. */
+export async function changePassageUse(db:SQL,request:{targets:readonly PassageTarget[]}|{receipt:WithdrawalReceipt},active:()=>boolean){
+  const undo="receipt" in request;
+  const decisionId=undo?request.receipt.decisionId:uid();
+  const records=undo?request.receipt.records:request.targets;
+  if(!Array.isArray(records) || !records.length || records.length>24 ||
+     new Set(records.map(r=>r.id)).size!==records.length ||
+     records.some(r=>typeof r.id!=="string" || !r.id || typeof r.collectionId!=="string" || !r.collectionId ||
+       !Number.isSafeInteger(r.version) || Object.keys(r).length!==(undo?3:4) ||
+       (undo?"spans" in r:!("spans" in r) || !Array.isArray(r.spans))))
+    throw new MemoryConflictError("invalid_note_passage");
+  const pending=records.map((r,index)=>({id:r.id,collectionId:r.collectionId,version:r.version,
+    spans:undo?undefined:request.targets[index].spans.map(s=>({...s}))}));
+  const receipt:WithdrawalReceipt={decisionId,records:[]};
+  await withUnlockedTransaction(db,async tx=>{
+    for(const record of pending){
+      const result=await commitRevision(tx,record.id,record.version,undo?"Отменён отзыв фрагментов":withdrawalReason,
+        {active,usage:(db,before)=>changedUse(db,before,record,decisionId,pending.length,record.spans)});
+      receipt.records.push({id:result.id,collectionId:result.collection_id,version:result.record_version});
+    }
+    if(!active())throw new MemoryAccessError("correction_cancelled");
+  });
+  return receipt;
+}
+
 async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
+  {usage:(tx:SQL,before:EntityRecord)=>Promise<Record<string,unknown>>;active:()=>boolean;current?:never} |
   {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
   {payload:Record<string,unknown>;collectionId?:string;allowAgent:boolean;active?:()=>boolean;current?:()=>Promise<boolean>;
     writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>;cardFields?:NoteCardFields}):Promise<EntityRecord>{
@@ -194,18 +222,23 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
     const review="change" in input?input:undefined;
     const snapshot="payload" in input?validPayload(input.payload):undefined;
     const available=()=>{if(input.active && !input.active())throw new MemoryAccessError("correction_cancelled");};
-    const scope=review?" AND domain='notes' AND record_status='active' "+
+    const usage="usage" in input?input.usage:undefined;
+    const scope=review || usage?" AND domain='notes' AND record_status='active' "+
       "AND sensitivity IN ('inherit','standard') AND collection_id IN "+STANDARD_COLLECTIONS_SQL:"";
     let updated: EntityRecord | null = null;
-    await withUnlockedTransaction(db, async tx => {
+    const apply=async(tx:SQL)=>{
       available();
       if(input.current && !await input.current())throw new MemoryConflictError("stale_memory_version");
       const row = await tx.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id=?"+scope, [id]);
       if (!row) throw new MemoryAccessError("entity_not_found");
       const before = entityFrom(row);
       if (before.record_version !== expectedVersion) throw new MemoryConflictError("stale_memory_version");
-      const data=review?validPayload({...before.payload,body:await correctedBody(tx,before,review.change)}):snapshot!;
+      const data=usage?validPayload(await usage(tx,before)):review?validPayload({...before.payload,body:await correctedBody(tx,before,review.change)}):snapshot!;
       const payload=JSON.parse(data) as Record<string,unknown>;
+      if(!usage && (restrictedPassages(before.payload)||restrictedPassages(payload)) &&
+         (review || allowAgent || !restrictedPassages(payload) ||
+          JSON.stringify(before.payload.persai_passage_use)!==JSON.stringify(payload.persai_passage_use)))
+        throw new MemoryConflictError("invalid_note_passage");
       const collection = collectionId || before.collection_id;
       if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_collections WHERE id=?", [collection])) throw new MemoryAccessError("collection_not_found");
       let sensitivity = before.sensitivity;
@@ -222,7 +255,7 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
         if (target?.sensitivity !== "standard") throw new MemoryAccessError("collection_not_standard");
         sensitivity = "standard";
       }
-      const title = !review && typeof payload.title === "string" &&
+      const title = !review && !usage && typeof payload.title === "string" &&
         (!input.active || before.payload.title!==payload.title) ? payload.title : before.title;
       const kind = card?.kind ?? before.kind;
       const timestamp = now();
@@ -249,7 +282,9 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
         available();
       }
       updated = after;
-    });
+    };
+    if(usage)await apply(db); // changePassageUse already owns the transaction.
+    else await withUnlockedTransaction(db,apply);
     if (!updated) throw new Error("revision_not_committed");
     return updated;
   }

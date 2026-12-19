@@ -1,5 +1,5 @@
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
-import { allowedPassages } from "./passage-use";
+import { allowedPassages, type PassageTarget, type WithdrawalReceipt } from "./passage-use";
 import type { NoteSource } from "./types";
 import { fingerprintExtractionSource } from "./extractions";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
@@ -17,7 +17,7 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, correctNote, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, correctNote, changePassageUse, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteCardFields } from "./repository/entities";
 import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
@@ -186,6 +186,12 @@ export class SqliteMemoryRepository implements MemoryRepository {
   }
   createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
     return createEntity(this.db,item,writeAttachment,cardFields);
+  }
+  withdrawPassages(targets:readonly PassageTarget[],active:()=>boolean){
+    return changePassageUse(this.db,{targets},active);
+  }
+  undoWithdrawal(receipt:WithdrawalReceipt,active:()=>boolean){
+    return changePassageUse(this.db,{receipt},active);
   }
   correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
     return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);

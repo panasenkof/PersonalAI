@@ -19,12 +19,12 @@ test("X006: project only the permitted ranges across direct, derived and rebuilt
     const find=async(q:string)=>(await searchApprovedNotes("eval",q,repo)).map(n=>n.id).sort();
     expect(await find(marker)).toEqual([m.id,independent.id].sort());
     const from=body.indexOf(marker);
-    // Fixture for the reader, no action exposed. Bind to the exact journal snapshot.
-    const rule={format:1,decisionId:"decision-01",members:1,version:2,
-      spans:[{field:"body",startChar:from,endChar:from+marker.length},
-        {field:"extracted_text",startChar:6,endChar:6+marker.length}]};
+    const spans=[{field:"body" as const,startChar:from,endChar:from+marker.length},
+      {field:"extracted_text" as const,startChar:6,endChar:6+marker.length}];
+    const {decisionId}=await repo.withdrawPassages([{id:m.id,version:1,collectionId:c.id,
+      spans:spans.map(s=>({...s,original:marker}))}],()=>true);
+    const rule={format:1,decisionId,members:1,version:2,spans};
     const payload={...original,persai_passage_use:rule};
-    await repo.reviseEntity(m.id,1,payload,"Отозвано использование фрагментов");
     for(const repeat of [false,true]){
       if(repeat)await reindexAll(db as never);
       expect(await find(marker)).toEqual([independent.id]);
@@ -69,4 +69,59 @@ test("unknown format, malformed UTF-16 boundaries and overlapping masks never gr
     {spans:[span,span]},{spans:[{...span,startChar:1}]},{spans:[{...span,endChar:1}]},
     {spans:[{...span,endChar:300}]},{spans:[{...span,field:"title"}]}])
     expect(view(delta)).toBeNull();
+});
+
+test.each(["офис","фонд"])("X006: one atomic withdrawal and full-group Undo after reload (%s)",async subject=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  const marker="ЗНАК173095",keep="Портовая";
+  try{
+    const c=await repo.createCollection({name:"Дом",slug:"house",sensitivity:"standard"});
+    const note=async(body:string)=>repo.createEntity({collection_id:c.id,domain:"notes",title:subject,payload:{body}});
+    const m=await note(marker+" · "+keep),d=await note("Копия "+marker),i=await note(marker);
+    const targets=[m,d].map(row=>{
+      const startChar=String(row.payload.body).indexOf(marker);
+      return {id:row.id,version:1,collectionId:c.id,spans:[{field:"body" as const,startChar,
+        endChar:startChar+marker.length,original:marker}]};
+    });
+    const check=async(v:number)=>{
+      for(const row of [m,d]){
+        expect((await repo.entity(row.id))?.record_version).toBe(v);
+        expect(await repo.revisions("entity",row.id)).toHaveLength(v-1);
+      }
+    };
+    const active=()=>true;
+    await expect(repo.withdrawPassages([targets[0],targets[0]],active)).rejects.toThrow();
+    await expect(repo.withdrawPassages([targets[0],{...targets[1],version:5}],active)).rejects.toThrow();
+    await expect(repo.withdrawPassages([{...targets[0],spans:[{...targets[0].spans[0],original:"подмена"}]}],active)).rejects.toThrow();
+    await db.execAsync("CREATE TRIGGER stop_index BEFORE INSERT ON memory_chunks WHEN NEW.entity_id='"+d.id+
+      "' BEGIN SELECT RAISE(ABORT,'index_interrupted'); END");
+    await expect(repo.withdrawPassages(targets,active)).rejects.toThrow("index_interrupted");
+    await db.execAsync("DROP TRIGGER stop_index");
+    await check(1);
+    expect(await repo.searchNotes(marker)).toHaveLength(3);
+    const current=()=>db.sqlite.prepare("SELECT count(*) n FROM memory_revisions").get()!.n===0;
+    await expect(repo.withdrawPassages(targets,current)).rejects.toThrow();
+    await check(1);
+    const receipt=await repo.withdrawPassages(targets,active);
+    expect(JSON.stringify(receipt)).not.toContain(marker);
+    await check(2);
+    expect((await repo.searchNotes(marker)).map(n=>n.id)).toEqual([i.id]);
+    expect(await repo.searchNotes(keep)).toHaveLength(1);
+    expect((await repo.entity(m.id))?.payload.body).toBe(m.payload.body);
+    await expect(repo.withdrawPassages(targets,active)).rejects.toThrow();
+    await expect(repo.reviseEntity(m.id,2,m.payload,"Стереть решение")).rejects.toThrow();
+    await expect(repo.undoWithdrawal({...receipt,records:receipt.records.slice(1)},active)).rejects.toThrow();
+    await db.runAsync("UPDATE memory_collections SET sensitivity='secret' WHERE id=?",[c.id]);
+    await expect(repo.undoWithdrawal(receipt,active)).rejects.toThrow();
+    await db.runAsync("UPDATE memory_collections SET sensitivity='standard' WHERE id=?",[c.id]);
+    await check(2);
+    await new SqliteMemoryRepository(db as never).undoWithdrawal(receipt,active);
+    await check(3);
+    expect(await repo.searchNotes(marker)).toHaveLength(3);
+    await expect(repo.undoWithdrawal(receipt,active)).rejects.toThrow();
+    const again=await repo.withdrawPassages(targets.map(t=>({...t,version:3})),active);
+    await repo.setEntityStatus(d.id,4,"archived");
+    await expect(repo.undoWithdrawal(again,active)).rejects.toThrow();
+    expect((await repo.entity(m.id))?.record_version).toBe(4);
+  }finally{db.close();}
 });
