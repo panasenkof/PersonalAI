@@ -296,7 +296,23 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!protectedTurn && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}) };
   }
   const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
-  return { forRequest, finalReply,
+  // A projection already has its complete text. Finish the batch through
+  // the normal reply policy without another generation or a context replay.
+  async function checkedResult(requests:number,historySources:DirectResult["historySources"],
+    urls:Iterable<string>=sources):Promise<DirectResult|undefined>{
+    if(!memory.shownReply)return;
+    if(options.signal?.aborted)throw new Error("Запрос остановлен");
+    if(options.verifyHistory)await options.verifyHistory();
+    if(options.noteSources?.length)await options.verifyNotes!(options.noteSources);
+    await options.verifyCatalog?.();
+    if(options.signal?.aborted || options.transferAvailable?.()===false)
+      throw new Error("Запрос остановлен");
+    const text=finalReply(memory.shownReply);
+    if(!text)throw new Error("Не удалось проверить результат.");
+    return {text,requests,sources:[...urls].slice(0,8),memory:[],
+      historySources:options.articleSources ?? historySources,...finish()};
+  }
+  return { forRequest, finalReply, checkedResult,
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
       if(memory.shownReply)return;

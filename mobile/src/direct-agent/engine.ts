@@ -352,6 +352,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
         failed: "error" in result, chars: JSON.stringify(result).length }, diagnosticToolResultContent(call.name || "", result));
       input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
     }
+    const checked=await catalog.checkedResult(attempt,initial.historySources,collected);
+    if(checked)return checked;
   }
   throw new Error("Превышен лимит запросов к LLM");
 }
