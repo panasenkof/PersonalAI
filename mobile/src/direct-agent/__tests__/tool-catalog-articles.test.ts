@@ -69,6 +69,9 @@ test("9T1: bounded pages, repeated cursor and failed ACL reader are fail-closed"
   expect(await catalog.run("select_local_articles",request))
     .toMatchObject({error:"article_page_already_requested"});
   const cursor=(id:string)=>({...request,beforeCreatedAt:"2026-09-01T12:00:00.000Z",beforeId:id});
+  // Three real pages must advance. Replayed pages are tested separately below.
+  for(const id of ["note-2","note-3"])selectArticles.mockResolvedValueOnce({...page,
+    records:[{...page.records[0],id}],nextCursor:{...page.nextCursor,beforeId:id}});
   expect(await catalog.run("select_local_articles",cursor("note-1"))).toMatchObject({outcome:"found"});
   expect(await catalog.run("select_local_articles",cursor("note-2"))).toMatchObject({outcome:"found"});
   expect(catalog.forRequest(1).definitions.map(t=>t.name)).not.toContain("select_local_articles");
@@ -153,7 +156,7 @@ test("9T1: mixed LLM article themes cannot silently save an incorrect continuati
 test("9B: selected article handles contain only ID/version and deduplicate across model pages",async()=>{
   const {catalog,selectArticles}=harness();
   await catalog.run("select_local_articles",request);
-  selectArticles.mockResolvedValueOnce({...page,records:[
+  selectArticles.mockResolvedValueOnce({...page,hasMore:false,nextCursor:undefined,records:[
     {id:"note-1",version:3,title:"Повтор",section:"ИИ",createdAt:"2026-09-01T12:00:00.000Z"},
     {id:"note-2",version:1,title:"Новая",section:"ИИ",createdAt:"2026-08-30T12:00:00.000Z"},
   ]});
@@ -183,4 +186,33 @@ test("a catalogue page proves metadata only, note reads account for gaps by vers
   expect(await catalog.run("list_local_notes",{...args,query:"Чеки",beforeId:"travel",beforeUpdatedAt:"2026-04-04T00:00:00Z"}))
     .toMatchObject({error:"invalid_catalog_cursor"});
   expect(list).toHaveBeenCalledTimes(1);
+});
+
+test("GAP-2: no fabricated article cursor, repeated page or stale handle may advance",async()=>{
+  for(const mode of ["fabricated","repeat","changed","other filter"]){
+    const {catalog,selectArticles}=harness();
+    await catalog.run("select_local_articles",request);
+    const cursor={...request,...page.nextCursor};
+    if(mode==="fabricated")cursor.beforeId="note-2";
+    if(mode==="other filter")cursor.topic="машины";
+    if(mode==="changed")selectArticles.mockResolvedValueOnce({...page,records:[{...page.records[0],version:99}]});
+    expect(await catalog.run("select_local_articles",cursor)).toHaveProperty("error");
+    expect(selectArticles).toHaveBeenCalledTimes(mode==="fabricated"||mode==="other filter"?1:2);
+    expect(catalog.finish().articlePage?.selected).toEqual([{id:"note-1",version:3}]);
+  }
+});
+
+test("GAP-2: a second catalogue page cannot silently repeat a row or change its version",async()=>{
+  const cursor={beforeUpdatedAt:"2026-03-01T12:00:00.000Z",beforeId:"a"};
+  const first={scope:"standard_active_notes",records:[{id:"a",version:1}],hasMore:true,
+    nextCursor:cursor,contentIncluded:false};
+  for(const version of [1,2]){
+    const list=jest.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({
+      ...first,hasMore:false,records:[{id:"a",version}],nextCursor:undefined});
+    const catalog=createToolCatalog({settings,prompt:"Покажи список",history:[],lookup:jest.fn(),propose:jest.fn(),list},[],[],[]);
+    expect(await catalog.run("list_local_notes",{})).toHaveProperty("records");
+    expect(await catalog.run("list_local_notes",cursor)).toHaveProperty("error");
+    expect(await catalog.run("list_local_notes",cursor)).toHaveProperty("error");
+    expect(list).toHaveBeenCalledTimes(2);
+  }
 });

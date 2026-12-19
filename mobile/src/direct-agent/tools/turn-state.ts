@@ -1,3 +1,4 @@
+import { checkedPage } from "./helpers";
 import { calendarMentions } from "../../local-memory/temporal-claims";
 import type { DirectAgentOptions } from "../engine";
 import type { UsedNote } from "../context";
@@ -88,6 +89,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   // Retain the checked window and cursor in the encrypted conversation.
   let persistedArticle: ChatArticlePage | undefined;
   let articleFilterKey: string | undefined;
+  let articlePrefix:{id:string;version:number}[]|undefined;
   let mixedArticleFilters = false;
   let usedSelectedArticleTool = false;
   async function readArticleSelection(
@@ -98,17 +100,25 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     if (articleRequests.has(key)) return { error:"article_page_already_requested" };
     articleRequests.add(key);
     options.status?.("Выбираю сохранённые статьи");
-    const prior=persistedArticle || options.articleContinuation;
-    const previous=cursor && prior?.nextCursor?.beforeId===cursor.beforeId &&
-      prior.nextCursor.beforeCreatedAt===cursor.beforeCreatedAt ? prior.selected : undefined;
-    // Older chats can lack handles; a retained tail of 24 cannot prove a prefix.
-    const page = await options.selectArticles!(intent,cursor && previous?.length && previous.length<24
-      ? {...cursor,previous} : cursor);
-    if (page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
-        !Number.isSafeInteger(page.count) || page.count<0 || typeof page.hasMore!=="boolean" ||
-        (page.hasMore && !page.nextCursor)) return { error:"invalid_article_reader_result" };
-    page.records.slice(0,8).forEach(trackNote);
     const filterKey=JSON.stringify([intent.topic,intent.dateMode,intent.savedFrom,intent.savedBefore]);
+    const prior=persistedArticle || options.articleContinuation;
+    if(cursor && (!prior || !prior.nextCursor || prior.nextCursor.beforeId!==cursor.beforeId ||
+        prior.nextCursor.beforeCreatedAt!==cursor.beforeCreatedAt ||
+        JSON.stringify([prior.topic||"ai",prior.dateMode||"saved",prior.savedFrom,prior.savedBefore])!==filterKey))
+      return {error:"invalid_article_cursor"};
+    const anchor=cursor && !persistedArticle ? options.articleAnchor : undefined;
+    const initialPrefix=anchor?.prefix ?? (prior?.previous || prior?.partialOrder ? undefined : prior?.selected);
+    const previous=cursor ? (persistedArticle ? articlePrefix : initialPrefix) : undefined;
+    const page=await options.selectArticles!(intent,cursor && previous?.length ? {...cursor,previous}:cursor);
+    if(page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
+       page.records.length>8 || !Number.isSafeInteger(page.count) || page.count<page.records.length)
+      return {error:"invalid_article_reader_result"};
+    const checked=checkedPage(previous||[],page.records,page.hasMore,page.nextCursor?.beforeId,true);
+    if(!checked || (page.hasMore && page.nextCursor?.beforeCreatedAt!==checked.fresh.at(-1)?.createdAt))
+      return {error:"invalid_article_page_order"};
+    checked.added.forEach(trackNote);
+    const partialOrder=cursor && (persistedArticle ? persistedArticle.partialOrder : !anchor);
+    articlePrefix=partialOrder ? undefined : checked.records;
     if (articleFilterKey !== undefined && articleFilterKey !== filterKey) mixedArticleFilters=true;
     articleFilterKey=filterKey;
     if (!mixedArticleFilters) {
@@ -119,19 +129,14 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         savedFrom:intent.savedFrom,savedBefore:intent.savedBefore,
         startLocal:intent.startLocal,endLocal:intent.endLocal,
         ...(page.nextCursor ? {nextCursor:page.nextCursor} : {}),
-        selected:[...(persistedArticle && articleFilterKey===filterKey ? persistedArticle.selected||[] :
-          options.articleContinuation && !persistedArticle &&
-          JSON.stringify([options.articleContinuation.topic||"ai",
-            options.articleContinuation.dateMode||"saved",
-            options.articleContinuation.savedFrom,
-            options.articleContinuation.savedBefore])===filterKey
-            ? options.articleContinuation.selected||[] : []),
-          ...page.records.map(n=>({id:n.id,version:n.version}))]
-          .filter((n,i,all)=>all.findIndex(m=>m.id===n.id)===i).slice(-24),
+        ...(partialOrder?{partialOrder:true as const}:anchor?{
+          previous:{version:1 as const,conversationId:anchor.conversationId,rowId:anchor.rowId,offset:anchor.prefix.length}
+        }:cursor && persistedArticle?.previous?{previous:persistedArticle.previous}:{}),
+        selected:cursor && persistedArticle?.selected ? [...persistedArticle.selected,...checked.added] : checked.added,
       };
     } else persistedArticle=undefined;
-    return {scope:page.scope,matchMode:page.matchMode,count:page.count,metadataCoverage:page.metadataCoverage||"partial",
-      records:page.records.slice(0,8).map(n=>({
+    return {scope:page.scope,matchMode:page.matchMode,count:page.count,metadataCoverage:partialOrder || checked.fresh.length!==page.records.length ? "partial" : page.metadataCoverage||"partial",
+      records:checked.fresh.map(n=>({
         id:n.id,version:n.version,title:n.title.slice(0,160),
         section:n.section.slice(0,80),createdAt:n.createdAt,
         ...(n.publicationDay ? {publicationDay:n.publicationDay} : {}),
@@ -262,9 +267,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     get state(){return state;},
     set state(v:TaskState){state=v;},
     get persistedArticle(){return persistedArticle;},
-    set persistedArticle(v:ChatArticlePage|undefined){persistedArticle=v;},
-    get articleFilterKey(){return articleFilterKey;},
-    set articleFilterKey(v:string|undefined){articleFilterKey=v;},
     get mixedArticleFilters(){return mixedArticleFilters;},
     set mixedArticleFilters(v:boolean){mixedArticleFilters=v;},
     get usedSelectedArticleTool(){return usedSelectedArticleTool;},

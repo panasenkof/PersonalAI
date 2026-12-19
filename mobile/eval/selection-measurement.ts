@@ -16,7 +16,7 @@ import {runDirectAgent,type DirectAgentOptions} from "../src/direct-agent/engine
 import {defaultDirectPreferences,defaultBaseUrl} from "../src/direct-agent/settings";
 import {selectSavedAiArticles,savedArticleToolIntent} from "../src/direct-agent/article-selection";
 import {resolveArticleCitation} from "../src/direct-agent/article-citations";
-import {parseConversation} from "../src/direct-agent/conversations";
+import {articleOrder,parseConversation} from "../src/direct-agent/conversations";
 
 jest.mock("expo-crypto",()=>({
   randomUUID:()=>require("node:crypto").randomUUID(),
@@ -239,17 +239,30 @@ async function articles(turn:Factory,sql:CatalogDb){
   }
   const old=c.finish().articlePage!;
   expect(old.selected?.length).toBe(24);
-  const follow=turn({prompt:"Покажи ещё",articleContinuation:old,articleSelection:old});
+  const follow=turn({prompt:"Покажи ещё",articleContinuation:old,articleSelection:old,
+    articleAnchor:{conversationId:"c",rowId:"first",prefix:old.selected!}});
   const last=await follow.run("continue_local_articles",{});
   all.push(...keys(rows(last.records)));
   expect([...all].sort()).toEqual(ids("A",25));
   const page=follow.finish().articlePage!;
   expect(page.savedFrom).toBe(old.savedFrom);
-  const selected=page.selected!;
-  const use=turn({prompt:"Сравни последние материалы",articleSelection:page});
-  const r=await use.run("read_selected_local_articles",{startIndex:21,count:3,charsPerNote:500});
+  expect(keys(page.selected!)).toEqual(["A01"]);
+  const reopened=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
+    {role:"assistant",id:"first",text:"Подборка",articlePage:old},
+    {role:"assistant",id:"next",text:"Продолжение",articlePage:page},
+  ]}))!;
+  const order=articleOrder(reopened,reopened.rows[1])!;
+  expect(keys(order.prefix)).toEqual(all);
+  const selected=order.first.selected!;
+  const second=await turn({articleSelection:order.first}).run("read_selected_local_articles",
+    {startIndex:1,count:1,charsPerNote:500});
+  expect(keys(rows(second.entries))).toEqual(["A24"]);
+  const use=turn({prompt:"Сравни последние материалы",articleSelection:order.first});
+  const r=await use.run("read_selected_local_articles",{startIndex:22,count:2,charsPerNote:500});
   expect(r.outcome).toBe("read");
   const saved=use.finish();
+  expect(saved.articlePage?.nextCursor).toBeUndefined();
+  expect(saved.articlePage?.readOnly).toBe(true);
   const report=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,
     rows:[{role:"assistant",id:"r",text:"Сравнение",...saved}]}))!.rows[0].articleReadReport!;
   const target=(id:string,endChar:number)=>resolveArticleCitation(report,
@@ -257,15 +270,18 @@ async function articles(turn:Factory,sql:CatalogDb){
   const marker="[[S"+(selected.findIndex(n=>n.id==="A02")+1)+":0-10]]";
   const incorrect="Все исследования подтверждают эффект. "+marker;
   const address=corpus.find(n=>n.id==="A01")!.body;
-  const urlResult=rows(r.entries).find(n=>n.id==="A01") as {content:string;status:string}|undefined;
+  const tail=turn({articleSelection:page});
+  const single=await tail.run("read_selected_local_articles",{startIndex:0,count:1,charsPerNote:500});
+  const urlResult=rows(single.entries).find(n=>n.id==="A01") as {content:string;status:string}|undefined;
+  const urlReport=tail.finish().articleReadReport!;
   expect(urlResult?.content).toContain(address);
   const chunk=await turn({articleSelection:page}).run("read_selected_article_chunk",{
-    selectedIndex:selected.findIndex(n=>n.id==="A01"),offset:0,budget:500});
-  return {chunkStatus:chunk.status??chunk.error,published:published.length,unknown,listed:all.length,retained:selected.length,
+    selectedIndex:0,offset:0,budget:500});
+  return {chunkStatus:chunk.status??chunk.error,published:published.length,unknown,listed:all.length,retained:order.prefix.length,
     previousSecond:old.selected![1].id,newSecond:selected[1].id,coverage:last.metadataCoverage,
     urlStatus:urlResult?.status,urlOccurrences:urlResult!.content.split(address).length-1,
-    statuses:report.entries.slice(-3).map(e=>[e.id,e.status]),valid:target("A02",10),
-    outOfRange:target("A02",999),urlCitation:target("A01",10),
+    statuses:[...report.entries.slice(-2),...urlReport.entries].map(e=>[e.id,e.status]),valid:target("A02",10),
+    outOfRange:target("A02",999),urlCitation:resolveArticleCitation(urlReport,{index:1,startChar:0,endChar:10})?.id??null,
     incorrectWithCitation:use.finalReply(incorrect)===incorrect};
 }
 
