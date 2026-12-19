@@ -39,6 +39,14 @@ test.each([["теплица","плёнка","стекло"],["коллекция
     await expect(repo.decideTemporalChange(decision)).rejects.toThrow("temporal_review_not_available");
     await access("standard");
     const result=await repo.decideTemporalChange(decision);
+    const fit=async(validDate:string)=>{
+      const page=await repo.temporalCandidatesAtDate({...scope,...role,validDate});
+      return Object.fromEntries(page.items.map(row=>[row.claim.value,row.timeFit]));
+    };
+    expect(await fit("2025-05-31")).toEqual({[first]:"potentially_applicable",[second]:"outside_date"});
+    for(const day of ["2025-06-01","2025-06-15","2025-06-30"])
+      expect(await fit(day)).toEqual({[first]:"boundary_uncertain",[second]:"boundary_uncertain"});
+    expect(await fit("2025-07-01")).toEqual({[first]:"outside_date",[second]:"potentially_applicable"});
     const undo={proposalId:decision.proposalId,decisionId:result.decisionId,expectedProposalVersion:result.nextProposalVersion,
       expectedPreviousClaimVersion:2,expectedIncomingClaimVersion:1};
     await access("sensitive");
