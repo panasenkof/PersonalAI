@@ -1744,3 +1744,43 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
     expect(JSON.stringify([updates,records.get(id),transport.mock.calls])).not.toContain("99 555");
   }finally{store.dispose();}
 });
+
+test.each(connections)("GAP-4 %s: report actual extraction coverage, never replay a false page claim or an unread range",async(provider,baseUrl,model)=>{
+  const ref={id:"doc-loc",version:2},content="Начало дневника";
+  const bad="Я прочитал все восемнадцать страниц";
+  const {store,transport,records}=fixture([
+    step(provider,"read_local_note",ref),
+    step(provider,undefined,{},bad+" [[coverage:N1]]"),
+    step(provider,"read_local_note",ref),
+    step(provider,undefined,{},"Указано 974 заявки [[N1:0-90]]"),
+    step(provider,undefined,{},"Спасибо."),
+  ]);
+  const origin={kind:"saved_text",original:"partial",source_pdf_coverage:[{index:0,total_page_count:18,
+    extracted_page_count:8,missing_pages:Array.from({length:10},(_,i)=>9+i)}]};
+  (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Синтетика",body:content}]);
+  (readApprovedNote as jest.Mock).mockResolvedValue({id:ref.id,revision:ref.version,title:"Дневник",content,
+    offset:0,totalChars:content.length,hasMore:false,origin,evidence:{recordId:ref.id,recordVersion:2,
+      startChar:0,endChar:content.length,coverage:"complete"}});
+  const updates:string[]=[];
+  try{
+    await store.initialize();
+    store.subscribe(()=>updates.push(JSON.stringify(store.getSnapshot().conversations)));
+    const ask=async(prompt:string)=>{
+      store.setQuestion(prompt);
+      await store.send({...settings,baseUrl,provider,model});
+      return parseConversation(JSON.stringify(records.get(store.getSnapshot().activeId!)))!.rows.at(-1)!;
+    };
+    const first=await ask("Сколько страниц доступно в дневнике?");
+    expect(first.text).toContain("8 из 18");
+    expect(first.text).toContain("9–18");
+    expect(first.articleReadReport?.entries[0]).toMatchObject(ref);
+    const second=await ask("Сколько в нём заявок?");
+    expect(second.text).toContain("проверить");
+    expect(second.articleReadReport).toBeUndefined();
+    await ask("А этот ответ?");
+    const all=JSON.stringify([updates,[...records.values()],transport.mock.calls]);
+    expect(all).not.toContain(bad);
+    expect(all).not.toContain("974 заявки");
+    expect(transport).toHaveBeenCalledTimes(5);
+  }finally{store.dispose();}
+});

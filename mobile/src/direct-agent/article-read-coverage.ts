@@ -201,3 +201,26 @@ export function createArticleReadCoverage(){
   }
   return {record,unavailable,summary,report};
 }
+
+/** These are extraction counters, never page locators, proof that an
+ * original was read, or instructions to repeat OCR or fetch a document. */
+export function extractionSummary(origin:NoteReadOrigin){
+  const summary:string[]=[];
+  for(const file of origin.source_pdf_coverage||[]){
+    const total=file.total_page_count;
+    const count=total===null ? file.extracted_page_count+" (всего неизвестно)" :
+      file.extracted_page_count+" из "+total;
+    const spans:string[]=[];
+    const pages=file.missing_pages;
+    for(let i=0;i<pages.length;i++){
+      const first=pages[i];
+      while(pages[i+1]===pages[i]+1)i++;
+      spans.push(first===pages[i]?String(first):first+"–"+pages[i]);
+    }
+    summary.push("Файл "+(file.index+1)+". Извлечено страниц "+count+"."+
+      (spans.length?" Пропущены страницы "+spans.join(", ")+".":""));
+  }
+  const missing=origin.source_unread_files;
+  if(missing?.length)summary.push("Нет извлечённого текста из файлов № "+missing.map(n=>n+1).join(", ")+".");
+  return summary.join("\n") || "По сохранённому тексту нельзя установить охват оригинала.";
+}

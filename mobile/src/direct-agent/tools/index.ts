@@ -153,6 +153,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function finalReply(raw:string):string | undefined {
     citedReport=undefined;
     if(memory.shownReply)raw=memory.shownReply;
+    else if(raw.includes("[[coverage:") && !options.skipLocalMemory && !options.contextOnly)
+      raw=memory.coverageReply(raw);
     const state=facts();
     const malformed=malformedToolText(raw);
     const answer=proseForOwner(raw).trim();
@@ -165,6 +167,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       if(answer.includes("[[N")){
         const bound=bindNoteCitations(answer,!turn.usedSelectedArticleTool && !turn.mixedArticleFilters ?
           articleCoverage.report(memory.citations,"cited_note_reads") : undefined);
+        if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
+          return "Не удалось проверить ссылку на прочитанный фрагмент.";
         citedReport=bound.report;
         return bound.text;
       }

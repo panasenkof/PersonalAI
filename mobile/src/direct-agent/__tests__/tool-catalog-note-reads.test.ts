@@ -287,3 +287,21 @@ test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric res
     expect(cat.memory()).toEqual([]);
   }
 });
+
+test("GAP-4: extraction with unknown total and partial reading never implies an original was fully read",async()=>{
+  const read=jest.fn().mockResolvedValue({id:"pdf",title:"Скан",revision:1,offset:0,content:"Текст",
+    hasMore:true,totalChars:20,nextOffset:5,
+    evidence:{recordId:"pdf",recordVersion:1,startChar:0,endChar:5,coverage:"excerpt"},
+    origin:{kind:"saved_text",original:"partial",source_pdf_coverage:[{index:1,total_page_count:null,
+      extracted_page_count:3,missing_pages:[]}],source_unread_files:[0]}});
+  const cat=createToolCatalog({settings,prompt:"Сколько удалось прочитать?",history:[],lookup:jest.fn(),
+    read,verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+  expect(await cat.run("read_local_note",{id:"pdf",version:1})).toMatchObject({
+    coverageReply:expect.stringContaining("[[coverage:N1]]")});
+  const text=cat.finalReply("Извлечены все 16 страниц. [[coverage:N1]]")!;
+  expect(text).toContain("3 (всего неизвестно)");
+  expect(text).toContain("№ 1");
+  expect(text).toContain("только часть");
+  expect(text).not.toContain("16");
+  expect(read).toHaveBeenCalledTimes(1);
+});
