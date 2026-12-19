@@ -1,3 +1,4 @@
+import { restrictedPassages } from "../local-memory/passage-use";
 import { memoryText } from "../local-memory/search-index";
 import { observationTime } from "../local-memory/temporal-claims";
 import { matchesSourceRead, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
@@ -36,7 +37,9 @@ export async function noteSourcePassage(profile:string,db:SqliteMemoryRepository
     const row=event ? await db.observation(event.id) : null;
     if(event && (!["text","body"].includes(event.field) || row?.id!==event.id ||
       row.entity_id!==note.id || row.record_version!==event.version)) throw unavailable;
-    const value=event ? row?.payload[event.field] : memoryText(note.payload);
+    const view=restrictedPassages(note.payload)?await db.allowedPassages(note):note.payload;
+    if(!view)throw unavailable;
+    const value=event ? row?.payload[event.field] : memoryText(view);
     const {startChar,endChar}=bounds;
     if(typeof value!=="string" || endChar>value.length)throw unavailable;
     const stamp=observationTime(row?.occurred_at);

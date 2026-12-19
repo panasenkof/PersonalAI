@@ -1,5 +1,6 @@
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
-import { allowedPassages, type PassageTarget, type WithdrawalReceipt } from "./passage-use";
+import { allowedPassages, projectPassages, snapshotMatches, unrestrictedSQL, withdrawalReason,
+  type PassageTarget, type WithdrawalReceipt } from "./passage-use";
 import type { NoteSource } from "./types";
 import { fingerprintExtractionSource } from "./extractions";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
@@ -31,7 +32,7 @@ import type { TemporalClaimCandidate } from "./temporal-claims";
 import type { TemporalHistoryQuery, TemporalAtDateQuery } from "./temporal-store";
 import type { TemporalInboxQuery } from "./temporal-review-inbox";
 import type { TemporalDecisionRequest, TemporalDecisionExpected } from "./temporal-decisions";
-import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "./search-index";
+import { defaultKind, indexEntity, isMemoryKind, memoryText, normalizeAlias } from "./search-index";
 import type { MemoryKind } from "./search-index";
 import { ftsPhrase, requiredSearchEvidence, searchSteps } from "./query";
 import { MIN_SIMILARITY, VECTOR_DIM, cosine, embeddingHash, embeddingText, fromBlob, fuseRanks, isCurrentVectorSpace, toBlob } from "./vectors";
@@ -73,7 +74,12 @@ export class SqliteMemoryRepository implements MemoryRepository {
     return true;
   }
   private async referencesCurrent(sources:readonly NoteSource[]) {
-    const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
+    // Single snapshot. Only masked references need the full local proof.
+    const valid=await this.db.getAllAsync<{pos:number;masked:string|null;proof:string|null}>(`SELECT s.key AS pos,
+        CASE WHEN ${unrestrictedSQL()} THEN NULL ELSE e.payload_json END AS masked,
+        CASE WHEN ${unrestrictedSQL()} THEN NULL ELSE (
+          SELECT after_json FROM memory_revisions WHERE entity_id=e.id AND version=e.record_version
+            AND record_type='entity' AND actor_kind='user' AND reason=?) END AS proof
       FROM json_each(?) s JOIN memory_entities e ON e.id=json_extract(s.value,'$.id')
       LEFT JOIN memory_observations o ON o.id=json_extract(s.value,'$.event.id') AND o.entity_id=e.id
       WHERE e.record_version=json_extract(s.value,'$.version') AND e.record_status='active'
@@ -91,8 +97,22 @@ export class SqliteMemoryRepository implements MemoryRepository {
               AND r.status IN ('complete','partial'))))
         AND (json_type(s.value,'$.event') IS NULL OR
           (o.sensitivity IN ('standard','inherit') AND o.record_version=json_extract(s.value,'$.event.version')))`,
-      [JSON.stringify(sources)]);
-    return valid?.n===sources.length;
+      [withdrawalReason,JSON.stringify(sources)]);
+    return valid.length===sources.length && valid.every(({pos,masked,proof})=>{
+      if(masked===null)return true;
+      const source=sources[pos];
+      if(!source || source.segment || source.event || !proof)return false;
+      try{
+        const payload=JSON.parse(masked);
+        if(!snapshotMatches(proof,source.id,source.version,payload))return false;
+        const view=projectPassages(payload,source.version);
+        if(!view)return false;
+        if(!source.range)return true;
+        const {startChar,endChar}=source.range,text=memoryText(view);
+        return Number.isSafeInteger(startChar) && Number.isSafeInteger(endChar) && startChar>=0 &&
+          endChar>startChar && endChar<=text.length && !text.slice(startChar,endChar).includes("█");
+      }catch{return false;}
+    });
   }
 
   /** A confirmed draft owns one transaction, including identity lookup, the

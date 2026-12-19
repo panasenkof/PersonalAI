@@ -7,6 +7,11 @@ export type PassageSpan={field:"body"|"extracted_text";startChar:number;endChar:
 export type PassageUse={format:1;decisionId:string;members:number;version:number;spans:PassageSpan[]};
 
 export const restrictedPassages=(payload:Payload)=>Object.prototype.hasOwnProperty.call(payload,"persai_passage_use");
+/** Used only with fixed aliases in queries that cannot isolate passages.
+ * A null, unknown or malformed decision is never an unrestricted record. */
+export const unrestrictedSQL=(alias:"e"|"d"="e")=>
+  "(CASE WHEN json_valid("+alias+".payload_json) THEN json_type("+alias+".payload_json,'$.persai_passage_use') IS NULL ELSE 0 END)";
+
 export const withdrawalReason="Отозвано использование фрагментов";
 
 /** Exact UTF-16 offsets. Never re-find the first identical phrase after an edit.
@@ -53,12 +58,14 @@ export async function allowedPassages(db:Pick<SQL,"getFirstAsync">,id:string,ver
   const row=await db.getFirstAsync<{after_json:string}>(
     "SELECT after_json FROM memory_revisions WHERE entity_id=? AND version=? "+
     "AND record_type='entity' AND actor_kind='user' AND reason=?",[id,version,withdrawalReason]);
-  if(!row)return null;
+  return row && snapshotMatches(row.after_json,id,version,payload)?view:null;
+}
+
+export function snapshotMatches(raw:string,id:string,version:number,payload:Payload){
   try{
-    const saved=JSON.parse(row.after_json);
-    if(saved.id!==id || saved.record_version!==version || JSON.stringify(saved.payload)!==JSON.stringify(payload))return null;
-  }catch{return null;}
-  return view;
+    const saved=JSON.parse(raw);
+    return saved.id===id && saved.record_version===version && JSON.stringify(saved.payload)===JSON.stringify(payload);
+  }catch{return false;}
 }
 
 type PassageRecord={id:string;collectionId:string;version:number};

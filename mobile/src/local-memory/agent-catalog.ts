@@ -1,3 +1,4 @@
+import { unrestrictedSQL } from "./passage-use";
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from "expo-crypto";
 /** Cloud-visible *metadata* catalogue. The native SQLCipher lease is owned by
@@ -65,7 +66,7 @@ function filters(options: AllowedListOptions, cursor: boolean, gaps=false): Filt
      (options.unknownPublicationOnly && (!options.linkedOnly || options.publicationFrom || options.publicationBefore || options.savedFrom || options.savedBefore)))
     throw new Error("invalid_catalog_publication_window");
   const where = ["e.record_status='active'", "e.domain='notes'", "e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
-    "e.sensitivity IN ('standard','inherit')"];
+    "e.sensitivity IN ('standard','inherit')",unrestrictedSQL()];
   const params: (string | number)[] = [];
   if (options.collectionId) {
     if (options.includeDescendants) {
@@ -273,7 +274,7 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {},
       JOIN memory_collections dc ON dc.id=d.collection_id
       WHERE d.id<>e.id AND d.record_status='active' AND d.domain='notes'
         AND d.collection_id IN ${STANDARD_COLLECTIONS_SQL} AND d.sensitivity IN ('standard','inherit')
-        AND json_type(d.payload_json,'$.source_url')='text'
+        AND ${unrestrictedSQL("d")} AND json_type(d.payload_json,'$.source_url')='text'
         AND json_extract(d.payload_json,'$.source_url')=json_extract(e.payload_json,'$.source_url')
       ) AS duplicate_count ` : "") +
     FROM + " WHERE " + q.where +

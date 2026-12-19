@@ -1,3 +1,4 @@
+import { restrictedPassages } from "../local-memory/passage-use";
 import type { NoteCorrection } from "../local-memory/repository/entities";
 import type { ChatRow } from "./conversations";
 import type { NoteSource } from "../local-memory/types";
@@ -30,7 +31,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
   if(!await repo.noteSourcesCurrent([{id,version}]))return;
   const note=await repo.entity(id);
   if(!note || note.record_version!==version || note.domain!=="notes" || note.record_status!=="active" ||
-     note.payload.chat_origin!=null || note.source_kind!=="user" || !["device","device-approved-agent"].includes(note.source_ref??"") ||
+     restrictedPassages(note.payload) || note.payload.chat_origin!=null || note.source_kind!=="user" || !["device","device-approved-agent"].includes(note.source_ref??"") ||
      !["standard","inherit"].includes(note.sensitivity) ||
      !standardCollectionIds(await repo.listCollections()).has(note.collection_id))return;
   const body=note.payload.body;

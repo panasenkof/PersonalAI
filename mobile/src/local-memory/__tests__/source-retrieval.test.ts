@@ -316,3 +316,24 @@ test("a segment dependency includes the exact run, attachment, manifest and note
     expect(await repo.noteSourcesCurrent([ref])).toBe(false);
   } finally {db.close();}
 });
+
+test("X006: an original is still local, its search, preview, citation and direct read lose eligibility",async()=>{
+  const {db,repo,entity,run}=await fixture();
+  try{
+    const id=entity.id,sql=db as never;
+    const [s]=(await listApprovedSourceSegments(sql,id,1)).segments;
+    const segment={attachmentId:"a1",extractionId:run,segmentId:s.segmentId,sourceVersion:s.sourceVersion};
+    const undo=await repo.withdrawPassages([{id,version:1,collectionId:entity.collection_id,
+      spans:[{field:"body",original:"Текст",startChar:0,endChar:5}]}],()=>true);
+    expect(await repo.noteSourcesCurrent([{id,version:2}])).toBe(true);
+    expect(await repo.noteSourcesCurrent([{id,version:2,segment}])).toBe(false);
+    expect((await searchApprovedSourceSegments(sql,"информация")).segments).toEqual([]);
+    for(const v of [1,2]){
+      await expect(listApprovedSourceSegments(sql,id,v)).rejects.toThrow("memory_source_not_available_or_stale");
+      await expect(readApprovedSourceSegment(sql,id,v,"a1",run,s.segmentId)).rejects.toThrow("memory_source_not_available_or_stale");
+    }
+    await repo.undoWithdrawal(undo,()=>true);
+    expect(await repo.noteSourcesCurrent([{id,version:3,segment}])).toBe(true);
+    expect((await listApprovedSourceSegments(sql,id,3)).segments).toHaveLength(2);
+  }finally{db.close();}
+});
