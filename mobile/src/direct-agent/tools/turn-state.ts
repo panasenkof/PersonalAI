@@ -1,3 +1,4 @@
+import { calendarMentions } from "../../local-memory/temporal-claims";
 import type { DirectAgentOptions } from "../engine";
 import type { UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
@@ -54,13 +55,13 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   }
   // IDs/versions are admitted ONLY from verified current-turn memory readers.
   // The model cannot invent a record ID and submit it directly to a move tool.
-  const moveHandles = new Map<string,number>();
-  function admitMoveHandle(n:{id:string;version?:number}) {
+  const noteHandles = new Map<string,number>();
+  function admitNoteHandle(n:{id:string;version?:number}) {
     if(typeof n.id==="string" && /^[A-Za-z0-9:_-]{1,128}$/.test(n.id) &&
        Number.isSafeInteger(n.version) && (n.version??0)>0)
-      moveHandles.set(n.id,n.version!);
+      noteHandles.set(n.id,n.version!);
   }
-  notes.forEach(admitMoveHandle);
+  notes.forEach(admitNoteHandle);
   let movePreview:ChatMoveProposal|undefined;
   const duplicateGroups:DuplicateCandidateGroup[]=[];
   let duplicateMergePreview:VerifiedDuplicateMergeRequest|undefined;
@@ -186,6 +187,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
       id:string;revision:number;title:string;content:string;offset:number;
       totalChars:number;hasMore:boolean;nextOffset?:number;
       evidence:Record<string,unknown>;origin?:NoteReadOrigin;
+      noteCreatedAt?:unknown;versionRecordedAt?:unknown;
     };
     trackNote(handle);
     articleCoverage.record(handle,{origin:verified.origin,offset:verified.offset,content:verified.content,
@@ -201,8 +203,47 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     }
     return {...verified,readCoverage};
   };
+  // Only the two authorized selectors supply handles. Every individual read
+  // has the same ACL, version, cancellation and evidence checks as a single note.
+  async function verifiedBatch(chosen:{id:string;version:number}[],start:number,budget:number,
+    window?:{from:string;before:string}) {
+    const entries:Array<Record<string,unknown>>=[];
+    for(const [localIndex,handle] of chosen.entries()){
+      const selectedIndex=start+localIndex;
+      if(options.signal?.aborted)throw new Error("aborted");
+      try {
+        const result=await verifiedNoteRead(handle,0,budget);
+        const evidence=result.evidence;
+        const content=result.content, total=result.totalChars;
+        const status=result.readCoverage;
+        entries.push({selectedIndex,id:handle.id,version:handle.version,status,
+          title:result.title.slice(0,160),content,origin:result.origin,
+          totalChars:total,hasMore:result.hasMore,evidence,
+          ...(window?{calendar:calendarMentions(result,window.from,window.before)}:{}),
+          ...(window && typeof result.noteCreatedAt==="string"?{noteCreatedAt:result.noteCreatedAt}:{}),
+          ...(window && typeof result.versionRecordedAt==="string"?{versionRecordedAt:result.versionRecordedAt}:{}),
+          ...(result.hasMore?{nextOffset:result.nextOffset}:{})});
+      }catch(e){
+        if(options.signal?.aborted)throw e;
+        const message=(e as Error)?.message;
+        if(message==="memory_read_not_available" || message==="stale_memory_version" ||
+            message==="memory_read_not_available_or_stale"){
+          articleCoverage.unavailable(handle);
+          used.delete(handle.id); readNotes.delete(handle.id);
+          entries.push({selectedIndex,id:handle.id,version:handle.version,status:"not_available_or_stale"});
+        }else throw e; // AppLock, damaged evidence and cancellation fail closed.
+      }
+    }
+    return {
+      readTextCount:entries.filter(n=>n.status==="partial_saved_note"||
+          n.status==="complete_saved_note_text").length,
+      partialCount:entries.filter(n=>n.status==="partial_saved_note").length,
+      linkOnlyCount:entries.filter(n=>n.status==="link_only").length,
+      unavailableCount:entries.filter(n=>n.status==="not_available_or_stale").length,
+      entries};
+  }
   return {
-    web,used,rememberSource,trackNote,protectedTurn,moveHandles,admitMoveHandle,duplicateGroups,articleCoverage,readNotes,
+    verifiedBatch,web,used,rememberSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedNoteRead,

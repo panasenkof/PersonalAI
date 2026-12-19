@@ -196,6 +196,30 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "version": {
               "type": "integer"
             },
+            "additional": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 5,
+              "description": "До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "version"
+                ],
+                "additionalProperties": false
+              }
+            },
             "periodFrom": {
               "type": [
                 "string",
@@ -227,6 +251,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "id",
             "version",
+            "additional",
             "periodFrom",
             "periodBefore",
             "offset",

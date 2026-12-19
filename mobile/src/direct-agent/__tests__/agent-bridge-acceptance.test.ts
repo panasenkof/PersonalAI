@@ -1611,3 +1611,46 @@ test.each(connections)("GAP-1 %s: only the authorized range crosses prefetch, to
     expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
   } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
 });
+
+test.each(connections)("GAP-1 %s: batch payload binds the same request and redacts unrelated contacts",async(provider,baseUrl,model)=>{
+  const marker="+34 625 321 098";
+  const prompt="Когда переезжали склады?";
+  const notes=["Север","Юг","Сосед"].map((title,i)=>({id:"store_"+i,record_version:4,domain:"notes",
+    record_status:"active",sensitivity:"standard",collection_id:"standard",title,
+    payload:{body:(i===2?"Офис ":"Склад ")+title+". Переезд 0"+(i+1)+".05.2024. Телефон "+marker+"."},source_ref:marker}));
+  const repo={listCollections:async()=>[{id:"standard",sensitivity:"standard"}],
+    searchMemory:async()=>notes.map(entity=>({entity,chunk:entity.payload.body})),
+    entity:async(id:string)=>notes.find(n=>n.id===id)};
+  const readers=jest.requireActual("../memory");
+  const lookup=searchApprovedNotes as jest.Mock,read=readApprovedNote as jest.Mock;
+  const oldLookup=lookup.getMockImplementation(),oldRead=read.getMockImplementation();
+  lookup.mockImplementation((profile,q,_r,_embed,owner)=>readers.searchApprovedNotes(profile,q,repo,undefined,owner));
+  const owners:string[]=[];
+  read.mockImplementation((profile,id,v,start,budget,_r,owner)=>{
+    owners.push(owner);
+    return readers.readApprovedNote(profile,id,v,start,budget,repo,owner);
+  });
+  const reply="Север переехал 1 мая, Юг — 2 мая.";
+  const {store,transport,records,diagnostic}=fixture([
+    step(provider,"search_local_notes",{query:"Склады"}),
+    step(provider,"read_local_note",{id:notes[1].id,version:4,offset:0,budget:400,
+      additional:[{id:notes[0].id,version:4}],periodFrom:"2024-05-01",periodBefore:"2024-06-01"}),
+    step(provider,undefined,{},reply),
+  ]);
+  try {
+    await store.initialize();
+    store.setQuestion(prompt);
+    await store.send({...settings,baseUrl,provider,model});
+    const id=store.getSnapshot().activeId!;
+    expect(transport).toHaveBeenCalledTimes(3);
+    const payload=transport.mock.calls[2][1].body;
+    expect(payload).toContain("current_note_handles");
+    for(const day of ["2024-05-01","2024-05-02"])expect(payload).toContain(day);
+    expect(owners).toEqual([prompt,prompt]);
+    const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
+    expect(row?.text).toBe(reply);
+    expect(row?.memory?.map(n=>n.id).sort()).toEqual(notes.slice(0,2).map(n=>n.id));
+    expect(JSON.stringify(transport.mock.calls)).not.toContain("Сосед");
+    expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
+  } finally {store.dispose();lookup.mockImplementation(oldLookup!);read.mockImplementation(oldRead!);}
+});
