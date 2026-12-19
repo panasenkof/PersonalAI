@@ -98,3 +98,36 @@ test("R1: only authored text can be proposed, all supporting versions must still
       expect(validCorrectionReceipt({...r,...delta})).toBe(false);
   }finally{db.close();}
 });
+
+test("R1: editor stops on stale origin or session, owner can still edit a private note locally",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const payload={body:"Сталь",extracted_text:"  МАРКЕР  \n",custom_detail:"только здесь"};
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",payload,title:"Материал"},undefined,
+      {kind:"note",aliases:["Секция Б"],userTerms:["лист"]});
+    const source={id:item.id,version:1};
+    const save=(guard:{active:()=>boolean;source?:typeof source})=>repo.reviseEntity(item.id,1,
+      {...payload,body:"Алюминий"},"Редактирование записи",c.id,false,undefined,undefined,guard);
+    await expect(save({active:()=>true,source:{...source,id:"another"}})).rejects.toThrow();
+    let count=0;
+    await expect(save({active:()=>++count<2,source})).rejects.toThrow("correction_cancelled");
+    expect(count).toBe(2);
+    expect(await repo.revisions("entity",item.id)).toHaveLength(0);
+    expect(await repo.searchNotes("Алюминий")).toHaveLength(0);
+    await db.runAsync("UPDATE memory_collections SET sensitivity='sensitive' WHERE id=?",[c.id]);
+    await expect(save({active:()=>true,source})).rejects.toThrow();
+    expect((await repo.entity(item.id))?.payload).toEqual(payload);
+    const aliases=await repo.aliases(item.id),terms=await repo.indexTerms(item.id);
+    expect(aliases).toHaveLength(1);
+    expect(terms).toHaveLength(1);
+    await save({active:()=>true});
+    expect(await repo.entity(item.id)).toMatchObject({title:item.title,record_version:2,sensitivity:item.sensitivity,
+      payload:{...payload,body:"Алюминий"}});
+    expect(await repo.aliases(item.id)).toEqual(aliases);
+    expect(await repo.indexTerms(item.id)).toEqual(terms);
+    expect(await repo.noteSourcesCurrent([{id:item.id,version:2}])).toBe(false);
+    await expect(save({active:()=>true})).rejects.toThrow();
+    expect(await repo.revisions("entity",item.id)).toHaveLength(1);
+  }finally{db.close();}
+});

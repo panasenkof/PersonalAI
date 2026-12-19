@@ -185,8 +185,12 @@ export class SqliteMemoryRepository implements MemoryRepository {
   correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
     return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
   }
-  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
-    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields);
+  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+    editor?:{active:()=>boolean;source?:NoteSource}): Promise<EntityRecord> {
+    const source=editor?.source;
+    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields,
+      editor && {active:editor.active,current:source?async()=>source.id===id && source.version===expectedVersion &&
+        this.currentInTransaction([source]):undefined});
   }
   setEntityStatus(id: string, expectedVersion: number, status: "active"|"archived"): Promise<EntityRecord> {
     return setEntityStatus(this.db,id,expectedVersion,status);

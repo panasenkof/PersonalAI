@@ -176,13 +176,15 @@ export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boole
   return {...entity,revisionId};
 }
 
-export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
-    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,allowAgent,writeAttachment,cardFields});
+export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+    guard?:{active:()=>boolean;current?:()=>Promise<boolean>}): Promise<EntityRecord> {
+    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,allowAgent,writeAttachment,cardFields,
+      active:guard?.active,current:guard?.current});
 }
 
 async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
   {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
-  {payload:Record<string,unknown>;collectionId?:string;allowAgent:boolean;
+  {payload:Record<string,unknown>;collectionId?:string;allowAgent:boolean;active?:()=>boolean;current?:()=>Promise<boolean>;
     writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>;cardFields?:NoteCardFields}):Promise<EntityRecord>{
     const {collectionId,allowAgent,writeAttachment,cardFields}="payload" in input?input:
       {collectionId:undefined,allowAgent:false,writeAttachment:undefined,cardFields:undefined};
@@ -191,13 +193,13 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
     if (expectedVersion < 1) throw new Error("invalid_expected_version");
     const review="change" in input?input:undefined;
     const snapshot="payload" in input?validPayload(input.payload):undefined;
-    const available=()=>{if(review && !review.active())throw new MemoryAccessError("correction_cancelled");};
+    const available=()=>{if(input.active && !input.active())throw new MemoryAccessError("correction_cancelled");};
     const scope=review?" AND domain='notes' AND record_status='active' "+
       "AND sensitivity IN ('inherit','standard') AND collection_id IN "+STANDARD_COLLECTIONS_SQL:"";
     let updated: EntityRecord | null = null;
     await withUnlockedTransaction(db, async tx => {
       available();
-      if(review?.current && !await review.current())throw new MemoryConflictError("stale_memory_version");
+      if(input.current && !await input.current())throw new MemoryConflictError("stale_memory_version");
       const row = await tx.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id=?"+scope, [id]);
       if (!row) throw new MemoryAccessError("entity_not_found");
       const before = entityFrom(row);
@@ -220,7 +222,8 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
         if (target?.sensitivity !== "standard") throw new MemoryAccessError("collection_not_standard");
         sensitivity = "standard";
       }
-      const title = !review && typeof payload.title === "string" ? payload.title : before.title;
+      const title = !review && typeof payload.title === "string" &&
+        (!input.active || before.payload.title!==payload.title) ? payload.title : before.title;
       const kind = card?.kind ?? before.kind;
       const timestamp = now();
       const result = await tx.runAsync(
@@ -239,7 +242,7 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
       if (writeAttachment) await writeAttachment(tx, id);
       if (card) await writeNoteCardFields(tx, id, card, timestamp);
       await indexEntity(tx, id, timestamp);
-      if(review){
+      if(input.active){
         const stored=await tx.getFirstAsync<Row>("SELECT payload_json,record_version FROM memory_entities WHERE id=?"+scope,[id]);
         if(stored?.record_version!==after.record_version || stored.payload_json!==data)
           throw new MemoryConflictError("revision_not_committed");
