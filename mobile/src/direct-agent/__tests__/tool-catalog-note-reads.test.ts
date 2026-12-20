@@ -7,6 +7,7 @@ const settings: DirectAgentSettings={
 };
 
 test.each([
+  "Я ошибся. Исправь и запомни правильное время.",
   "Я ошибся, занятия Алисы начинаются в 19 часов. Исправь.",
   "Я неправильно указал время репетиций Алисы. Они начинаются в 17 часов. Исправь.",
   "Я ошиблась, показание было 280. Поправь, пожалуйста. Когда делали ТО?",
@@ -399,4 +400,16 @@ test("GAP-4: no second use of a measured or already cited range as an unmeasured
       expect(cat.finish().articleReadReport).toBeUndefined();
     }
   }
+});
+
+test("X017: a single search result supplies reusable read arguments without another lookup",async()=>{
+  const id="a".repeat(64),version=7;
+  const lookup=jest.fn().mockResolvedValue([{id,version,title:"Документ",body:"Текст"}]);
+  const read=jest.fn().mockRejectedValue(new Error("stale_memory_version"));
+  const catalog=createToolCatalog({settings,prompt:"Найди документ",history:[],lookup,read,propose:jest.fn()},[],[],[]);
+  const result=await catalog.run("search_local_notes",{query:"документ"});
+  expect(result.read_local_note).toMatchObject({id,version,additional:null});
+  expect(await catalog.run("read_local_note",result.read_local_note)).toHaveProperty("error");
+  expect(read).toHaveBeenCalledWith(id,version,0,4000);
+  expect(lookup).toHaveBeenCalledTimes(1);
 });

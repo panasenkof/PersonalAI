@@ -71,7 +71,8 @@ export function noteCreationLimit(prompt:string): "declined" | "edit" | undefine
   const create=/(?:^|[\s,])(?:создай|сделай|запиши|сохрани|добавь|запомни)(?:[\s,.!]|$)/u.test(request);
   // A correction may follow the corrected statement, including a separate
   // sentence. Restrict creation only. Never select a target or apply an edit.
-  if(!create && /(?:^|[\s.!?…;,])(?:исправь|поправь|измени|обнови)(?=$|[\s.!?,;:])/u.test(request) &&
+  const independent=create && (changeText || /(?:новую|отдельную) (?:заметку|запись)/u.test(request));
+  if(!independent && /(?:^|[\s.!?…;,])(?:исправь|поправь|измени|обнови)(?=$|[\s.!?,;:])/u.test(request) &&
      (!changeText || /(?:ошиб(?:ся|лась)|неправильно|неверно)(?:[\s,.!]|$)/u.test(request)))return "edit";
   if(changeText){
     if(/(?:^|\s)не (?:создавай|сохраняй|записывай|делай)(?: |$)/.test(request))return "declined";
