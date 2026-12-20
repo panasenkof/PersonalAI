@@ -75,7 +75,7 @@ export function ChatRowView({
     </View>
     <Feather name="chevron-right" size={18} color={t.secondary} />
   </Pressable>;
-  const reply = item.role === "assistant" ? <MarkdownText text={item.text} style={{color:t.text, lineHeight:23}}
+  const reply = item.role === "assistant" ? <MarkdownText tables={!item.streaming} text={item.text} style={{color:t.text, lineHeight:23}}
     articleReadReport={item.articleReadReport} onArticleSourcePress={(id,source) => onOpenNote(id,undefined,source)} /> : null;
   // Home uses six-digit theme tokens. Only the bubble is translucent, never its text.
   const backgroundColor = item.role === "user" ? t.userBubble + (translucent ? "CF" : "")
@@ -84,6 +84,7 @@ export function ChatRowView({
         borderWidth: item.role === "assistant" ? 1 : 0, borderColor: t.line, borderRadius: 20, padding: 15, gap: 10 }}>
         {item.role === "assistant" && item.memoryProposal ? reply :
           item.role === "assistant" ? <Pressable
+          accessible={!item.text.includes("|")}
           disabled={Boolean(item.streaming)}
           delayLongPress={430}
           accessibilityRole="button"

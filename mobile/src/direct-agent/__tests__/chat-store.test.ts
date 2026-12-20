@@ -1,3 +1,4 @@
+import * as corrections from "../note-correction";
 import { DirectChatStore } from "../chat-store";
 import type { ConversationRepository, SavedConversation } from "../conversations";
 import { defaultDirectPreferences } from "../settings";
@@ -959,4 +960,33 @@ test("example preview never owns the saved draft and cannot cross a chat switch"
   expect(store.exampleText()).toBeUndefined();
   expect(store.previewExample(id,"Мой текст","устарело")).toBe(false);
   store.dispose();
+});
+
+test("X005: approving a correction expires its competitor in another live chat",async()=>{
+  const {repo}=repository();
+  const proposal=(replacement:string)=>({title:"Время",sources:[{id:"lesson",version:1}],
+    change:{id:"lesson",version:1,collectionId:"notes",startChar:0,endChar:2,
+      original:"18",replacement,left:"",right:":00"}});
+  const first=proposal("19"),second=proposal("17");
+  const runner=jest.fn();
+  const store=new DirectChatStore("guest",repo,runner);
+  const write=jest.spyOn(corrections,"applyCorrection").mockResolvedValue({
+    id:"lesson",version:2,collectionId:"notes",undoRevision:"revision"});
+  try{
+    await store.initialize();
+    for(const choice of [first,second]){
+      if(choice===second)store.create();
+      runner.mockResolvedValueOnce({text:"Проверить",sources:[],requests:1,correctionProposal:choice});
+      store.setQuestion("Исправь время на "+choice.change.replacement);
+      await store.send(settings);
+    }
+    const rows=()=>store.getSnapshot().conversations.flatMap(c=>c.rows);
+    const old=rows().find(r=>r.correctionProposal===first)!;
+    const winner=rows().find(r=>r.correctionProposal===second)!;
+    await store.confirmProposal(winner.id,undefined,undefined,second);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(rows().find(r=>r.id===old.id)?.text).toContain("истёк");
+    expect(rows().some(r=>r.correctionProposal)).toBe(false);
+    expect(rows().find(r=>r.id===winner.id)?.correctionReceipt?.version).toBe(2);
+  }finally{write.mockRestore();store.dispose();}
 });

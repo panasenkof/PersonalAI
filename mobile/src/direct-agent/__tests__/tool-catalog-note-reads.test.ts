@@ -6,6 +6,26 @@ const settings: DirectAgentSettings={
   model:"test-model",apiKey:"test",webSearchKey:"",allowWeb:false,
 };
 
+test.each([
+  "Я ошибся. Исправь и запомни правильное время.",
+  "Я ошибся, занятия Алисы начинаются в 19 часов. Исправь.",
+  "Я неправильно указал время репетиций Алисы. Они начинаются в 17 часов. Исправь.",
+  "Я ошиблась, показание было 280. Поправь, пожалуйста. Когда делали ТО?",
+])("X005: neither creation name can bypass correction: %s",async prompt=>{
+  const propose=jest.fn();
+  const catalog=createToolCatalog({settings,prompt,history:[],lookup:jest.fn(),propose},[],[],[]);
+  expect(catalog.definitions.map(d=>d.name)).not.toContain("draft_memory_fact");
+  for(const name of ["draft_memory_fact","draft_local_note"])
+    expect(await catalog.run(name,{title:"Новое",body:"Текст"})).toMatchObject({error:"tool_not_allowed"});
+  expect(propose).not.toHaveBeenCalled();
+});
+
+test.each(["Исправь, пожалуйста, опечатки и создай новую заметку", "Сохрани цитату «Я ошибся. Исправь.»"])(
+  "X005: independent creation stays available: %s",prompt=>{
+    const catalog=createToolCatalog({settings,prompt,history:[],lookup:jest.fn(),propose:jest.fn()},[],[],[]);
+    expect(catalog.definitions.map(d=>d.name)).toContain("draft_memory_fact");
+  });
+
 test("read_local_note can read a long note beyond prefetch and records the actual source first",async()=>{
   const initial=Array.from({length:8},(_,i)=>({
     id:"prefetch-"+i,title:"Found "+i,via:"search" as const,
@@ -380,4 +400,16 @@ test("GAP-4: no second use of a measured or already cited range as an unmeasured
       expect(cat.finish().articleReadReport).toBeUndefined();
     }
   }
+});
+
+test("X017: a single search result supplies reusable read arguments without another lookup",async()=>{
+  const id="a".repeat(64),version=7;
+  const lookup=jest.fn().mockResolvedValue([{id,version,title:"Документ",body:"Текст"}]);
+  const read=jest.fn().mockRejectedValue(new Error("stale_memory_version"));
+  const catalog=createToolCatalog({settings,prompt:"Найди документ",history:[],lookup,read,propose:jest.fn()},[],[],[]);
+  const result=await catalog.run("search_local_notes",{query:"документ"});
+  expect(result.read_local_note).toMatchObject({id,version,additional:null});
+  expect(await catalog.run("read_local_note",result.read_local_note)).toHaveProperty("error");
+  expect(read).toHaveBeenCalledWith(id,version,0,4000);
+  expect(lookup).toHaveBeenCalledTimes(1);
 });

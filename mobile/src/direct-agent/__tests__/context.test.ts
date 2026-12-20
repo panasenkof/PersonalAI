@@ -197,3 +197,23 @@ test("X008: a cited answer defers unrelated prefetch, without removing explicit 
   expect(approvedHistory).toHaveBeenCalledTimes(1);
   expect(transport).not.toHaveBeenCalled();
 });
+
+test("X017: a shared year or single weak term cannot seed an unrelated turn or trigger a paid rewrite",async()=>{
+  const prompt="Дочь занимается в театральной студии с января 2026 года. Репетиции проходят по четвергам.";
+  const weak={id:"old",title:"Расходы",body:"В январе 2026 куплены билеты",version:1};
+  const match={id:"right",title:"Студия",body:"Театральная студия, репетиции 2026",version:1};
+  const lookup=jest.fn().mockResolvedValue([weak]), transport=jest.fn();
+  const input={...options(prompt,lookup,transport),rewrite:true};
+  const empty=await prepareDirectContext(input);
+  expect(empty.used).toEqual([]);
+  expect(empty.context).not.toContain("билеты");
+  expect(transport).not.toHaveBeenCalled();
+  lookup.mockResolvedValue([weak,match]);
+  expect((await prepareDirectContext(input)).notes).toEqual([match]);
+  const long="Дочь с января 2026 года занимается в театральной студии. Репетиции по четвергам. Адрес, преподаватель, стоимость, поездки, спорт, билеты, гостиница, музыка, покупки, кафе.";
+  expect((await prepareDirectContext({...input,prompt:long})).notes).toContain(match);
+  expect((await prepareDirectContext({...input,prompt:"билеты"})).notes).toContain(weak);
+  const ticket={...weak,body:"Квитанция ZX77881"};
+  lookup.mockResolvedValue([ticket]);
+  expect((await prepareDirectContext({...input,prompt:"Найди оригинал для возврата старой покупки по квитанции ZX77881"})).notes).toContain(ticket);
+});

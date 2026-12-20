@@ -265,7 +265,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       observe({ tool: canonical, outcome,
       subject: text(result.proposalId || args?.url || args?.query || args?.title || name),
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
-    if (canonical===FACT_TOOL_NAME) draftAttempted=true;
+    if (canonical===FACT_TOOL_NAME && !creationLimit) draftAttempted=true;
+    if(canonical==="read_local_note" && result.error==="invalid_memory_read_request")
+      result.hint="Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
     if (outcome==="failed" || result.approved===false) operationFailed=true;
     if ((canonical==="search_web" && (outcome==="found" || outcome==="empty")) ||
         (canonical==="read_web_page" && outcome==="read")) webRead=true;

@@ -131,3 +131,19 @@ test("R1: editor stops on stale origin or session, owner can still edit a privat
     expect(await repo.revisions("entity",item.id)).toHaveLength(1);
   }finally{db.close();}
 });
+
+test.each([["17","19"],["19","17"]])("X005: first approved hour %s wins across chats and reopening",async(first,late)=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Репетиции",
+      payload:{body:"Время 18:00"},sensitivity:"inherit"});
+    const change={id:item.id,version:1,collectionId:c.id,startChar:6,endChar:8,
+      left:"Время ",right:":00",original:"18",replacement:first};
+    await repo.correctNote(change,()=>true);
+    const reopened=new SqliteMemoryRepository(db as never);
+    await expect(reopened.correctNote({...change,replacement:late},()=>true)).rejects.toThrow();
+    expect(await reopened.entity(item.id)).toMatchObject({record_version:2,payload:{body:"Время "+first+":00"}});
+    expect(await reopened.revisions("entity",item.id)).toHaveLength(1);
+  }finally{db.close();}
+});

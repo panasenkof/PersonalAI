@@ -1,16 +1,18 @@
 import Feather from "@expo/vector-icons/Feather";
 import React, { useLayoutEffect } from "react";
 import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { registerApplicationModal, useApplicationVisible } from "../security/visibility";
 
 /** Modal panels account for BOTH keyboard resize and system navigation insets.
  * The backdrop and Android Back close the panel, not the underlying screen. */
-export function BottomSheet({ visible, title, onClose, children }: {
+export function BottomSheet({ visible, title, onClose, children, fullScreen }: {
+  fullScreen?:boolean;
   visible: boolean; title: string; onClose: () => void; children: React.ReactNode;
 }) {
   const appVisible = useApplicationVisible();
+  const t=useTheme();
   useLayoutEffect(() => {
     if (visible && appVisible) return registerApplicationModal();
   }, [visible, appVisible]);
@@ -21,7 +23,9 @@ export function BottomSheet({ visible, title, onClose, children }: {
   if (!appVisible || !visible) return null;
   return <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent={false} onRequestClose={close}>
     <SafeAreaProvider>
-      <SheetContent title={title} close={close}>{children}</SheetContent>
+      {fullScreen ? <SafeAreaView accessibilityViewIsModal accessibilityLabel={title} style={{flex:1,backgroundColor:t.bg}}>
+        {children}
+      </SafeAreaView> : <SheetContent title={title} close={close}>{children}</SheetContent>}
     </SafeAreaProvider>
   </Modal>;
 }

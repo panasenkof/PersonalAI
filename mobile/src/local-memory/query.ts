@@ -93,6 +93,33 @@ export function matchingSnippets<T extends {title:string;body:string;eventText?:
   });
 }
 
+function lexicalTerms(q:string){
+  const tokens = q.split(/[^\p{L}\p{N}-]+/u).filter(Boolean);
+  // A capitalised word after the first is a name («Маше», «Аню»): its stem may be short.
+  const names = new Set(tokens.slice(1).filter(t => /^\p{Lu}\p{Ll}/u.test(t)).map(t => t.toLowerCase()));
+  const eligible = [...new Set(tokens.map(t => t.toLowerCase())
+    .filter(s => (s.length >= 3 || names.has(s)) && !STOP_WORDS.has(s)))];
+  return {names,eligible};
+}
+
+/** Narrow automatic context only. Use all informative words in the bounded
+ * prompt, including the middle omitted from the FTS query budget. */
+export function prefetchMatch(query:string){
+  const q=query.length>4096 ? query.slice(0,2048)+" "+query.slice(-2048) : query;
+  if(searchIdentifiers(q).length)return;
+  const stem=(s:string)=>wordStem(foldText(s));
+  const terms=new Set(lexicalTerms(q).eligible.filter(w=>/^\p{L}{3,}$/u.test(w)).map(stem));
+  if(terms.size<5)return;
+  return (body:string)=>{
+    const hits=new Set<string>();
+    for(const word of body.match(/\p{L}{3,}/gu)??[]){
+      const key=stem(word);
+      if(terms.has(key) && hits.add(key).size>=2)return true;
+    }
+    return false;
+  };
+}
+
 /** Searches from the most specific to the broadest. A question about the user
  * («что ты знаешь обо мне») returns one empty search: the latest records. */
 export function searchSteps(query: string): MemorySearchStep[] {
@@ -102,11 +129,7 @@ export function searchSteps(query: string): MemorySearchStep[] {
   const q = raw.length > 4096 ? raw.slice(0, 2048) + " " + raw.slice(-2048) : raw;
   if (q.length < 2) return [];
   if (/(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(q)) return [{ term: "", prefix: false, weight: 1 }];
-  const tokens = q.split(/[^\p{L}\p{N}-]+/u).filter(Boolean);
-  // A capitalised word after the first is a name («Маше», «Аню»): its stem may be short.
-  const names = new Set(tokens.slice(1).filter(t => /^\p{Lu}\p{Ll}/u.test(t)).map(t => t.toLowerCase()));
-  const eligible = [...new Set(tokens.map(t => t.toLowerCase())
-    .filter(s => (s.length >= 3 || names.has(s)) && !STOP_WORDS.has(s)))];
+  const {names,eligible}=lexicalTerms(q);
   // Front + tail + exact dates/numbers; a long question must not lose its
   // discriminating final clause. Max 16 lexical searches plus bounded stems.
   const selected = eligible.length <= 16 ? eligible : [
