@@ -12,9 +12,18 @@ export type Quantity={startChar:number;endChar:number;literal:string;unit:Unit;v
   operation?:string;copy?:boolean;replaces?:number;prior?:boolean;unsettled?:boolean};
 
 // A visible operation code, not an amount, ties two passages together.
+// A copy marker alone never authorizes removing a source.
+export function operationMark(text:string){
+  const code=/(?:^|[^\p{L}\p{N}_])((?:\p{L}{1,12}[-/]?|№\s*)\d{1,20})(?![\p{L}\p{N}_])/gu;
+  const refs=new Set([...text.matchAll(code)].map(m=>m[1].replace(/\s/g,"")));
+  if(refs.size!==1)return;
+  const copy=/(?:^|[^\p{L}])(?:копия|дубликат|copy|duplicate)(?!\p{L})/iu.test(text) &&
+    !/(?:не|not)\s+(?:копия|дубликат|(?:a )?copy|(?:a )?duplicate)/iu.test(text);
+  return {operation:[...refs][0],...(copy?{copy:true}:{})};
+}
+
 // Do not carry a code across an unrelated value, URL or unverified chunk.
 function bindOperations(content:string,offset:number,values:Quantity[],ranges?:readonly {startChar:number;endChar:number}[]){
-  const code=/(?:^|[^\p{L}\p{N}_])((?:\p{L}{1,12}[-/]?|№\s*)\d{1,20})(?![\p{L}\p{N}_])/gu;
   for(const [i,q] of values.entries()){
     const previous=values[i-1];
     const range=ranges?.find(r=>r.startChar<=q.startChar&&q.endChar<=r.endChar);
@@ -27,12 +36,7 @@ function bindOperations(content:string,offset:number,values:Quantity[],ranges?:r
     const clause=before.split(/[.!?;\n]/u).at(-1)+" "+tail;
     if(/отмен[её]н|не\s+(?:оплачен|указан|известен)|неизвест[её]н|предварительн|cancelled|unpaid/iu.test(clause))
       q.unsettled=true;
-    const refs=[...before.matchAll(code)].map(m=>m[1].replace(/\s/g,""));
-    const reference=refs.at(-1);
-    if(reference && new Set(refs).size===1){
-      q.operation=reference;
-      if(/(?:^|[^\p{L}])(?:копия|дубликат|copy|duplicate)(?!\p{L})/iu.test(before))q.copy=true;
-    }
+    Object.assign(q,operationMark(before));
     if(previous?.operation && previous.endChar===start && units[previous.unit][0]===units[q.unit][0] &&
         /^\s*(?:вместо|instead of)\s*$/iu.test(before)){
       q.operation=previous.operation;
@@ -173,7 +177,9 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       extra.push(value.literal+" "+link+" ("+reason+")");
       continue;
     }
-    if(value.copy || value.prior || value.unsettled)return;
+    if(value.copy || value.prior || value.unsettled ||
+       value.operation && [...available.values()].some(t=>t!==value && t.operation===value.operation &&
+         units[t.unit][0]===dimension && t.replaces===value.value))return;
     included.push(value);
     const supports=[...byKey.values()].filter(old=>old.target===at).map(old=>
       (old.role==="copy"?"копия":"до поправки "+available.get(old.at)!.literal)+" [["+old.at+"]]");

@@ -1,5 +1,5 @@
 import { checkedProse } from "../answer-check";
-import { checkedTotals,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
+import { checkedTotals,operationMark,quantityEvidence,subtotal,subtotalPrefix,supportedAmount,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
 import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
@@ -81,6 +81,38 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
   return unknownPublicationOnly ? {...base,linkedOnly:true,sortBySaved:true,unknownPublicationOnly:true} : base;
 }
 
+// Keep only labels for explicit, single-day references across pages. No
+// passage is retained or dropped. A duplicated code is not an event identity.
+type DateReview={
+  groups:Map<string,{original:string[];copies:string[]}>;
+  progress:{inWindowRecords:number;unresolvedRecords:number;possibleCopies:string[][]};
+};
+function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateReview {
+  const groups=prior?.groups??new Map<string,{original:string[];copies:string[]}>();
+  let inWindowRecords=prior?.progress.inWindowRecords??0;
+  let unresolvedRecords=prior?.progress.unresolvedRecords??0;
+  for(const row of entries){
+    const dates=row.calendar as ReturnType<typeof calendarMentions>|undefined;
+    const matches=dates?.mentions.filter(m=>m.inWindow)??[];
+    if(matches.length)inWindowRecords++;
+    if(row.status!=="complete_saved_note_text" || !dates?.mentions.length || dates.limited || dates.invalid){
+      unresolvedRecords++;
+      continue;
+    }
+    if(matches.length!==1 || dates.mentions.length!==1 || typeof row.content!=="string" ||
+       typeof row.linkAs!=="string" || (row.origin as NoteReadOrigin|undefined)?.textRanges)continue;
+    const mark=operationMark(row.content);
+    if(!mark)continue;
+    const key=matches[0].day+"/"+mark.operation;
+    const group=groups.get(key)??{original:[],copies:[]};
+    group[mark.copy?"copies":"original"].push(row.linkAs);
+    groups.set(key,group);
+  }
+  const possibleCopies=[...groups.values()].flatMap(g=>g.original.length===1 && g.copies.length?
+    [[...g.original,...g.copies]]:[]);
+  return {groups,progress:{inWindowRecords,unresolvedRecords,possibleCopies}};
+}
+
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
@@ -94,7 +126,10 @@ export function memoryTools(
     if(!options.verifyNotes || !turn.readNotes.has(id))return {};
     let slot=citations.findIndex(n=>n.id===id);
     if(slot<0 && citations.length<24)slot=citations.push({id,version})-1;
-    if(citations[slot]?.version!==version)return {};
+    if(citations[slot]?.version!==version){
+      if(passage)incompleteValues=true;
+      return {};
+    }
     const citeAs="N"+(slot+1);
     if(!passage || typeof passage.content!=="string")return {citeAs};
     const matches=quantityEvidence({content:passage.content,offset:Number(passage.offset??0),
@@ -247,7 +282,12 @@ export function memoryTools(
         lines.push(line);
         continue;
       }
-      if(calculation){
+      if(!calculation){
+        // A linked label is not proof of the numbers printed in that label.
+        const claims=quantityEvidence({content:item.label.replace(ARTICLE_CITATION_RE,""),offset:0,hasMore:false});
+        const found=passages.flatMap(content=>quantityEvidence({content,offset:0,hasMore:false}));
+        if(claims.some(q=>!found.some(f=>f.literal===q.literal) && !supportedAmount(q,found)))return fail;
+      }else{
         // Recreate each addend from the first re-authorized range, never from
         // a rendered total. Remaining references are copies or earlier values.
         const first=passages[0];
@@ -364,7 +404,7 @@ export function memoryTools(
     }] : []),
   ];
   const windows:SavedWindows=new Map();
-  let continuation:{filter:string;cursor:string;records:CatalogHandle[]}|undefined;
+  let continuation:{filter:string;cursor:string;records:CatalogHandle[];review?:ReturnType<typeof reviewDates>}|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
       definition: { name: "list_local_notes", description: "Метаданные разрешённых заметок. Для обзора по датам событий укажи periodFrom и periodBefore. Без них текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
@@ -395,6 +435,7 @@ export function memoryTools(
             typeof beforeUpdatedAt!=="string" || beforeCreatedAt!=null) ||
           continuation?.filter!==filter || continuation.cursor!==cursor(opts)))return {error:"invalid_catalog_cursor"};
         const prior=next?continuation?.records:undefined;
+        const reviewed=next?continuation?.review:undefined;
         continuation=undefined;
         const page=await options.list!(opts,prior);
         const c=page.nextCursor as typeof opts|undefined;
@@ -409,11 +450,12 @@ export function memoryTools(
         const overview=review ? await turn.verifiedBatch(checked.added,0,
           Math.min(500,Math.floor(6000/Math.max(1,checked.added.length))),
           {from:periodFrom as string,before:periodBefore as string}) : undefined;
-        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records};
+        const summary=overview && reviewDates(overview.entries,reviewed);
+        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records,review:summary};
         if(!overview)return page;
         const {entries,...counts}=overview;
-        return {...page,contentIncluded:true,review:{...counts,scope:"date_mentions_only",
-          hint:"Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
+        return {...page,contentIncluded:true,review:{...counts,...summary?.progress,scope:"date_mentions_only",
+          hint:"Счётчики накопительные. Пары с тем же кодом, датой и пометкой копии — подсказки, сохрани оба источника. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
           records:entries.map(({id,version,content,status,linkAs,calendar,origin,nextOffset})=>
             ({id,version,content,status,linkAs,calendar,origin,nextOffset}))};
       },

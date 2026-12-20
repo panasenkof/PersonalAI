@@ -500,11 +500,14 @@ test("list/count schemas are strict OpenAI functions with nullable optional filt
   const tools = JSON.parse(transport.mock.calls[0][1].body).tools;
   const counts = tools.find((x: any) => x.name === "count_local_notes");
   const lists = tools.find((x: any) => x.name === "list_local_notes");
-  const filter=["query","collectionId","includeDescendants","knownBefore","savedFrom","savedBefore",
+  const filter=["query","collectionId","queryTerms","includeDescendants","knownBefore","savedFrom","savedBefore",
     "publicationFrom","publicationBefore","unknownPublicationOnly"];
   expect(counts.parameters.required).toEqual(filter);
-  expect(lists.parameters.required).toEqual([...filter,"limit","beforeUpdatedAt","beforeCreatedAt","beforeId"]);
+  expect(lists.parameters.required).toEqual([...filter,"periodFrom","periodBefore","limit","beforeUpdatedAt","beforeCreatedAt","beforeId"]);
+  for(const key of ["periodFrom","periodBefore"])expect(lists.parameters.properties[key].type).toEqual(["string","null"]);
   for(const tool of [counts,lists]){
+    expect(tool.parameters.properties.queryTerms).toMatchObject({
+      type:["array","null"],items:{type:"string"},maxItems:12});
     expect(tool.strict).toBe(true);
     expect(tool.parameters.additionalProperties).toBe(false);
     expect(Object.keys(tool.parameters.properties)).toEqual(tool.parameters.required);

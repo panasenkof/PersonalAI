@@ -68,7 +68,7 @@ test("equal amounts never authorize loss of a second transaction",()=>{
     return checkedTotals(rows,new Map([["A",read(a)[0]],["B",read(b)[0]]]));
   }
   expect(compare("TX-8 40 €","Копия TX-8 40 €")).toContain("40 €");
-  for(const other of ["TX-9 40 €","Копия TX-9 40 €","TX-8 40 €","Копия 40 €","Копия TX-8 TX-9 40 €"])
+  for(const other of ["TX-9 40 €","Не копия TX-8 40 €","Копия TX-9 40 €","TX-8 40 €","Копия 40 €","Копия TX-8 TX-9 40 €"])
     expect(compare("TX-8 40 €",other)).toBeUndefined();
   expect(compare("100 ₽","100 ₽")).toBeUndefined();
   expect(compare("Т1 90 ₽","Т1 100 ₽","superseded")).toBeUndefined();
@@ -78,4 +78,9 @@ test("equal amounts never authorize loss of a second transaction",()=>{
   const values=quantityEvidence({content,offset:0,hasMore:false,origin:{kind:"mixed",
     textRanges:[{startChar:content.indexOf("55"),endChar:content.length}]}});
   expect(values[0].operation).toBeUndefined();
+});
+
+test("a previous value cannot be counted a second time after an explicit correction",()=>{
+  const values=new Map([["old",read("М8 700 ₽")[0]],["new",read("М8 720 ₽ вместо 700 ₽")[0]]]);
+  expect(checkedTotals([...values.keys()].map(at=>({at,role:"add",target:null})),values)).toBeUndefined();
 });

@@ -787,18 +787,35 @@ test("X001: one public page walk can review independent phrases, including an un
     expect(await c.run("count_local_notes",{queryTerms})).toMatchObject({count:71,matchMode:"one_of_fts_phrases"});
     let cursor={};
     const dated:string[]=[],references:string[]=[],undated:string[]=[];
+    const byLabel=new Map<string,string>();
+    const planned:string[]=[];
     for(let page=0;page<2;page++){
       const r=await c.run("list_local_notes",{...params,queryTerms,limit:40,...cursor,
         periodFrom:"2025-01-01",periodBefore:"2026-01-01"});
       expect(r).toMatchObject({contentIncluded:true,hasMore:page===0,review:{scope:"date_mentions_only"}});
       expect(JSON.stringify(r)).not.toMatch(/СИГНАЛ808|000-00-00/);
-      const entries=r.records as Array<{id:string;content:string;calendar:{mentions:{inWindow:boolean}[]}}>;
+      const entries=r.records as Array<{id:string;version:number;linkAs:string;content:string;calendar:{mentions:{inWindow:boolean}[]}}>;
       expect(entries.reduce((n,e)=>n+e.content.length,0)).toBeLessThanOrEqual(6000);
       for(const row of entries){
         if(!row.calendar.mentions.length)undated.push(row.id);
         if(!row.calendar.mentions.some(m=>m.inWindow))continue;
         dated.push(row.id);
+        expect(row.version).toBe(1);
+        byLabel.set(row.linkAs,row.id);
+        if(row.content.includes("План"))planned.push(row.id);
         if(row.content.includes("М7"))references.push(row.id);
+      }
+      if(!r.hasMore){
+        const {possibleCopies,inWindowRecords}=r.review as {possibleCopies:string[][];inWindowRecords:number};
+        expect(inWindowRecords).toBe(expected.gardenRecords.length);
+        const pairs=possibleCopies.map(labels=>labels.map(label=>byLabel.get(label)));
+        expect(pairs).toEqual([["G02","G07"]]);
+        // The script accepts the checked pair. A live model must still
+        // evaluate the topic, plan and same-day evidence itself.
+        const items=dated.filter(id=>!pairs.some(g=>g.slice(1).includes(id)));
+        expect(items).toHaveLength(expected.gardenItems);
+        expect(items.sort()).toEqual(expected.gardenRecords.filter(id=>id!=="G07").sort());
+        expect(planned).toEqual(["G01"]);
       }
       cursor=r.nextCursor as object;
     }
@@ -850,9 +867,55 @@ test.each(["text","image","audio","document","link"])("X009: same counted range 
       if(medium==="audio")expect(text).toContain("файлов № 2");
       expect(text).not.toMatch(/\.bin|\.ogg|example\.test/u);
     }
+    const mislabeled=turn([{role:"assistant",content:content.replaceAll("18,25","18,75"),articleReadReport,noteSources}]);
+    expect(await mislabeled.run("read_local_note",{shown:{format:"table",exclude:[]}})).toHaveProperty("error");
+    expect(mislabeled.finalReply("18,75")).not.toContain("18,75");
     const start=(read.content as string).indexOf(q.literal);
     expect(d.finish().articleReadReport?.entries[0]).toMatchObject({id:"sample",version:1,
       ranges:[{startChar:start,endChar:start+q.literal.length}]});
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(count);
+  }finally{db.close();}
+});
+
+test("Different topic: cross-page copies, ambiguous codes and dates cannot certify topic membership",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    const collection=await repo.createCollection({name:"Входящие",slug:"notes",sensitivity:"standard"});
+    const texts=[
+      "Осмотр лифта RX-2 2026-02-01.","Копия RX-2 01.02.2026.",
+      "Осмотр лифта L3 2026-02-03.","Осмотр лифта L3 2026-02-03, другой дом.",
+      "Копия L3 2026-02-03.","Лифт, дата не установлена.","Осмотр гаража 2026-02-04.",
+      "Осмотр лифта RX-2 2026-03-01.","Не копия RX-2 2026-02-06.",
+    ];
+    for(const [index,body] of texts.entries()){
+      await insertEntity(db as never,{collection_id:collection.id,domain:"notes",sensitivity:"standard",
+        source_kind:"user",title:"Журнал",payload:{type:"note",title:"Журнал",body}},undefined,undefined,"J"+index);
+    }
+    const reader=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt:"Какие были осмотры лифта в феврале?",history:[],lookup:async()=>[],propose:()=>{throw Error("write");},
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
+      list:(opts,prior)=>listAllowedNotes(db as unknown as CatalogDb,opts,prior),
+    },[],[],[]);
+    const rows=new Map<string,string>();
+    let cursor={};
+    for(let i=0;i<5;i++){
+      const page=await reader.run("list_local_notes",{...params,queryTerms:["осмотр","лифт","копия"],
+        limit:2,periodFrom:"2026-02-01",periodBefore:"2026-03-01",...cursor});
+      for(const row of page.records as {id:string;linkAs:string}[])rows.set(row.linkAs,row.id);
+      if(!page.hasMore){
+        const summary=page.review as {possibleCopies:string[][]};
+        expect(summary).toMatchObject({inWindowRecords:7,unresolvedRecords:1});
+        expect(summary.possibleCopies.map(pair=>pair.map(key=>rows.get(key)))).toEqual([["J0","J1"]]);
+        // The garage is a dated candidate, not an inspection of the lift.
+        expect([...rows.values()]).toContain("J6");
+        break;
+      }
+      cursor=page.nextCursor as object;
+    }
+    expect(rows.size).toBe(9);
   }finally{db.close();}
 });
