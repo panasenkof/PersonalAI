@@ -75,6 +75,9 @@ function availableSentences(value: string, active: ReadonlySet<string>): string 
 export function buildSystemPrompt(input: {
   context?: ConversationContext;
   contextEnabled: boolean;
+  hasMemoryEvidence?:boolean;
+  hasHistoryEvidence?:boolean;
+  hasArticleEvidence?:boolean;
   tools: Array<{ name: string; guidance?: string }>;
 }): string {
   const active = new Set(input.tools.map(tool => tool.name));
@@ -114,8 +117,15 @@ export function buildSystemPrompt(input: {
     "search_local_source_segments", "list_local_sources",
     "read_selected_local_articles", "read_selected_article_chunk",
   ].some(name => active.has(name));
-  if (readsMemory) pieces.push(PROVENANCE_CITATIONS,
-    "В конце ответа перечисли использованные источники по выданным linkAs, например [[M2]] [[M5]]. Достаточно текста из поиска. Для точных ссылок N и S сохраняй их формат без дублирования через M. Не отмечай отброшенные совпадения. Ограниченная выдача не доказывает отсутствие других записей. ");
+  // Evidence outlives the right to make another tool call. Keep the scope
+  // and attribution contract even on the final, tool-free request.
+  if(readsMemory || input.hasMemoryEvidence || input.hasHistoryEvidence || input.hasArticleEvidence)
+    pieces.push("Отвечай в границах последней просьбы. Для каждой её части установи, о ком или о чём речь и за какой период. Краткое уточнение без нового предмета продолжает текущий. "+
+      "Поисковая выдача и прошлые беседы дают кандидатов. Связь с вопросом проверяй по самому материалу. Не пересказывай посторонние совпадения даже как возможный второй ответ. "+
+      "Если запрошено несколько предметов, сопоставь каждый со своими основаниями. Если данных о нужном предмете нет, так и скажи в пределах проверки. Не заменяй его другим. При существенной неоднозначности задай один вопрос. "+
+      "Отделяй условные расчёты от произошедшего. Отсутствие подтверждения не означает ноль. ");
+  if (readsMemory || input.hasMemoryEvidence) pieces.push(PROVENANCE_CITATIONS,
+    "После утверждения скопируй linkAs его источников без изменений, включая двойные скобки, например [[M2]] [[M5]]. Для каждого итога укажи только его основания. В таблице рядом с меткой напиши понятное название источника, сама метка скрывается. Достаточно текста из поиска. Для точных ссылок N и S сохраняй их формат без дублирования через M. Не отмечай отброшенные совпадения. Ограниченная выдача не доказывает отсутствие других записей. ");
   // Dialogue contains tool-specific clauses (including read_web_page and
   // update_task_state); never attach the unfiltered guide to minimal catalog.
   // The historical dialogue guide lists BOTH web tool spellings. Never drop
@@ -129,7 +139,7 @@ export function buildSystemPrompt(input: {
     (choiceNames.length ? " или использовать " + choiceNames.join(", ") + " из доступных инструментов" : "") + ". ",
   );
   pieces.push(availableSentences(dialogue, active));
-  if (active.has("read_selected_local_articles") || active.has("read_selected_article_chunk")) {
+  if (input.hasArticleEvidence || active.has("read_selected_local_articles") || active.has("read_selected_article_chunk")) {
     pieces.push(availableSentences(ARTICLE_CITATION_GUIDE, active));
     pieces.push(availableSentences(ARTICLE_SYNTHESIS_GUIDE, active));
   }
@@ -158,6 +168,8 @@ export function buildAgentSystemPrompt(input: {
   contextOnly?: boolean;
   context?: ConversationContext;
   contextEnabled?: boolean;
+  hasMemoryEvidence?:boolean;
+  hasArticleEvidence?:boolean;
   hasHistoryEvidence?: boolean;
   tools: Array<{ name: string; guidance?: string }>;
 }): string {
@@ -171,6 +183,9 @@ export function buildAgentSystemPrompt(input: {
     buildSystemPrompt({
       context: input.context,
       contextEnabled: Boolean(input.contextEnabled),
+      hasMemoryEvidence:input.hasMemoryEvidence,
+      hasArticleEvidence:input.hasArticleEvidence,
+      hasHistoryEvidence:input.hasHistoryEvidence,
       tools: input.tools,
     });
   return ordinary + (input.hasHistoryEvidence ?

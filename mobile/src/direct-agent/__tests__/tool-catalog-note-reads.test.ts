@@ -54,7 +54,7 @@ test("read_local_note can read a long note beyond prefetch and records the actua
   expect(first).toMatchObject({outcome:"read",offset:30_000,hasMore:true,nextOffset:36_000});
   expect(read).toHaveBeenCalledWith("deep",7,30_000,6000);
   expect(catalog.memory()).toEqual([]);
-  expect(first.linkAs).toBe("M9");
+  expect(first.linkAs).toBe("[[M9]]");
   catalog.finalReply("В конце есть ответ. [[M9]]");
   expect(catalog.memory()[0]).toEqual({id:"deep",version:7,title:"Long evidence",via:"assistant",range:{startChar:30000,endChar:36000}});
   expect(await catalog.run("read_local_note",{
@@ -454,7 +454,7 @@ test("X017: a search or a read is not a citation, labels stay bound across searc
     [],[one],[{id:one.id,title:one.title,version:1,via:"search"}]);
   catalog.forRequest(4);
   expect(await catalog.run("search_local_notes",{query:"лампа"})).toMatchObject({
-    notes:[{id:"2",linkAs:"M2"},{id:"1",linkAs:"M1"}]});
+    notes:[{id:"2",linkAs:"[[M2]]"},{id:"1",linkAs:"[[M1]]"}]});
   await catalog.run("read_local_note",{id:"1",version:1});
   catalog.forRequest(3);
   for(const text of ["Итого 800 ₽. [[M","Итого 800 ₽. [[M1]] [[H2]]","Итого 800 ₽. [[M1]"])
@@ -492,4 +492,35 @@ test("X005: a correction and a separately cited price should both open, with unc
   expect(answer.memory?.map(m=>m.id)).toEqual(["n0","n1"]);
   expect(answer.noteSources?.map(m=>m.id)).toEqual(["n0","n1","n2"]);
   expect(answer.correctionProposal?.sources).toEqual(answer.noteSources);
+});
+
+test.each([
+  ["Итого 150 ₽. [[M1]]",true],
+  ["Итого 230 ₽. [[M1]]",false],
+  ["Итого 80 ₽. [[M1]]",false],
+  ["Итого 230 ₽. [[M1]] [[M2]]",true],
+  ["| Смета | Итого 150 ₽ | Мастерская [[M1]] |",true],
+  ["| Смета | Итого 230 ₽ | Мастерская [[M1]] |",false],
+  ["Итого 150 ₽. [[N1:0-5]]",true],
+  ["Итого 230 ₽. [[N1:0-5]]",false],
+  ["Итого 150 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",true],
+  ["Итого 230 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",false],
+  ["Итого 230 ₽.",true],
+  ["Итого 280 ₽. [[M99]]",false],
+] as const)("read an extra estimate without mixing the cited amounts — %s",async (answer,accept)=>{
+  const read=jest.fn(async(id:string,revision:number)=>{
+    const content=id==="estimate-a"?"Крепёж 100 ₽. Краска 50 ₽.":"Кофе 80 ₽.";
+    return {id,revision,title:"Смета",offset:0,content,totalChars:content.length,hasMore:false,
+      evidence:{recordId:id,recordVersion:revision,startChar:0,endChar:content.length,coverage:"complete",
+        originalPage:null,originalTime:null}};
+  });
+  const catalog=createToolCatalog({settings,prompt:"Сколько по смете?",history:[],read,
+    verifyNotes:jest.fn(),lookup:jest.fn(),propose:jest.fn()},[],[],[]);
+  for(const id of ["estimate-a","estimate-b"]){
+    expect(await catalog.run("read_local_note",{id,version:2,offset:0,budget:4000})).toMatchObject({outcome:"read"});
+  }
+  const reply=catalog.finalReply(answer);
+  if(accept)expect(reply).toContain(answer.split(".")[0].split("[[")[0]);
+  else expect(reply).toContain("Итог не подтверждён");
+  if(answer.includes("другой"))expect(reply).toContain("В другой смете всего 80 ₽.");
 });
