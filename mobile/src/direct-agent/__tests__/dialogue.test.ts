@@ -41,7 +41,7 @@ test("X017: typed cancellation carries no negative finding, a web-only refusal s
   }));
   const transport = jest.fn().mockResolvedValueOnce(reply("chat"))
     .mockResolvedValueOnce(reply("chat", "search_local_notes", {query:"Grundfos"}))
-    .mockResolvedValueOnce(reply("chat"));
+    .mockResolvedValueOnce(json({choices:[{message:{role:"assistant",content:"Насос за 8450. [[M1]]"}}]}));
   const confirmWeb = jest.fn();
   const scenario = { ...opts(), lookup, approvedHistory, transferAvailable:()=>true, transport, confirmWeb,
     history:[{role:"user" as const, content:"Сколько сейчас стоит Grundfos?"},

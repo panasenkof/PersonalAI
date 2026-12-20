@@ -49,6 +49,7 @@ test("9B: selected chunk continuation covers later text without arbitrary IDs or
     savedNoteFullyRead:false,originalWebPageRead:false});
   expect(read).toHaveBeenNthCalledWith(2,"note-0",2,6000,6000);
   expect((first.content as string)+(second.content as string)).toBe(body);
+  catalog.finalReply("Два фрагмента. [[M1]][[M2]]");
   expect(catalog.memory().some(n=>n.id==="note-0")).toBe(true);
   expect(catalog.finish().articlePage?.selected).toEqual(selection.selected);
 });

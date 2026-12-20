@@ -227,7 +227,7 @@ export function memoryTools(
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
         const found=matchingSnippets(options.prompt,matches,query).slice(0,5);
         found.forEach(turn.trackNote);
-        usedNotes(found, "assistant").forEach(rememberSource);
+        const labels=usedNotes(found,"assistant").map(rememberSource);
         found.forEach(admitNoteHandle);
         found.forEach(edits.searched);
         web.addNotes(found);
@@ -235,7 +235,7 @@ export function memoryTools(
         // Include a ready single-read call only for an unambiguous result.
         // This is a hint, never a capability. verifiedNoteRead still checks the source.
         const one=found.length===1 && options.read ? found[0] : undefined;
-        return { notes: found, ...(one && one.version && turn.noteHandles.get(one.id)===one.version
+        return { notes: found.map((n,i)=>({...n,linkAs:labels[i]})), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
           : {}) };

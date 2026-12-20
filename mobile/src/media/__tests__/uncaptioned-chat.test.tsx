@@ -191,3 +191,28 @@ test("opened attachment ranges keep distinct locators when they share the same p
     expect(open).toHaveBeenLastCalledWith(id,undefined,{id,version,segment,range});
   });
 });
+
+test("X017: only cited messages open their own originals. Suppress empty groups and duplicate note links",()=>{
+  const open=jest.fn();
+  const links=["user","assistant"].map((role,i)=>({role:role as "user"|"assistant",conversationId:"chat",
+    rowId:"r"+i,version:String(i).repeat(64)}));
+  const props:React.ComponentProps<typeof ChatRowView>={
+    t,item:{id:"row",viewKey:"row",role:"assistant",text:"Проверено",historySources:links,historyCitations:[2],
+      memory:[{id:"n",title:"Окно",version:3,via:"assistant"}],
+      articleReadReport:{kind:"cited_note_reads",selectedCount:1,
+        entries:[{id:"n",selectedIndex:0,title:"Окно",version:3,status:"complete_saved_note_text",verifiedChars:6}]}},
+    profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
+    onSaveReply:noop,onOpenNote:noop,onRetryRequest:noop,onPhotoAction:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:open,
+  };
+  const ui=render(<ChatRowView {...props}/>);
+  expect(ui.queryByText("Из памяти")).toBeNull();
+  expect(ui.getByText("Источники ответа")).toBeTruthy();
+  expect(ui.queryByText("Ваше сообщение · 1")).toBeNull();
+  fireEvent.press(ui.getByRole("link",{name:"Открыть источник. Ответ помощника · 2"}));
+  expect(open.mock.calls[0][0]).toBe(links[1]);
+  ui.rerender(<ChatRowView {...props} item={{...props.item,historyCitations:[]}}/>);
+  expect(ui.queryByText("Из прошлых бесед")).toBeNull();
+  ui.rerender(<ChatRowView {...props} item={{...props.item,historyCitations:undefined}}/>);
+  expect(ui.getByText("Ваше сообщение · 1")).toBeTruthy();
+});

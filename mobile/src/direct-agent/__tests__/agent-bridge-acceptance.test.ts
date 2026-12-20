@@ -1080,7 +1080,7 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
 });
 
 test("X016: a caption sharing one word with a saved screenshot does not import it or list it as a source",async()=>{
-  const {store,repo,transport,records}=fixture([answer("Что произошло?"),answer("Вижу запись об автомобиле.")]);
+  const {store,repo,transport,records}=fixture([answer("Что произошло?"),answer("Вижу запись об автомобиле. [[M1]]")]);
   repo.readHistory=jest.fn(async function*(){throw new Error("no permission");});
   const old={id:"car",title:"Ошибка автомобиля",body:"Снимок панели автомобиля",version:1};
   (searchApprovedNotes as jest.Mock).mockResolvedValue([old]);
@@ -1403,7 +1403,7 @@ test("X016: a new subject drops the previous question's photo before planning. a
 test("prefetch is not a citation, and a file follow-up doesn't pick up unrelated personal details",async()=>{
   const target={id:"target",version:2,title:"Расчёт",body:"Баланс 8450 рублей"};
   const extra={id:"other",version:1,title:"Ремонт",body:"Автомобиль Маркера 9876"};
-  const {store,transport}=fixture([answer("Остаток 8450."),answer("Получено"),answer("Без доставки 7200.")]);
+  const {store,transport}=fixture([answer("Остаток 8450. [[M1]]"),answer("Получено"),answer("Без доставки 7200.")]);
   (searchApprovedNotes as jest.Mock).mockResolvedValue([target,extra]);
   await store.initialize();
   const chat=()=>store.getSnapshot().conversations[0];
@@ -1527,7 +1527,7 @@ test.each(connections)("GAP-3 %s: the answer preserves the approved segment with
   const {store,transport,records,diagnostic}=fixture([
     step(provider,"list_local_sources",{...args,limit:10}),
     step(provider,"read_local_source_segment",{...args,attachmentId:"doc",extractionId:"run",segmentId:"fragment",
-      offset:2,budget:90}),step(provider,undefined,{},"Проверил часть документа."),
+      offset:2,budget:90}),step(provider,undefined,{},"Проверил часть документа. [[M1]]"),
   ]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -1598,7 +1598,7 @@ test.each(connections)("GAP-1 %s: only the authorized range crosses prefetch, to
   const {store,transport,records,diagnostic}=fixture([
     step(provider,"search_local_notes",{query:"Телефон склада"}),
     step(provider,"read_local_note",{id:move.noteId,version:4,offset:0,budget:1500}),
-    step(provider,undefined,{},"Склад переехал на север."),
+    step(provider,undefined,{},"Склад переехал на север. [[M1]]"),
   ]);
   try {
     await store.initialize();
@@ -1861,6 +1861,7 @@ test.each(connections)("X005 %s: search, retry a bad quote, propose and answer w
     const row=chat().rows.at(-1)!;
     expect(row.correctionProposal?.change).toMatchObject({...ref,original:"2025",replacement:"2026",startChar:body.indexOf("2025")});
     expect(row.text).toBe("Курс стоит 700 ₽.");
+    expect(row.memory?.map(m=>m.id)).toEqual([ref.id]); // the checked action itself is an anchor
     expect(readApprovedNote).not.toHaveBeenCalled();
     expect(chat().drafts).toEqual([]);
     store.dismissProposal(row.id,row.correctionProposal);
@@ -2052,4 +2053,73 @@ test.each(connections)("S08 %s: conflicting evidence, independent objects and an
       expect(require("../../local-memory/storage").withLocalMemoryDatabase).not.toHaveBeenCalled();
     }finally{store.dispose();}
   }
+});
+
+test.each(connections)("X005/X017 %s: seven notes and two older messages reach the model, one supports the correction and price",async(provider,baseUrl,model)=>{
+  const notes=Array.from({length:7},(_,i)=>({id:"work-"+i,version:2,title:"Курс "+i,
+    body:"Среда. Цена 700 ₽. Код места "+i+"."}));
+  const target=notes[3], hits=[target,notes[4],notes[5],notes[1],notes[6]];
+  const history=["Чертёж стойки","Проверить накладную"].map((text,i)=>({text,conversationId:"old",
+    rowId:"row"+i,role:"user" as const,version:String(i).repeat(64)}));
+  const diagnostic=jest.fn(),verifyNotes=jest.fn().mockResolvedValue(undefined);
+  const transport=jest.fn()
+    .mockResolvedValueOnce(step(provider,"search_local_notes",{query:"студия"}))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{id:target.id,version:2}))
+    .mockResolvedValueOnce(step(provider,"propose_note_correction",{id:target.id,version:2,
+      kind:"error",original:"Среда",replacement:"Пятница"}))
+    .mockResolvedValueOnce(step(provider,"search_local_notes",{query:"цена"}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"Цена 700 ₽. [[N1:7-17]]"));
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,diagnostic,
+    transferAvailable:()=>true,history:[],approvedHistory:async()=>({rows:history}),verifyNotes,
+    prompt:"Исправь день. Сколько стоит курс?",maxRequests:6,propose:jest.fn(),
+    lookup:async q=>q==="цена" ? [...hits].reverse() : q==="студия" ? hits : notes.slice(0,4),
+    read:async()=>({id:target.id,revision:2,title:target.title,content:target.body,offset:0,
+      totalChars:target.body.length,hasMore:false,evidence:{recordId:target.id,recordVersion:2,
+        startChar:0,endChar:target.body.length,coverage:"complete"}}),
+    previewCorrection:async(change,sources)=>({sources,title:target.title,change:{
+      ...change,collectionId:"notes",left:"",right:target.body.slice(5)}}),
+  });
+  expect(transport).toHaveBeenCalledTimes(5);
+  const sent=transport.mock.calls.at(-1)![1].body as string;
+  for(const n of notes)expect(sent).toContain(n.body);
+  for(const h of history)expect(sent).toContain(h.text);
+  expect(result.text).toContain("Цена 700 ₽. [[S1:7-17]]");
+  expect(result.noteSources).toHaveLength(7);
+  expect(verifyNotes).toHaveBeenLastCalledWith(result.noteSources);
+  expect(result.correctionProposal?.sources).toHaveLength(7);
+  expect(result.correctionProposal?.change.id).toBe(target.id);
+  expect(result.memory?.map(m=>m.id)).toEqual([target.id]);
+  expect(result.articleReadReport?.entries.map(m=>m.id)).toEqual([target.id]);
+  expect(result.historySources).toHaveLength(2);
+  expect(result.historyCitations).toEqual([]);
+  expect(diagnostic).toHaveBeenCalledWith("agent.answer_sources",{noteDependencies:7,
+    memoryLinks:1,historyDependencies:2,historyLinks:0,citedNotes:1,correction:true});
+});
+
+test.each(connections)("X017 %s: two sources at the same price, late history and explicit links survive reload",async(provider,baseUrl,model)=>{
+  const early={role:"user" as const,text:"Только проект",conversationId:"a",rowId:"r1",version:"a".repeat(64)};
+  const late={...early,text:"Второй проект утверждён",conversationId:"b",rowId:"r2",version:"b".repeat(64)};
+  const notes=["проект","список","смета"].map((title,i)=>({id:"note-"+i,title,version:2,body:"За 780 ₽"}));
+  let refined=false;
+  const transport=jest.fn().mockResolvedValueOnce(step(provider,"search_conversation_history",{query:"другой проект"}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"Две позиции по 780 ₽. [[M3]][[H2]][[M1]][[M3]][[H2]][[M88]][[H7]]"));
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+    transferAvailable:()=>true,history:[],prompt:"Сравни проекты",propose:jest.fn(),
+    approvedHistory:async q=>{if(q==="другой проект")refined=true;return {rows:refined?[late,early]:[early]};},
+    lookup:async()=>notes,verifyNotes:jest.fn().mockResolvedValue(undefined)});
+  expect(result.text).toBe("Две позиции по 780 ₽.");
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(transport.mock.calls[1][1].body).toContain(late.text);
+  expect(result.memory?.map(n=>n.id)).toEqual(["note-2","note-0"]);
+  expect(result.noteSources).toHaveLength(3);
+  const chat={id:"now",title:"",createdAt:"now",updatedAt:"now",rows:[],drafts:[],question:""};
+  const row=assistantRowFromResult(result,chat,[],"now").row;
+  const restore=(r:object)=>parseConversation(JSON.stringify({...chat,rows:[{...r,id:"r"}]}))!.rows[0];
+  const saved=restore(row);
+  expect(saved.historySources?.map(h=>h.rowId)).toEqual(["r1","r2"]);
+  expect(saved.historyCitations).toEqual([2]);
+  expect(JSON.stringify(saved)).not.toContain(late.text);
+  expect(restore({...row,historyCitations:[]}).historyCitations).toEqual([]);
+  expect(restore({...row,historySources:[null,...row.historySources!]}).historyCitations).toEqual([]);
+  expect(restore({...row,historyCitations:undefined}).historyCitations).toBeUndefined();
 });

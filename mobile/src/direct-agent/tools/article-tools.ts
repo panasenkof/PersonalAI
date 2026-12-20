@@ -125,7 +125,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
             status,origin:result.origin,readCoverage:result.readCoverage,contentIncluded:true,content:result.content,
             offset:result.offset,totalChars:result.totalChars,hasMore:result.hasMore,
             ...(result.hasMore?{nextOffset:result.nextOffset}:{}),
-            evidence:result.evidence,sourceCoverage:"verified_chunk_only",
+            ...(result.linkAs?{linkAs:result.linkAs}:{}),evidence:result.evidence,sourceCoverage:"verified_chunk_only",
             savedNoteFullyRead:isSingleFullRead,originalWebPageRead:false};
         }catch(e){
           if(options.signal?.aborted)throw e;
@@ -133,7 +133,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
           if(message==="memory_read_not_available" || message==="stale_memory_version" ||
               message==="memory_read_not_available_or_stale"){
             turn.articleCoverage.unavailable(handle);
-            turn.used.delete(handle.id); turn.readNotes.delete(handle.id);
+            turn.forgetSource(handle.id);
             return {scope:"standard_active_article_selection",selectedIndex:Number(index),
               status:"not_available_or_stale",contentIncluded:false};
           }

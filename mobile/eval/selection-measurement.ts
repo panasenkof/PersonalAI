@@ -176,13 +176,20 @@ async function measure(db:NodeSqlite) {
   const long=turn(),spans=[];
   for(const offset of [0,12000,6000]){
     const r=await read("D03",offset,6000,long);
+    long.finalReply("Фрагмент [["+r.linkAs+"]]");
     spans.push({offset,coverage:r.readCoverage,more:r.hasMore,range:long.memory()[0]?.range});
   }
   const ordinary=turn();
-  for(const id of ids("B",10))expect((await read(id,0,500,ordinary)).outcome).toBe("read");
+  const citations=[];
+  for(const id of ids("B",10)){
+    const source=await read(id,0,500,ordinary);
+    expect(source.outcome).toBe("read");
+    citations.push("[["+source.linkAs+"]]");
+  }
+  ordinary.finalReply("Грядки "+citations.join(" "));
   const shown=ordinary.finish();
   const restored=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
-    {role:"assistant",id:"r",text:"Грядки",memory:ordinary.memory(),...shown}]}))!.rows[0];
+    {role:"assistant",id:"r",text:"Грядки",...shown}]}))!.rows[0];
   const selected=await articles(turn,sql);
   const savedCount=(await countAllowedNotes(sql,year)).count;
   const afterReads=[];

@@ -109,7 +109,7 @@ test("DIALOGUE-01 DOC-02/08 SAVE-01: draft -> NOT saved -> explicit approval -> 
         const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
         expect(result.notes).toEqual([expect.objectContaining({id,version:1})]);
       }},
-      {answer:"Зира указана в лазанье с грибами.",inspect:payload=>{
+      {answer:"Зира указана в лазанье с грибами. [[M1]]",inspect:payload=>{
         const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
         expect(result).toMatchObject({
           id,revision:1,evidence:{recordId:id,recordVersion:1,originalPage:null,originalTime:null},
@@ -279,9 +279,9 @@ async function approveAndFind(f:ReturnType<typeof fixture>, draft:NoteProposal,
   const id=await saveApprovedNote("dialogue-fixture",draft,f.repo);
   const {answer}=await f.run(question,[
     {tool:"search_local_notes",args:{query}},
-    {answer:draft.body,inspect:payload=>{
+    {answer:draft.body+" [[M1]]",inspect:payload=>{
       const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
-      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body}]);
+      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body,linkAs:"M1"}]);
     }},
   ],[],options);
   expect(answer.memory?.map(note=>note.id)).toEqual([id]);
@@ -410,7 +410,7 @@ for(const order of [transferCases,[...transferCases].reverse()]) test("Transfer 
       const result=JSON.parse(p.messages.filter((m:any)=>m.role==="tool").at(-1).content);
       expect(result.notes.map((n:any)=>n.id)).toEqual([id]);
     }},
-    {answer:"Подходящий оригинал найден.",inspect:p=>{
+    {answer:"Подходящий оригинал найден. [[M1]]",inspect:p=>{
       const original=JSON.parse(p.messages.filter((m:any)=>m.role==="tool").at(-1).content);
       expect(original.content).toContain(c.body);
       expect(original.evidence).toMatchObject({recordId:id,recordVersion:1});
@@ -463,7 +463,7 @@ test.each(["Посадки весной","Грядки. ".repeat(1700)])("SEARCH
     expect(hits[0]).toMatchObject({id,version:1,eventText:"Перцы высажены 17 мая",
       event:{id:event.id,version:1,field:"text",startChar:0,endChar:21}});
     expect(JSON.stringify(hits)).not.toContain("не передавать");
-    const {answer}=await f.run("Перцы",[{answer:"17 мая",inspect:payload=>{
+    const {answer}=await f.run("Перцы",[{answer:"17 мая [[M1]]",inspect:payload=>{
       expect(JSON.stringify(payload)).toContain("Перцы высажены 17 мая");
     }}]);
     const row={...answer,id:"r",role:"assistant"};
@@ -536,7 +536,7 @@ test("a trip spans several receipts, a repeated charge, a cancellation and an un
     const turn=await f.run("Что оплачено по теме Остров? Сверь копии и уточнения.",[
       {tool:"list_local_notes",args},
       ...records.map(r=>({tool:"read_local_note",args:{id:r.id,version:r.record_version,offset:0,budget:800}})),
-      {answer:"Проверил источники.",inspect:payload=>{
+      {answer:"Проверил источники. [[M1]] [[M2]] [[M3]]",inspect:payload=>{
         const [catalog,...reads]=payload.messages.filter((m:any)=>m.role==="tool").map((m:any)=>JSON.parse(m.content));
         expect(catalog).toMatchObject({metadataCoverage:"complete_for_filter",contentIncluded:false,hasMore:false});
         expect(catalog.records.map((r:any)=>r.id).sort()).toEqual(records.map(r=>r.id).sort());
@@ -590,7 +590,7 @@ test("D04: reading the parent keeps the verified observation link through reload
       require("../memory").verifyNoteSources("guest",refs,f.repo));
     const {answer,transport}=await f.run("Петуния",[
       {tool:"read_local_note",args:{id,version:1,offset:0,budget:1200}},
-      {answer:"Даты различаются."},
+      {answer:"Даты различаются. [[M1]]"},
     ],[],{verifyNotes});
     const ref={id,version:1,event:{id:event.id,version:1,field:"text",startChar:0,endChar:13}} as const;
     expect(answer.memory?.[0]).toMatchObject(ref);

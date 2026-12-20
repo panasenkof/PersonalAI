@@ -61,6 +61,8 @@ export function ChatRowView({
   onOpenHistory: (source:HistorySource) => void;
 }) {
   const [expanded,setExpanded]=React.useState(false);
+  const history=(item.historySources ?? []).flatMap((source,i)=>
+    !item.historyCitations || item.historyCitations.includes(i+1) ? [{source,index:i+1}] : []);
   const links=(item.memory || []).filter(m=>!m.photo && (m.event || m.segment || !item.articleReadReport?.entries.some(e=>e.id===m.id)));
   const saved = item.role === "info" && !item.error && item.memory?.length === 1 ? item.memory[0] : undefined;
   if (saved) return <Pressable disabled={receiptDisabled} accessibilityState={{disabled:receiptDisabled}}
@@ -136,11 +138,11 @@ export function ChatRowView({
             onUndo={target => onUndoProposal(item.id,target)}
             onOpenNote={id => onOpenNote(id)} /> : null}
         {item.attachments?.length ? <ChatAttachmentList files={item.attachments}/> : null}
-        {item.memory?.filter(m=>m.photo || !item.articleReadReport?.entries.some(e=>e.id===m.id)).length ?
+        {item.memory && (links.length || item.memory.some(m=>m.photo)) ?
           <View style={{ gap: 4 }}>{item.role === "assistant" ? <Text style={{ color: t.muted, fontSize: 12 }}>Из памяти</Text> : null}
           {item.memory.some(m => m.photo) ? <PhotoSearchResults key={item.id} profile={profile} results={item.memory.filter(m=>m.photo)} limit={photoResultCount}
             onOpen={(result, original) => onOpenNote(result.id, original ? result.photoAttachmentId : undefined)} /> : null}
-          {(expanded ? links : links.slice(0,2)).map((m,index) => <Pressable key={m.segment?JSON.stringify([m.id,m.segment.segmentId,m.range?.startChar]):m.id} accessibilityRole="link" accessibilityLabel={m.segment?"Открыть фрагмент вложения "+(index+1):"Открыть запись " + m.title}
+          {(expanded ? links : links.slice(0,2)).map((m,index) => <Pressable key={JSON.stringify([m.id,m.version,m.event?.id,m.segment?.segmentId,m.range?.startChar,m.range?.endChar])} accessibilityRole="link" accessibilityLabel={m.segment?"Открыть фрагмент вложения "+(index+1):"Открыть запись " + m.title}
               accessibilityHint="Открыть источник и проверить или исправить текст"
               onPress={() => onOpenNote(m.id,undefined,m.version ? {id:m.id,version:m.version,...(m.event ? {event:m.event}:m.range ? {range:m.range,...(m.segment?{segment:m.segment}:{})}:{})} : undefined)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>
               <Text style={{color:t.accent,flex:1}}>{m.segment?"Фрагмент вложения "+(index+1):m.title}</Text>
@@ -163,11 +165,11 @@ export function ChatRowView({
               accessibilityLabel="Показать следующую страницу сохранённых материалов"
               disabled={busy || !canSend} onPress={() => onContinueArticles(item.id)} />
           </View> : null}
-        {item.role==="assistant" && item.historySources?.length ?
+        {item.role==="assistant" && history.length ?
           <View style={{gap:2}}>
             <Text style={{color:t.muted,fontSize:12}}>Из прошлых бесед</Text>
-            {item.historySources.map((source,i)=>{
-              const label=(source.role==="user" ? "Ваше сообщение" : "Ответ помощника") + " · " + (i+1);
+            {history.map(({source,index})=>{
+              const label=(source.role==="user" ? "Ваше сообщение" : "Ответ помощника") + " · " + index;
               return <Pressable key={source.version} accessibilityRole="link" accessibilityLabel={"Открыть источник. "+label}
                 accessibilityHint="Прочитать исходную реплику, оставаясь в текущем чате"
                 onPress={()=>onOpenHistory(source)} style={{minHeight:48,alignItems:"center",flexDirection:"row",gap:8}}>

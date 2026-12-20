@@ -1189,7 +1189,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         const request = route.request().postDataJSON();
         assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
         if (item.tool === 'search_local_notes') assert.match(JSON.stringify(request), /сам найди их через search_local_notes/);
-        if (item.source) assert(JSON.stringify(request.input).includes(item.source));
+        if (item.source) {
+          const output=request.input.findLast(i=>i.type==="function_call_output");
+          const found=JSON.parse(output.output).notes.find(n=>n.id===item.source);
+          assert(found,"Target note reached the scripted provider");
+          assert.match(found.linkAs,/^M[1-9]\d*$/);
+          item.answer+=" [["+found.linkAs+"]]";
+        }
         if (item.dictated) {
           assert.match(JSON.stringify(request), /сразу подготовь запись для подтверждения/);
           assert(JSON.stringify(request.input).includes(item.dictated));
@@ -1515,14 +1521,17 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           localStorage.setItem(key,JSON.stringify([
             {...base,id:"active",question:"Я ещё пишу…",updatedAt:"2026-01-02",rows:[
               {role:"user",id:"ask",text:"Какой размер?"},
-              {role:"assistant",id:"a",text:"Вы уточнили размер.",historySources:[source]}]},
-            {...base,id:"garden",rows:[{role:"user",id:"fact",text:"Исправляю размер теплицы на 3 × 4."}]},
+              {role:"assistant",id:"a",text:"Вы уточнили размер.",historySources:[source,
+                {...source,rowId:"other",version:"b".repeat(64)}],historyCitations:[1]}]},
+            {...base,id:"garden",rows:[{role:"user",id:"fact",text:"Исправляю размер теплицы на 3 × 4."},
+              {role:"user",id:"other",text:"Сделать дорожку"}]},
           ]));
         });
         await entry.reload();
         const label="Открыть источник. Ваше сообщение · 1";
         const link=action(label);
         await link.waitFor();
+        assert.equal(await action("Открыть источник. Ваше сообщение · 2").count(),0);
         const bounds=await link.boundingBox();
         assert(bounds && bounds.height>=48 && bounds.width>=48 && bounds.x>=0 && bounds.x+bounds.width<=width);
         await captureAction("history-source",label,entry);

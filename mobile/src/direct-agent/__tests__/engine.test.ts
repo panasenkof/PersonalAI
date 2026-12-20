@@ -90,7 +90,7 @@ test("local-memory tool uses only approved callback and replays tool output", as
   expect(first.tools).toContainEqual(expect.objectContaining({ type: "function", name: "search_local_notes" }));
   const second = JSON.parse(request.mock.calls[1][1].body);
   expect(second.input).toContainEqual(expect.objectContaining({
-    type: "function_call_output", call_id: "tool1", output: JSON.stringify({ notes: [{ id: "1", title: "Вкусы", body: "Люблю пасту" }], outcome: "found" }),
+    type: "function_call_output", call_id: "tool1", output: JSON.stringify({ notes: [{ id: "1", title: "Вкусы", body: "Люблю пасту", linkAs:"M1" }], outcome: "found" }),
   }));
 });
 

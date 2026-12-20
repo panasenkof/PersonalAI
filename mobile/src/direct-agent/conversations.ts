@@ -98,7 +98,9 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   /** A private Inbox result is displayed locally but never replayed to a future model. */
   inboxTriageResult?: boolean; contextChange?: ContextChange;
   /** A derived answer remains local even if no valid source links survive. */
-  historySources?: HistorySource[]; noteSources?: ChatNoteSource[] };
+  historySources?: HistorySource[]; noteSources?: ChatNoteSource[];
+  /** One-based, render-only positions. Missing only on old rows that showed all links. */
+  historyCitations?:number[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
 export type DraftField = "title" | "body" | "date" | "person";
 export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string; reviewDate?: boolean; reviewPerson?: boolean;
@@ -296,11 +298,18 @@ export function parseConversation(json: string): SavedConversation | null {
       ? {...r.duplicateMergeReceipt} as DuplicateMergeReceipt : undefined;
     const inboxTriageReceipt=r.role==="assistant"&&validInboxTriageReceipt(r.inboxTriageReceipt)
       ? {...r.inboxTriageReceipt} as InboxTriageReceipt : undefined;
+    const history=r.role==="assistant" && "historySources" in r
+      ? Array.isArray(r.historySources) ? historyLinks(r.historySources) : [] : undefined;
+    // Never shift a chosen position onto a neighbour if a damaged link was discarded.
+    const historyCitations=history && "historyCitations" in r
+      ? history.length && history.length===r.historySources.length && Array.isArray(r.historyCitations)
+        ? history.map((_,i)=>i+1).filter(index=>r.historyCitations.includes(index)) : []
+      : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       // Preserve the restriction even if every link is obsolete or malformed.
       ...(refs ? {noteSources:refs} : {}),
-      ...(r.role==="assistant" && "historySources" in r ?
-        {historySources:Array.isArray(r.historySources) ? historyLinks(r.historySources) : []} : {}),
+      ...(history ? {historySources:history} : {}),
+      ...(historyCitations ? {historyCitations} : {}),
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
       ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
