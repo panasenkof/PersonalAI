@@ -1,4 +1,5 @@
 import { malformedToolText } from "./reply-policy";
+import { CORRECT_NOTE } from "./tools/correction-tool";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
@@ -62,7 +63,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       tools:guidance,
     }) + correction;
     options.diagnostic?.("agent.prompt", {chars:systemText.length});
-    options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
+    options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name), canProposeCorrection:tools.some(t=>t.name===CORRECT_NOTE) });
     const payload = anthropic
       ? {
           model, system: systemText, max_tokens: MAX_OUTPUT_TOKENS,

@@ -85,16 +85,19 @@ test("QA-29: neither prose alone nor a failed proposal can issue a receipt",asyn
 test.each([
   ["Исправь ошибку в тексте и создай заметку",true],
   ["Исправь, пожалуйста, опечатки и создай новую заметку",true],
-  ["Вычитай фразу «создай заметку»",false],
-  ["Исправь опечатку в прежней записи",false],
+  ["Вычитай фразу «создай заметку»",true],
+  ["Исправь опечатку в прежней записи",true],
   ["Исправь, пожалуйста, опечатки и не создавай новую заметку",false],
-  ["Обнови запись о велосипеде",false],
+  ["Обнови запись о велосипеде",true],
+  ["Обнови прогноз и запомни новый адрес",true],
+  ["Ничего не сохраняй",false],
   ["Новая тема. Создай запись о велосипеде",true],
-])("creation availability follows the requested object — %s",async(prompt,available)=>{
+])("only explicit opt-outs veto a new proposal — %s",async(prompt,available)=>{
   const propose=jest.fn().mockReturnValue("real-draft");
   const catalog=createToolCatalog({settings:{provider:"openai",model:"gpt-4.1",baseUrl:"https://api.openai.com/v1",
     apiKey:"key",webSearchKey:"",allowWeb:false},prompt,history:[],lookup:jest.fn(),propose},[],[],[]);
   expect(catalog.definitions.some(t=>t.name==="draft_memory_fact")).toBe(available);
+  expect(propose).not.toHaveBeenCalled();
   await catalog.run("draft_memory_fact",{title:"Объявление",body:"В субботу",kind:"note",date:null,person:null});
   expect(propose).toHaveBeenCalledTimes(available?1:0);
 });

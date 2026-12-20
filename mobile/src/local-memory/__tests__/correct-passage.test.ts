@@ -83,7 +83,9 @@ test("R1: only authored text can be proposed, all supporting versions must still
       expect(await inspectCorrection(repo,{...req,...delta},sources)).toBeUndefined();
     const imported=await create("юг","telegram-saved");
     const repeated=await create("ф".repeat(90));
-    for(const [record,original,startChar] of [[imported,"юг",0],[repeated,"фф",34]] as const)
+    const url=await create("https://example.org/юг");
+    const ambiguous=await create("А — юг. Б — юг.");
+    for(const [record,original,startChar] of [[imported,"юг",0],[repeated,"фф",34],[url,"юг",20],[ambiguous,"юг",4]] as const)
       expect(await inspectCorrection(repo,{...req,id:record.id,original,startChar,endChar:startChar+2},
         [{id:record.id,version:1}])).toBeUndefined();
     const preview=await inspectCorrection(repo,req,sources);

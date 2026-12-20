@@ -451,7 +451,8 @@ export class DirectChatStore {
     if (!drafted) return;
     const { prompt, draftFiles, localPhotos, textFiles, documentPlan } = drafted;
     const transferEpoch = this.transferEpoch;
-    const trace = diagnosticTrace(this.profile, id, Crypto.randomUUID());
+    const answerRowId=Crypto.randomUUID();
+    const trace = diagnosticTrace(this.profile, id, answerRowId);
     const startedAt = Date.now();
     const inboxTurnId = Crypto.randomUUID();
     const aborter = new AbortController();
@@ -593,7 +594,6 @@ export class DirectChatStore {
       trace("turn.completed", { elapsedMs: Date.now() - startedAt, requests: result.requests,
         answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0 },
         intent?.inboxApprovalRowId || protectedResult ? undefined : { answer: result.text, sources: result.sources.join("\n") });
-      const answerRowId=Crypto.randomUUID();
       if(result.correctionProposal)trace("memory.correction_preview",{transition:!!result.correctionProposal.transition});
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");

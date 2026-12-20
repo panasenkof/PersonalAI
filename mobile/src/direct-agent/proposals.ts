@@ -250,9 +250,8 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   undoNotice:()=>"Правка отменена. Прежний текст восстановлен.",
   confirmErrorSuffix:" Проверьте запись и её историю перед новой правкой.",
   undoErrorSuffix:" Проверьте доступ и последнюю версию записи.",
-  withReceipt:({correctionProposal:_private,...row},receipt)=>({...row,correctionReceipt:receipt,
-    text:receipt.undone?"Правка отменена.":"Правка подтверждена."}),
-  withoutProposal:({correctionProposal:_private,...row})=>({...row,text:"Правка отклонена."}),
+  withReceipt:({correctionProposal:_private,...row},receipt)=>({...row,correctionReceipt:receipt}),
+  withoutProposal:({correctionProposal:_private,...row})=>row,
 };
 
 // Registry order is presentation order only. A live proposal/receipt object

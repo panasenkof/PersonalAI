@@ -11,13 +11,22 @@ test.each([
   "Я ошибся, занятия Алисы начинаются в 19 часов. Исправь.",
   "Я неправильно указал время репетиций Алисы. Они начинаются в 17 часов. Исправь.",
   "Я ошиблась, показание было 280. Поправь, пожалуйста. Когда делали ТО?",
-])("X005: neither creation name can bypass correction: %s",async prompt=>{
-  const propose=jest.fn();
+  "Я ошибся. Исправь ошибку и запомни правильное время.",
+  "В заметке замени понедельник на вторник.",
+])("X005: words about edits never select or perform a write: %s",async prompt=>{
+  const propose=jest.fn().mockReturnValue("new-draft");
   const catalog=createToolCatalog({settings,prompt,history:[],lookup:jest.fn(),propose},[],[],[]);
-  expect(catalog.definitions.map(d=>d.name)).not.toContain("draft_memory_fact");
-  for(const name of ["draft_memory_fact","draft_local_note"])
-    expect(await catalog.run(name,{title:"Новое",body:"Текст"})).toMatchObject({error:"tool_not_allowed"});
+  expect(catalog.definitions.map(d=>d.name)).toContain("draft_memory_fact");
   expect(propose).not.toHaveBeenCalled();
+  expect(catalog.finalReply("Цена не изменилась, 700 ₽ в месяц.")).toBe("Цена не изменилась, 700 ₽ в месяц.");
+  expect(catalog.finalReply("Я исправил запись. Тренер изменил цену до 700 ₽.")).toContain("Тренер изменил цену до 700 ₽.");
+  expect(catalog.finalReply("Я исправил запись.")).not.toContain("Я исправил запись");
+  for(const name of ["draft_memory_fact","draft_local_note"]){
+    expect(await catalog.run(name,{title:"Новое",body:"Текст"}))
+      .toMatchObject({outcome:"pending_confirmation",saved:false});
+  }
+  expect(propose).toHaveBeenCalledTimes(1);
+  expect(catalog.finish().correctionProposal).toBeUndefined();
 });
 
 test.each(["Исправь, пожалуйста, опечатки и создай новую заметку", "Сохрани цитату «Я ошибся. Исправь.»"])(
@@ -221,7 +230,7 @@ test.each([false,true])("X008: a list in a different visible order excludes its 
     const catalog=createToolCatalog({settings,prompt:exclude.length?"Убери вторую строку":"Теперь таблицей",
       history:[row],read,propose,lookup,verifyNotes},[],[],[]);
     const args={id:null,version:null,offset:null,budget:null,additional:null,periodFrom:null,periodBefore:null,
-      ...(reversed?{correction:null}:{}),shown:{exclude,format:exclude.length?"numbered":"table"}};
+      shown:{exclude,format:exclude.length?"numbered":"table"}};
     const result=await catalog.run("read_local_note",args);
     expect(result).toMatchObject({outcome:"read",selectedCount:9});
     expect(JSON.stringify(result)).not.toContain("Работа");
@@ -352,24 +361,37 @@ test("GAP-4: local completion checks all active guards after the call batch and 
   }
 });
 
-test.each(["same batch","unread","mixed","declined","out of range","forged"] as const)(
-  "R1: no proposal without a previously delivered range and a checked preview (%s)",async variant=>{
-  const id="synthetic",version=2,content="порт";
+test.each(["Не создавай запись", "Не надо создавать новую заметку"])(
+  "X005: declining creation still permits a proposal on an existing source — %s",prompt=>{
+    const ref={id:"target",version:2,title:"Встреча",body:"В мае"};
+    const catalog=createToolCatalog({settings,prompt,history:[],lookup:jest.fn(),propose:jest.fn(),
+      verifyNotes:jest.fn(),previewCorrection:jest.fn()},[],[ref],[]);
+    const names=catalog.forRequest(2).definitions.map(t=>t.name);
+    expect(names).toContain("propose_note_correction");
+    expect(names).not.toContain("draft_memory_fact");
+  });
+
+test.each(["same batch","unread","mixed","declined","out of range","forged","version","other","repeated"] as const)(
+  "R1: only delivered, unique and host-verified text supports a correction (%s)",async variant=>{
+  const id="synthetic",version=2,content=variant==="repeated"?"порт и порт":"порт";
   const previewCorrection=jest.fn().mockResolvedValue({change:{id:"other",version,startChar:0,endChar:4,original:content,replacement:"сад"}});
   const catalog=createToolCatalog({settings,prompt:variant==="declined"?"Не сохраняй ничего.":"Исправь в заметке ошибку.",
     history:[],lookup:jest.fn(),propose:jest.fn(),verifyNotes:jest.fn(),previewCorrection,
     read:jest.fn().mockResolvedValue({id,revision:version,title:"Место",content,offset:0,totalChars:content.length,
-      hasMore:false,evidence:{recordId:id,recordVersion:version,startChar:0,endChar:4,coverage:"complete"}}),
+      hasMore:false,evidence:{recordId:id,recordVersion:version,startChar:0,endChar:content.length,coverage:"complete"}}),
   },[],[],[]);
   catalog.forRequest(4);
   if(variant!=="unread")expect(await catalog.run("read_local_note",{id,version})).toMatchObject({citeAs:"N1"});
   if(variant!=="same batch")catalog.forRequest(3);
-  const correction={kind:"error",at:variant==="out of range"?"N1:0-5":"N1:0-4",original:content,replacement:"сад"};
-  expect(await catalog.run("read_local_note",{correction,...(variant==="mixed"?{totals:[]}: {})}))
-    .toMatchObject({error:"unverified_correction"});
+  const correction={kind:"error",id:variant==="other"?"invented":id,version:variant==="version"?3:version,
+    original:variant==="out of range"?"порт!":"порт",replacement:"сад"};
+  expect(await catalog.run("propose_note_correction",{...correction,...(variant==="mixed"?{totals:[]}: {})}))
+    .toMatchObject({error:["same batch","unread","declined"].includes(variant)?"tool_not_allowed":"unverified_correction"});
+  expect(await catalog.run("read_local_note",{correction})).toHaveProperty("error");
   expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);
   expect(catalog.finish().correctionProposal).toBeUndefined();
-  expect(catalog.finalReply("Изменения внесены.")).toContain("Ничего не изменено");
+  expect(await catalog.checkedResult(2,undefined)).toBeUndefined();
+  expect(catalog.finalReply("Я изменил запись. Цена 700 ₽.")).not.toContain("Я изменил запись");
 });
 
 test("GAP-4: no second use of a measured or already cited range as an unmeasured position",async()=>{

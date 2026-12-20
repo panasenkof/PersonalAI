@@ -76,7 +76,7 @@ function answer(text:string){
     type:"message",content:[{type:"output_text",text}],
   }]})};
 }
-function fixture(responses:unknown[]){
+function fixture(responses:unknown[],rewrite?:boolean){
   const records=new Map<string,SavedConversation>();
   const repo:ConversationRepository={
     load:jest.fn(async()=>[...records.values()].map(r=>JSON.parse(JSON.stringify(r)))),
@@ -90,7 +90,7 @@ function fixture(responses:unknown[]){
   });
   const diagnostic=jest.fn();
   const runner=jest.fn((options:any)=>runDirectAgent({
-    ...options,diagnostic,transport:transport as unknown as typeof fetch,
+    ...options,rewrite:rewrite??options.rewrite,diagnostic,transport:transport as unknown as typeof fetch,
   }));
   return {records,repo,transport,runner,diagnostic,store:new DirectChatStore("guest",repo,runner)};
 }
@@ -1376,7 +1376,7 @@ test.each([[[1],[2]],[[1,2]]].map(groups=>({groups})))("X016: bind exactly the s
   store.dispose();
 });
 
-test("X016: a new subject drops the previous question's photo before planning. An edit cannot become a new note",async()=>{
+test("X016: a new subject drops the previous question's photo before planning. a proposed new draft never applies an edit",async()=>{
   const note={title:"Встреча",body:"в 14 часов",kind:"note",date:null,person:null};
   const {store,transport,runner}=fixture([
     answer("Что сделать с фото?"),tool("draft_memory_fact",note,"meeting"),answer("Черновик готов."),
@@ -1391,9 +1391,11 @@ test("X016: a new subject drops the previous question's photo before planning. A
   expect(runner.mock.calls[1][0].localPhotoCount).toBe(0);
   expect(chat().drafts[0].photos).toBeUndefined();
   store.setQuestion("Исправь, он в зелёном ящике");await store.send(settings);
-  expect(transport.mock.calls[3][1].body).not.toContain('"name":"draft_memory_fact"');
-  expect(chat().drafts).toHaveLength(1);
-  expect(chat().rows.at(-1)?.text).toContain("исходную запись");
+  expect(transport.mock.calls[3][1].body).toContain('"name":"draft_memory_fact"');
+  expect(chat().drafts).toHaveLength(2);
+  expect(chat().drafts[1].body).toBe("зелёный ящик");
+  expect(chat().rows.at(-1)?.correctionProposal).toBeUndefined();
+  expect(chat().rows.at(-1)?.text).not.toContain("Автоматически изменить");
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();
 });
@@ -1827,21 +1829,60 @@ test.each(connections)("X007 %s: a mixed batch never claims a complete reply, in
   }
 });
 
+test.each(connections)("X005 %s: search, retry a bad quote, propose and answer without a read or a write",async(provider,baseUrl,model)=>{
+  const {NodeSqlite}=require("../../../eval/evaluate");
+  const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+  const local=require("../../local-memory/storage").withLocalMemoryDatabase as jest.Mock;
+  const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
+  const c=await notes.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+  const body="Начало курса керамики в 2025 году. Цена 700 ₽.";
+  const item=await notes.createEntity({collection_id:c.id,domain:"notes",title:"Курс",source_kind:"user",
+    source_ref:"device-approved-agent",payload:{body}});
+  const ref={id:item.id,version:1};
+  const args={...ref,kind:"error",original:"2025",replacement:"2026"};
+  const {store,transport,diagnostic}=fixture([
+    step(provider,"search_local_notes",{query:"керамика"}),
+    step(provider,"propose_note_correction",{...args,original:"2024"}),
+    step(provider,"propose_note_correction",args),
+    step(provider,undefined,{},"Курс стоит 700 ₽."),
+  ],false);
+  try{
+    local.mockImplementation(async(_profile,fn)=>fn(db));
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Курс",body}]);
+    await store.initialize();
+    store.setQuestion("Курс керамики начался в 2026 году. Исправь, но не создавай новую заметку. Сколько стоит курс?");
+    await store.send({...settings,baseUrl,provider,model});
+    const shown=diagnostic.mock.calls.filter(([event])=>event==="agent.tools_available").map(([,d])=>d.canProposeCorrection);
+    expect(shown).toEqual([false,true,true,false]);
+    expect(transport.mock.calls[1][1].body).not.toContain("draft_memory_fact");
+    expect(transport.mock.calls[2][1].body).toContain("unverified_correction");
+    expect(transport.mock.calls[3][1].body).toContain("correction_preview");
+    const chat=()=>store.getSnapshot().conversations[0];
+    const row=chat().rows.at(-1)!;
+    expect(row.correctionProposal?.change).toMatchObject({...ref,original:"2025",replacement:"2026",startChar:body.indexOf("2025")});
+    expect(row.text).toBe("Курс стоит 700 ₽.");
+    expect(readApprovedNote).not.toHaveBeenCalled();
+    expect(chat().drafts).toEqual([]);
+    store.dismissProposal(row.id,row.correctionProposal);
+    expect(chat().rows.find(r=>r.id===row.id)?.text).toBe(row.text);
+    expect((await notes.entity(ref.id)).payload.body).toBe(body);
+    expect(await notes.revisions("entity",ref.id)).toHaveLength(0);
+  }finally{local.mockReset();store.dispose();db.close();}
+});
+
 test.each(connections)("R1 %s: preview only the second passage, approve once, undo after reload",async(provider,baseUrl,model)=>{
   const {NodeSqlite}=require("../../../eval/evaluate");
   const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
   const local=require("../../local-memory/storage").withLocalMemoryDatabase as jest.Mock;
   const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
   const c=await notes.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
-  const raw="Склад А — юг. Склад Б — юг.";
+  const raw="Склад А — юг. Склад Б — юг. Аренда 700 ₽ в месяц.";
   const item=await notes.createEntity({collection_id:c.id,domain:"notes",title:"Адреса",source_kind:"user",source_ref:"device",payload:{body:raw}});
   const ref={id:item.id,version:1};
-  const startChar=raw.lastIndexOf("юг");
-  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
-  const correction={kind:"error",at:"N1:"+startChar+"-"+(startChar+2),original:"юг",replacement:"запад"};
-  const read=()=>step(provider,"read_local_note",{...args,...ref});
-  const edit=(changes={})=>withProse(provider,step(provider,"read_local_note",{...args,correction:{...correction,...changes}}),"Всё уже исправлено.");
-  const {store,repo,runner,records,transport}=fixture([read(),edit()]);
+  const correction={...ref,kind:"error",original:"Склад Б — юг",replacement:"Склад Б — запад"};
+  const edit=withProse(provider,step(provider,"propose_note_correction",correction),"Всё уже исправлено.");
+  const price="Цена не изменилась, 700 ₽ в месяц.";
+  const {store,repo,runner,records,transport,diagnostic}=fixture([edit,step(provider,undefined,{},price)]);
   const reopen=new DirectChatStore("guest",repo,runner);
   local.mockImplementation(async(_profile,fn)=>fn(db));
   (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title:"Адреса",body:raw}]);
@@ -1849,13 +1890,19 @@ test.each(connections)("R1 %s: preview only the second passage, approve once, un
     totalChars:raw.length,hasMore:false,evidence:{recordId:ref.id,recordVersion:1,startChar:0,endChar:raw.length,coverage:"complete"}});
   try{
     await store.initialize();
-    store.setQuestion("Исправь в заметке про склад Б ошибку. Там запад.");
+    store.setQuestion("Исправь в заметке про склад Б ошибку. Там запад. Сколько аренда?");
     await store.send({...settings,baseUrl,provider,model});
     const id=store.getSnapshot().activeId!;
     const row=store.getSnapshot().conversations[0].rows.at(-1)!;
+    expect(transport.mock.calls[0][1].body).toContain("propose_note_correction");
     expect(transport.mock.calls[0][1].body).not.toContain('"correction":{');
-    expect(transport.mock.calls[1][1].body).toContain('"correction":{');
-    expect(row.correctionProposal?.change).toMatchObject({...ref,startChar,original:"юг",replacement:"запад"});
+    expect(transport.mock.calls[1][1].body).toContain("correction_preview");
+    expect(diagnostic).toHaveBeenCalledWith("agent.tools_available",expect.objectContaining({canProposeCorrection:true}));
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toContain(correction.replacement);
+    expect(row.correctionProposal?.change).toMatchObject({...ref,original:correction.original,replacement:correction.replacement});
+    expect(row.text).toBe(price);
+    expect(store.getSnapshot().conversations[0].drafts).toHaveLength(0);
+    expect(readApprovedNote).not.toHaveBeenCalled();
     expect(row.text).not.toContain("уже исправлено");
     expect(JSON.stringify(records.get(id))).not.toContain("correctionProposal");
     expect((await notes.entity(ref.id)).record_version).toBe(1);
@@ -1864,8 +1911,9 @@ test.each(connections)("R1 %s: preview only the second passage, approve once, un
     expect((await notes.entity(ref.id)).record_version).toBe(1);
     const confirm=()=>store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
     await Promise.all([confirm(),confirm()]);
-    expect(await notes.entity(ref.id)).toMatchObject({record_version:2,payload:{body:"Склад А — юг. Склад Б — запад."}});
+    expect(await notes.entity(ref.id)).toMatchObject({record_version:2,payload:{body:"Склад А — юг. Склад Б — запад. Аренда 700 ₽ в месяц."}});
     const saved=parseConversation(JSON.stringify(records.get(id)))!;
+    expect(saved.rows.find(r=>r.id===row.id)?.text).toBe(price);
     const receipt=saved.rows.find(r=>r.id===row.id)?.correctionReceipt;
     expect(receipt).toMatchObject({...ref,version:2});
     expect(JSON.stringify(receipt)).not.toContain("запад");
@@ -1874,8 +1922,10 @@ test.each(connections)("R1 %s: preview only the second passage, approve once, un
     await reopen.initialize();
     const button=reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)!.correctionReceipt!;
     await reopen.undoProposal(row.id,button);
+    expect(reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)?.text).toBe(price);
     expect(await notes.entity(ref.id)).toMatchObject({record_version:3,payload:{body:raw}});
     await reopen.undoProposal(row.id,button);
+    expect(reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)?.text).toBe(price);
     expect(await notes.revisions("entity",ref.id)).toHaveLength(2);
     expect(transport).toHaveBeenCalledTimes(2);
   }finally{local.mockReset();store.dispose();reopen.dispose();db.close();}
@@ -1903,6 +1953,7 @@ test.each(["dismiss","revoked","lock","lock in flight"])("R1: invalidate a priva
     if(mode==="lock in flight")(verifyNoteSources as jest.Mock).mockImplementationOnce(async()=>lock());
     await store.confirmProposal(row.id,undefined,undefined,correctionProposal);
     expect(current().rows.find(r=>r.id===row.id)?.correctionProposal).toBeUndefined();
+    expect(current().rows.find(r=>r.id===row.id)?.text).toContain("Проверьте фрагмент.");
     expect(JSON.stringify(current())).not.toContain("PRIVATE-CONTEXT");
     expect(storage.withLocalMemoryDatabase).not.toHaveBeenCalled();
     expect(runner).toHaveBeenCalledTimes(1);
@@ -1933,13 +1984,12 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
     const raw=title+" — "+old+".";
     const note=await notes.createEntity({collection_id:c.id,domain:"notes",title,source_kind:"user",source_ref:"device",payload:{body:raw}});
     const ref={id:note.id,version:1};
-    const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null,totals:null};
-    const correction={kind,at:"N1:"+raw.indexOf(old)+"-"+(raw.length-1),
-      original:old,replacement:proposed};
+    const correction={...ref,kind,original:old,replacement:proposed};
     const {store,transport}=fixture([
-      step(provider,"read_local_note",{...args,...ref}),
-      step(provider,"read_local_note",{...args,correction}),
-    ]);
+      step(provider,"read_local_note",{...ref}),
+      step(provider,"propose_note_correction",correction),
+      step(provider,undefined,{},deny?"Уточните место правки.":"Проверьте предложение."),
+    ],false); // Negative statements must exercise the review itself, not consume the read in a rewrite.
     try{
       local.mockImplementation(async(_profile,fn)=>fn(db));
       (searchApprovedNotes as jest.Mock).mockResolvedValue([{...ref,title,body:raw}]);
@@ -1947,7 +1997,8 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
       await store.initialize();
       store.setQuestion(prompt);
       await store.send({...settings,baseUrl,provider,model});
-      expect(transport).toHaveBeenCalledTimes(2);
+      expect(transport).toHaveBeenCalledTimes(3);
+      expect(transport.mock.calls[2][1].body).toContain(deny?"unverified_correction":"correction_preview");
       const row=store.getSnapshot().conversations[0].rows.at(-1)!;
       expect((await notes.entity(note.id)).record_version).toBe(1);
       if(deny){
