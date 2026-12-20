@@ -1,9 +1,7 @@
 import React from "react";
-import { Modal, ScrollView, View, useWindowDimensions } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { useApplicationVisible, registerApplicationModal } from "../security/visibility";
+import { Animated, Linking, Platform, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { BottomSheet } from "./BottomSheet";
 import { NebulaAction } from "../design/nebula/components";
-import { Linking, Platform, Text } from "react-native";
 import type { TextStyle } from "react-native";
 import { hasMarkdown, parseMarkdown, tableParts, parseInline } from "./markdown-parse";
 import type { Span } from "./markdown-parse";
@@ -68,15 +66,11 @@ export function MarkdownText({ text, style, numberOfLines, articleReadReport, on
 }
 
 function AnswerTable({rows,style,articleReadReport,onArticleSourcePress}:Omit<MarkdownProps,"text">&{rows:string[][]}){
-  const t=useTheme(),visible=useApplicationVisible();
-  const {fontScale}=useWindowDimensions();
+  const t=useTheme();
+  const {fontScale,width:screen}=useWindowDimensions();
   const [mode,setMode]=React.useState<"grid"|"text">();
   const [width,setWidth]=React.useState(0);
-  const expanded=!!mode;
-  React.useLayoutEffect(()=>{
-    if(!visible){setMode(undefined);return;}
-    if(expanded)return registerApplicationModal();
-  },[visible,expanded]);
+  const scrollX=React.useRef(new Animated.Value(0)).current;
   const close=()=>setMode(undefined);
   const widths=rows[0].map((_,i)=>{
     const longest=Math.max(...rows.map(row=>row[i].length));
@@ -84,29 +78,32 @@ function AnswerTable({rows,style,articleReadReport,onArticleSourcePress}:Omit<Ma
   });
   const total=widths.reduce((a,b)=>a+b,0);
   const grid=(expanded:boolean)=>{
-    const space=expanded ? 0 : Math.max(0,width-total)/widths.length;
+    const space=Math.max(0,(expanded?screen-2:width)-total)/widths.length;
+    const pin=expanded && total>screen && widths[0]<screen*0.45;
     const body=rows.map((row,i)=><View key={i} style={{flexDirection:"row",
       backgroundColor:i%2?t.panel:t.soft,borderBottomWidth:1,borderColor:t.line}}>
-      {row.map((cell,j)=><View key={j} style={{width:widths[j]+space,padding:9,justifyContent:"center"}}>
+      {row.map((cell,j)=><Animated.View key={j} style={[{width:widths[j]+space,padding:9,justifyContent:"center"},
+        pin && !j ? {backgroundColor:i%2?t.panel:t.soft,zIndex:1,transform:[{translateX:scrollX}]}:null]}>
         <MarkdownText text={cell} style={{...style,fontWeight:i?"400":"700"}}
           articleReadReport={articleReadReport} onArticleSourcePress={onArticleSourcePress &&
             ((id,source)=>{close();onArticleSourcePress(id,source);})}/>
-      </View>)}
+      </Animated.View>)}
     </View>);
-    return <ScrollView horizontal nestedScrollEnabled style={{flex:expanded?1:undefined}}
+    return <Animated.ScrollView horizontal nestedScrollEnabled style={{flex:expanded?1:undefined}}
+        scrollEventThrottle={16} onScroll={pin?Animated.event([{nativeEvent:{contentOffset:{x:scrollX}}}],
+          {useNativeDriver:Platform.OS!=="web"}):undefined}
         accessibilityLabel={"Таблица, строк данных "+(rows.length-1)+", столбцов "+rows[0].length}>
       {expanded ? <ScrollView nestedScrollEnabled stickyHeaderIndices={[0]}>{body}</ScrollView> : <View>{body}</View>}
-    </ScrollView>;
+    </Animated.ScrollView>;
   };
   return <View style={{borderRadius:12,overflow:"hidden",borderWidth:1,borderColor:t.line}}
       onLayout={e=>setWidth(Math.floor(e.nativeEvent.layout.width)-2)}>
     {grid(false)}
-    <NebulaAction icon="maximize-2" label="Развернуть таблицу" onPress={()=>setMode("grid")}/>
-    {visible && mode && <Modal visible onRequestClose={close} animationType="none">
-      <SafeAreaView style={{flex:1,backgroundColor:t.bg}}>
+    <NebulaAction icon="maximize-2" label="Развернуть таблицу" onPress={()=>{scrollX.setValue(0);setMode("grid");}}/>
+    {mode && <BottomSheet visible fullScreen title="Таблица" onClose={close}>
         <View style={{flexDirection:"row",justifyContent:"space-between",flexWrap:"wrap"}}>
           <NebulaAction label={mode==="grid"?"Текст для копирования":"Таблица"}
-            onPress={()=>setMode(mode==="grid"?"text":"grid")}/>
+            onPress={()=>{scrollX.setValue(0);setMode(mode==="grid"?"text":"grid");}}/>
           <NebulaAction icon="x" label="Закрыть" onPress={close}/>
         </View>
         {mode==="grid"?grid(true):<ScrollView contentContainerStyle={{padding:16}}>
@@ -114,7 +111,6 @@ function AnswerTable({rows,style,articleReadReport,onArticleSourcePress}:Omit<Ma
             s.citation ? (resolveArticleCitation(articleReadReport,s.citation)?"〔"+s.citation.index+"〕":"〔источник не проверен〕")
             : s.text).join("")).join("\t")).join("\n")}</Text>
         </ScrollView>}
-      </SafeAreaView>
-    </Modal>}
+    </BottomSheet>}
   </View>;
 }

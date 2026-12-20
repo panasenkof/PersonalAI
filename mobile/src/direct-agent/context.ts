@@ -2,7 +2,7 @@ import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { attachmentMatch } from "./history-search";
 import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
-import { matchingSnippets, searchSteps, wordStem, foldText } from "../local-memory/query";
+import { matchingSnippets, prefetchMatch } from "../local-memory/query";
 import type { MemorySnippet } from "./memory";
 import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
@@ -70,26 +70,10 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     status?.("Сначала проверяю память телефона");
     try {
       const candidates=matchingSnippets(options.prompt,await options.lookup(options.prompt));
-      const matches=attached || followup ? attachmentMatch(options.prompt) : undefined;
-      // Only automatic background context needs corroboration. Keep explicit
-      // tool search, exact identifiers, short prompts and attachment scope intact.
-      const steps=searchSteps(options.prompt);
-      const stem=(s:string)=>wordStem(foldText(s));
-      const terms=new Set(steps.filter(s=>s.weight===2 && /^\p{L}{3,}$/u.test(s.term)).map(s=>stem(s.term)));
-      const broad=!matches && terms.size>=5 && !steps.some(s=>s.column==="source" && s.weight===8);
-      notes=candidates.filter(n=>{
-        const body=n.title+" "+n.body+" "+(n.eventText||"");
-        if(matches)return matches(body);
-        if(!broad)return true;
-        const hits=new Set<string>();
-        for(const word of body.match(/\p{L}{3,}/gu)??[]){
-          const key=stem(word);
-          if(terms.has(key) && hits.add(key).size>=2)return true;
-        }
-        return false;
-      }).slice(0,5);
-      weakOnly=broad && !!candidates.length && !notes.length;
-      options.diagnostic?.("memory.initial_search", { found: notes.length,
+      const matches=attached || followup ? attachmentMatch(options.prompt) : prefetchMatch(options.prompt);
+      notes=candidates.filter(n=>!matches || matches(n.title+" "+n.body+" "+(n.eventText||""))).slice(0,5);
+      weakOnly=!!candidates.length && !notes.length;
+      options.diagnostic?.("memory.initial_search", { found: notes.length, candidates:candidates.length,
         noteIds: notes.map(n => n.id), excerptCount: notes.filter(n => n.excerptOnly).length,
         totalBodyChars: notes.reduce((sum, n) => sum + n.body.length, 0),
         queryChars: options.prompt.length }); }
@@ -131,7 +115,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const native = eligible && builtin && settings.provider === "openai";
   // A standalone explicit query may be answered directly, even with one call.
   // Any mixed task first needs a public description, then a private synthesis.
-  const explicit=native && !attached && !notes.length && !evidence && !options.verifyHistory &&
+  const explicit=native && !weakOnly && !attached && !notes.length && !evidence && !options.verifyHistory &&
     !options.history.length && !options.context && !options.taskState?.evidence.length &&
     options.prompt.length<=128 && asksForWeb(options.prompt);
   const builtinWeb=explicit && await options.confirmWeb!(builtinWebRequest(options.prompt))===true;

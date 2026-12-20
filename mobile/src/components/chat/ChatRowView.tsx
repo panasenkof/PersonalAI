@@ -84,6 +84,7 @@ export function ChatRowView({
         borderWidth: item.role === "assistant" ? 1 : 0, borderColor: t.line, borderRadius: 20, padding: 15, gap: 10 }}>
         {item.role === "assistant" && item.memoryProposal ? reply :
           item.role === "assistant" ? <Pressable
+          accessible={!item.text.includes("|")}
           disabled={Boolean(item.streaming)}
           delayLongPress={430}
           accessibilityRole="button"

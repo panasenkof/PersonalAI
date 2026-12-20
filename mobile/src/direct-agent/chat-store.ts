@@ -720,7 +720,7 @@ export class DirectChatStore {
     }) });
   }
   private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"undo",
-    outcome:"applied"|"dismissed"|"rejected"|"expired") {
+    outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict") {
     diagnosticTrace(this.profile,chat,row)("memory.decision",{action,outcome});
   }
 
@@ -786,11 +786,12 @@ export class DirectChatStore {
       committed=true;
       if(handler.kind==="correct_note"){
         this.traceDecision(c.id,rowId,"correct_note","applied");
-        const changed=row!.correctionProposal!.change;
+        const changed=row?.correctionProposal?.change;
         // Previews are transient. CAS in correctNote remains authoritative
         // for concurrent reads and edits outside the chat.
         for(const chat of this.snapshot.conversations){
-          if(this.disposed)break;
+          if(this.disposed || !changed)break;
+          if(!chat.rows.some(r=>r!==row && r.correctionProposal?.change.id===changed.id))continue;
           let expired=false;
           const rows=chat.rows.map(other=>{
             const target=other.correctionProposal?.change;
@@ -824,7 +825,8 @@ export class DirectChatStore {
       this.afterSave?.();
     } catch (error) {
       if(handler.kind==="correct_note" && !committed){
-        this.traceDecision(c.id,rowId,"correct_note","rejected");
+        this.traceDecision(c.id,rowId,"correct_note",
+          error instanceof Error && error.message==="stale_memory_version"?"conflict":"rejected");
         const latest=this.snapshot.conversations.find(chat=>chat.id===c.id);
         if(latest && !this.disposed)this.update(c.id,{rows:latest.rows.map(r=>r===row?expireCorrection(r):r)});
       }

@@ -210,6 +210,8 @@ test("X017: a shared year or single weak term cannot seed an unrelated turn or t
   expect(transport).not.toHaveBeenCalled();
   lookup.mockResolvedValue([weak,match]);
   expect((await prepareDirectContext(input)).notes).toEqual([match]);
+  const long="Дочь с января 2026 года занимается в театральной студии. Репетиции по четвергам. Адрес, преподаватель, стоимость, поездки, спорт, билеты, гостиница, музыка, покупки, кафе.";
+  expect((await prepareDirectContext({...input,prompt:long})).notes).toContain(match);
   expect((await prepareDirectContext({...input,prompt:"билеты"})).notes).toContain(weak);
   const ticket={...weak,body:"Квитанция ZX77881"};
   lookup.mockResolvedValue([ticket]);
