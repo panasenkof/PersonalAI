@@ -43,7 +43,7 @@ export function ArticleReadSources({report,answerText,onOpen}:{
       style={{minHeight:nebulaTouch.minimum,flexDirection:"row",alignItems:"center",gap:10}}>
       <Feather name="book-open" size={18} color={t.accent}/>
       <View style={{flex:1,gap:3,minWidth:0}}>
-        <Text style={{color:t.text,fontWeight:"600"}}>Источники выжимки</Text>
+        <Text style={{color:t.text,fontWeight:"600"}}>{report.kind==="cited_note_reads"?"Источники ответа":"Источники выжимки"}</Text>
         <Text style={{color:t.muted,fontSize:12}}>{summaryText(report)}</Text>
       </View>
       <Feather name={open?"chevron-up":"chevron-down"} size={20} color={t.secondary}/>

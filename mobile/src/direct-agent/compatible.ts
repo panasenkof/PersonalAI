@@ -48,7 +48,6 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   // No provider-specific instruction inventory: the one catalog is authoritative.
   const catalog = createToolCatalog(options, sources, search.notes, search.used);
   const messages: Array<Record<string, unknown>> = conversation(options, search.context);
-  const memory = catalog.memory;
   const anthropic = settings.provider === "anthropic";
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
@@ -99,7 +98,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (!raw) throw new Error("Модель не вернула текст ответа");
         const answer=catalog.finalReply(raw);
         if (answer===undefined) continue;
-        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(answer), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
+        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: blocks });
@@ -126,7 +125,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (!raw) throw new Error("Модель не вернула текст ответа");
         const answer=catalog.finalReply(raw);
         if (answer===undefined) continue;
-        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(answer), historySources: options.articleSources ?? search.historySources, ...catalog.finish() };
+        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
       }
       checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });

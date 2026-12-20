@@ -1,5 +1,5 @@
 import { bindNoteCitations } from "../article-citations";
-import { replyMentions } from "../history-search";
+import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, verifiedReply, type ReplyFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly, declinedWrites } from "../dialogue";
@@ -43,8 +43,9 @@ export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
 export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false) {
   const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
-  const {web,used,articleCoverage,readNotes,photoMatches,emit,observe,proposalIds,
+  const {web,used,articleCoverage,photoMatches,emit,observe,proposalIds,
     selectedArticleHandles} = turn;
+  const chosen=answerSources(used);
   const photos = photoTools(options,turn);
   const declined=declinedWrites(options.prompt);
   const edits=correctionTool(options,turn,notes);
@@ -154,7 +155,10 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return visibleProse(raw,partial,new Set([...used.values()].flatMap(n=>[n.id,...(n.segment?Object.values(n.segment):[])]).concat(notes.map(n=>n.id),[...proposalIds])));
   }
   let citedReport:DirectResult["articleReadReport"];
-  function finalReply(raw:string):string | undefined {
+  function finalReply(raw:string) {
+    return chosen.bind(verifiedText(raw));
+  }
+  function verifiedText(raw:string):string | undefined {
     citedReport=undefined;
     if(memory.shownReply)raw=memory.shownReply;
     else if(raw.includes("[[coverage:") && !options.skipLocalMemory && !options.contextOnly)
@@ -164,7 +168,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const answer=proseForOwner(raw).trim();
     if (!answer) return "Не удалось получить читаемый ответ. Повторите сообщение.";
     if (!malformed && (options.skipLocalMemory || options.contextOnly)) return answer;
-    const issue=malformed ? "protocol" : unsupportedClaim(answer,state);
+    const issue=malformed ? "protocol" : unsupportedClaim(withoutSourceLabels(answer).trim(),state);
     if (!issue) {
       if (state.photo==="available" && !state.draft && !state.otherPreview && asksAboutAttachment(answer))
         turn.askedForClarification=true;
@@ -181,7 +185,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.onText?.("");
     if (issue!=="protocol" && (state.draft || state.otherPreview || operationFailed || draftAttempted ||
         issue!=="draft" && issue!=="confirmation" && issue!=="access"))
-      return verifiedReply(issue,state,answer);
+      return verifiedReply(issue,state,withoutSourceLabels(answer).trim());
     // Never replay a malformed message or any inline image. Keep the
     // original budget and require space for a typed call + answer.
     const inlineImages = options.attachments?.some(f=>f.kind==="image") ||
@@ -270,7 +274,11 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
-  function finish(): Pick<DirectResult, "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function memoryLinks() {
+    if(memory.shownReply)return [];
+    return [...photoMatches,...chosen.notes(citedReport,edits.proposal)];
+  }
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(turn.askedForClarification && photos.state()==="available" && !proposalIds.size && !facts().otherPreview
         ? {awaitingClarification:true} : {}),
@@ -286,7 +294,17 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const articleReadReport=articleCoverage.report(selected,"selected_saved_note_reads") ?? citedReport;
-    return { ...(options.noteSources?.length ? {noteSources:options.noteSources} : {}),
+    const historySources=options.articleSources ?? history;
+    const historyCitations=options.articleSources ? [] :
+      (historySources??[]).map((_,i)=>i+1).filter(i=>chosen.history.has(i));
+    const links=memoryLinks();
+    if(protectedTurn)options.diagnostic?.("agent.answer_sources",{
+      noteDependencies:options.noteSources?.length??0, memoryLinks:links.length,
+      historyDependencies:historySources?.length??0, historyLinks:historyCitations.length,
+      citedNotes:citedReport?.entries.length??0, correction:Boolean(edits.proposal),
+    });
+    return { memory:links, ...(historySources?.length ? {historySources,historyCitations} : {}),
+      ...(options.noteSources?.length ? {noteSources:options.noteSources} : {}),
       ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
@@ -318,33 +336,18 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(!text)throw new Error("Не удалось проверить результат.");
     const partial=callsInBatch<=1 ? "" : operationFailed
       ? "\n\nЧасть действий выполнить не удалось." : "\n\nПоказан только один результат из нескольких действий.";
-    return {text:text+partial,requests,sources:[...urls].slice(0,8),memory:[],
-      historySources:options.articleSources ?? historySources,...finish()};
+    return {text:text+partial,requests,sources:[...urls].slice(0,8),...finish(historySources)};
   }
   return { forRequest, finalReply, checkedResult,
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
       if(memory.shownReply)return;
-      const prose=proseForOwner(text,true).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
+      const prose=withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
       options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},
     run, finish, observeSources, takePhotos: photos.takePhotos,
-    memory: (answer?:string) => {
-      if(memory.shownReply)return []; // Only the checked inline links belong to this projection.
-      const mentions=answer && replyMentions(answer);
-      const visible=(item:UsedNote)=>{
-        if (!mentions || item.via==="assistant") return true;
-        const note=notes.find(n=>n.id===item.id);
-        return mentions(item.title+" "+(note?.body || "")+" "+(note?.eventText || ""));
-      };
-      const read=[...readNotes].reverse().flatMap(id=>used.has(id)?[used.get(id)!]:[]);
-      // Photo originals are per attachment, not per note. Do not deduplicate
-      // photos sharing a note ID, and let existing PhotoSearchResults render
-      // the top match + collapsible alternatives without a second photo UI.
-      const ordinary=[...read,
-        ...[...used.entries()].flatMap(([key,item])=>!readNotes.has(key) && visible(item)?[item]:[])].slice(0,8);
-      return [...photoMatches,...ordinary];
-    } };
+    memory: memoryLinks,
+  };
 }

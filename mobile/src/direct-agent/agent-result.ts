@@ -27,7 +27,7 @@ export function assistantRowFromResult(
       ...(result.proposalIds?.length ? { memoryProposal: true } : {}),
       role: "assistant", text: result.text, sources: result.sources,
       ...(result.noteSources?.length ? {noteSources:result.noteSources} : {}),
-      ...(result.historySources?.length ? { historySources:result.historySources } : {}),
+      ...(result.historySources?.length ? { historySources:result.historySources,historyCitations:result.historyCitations ?? [] } : {}),
       ...(result.memory?.length ? { memory: result.memory } : {}),
       ...(result.photoAction ? { photoAction: result.photoAction } : {}),
       ...(result.correctionProposal ? {correctionProposal:result.correctionProposal} : {}),

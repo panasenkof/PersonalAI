@@ -1,7 +1,7 @@
 import { checkedPage } from "./helpers";
 import { calendarMentions } from "../../local-memory/temporal-claims";
 import type { DirectAgentOptions } from "../engine";
-import type { UsedNote } from "../context";
+import { sourceLabel, type UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
 import type { ChatNoteSource, ChatArticlePage, ChatMemoryRef } from "../conversations";
 import type { ChatMoveProposal } from "../move-proposal";
@@ -46,13 +46,23 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   for(const row of options.history) row.noteSources?.forEach(trackNote);
   notes.forEach(trackNote);
   const web = createWebTools(options, sources, notes);
-  const used = new Map(initialUsed.map(n => [n.id, n]));
-  // The event is not part of the parent body. A second read of that same
-  // revision may refresh its title but must not replace the event locator.
+  // Every label names one immutable, already disclosed locator. Keep the
+  // authorisation dependencies above independent from the display selection.
+  const used = new Map(initialUsed.map((n,i) => [sourceLabel(i+1), n]));
+  let nextLabel=initialUsed.length;
   function rememberSource(note:UsedNote) {
-    const prior=used.get(note.id);
-    used.set(note.id,!note.event && prior?.event && prior.version===note.version
-      ? {...prior,title:note.title,via:note.via} : note);
+    for(const [label,prior] of used) {
+      if(prior.id===note.id && prior.version===note.version &&
+         JSON.stringify([prior.range,prior.event,prior.segment])===JSON.stringify([note.range,note.event,note.segment]))
+        return label;
+    }
+    const label=sourceLabel(++nextLabel);
+    used.set(label,note);
+    return label;
+  }
+  function forgetSource(id:string) {
+    for(const [label,source] of used)if(source.id===id)used.delete(label);
+    readNotes.delete(id);
   }
   // IDs/versions are admitted ONLY from verified current-turn memory readers.
   // The model cannot invent a record ID and submit it directly to a move tool.
@@ -200,13 +210,14 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     const readCoverage=articleCoverage.summary([handle]).entries[0].status;
     const readable=readCoverage!=="link_only"&&readCoverage!=="empty_saved_note";
     const containsText=verified.origin?.textRanges?.some(r=>r.startChar<end&&r.endChar>offset)??true;
+    let linkAs:string|undefined;
     if(readable && containsText && content.trim()){
       const range=offset>0||verified.hasMore ? {startChar:offset,endChar:end} : undefined;
-      rememberSource({...handle,title:verified.title.slice(0,160),via:"assistant",
+      linkAs=rememberSource({...handle,title:verified.title.slice(0,160),via:"assistant",
         ...(range?{range}:{})});
       readNotes.add(handle.id);
     }
-    return {...verified,readCoverage};
+    return {...verified,readCoverage,...(linkAs?{linkAs}:{})};
   };
   // Only the two authorized selectors supply handles. Every individual read
   // has the same ACL, version, cancellation and evidence checks as a single note.
@@ -222,7 +233,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         const content=result.content, total=result.totalChars;
         const status=result.readCoverage;
         entries.push({selectedIndex,id:handle.id,version:handle.version,status,
-          title:result.title.slice(0,160),content,origin:result.origin,
+          title:result.title.slice(0,160),content,origin:result.origin,...(result.linkAs?{linkAs:result.linkAs}:{}),
           totalChars:total,hasMore:result.hasMore,evidence,
           ...(window?{calendar:calendarMentions(result,window.from,window.before)}:{}),
           ...(window && typeof result.noteCreatedAt==="string"?{noteCreatedAt:result.noteCreatedAt}:{}),
@@ -234,7 +245,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
         if(message==="memory_read_not_available" || message==="stale_memory_version" ||
             message==="memory_read_not_available_or_stale"){
           articleCoverage.unavailable(handle);
-          used.delete(handle.id); readNotes.delete(handle.id);
+          forgetSource(handle.id);
           entries.push({selectedIndex,id:handle.id,version:handle.version,status:"not_available_or_stale"});
         }else throw e; // AppLock, damaged evidence and cancellation fail closed.
       }
@@ -248,7 +259,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
       entries};
   }
   return {
-    verifiedBatch,web,used,rememberSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
+    verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedNoteRead,

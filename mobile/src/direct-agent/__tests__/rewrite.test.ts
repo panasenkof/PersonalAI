@@ -25,7 +25,7 @@ test("when memory finds nothing, the model's other wording finds the record befo
       expect(body.messages[1].content).toBe("Вопрос: Как зовут мою вторую половинку?");
       return json({ choices: [{ message: { role: "assistant", content: '{"queries":["жена","супруга"],"section":"Люди","person":null}' } }] });
     }
-    return json({ choices: [{ message: { role: "assistant", content: "Её зовут Лена." } }] });
+    return json({ choices: [{ message: { role: "assistant", content: "Её зовут Лена. [[M1]]" } }] });
   });
   const notices: string[] = [];
   const lookup = jest.fn(async (q: string) => /жена|супруга/.test(q) ? [lena] : []);

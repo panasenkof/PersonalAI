@@ -231,6 +231,8 @@ test("ARCH-3c6: remove one tool at a time without leaking its name into instruct
 test("ARCH-3c: evidence and coverage rules survive when only basic memory search exists", () => {
   const minimal = promptFor(base());
   expect(minimal).toContain("Ссылайся на факты из памяти только по проверяемым evidence.recordId");
+  expect(minimal).toContain("linkAs");
+  expect(minimal).toContain("[[M2]]");
   expect(minimal).toContain("нельзя придумывать страницу PDF или таймкод");
   expect(minimal).toContain("coverage=excerpt значит источник прочитан частично");
   expect(minimal).not.toContain("read_local_source_segment");

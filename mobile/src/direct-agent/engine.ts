@@ -36,7 +36,7 @@ export type AgentTurn = { articleReadReport?:ChatArticleReadReport; noteSources?
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
-  historySources?: HistorySource[]; noteSources?:ChatNoteSource[];
+  historySources?: HistorySource[]; historyCitations?: number[]; noteSources?:ChatNoteSource[];
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
@@ -260,7 +260,6 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     { role: "user", content: chatContent(withData(initial.context, prompt), options.attachments, "responses") },
   ];
   const collected = new Set<string>();
-  const memory = catalog.memory;
   const reasoning = isReasoningModel(settings.model);
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
@@ -318,7 +317,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     catalog.observeSources(collectSources(data.output.filter(item => item.type === "web_search_call")));
     if (data.status === "incomplete") {
       // Keep whatever the model managed to write instead of losing the answer.
-      if (text) return { text: text + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, memory: memory(text), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
+      if (text) return { text: text + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, ...catalog.finish(initial.historySources) };
       throw new Error(data.incomplete_details?.reason === "max_output_tokens"
         ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
         : "Модель не закончила ответ. Повторите запрос.");
@@ -329,7 +328,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       incompleteReason: data.incomplete_details?.reason || null });
     if (!calls.length) {
       if (!text) throw new Error("Модель не вернула текст ответа");
-      return { text, sources: [...collected].slice(0, 8), requests: attempt, memory: memory(text), historySources: options.articleSources ?? initial.historySources, ...catalog.finish() };
+      return { text, sources: [...collected].slice(0, 8), requests: attempt, ...catalog.finish(initial.historySources) };
     }
     if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
     // With store:false the entire output (including encrypted reasoning state)

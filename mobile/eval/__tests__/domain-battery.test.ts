@@ -154,7 +154,7 @@ test.each(CASES)("AGENT-$id — $q: real tool dispatch preserves ACL and correct
     sent.push(row.id);
     return {ok:true,status:200,json:async()=>({
       choices:[{message:{role:"assistant",content:row.scope==="standard"
-        ?"Результат поиска доступен и подтверждён источником."
+        ?"Результат поиска доступен и подтверждён источником. [["+data.notes.find((n:any)=>n.id===id).linkAs+"]]"
         :"Закрытые записи не передаются в облачную модель."}}],
     })};
   }) as unknown as typeof fetch;

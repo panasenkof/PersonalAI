@@ -110,10 +110,9 @@ export function sourceTools(
         const ref={id,version:Number(version),segment};
         turn.trackNote(ref);
         if(result.content.trim()) {
-          const label=handle+"#"+offset;
-          turn.used.set(label,{...ref,title:"Фрагмент вложения",via:"assistant",
+          const linkAs=turn.rememberSource({...ref,title:"Фрагмент вложения",via:"assistant",
             range:{startChar:Number(offset),endChar:end}});
-          turn.readNotes.add(label);
+          return {...result,linkAs};
         }
         return result;
       },

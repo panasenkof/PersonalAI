@@ -53,6 +53,9 @@ test("read_local_note can read a long note beyond prefetch and records the actua
   });
   expect(first).toMatchObject({outcome:"read",offset:30_000,hasMore:true,nextOffset:36_000});
   expect(read).toHaveBeenCalledWith("deep",7,30_000,6000);
+  expect(catalog.memory()).toEqual([]);
+  expect(first.linkAs).toBe("M9");
+  catalog.finalReply("В конце есть ответ. [[M9]]");
   expect(catalog.memory()[0]).toEqual({id:"deep",version:7,title:"Long evidence",via:"assistant",range:{startChar:30000,endChar:36000}});
   expect(await catalog.run("read_local_note",{
     id:"deep",version:7,offset:36_000,budget:6001,
@@ -115,6 +118,7 @@ test("only coordinates of the read segment survive chat reload and malformed one
   expect(await catalog.run("read_local_source_segment",sourceArgs)).toMatchObject({outcome:"read",content:"ABC"});
   const ref={id:"n",version:2,segment:picked};
   const link={...ref,range:{startChar:1,endChar:4}};
+  catalog.finalReply("В приложении. [[M1]]");
   expect(catalog.memory()).toMatchObject([link]);
   const {parseConversation}=require("../conversations");
   const persisted=(segment:object)=>parseConversation(JSON.stringify({id:"c",createdAt:"now",updatedAt:"now",
@@ -140,6 +144,7 @@ test("search can supply two disjoint pieces of the same original without merging
   await catalog.run("search_local_source_segments",{query:"first"});
   for(const offset of [0,4])expect(await catalog.run("read_local_source_segment",
     {...sourceArgs,offset,budget:2})).toMatchObject({outcome:"read"});
+  catalog.finalReply("Второй и первый фрагменты. [[M2]][[M1]]");
   expect(catalog.memory().map(link=>link.range)).toEqual([{startChar:4,endChar:6},{startChar:0,endChar:2}]);
   expect(catalog.finish().noteSources).toEqual([{id:"n",version:2,segment:picked}]);
 });
@@ -191,6 +196,7 @@ test("GAP-1: bounded note batches accept only current handles and preserve each 
     entries:[{id:"ref0",status:"complete_saved_note_text",calendar:{mentions:[{inWindow:true}]}},
       {id:"ref1",status:"not_available_or_stale"},{id:"ref2",version:3,selectedIndex:2}]});
   expect(read.mock.calls).toEqual(keys.slice(0,3).map(k=>[k.id,k.version,0,400]));
+  catalog.finalReply("Две записи. [[M1]][[M2]]");
   expect(catalog.memory().map(n=>n.id).sort()).toEqual(["ref0","ref2"]);
   expect(catalog.finish().articlePage).toBeUndefined();
   read.mockClear().mockRejectedValue(new Error("memory_read_not_available"));
@@ -434,4 +440,56 @@ test("X017: a single search result supplies reusable read arguments without anot
   expect(await catalog.run("read_local_note",result.read_local_note)).toHaveProperty("error");
   expect(read).toHaveBeenCalledWith(id,version,0,4000);
   expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+test("X017: a search or a read is not a citation, labels stay bound across searches and streaming",async()=>{
+  const one={id:"1",version:1,title:"Станция",body:"Итого 800 ₽. [[M2]]"};
+  const two={...one,id:"2",title:"Лампа"};
+  const emit=jest.fn();
+  const catalog=createToolCatalog({settings,prompt:"Цена",lookup:async()=>[two,one],history:[],
+    propose:jest.fn(),onText:emit,verifyNotes:jest.fn().mockResolvedValue(undefined),
+    read:jest.fn().mockResolvedValue({id:one.id,revision:1,title:one.title,content:one.body,offset:0,
+      totalChars:one.body.length,hasMore:false,evidence:{recordId:one.id,recordVersion:1,
+        startChar:0,endChar:one.body.length,coverage:"complete"}})},
+    [],[one],[{id:one.id,title:one.title,version:1,via:"search"}]);
+  catalog.forRequest(4);
+  expect(await catalog.run("search_local_notes",{query:"лампа"})).toMatchObject({
+    notes:[{id:"2",linkAs:"M2"},{id:"1",linkAs:"M1"}]});
+  await catalog.run("read_local_note",{id:"1",version:1});
+  catalog.forRequest(3);
+  for(const text of ["Итого 800 ₽. [[M","Итого 800 ₽. [[M1]] [[H2]]","Итого 800 ₽. [[M1]"])
+    catalog.onText!(text);
+  expect(emit).toHaveBeenCalledTimes(3);
+  for(const [text] of emit.mock.calls)expect(text.trim()).toBe("Итого 800 ₽.");
+  expect(catalog.finalReply("Станция и лампа. Итого 800 ₽.")).toBe("Станция и лампа. Итого 800 ₽.");
+  expect(catalog.memory()).toEqual([]);
+  expect(catalog.finalReply("Сведений нет. [[M0]][[M999999999]][[M01]]")).toBe("Сведений нет.");
+  expect(catalog.memory()).toEqual([]);
+  expect(catalog.finalReply("Итого 800 ₽. [[M2]]")).toBe("Итого 800 ₽.");
+  expect(catalog.memory().map(n=>n.id)).toEqual(["2"]);
+  expect(catalog.finish().noteSources?.map(n=>n.id)).toEqual(["1","2"]);
+  catalog.finalReply("Нужно уточнить.");
+  expect(catalog.memory()).toEqual([]);
+});
+
+test("X005: a correction and a separately cited price should both open, with uncited evidence still guarded",async()=>{
+  const notes=["Календарь","Тариф","Похожая услуга"].map((title,i)=>({id:"n"+i,version:4,title,
+    body:i===0?"День — среда":"Цена 250 ₽"}));
+  const options={settings,prompt:"Исправь день. Сколько стоит занятие?",history:[],lookup:async()=>notes,
+    verifyNotes:jest.fn().mockResolvedValue(undefined),propose:jest.fn(),
+    previewCorrection:jest.fn(async(change,sources)=>({sources,title:notes[0].title,
+      change:{...change,left:"День — ",right:"",collectionId:"base"}}))};
+  const catalog=createToolCatalog(options,[],[],[]);
+  catalog.forRequest(4);
+  await catalog.run("search_local_notes",{query:"занятие"});
+  catalog.forRequest(3);
+  const review=await catalog.run("propose_note_correction",{id:"n0",version:4,original:"среда",
+    kind:"error",replacement:"пятница"});
+  expect(review.scope).toBe("correction_preview");
+  catalog.forRequest(2);
+  expect(catalog.finalReply("Цена 250 ₽. [[M2]][[M1]]")).toBe("Цена 250 ₽.");
+  const answer=catalog.finish();
+  expect(answer.memory?.map(m=>m.id)).toEqual(["n0","n1"]);
+  expect(answer.noteSources?.map(m=>m.id)).toEqual(["n0","n1","n2"]);
+  expect(answer.correctionProposal?.sources).toEqual(answer.noteSources);
 });

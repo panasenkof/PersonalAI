@@ -240,6 +240,8 @@ test("9T1-R2 regression: ordinary memory references retain the previous eight-no
     searchPhotos:jest.fn().mockResolvedValue({text:"Нашёл",memory:found}),
   };
   const catalog=createToolCatalog(options,[],[],ordinary);
+  expect(catalog.memory()).toHaveLength(0);
+  catalog.finalReply("Список "+ordinary.map((_,i)=>"[[M"+(i+1)+"]]").join(" "));
   expect(catalog.memory()).toHaveLength(8);
   await catalog.run("search_local_photos",query());
   const refs=catalog.memory();
