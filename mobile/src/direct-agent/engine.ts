@@ -266,14 +266,14 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (signal?.aborted) throw new Error("Запрос остановлен");
     if (options.transferAvailable?.() === false) publicQuery=undefined;
     const photos = catalog.takePhotos();
-    const {guidance,definitions,correction}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
+    const {guidance,definitions,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
     const tools: object[] = definitions.map(t => ({ type:"function", ...t, strict:true }));
     if (publicQuery) {
       guidance.push({ name:"web_search" });
       tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
     }
     const systemText = buildAgentSystemPrompt({
-      hasHistoryEvidence:!publicQuery && Boolean(initial.historySources?.length),
+      ...evidence,hasHistoryEvidence:!publicQuery && Boolean(initial.historySources?.length),
       protocol:"responses", contextOnly:options.contextOnly,
       context:publicQuery ? undefined : options.context,
       contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
@@ -283,7 +283,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     // A public query is the complete, displayed scope of this one web call.
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
-    const scope = publicQuery ? [{role:"user", content:publicQuery}] : input;
+    const scope = publicQuery ? [{role:"user", content:publicQuery}] :
+      recap ? [...input,{role:"user",content:recap}] : input;
     const data = await requestModel({...options,onText:publicQuery && !initial.builtinWeb ? undefined : catalog.onText}, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {

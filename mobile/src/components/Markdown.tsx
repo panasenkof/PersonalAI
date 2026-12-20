@@ -1,5 +1,6 @@
 import React from "react";
 import { Animated, Linking, Platform, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { tableLayout } from "./table-layout";
 import { BottomSheet } from "./BottomSheet";
 import { NebulaAction } from "../design/nebula/components";
 import type { TextStyle } from "react-native";
@@ -65,45 +66,61 @@ export function MarkdownText({ text, style, numberOfLines, articleReadReport, on
   </Text>;
 }
 
-function AnswerTable({rows,style,articleReadReport,onArticleSourcePress}:Omit<MarkdownProps,"text">&{rows:string[][]}){
+type TableProps=Omit<MarkdownProps,"text">&{rows:string[][]};
+function TableGrid({rows,style,articleReadReport,onArticleSourcePress,expanded}:TableProps & {expanded:boolean}){
   const t=useTheme();
-  const {fontScale,width:screen}=useWindowDimensions();
-  const [mode,setMode]=React.useState<"grid"|"text">();
-  const [width,setWidth]=React.useState(0);
+  const {fontScale}=useWindowDimensions();
+  const [size,setSize]=React.useState({width:0,height:0});
+  const [header,setHeader]=React.useState(0);
   const scrollX=React.useRef(new Animated.Value(0)).current;
-  const close=()=>setMode(undefined);
-  const widths=rows[0].map((_,i)=>{
-    const longest=Math.max(...rows.map(row=>row[i].length));
-    return Math.max(56,Math.min(208,24+longest*9*Math.max(1,fontScale)));
-  });
-  const total=widths.reduce((a,b)=>a+b,0);
-  const grid=(expanded:boolean)=>{
-    const space=Math.max(0,(expanded?screen-2:width)-total)/widths.length;
-    const pin=expanded && total>screen && widths[0]<screen*0.45;
-    const body=rows.map((row,i)=><View key={i} style={{flexDirection:"row",
-      backgroundColor:i%2?t.panel:t.soft,borderBottomWidth:1,borderColor:t.line}}>
-      {row.map((cell,j)=><Animated.View key={j} style={[{width:widths[j]+space,padding:9,justifyContent:"center"},
-        pin && !j ? {backgroundColor:i%2?t.panel:t.soft,zIndex:1,transform:[{translateX:scrollX}]}:null]}>
+  const {total,widths,overflow,pin}=React.useMemo(()=>tableLayout(rows,size.width,fontScale,style?.fontSize),
+    [rows,size.width,fontScale,style?.fontSize]);
+  const sticky=expanded && header>0 && header<=size.height/2;
+  const body=rows.map((row,i)=>{
+    const fill=i%2?t.panel:t.soft;
+    const line=<View key={i} testID={"table-row-"+i}
+        style={{flexDirection:"row",width:total,backgroundColor:fill,borderBottomWidth:1,borderColor:t.line}}
+        onLayout={!i && expanded?e=>setHeader(e.nativeEvent.layout.height):undefined}>
+      {row.map((cell,j)=><Animated.View key={j} style={[{width:widths[j],padding:9,justifyContent:"center"},
+        expanded && pin && !j ? {backgroundColor:fill,zIndex:1,transform:[{translateX:scrollX}]}:null]}>
         <MarkdownText text={cell} style={{...style,fontWeight:i?"400":"700"}}
-          articleReadReport={articleReadReport} onArticleSourcePress={onArticleSourcePress &&
-            ((id,source)=>{close();onArticleSourcePress(id,source);})}/>
+          articleReadReport={articleReadReport} onArticleSourcePress={onArticleSourcePress}/>
       </Animated.View>)}
-    </View>);
-    return <Animated.ScrollView horizontal nestedScrollEnabled style={{flex:expanded?1:undefined}}
-        scrollEventThrottle={16} onScroll={pin?Animated.event([{nativeEvent:{contentOffset:{x:scrollX}}}],
+    </View>;
+    // React Native moves the direct sticky child's style to an animated
+    // wrapper. Own the row layout one level lower so its cells stay siblings
+    // on a horizontal axis even when the sticky header toggles on rotation.
+    return !i && expanded ? <View key={i} testID="table-header-slot">{line}</View> : line;
+  });
+  return <View style={expanded?{flex:1,minHeight:0}:undefined} testID={expanded?"table-expanded":"table-inline"}
+      onLayout={({nativeEvent:{layout}})=>setSize({width:Math.floor(layout.width),height:expanded?layout.height:0})}>
+    {overflow && <Text style={{color:t.secondary,paddingHorizontal:9,paddingVertical:5,fontSize:13}}>
+      Прокрутите по горизонтали, чтобы увидеть все столбцы
+    </Text>}
+    <Animated.ScrollView horizontal nestedScrollEnabled style={expanded?{flex:1}:{flexGrow:0}}
+        scrollEventThrottle={16} onScroll={expanded?Animated.event([{nativeEvent:{contentOffset:{x:scrollX}}}],
           {useNativeDriver:Platform.OS!=="web"}):undefined}
         accessibilityLabel={"Таблица, строк данных "+(rows.length-1)+", столбцов "+rows[0].length}>
-      {expanded ? <ScrollView nestedScrollEnabled stickyHeaderIndices={[0]}>{body}</ScrollView> : <View>{body}</View>}
-    </Animated.ScrollView>;
-  };
-  return <View style={{borderRadius:12,overflow:"hidden",borderWidth:1,borderColor:t.line}}
-      onLayout={e=>setWidth(Math.floor(e.nativeEvent.layout.width)-2)}>
+      {expanded ? <ScrollView style={{width:total}} nestedScrollEnabled stickyHeaderIndices={sticky?[0]:undefined}>
+        {body}
+      </ScrollView> : <View style={{width:total}}>{body}</View>}
+    </Animated.ScrollView>
+  </View>;
+}
+
+function AnswerTable({rows,style,articleReadReport,onArticleSourcePress}:TableProps){
+  const t=useTheme();
+  const [mode,setMode]=React.useState<"grid"|"text">();
+  const close=()=>setMode(undefined);
+  const grid=(expanded:boolean)=><TableGrid {...{expanded,rows,style,articleReadReport}}
+    onArticleSourcePress={onArticleSourcePress && ((id,source)=>{close();onArticleSourcePress(id,source);})}/>;
+  return <View style={{borderRadius:12,overflow:"hidden",borderWidth:1,borderColor:t.line}}>
     {grid(false)}
-    <NebulaAction icon="maximize-2" label="Развернуть таблицу" onPress={()=>{scrollX.setValue(0);setMode("grid");}}/>
+    <NebulaAction icon="maximize-2" label="Развернуть таблицу" onPress={()=>setMode("grid")}/>
     {mode && <BottomSheet visible fullScreen title="Таблица" onClose={close}>
-        <View style={{flexDirection:"row",justifyContent:"space-between",flexWrap:"wrap"}}>
+        <View style={{flexDirection:"row",justifyContent:"space-between",flexWrap:"wrap",paddingHorizontal:8,paddingVertical:4,gap:4}}>
           <NebulaAction label={mode==="grid"?"Текст для копирования":"Таблица"}
-            onPress={()=>{scrollX.setValue(0);setMode(mode==="grid"?"text":"grid");}}/>
+            onPress={()=>setMode(mode==="grid"?"text":"grid")}/>
           <NebulaAction icon="x" label="Закрыть" onPress={close}/>
         </View>
         {mode==="grid"?grid(true):<ScrollView contentContainerStyle={{padding:16}}>

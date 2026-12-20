@@ -6,6 +6,7 @@ import { quantityEvidence, supportedAmount, type Quantity } from "./verified-qua
 type Evidence={
   readCount:number;
   amounts:readonly Quantity[];
+  amountsFor?:(part:string)=>readonly Quantity[]|undefined;
   files:readonly NoteReadOrigin[];
   incomplete:boolean;
   negative:boolean;
@@ -67,15 +68,16 @@ export function checkedProse(answer:string,e:Evidence):string {
           problem=true;
         }
       }
-      const asserted=total.test(line) || e.amounts.length>=2 && /^[-+\d]/u.test(line);
-      if(!e.amounts.length || !asserted || projected.test(line)){
+      const source=e.amountsFor?.(part)??e.amounts;
+      const asserted=total.test(line) || source.length>=2 && /^[-+\d]/u.test(line);
+      if(!source.length || !asserted || projected.test(line)){
         if(!problem)kept.push(part);
         continue;
       }
       const content=line.replace(/рубл(?:ей|я|ь|ях)|руб\./giu,"₽")
         .replace(/килограмм(?:а|ов)?/giu,"кг").replace(/грамм(?:а|ов)?/giu,"г");
       const amounts=quantityEvidence({content,offset:0,hasMore:false});
-      if(amounts.some(q=>!supportedAmount(q,e.amounts))){
+      if(amounts.some(q=>!supportedAmount(q,source))){
         problems.add("Итог не подтверждён прочитанными величинами и единицами. Нужен расчёт по исходным позициям.");
         problem=true;
       }

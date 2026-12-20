@@ -2123,3 +2123,41 @@ test.each(connections)("X017 %s: two sources at the same price, late history and
   expect(restore({...row,historySources:[null,...row.historySources!]}).historyCitations).toEqual([]);
   expect(restore({...row,historyCitations:undefined}).historyCitations).toBeUndefined();
 });
+
+test.each(connections)("X017 %s: closing request keeps the task, full candidates and copyable references", async(provider,baseUrl,model)=>{
+  const notes=[{id:"A",version:1,title:"Мастерская",body:"Прокат станка 300 ₽ в час."},
+    {id:"B",version:1,title:"Ремонт",body:"Оплачен выезд 300 ₽."}];
+  for(const initial of [false,true]){
+    const prompt=initial?"Сравни прокат и выезд. Дай основания для обоих.":
+      "Сколько стоит час проката станка? А что уже оплачено? Дай таблицу с источниками.";
+    const transport=jest.fn().mockResolvedValueOnce(step(provider,"search_local_notes",{query:"прокат"}))
+      .mockResolvedValueOnce(step(provider,"search_local_notes",{query:"выезд"}))
+      .mockImplementationOnce(async(_url,init)=>{
+        const body=JSON.parse(init.body);
+        const chain=body.input??body.messages;
+        const system=body.system??chain[0].content;
+        expect(body.tools??[]).toHaveLength(0);
+        expect(system).toContain("Не пересказывай посторонние совпадения");
+        expect(system).toContain("linkAs");
+        expect(system).not.toContain("search_local_notes");
+        expect(system).not.toContain(prompt);
+        const final=chain.at(-1);
+        expect(final.role).toBe("user");
+        expect(provider==="anthropic"?final.content.at(-1).text:final.content).toContain(prompt);
+        if(provider==="anthropic")expect(final.content[0].type).toBe("tool_result");
+        const sent=JSON.stringify(chain).replace(/\\"/g,'"');
+        for(const n of notes)expect(sent).toContain(n.body);
+        const issued=[...new Set([...sent.matchAll(/"linkAs":"(\[\[M\d+\]\])"/g)].map(m=>m[1]))];
+        expect(issued).toEqual(["[[M1]]","[[M2]]"]);
+        return step(provider,undefined,{},initial?"Оба по 300 ₽. "+issued.join(" "):
+          "| Услуга | Ставка | Основание |\n| --- | --- | --- |\n| Станок | 300 ₽ | Мастерская |\n\n"+issued[0]);
+      });
+    const answer=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+      maxRequests:3,rewrite:false,history:[],prompt,propose:jest.fn(),verifyNotes:jest.fn().mockResolvedValue(undefined),
+      lookup:async q=>q==="прокат"?[notes[0]]:q==="выезд"?[notes[1]]:initial?[notes[0]]:[]});
+    expect(answer.requests).toBe(3);
+    expect(answer.noteSources).toHaveLength(2);
+    expect(answer.memory?.map(n=>n.id)).toEqual(initial?["A","B"]:["A"]);
+    expect(answer.text).not.toContain("[[M");
+  }
+});

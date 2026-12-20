@@ -10,8 +10,18 @@ export function withoutSourceLabels(text:string) {
   return text.replace(marker,"").replace(/\[\[[MH]\d*\]?$/u,"");
 }
 
+export function markedSources(text:string,available:ReadonlyMap<string,UsedNote>,history?:Set<number>){
+  const found=new Set<string>();
+  for(const [token,kind,number] of text.matchAll(marker)){
+    if(!/^[1-9]\d{0,3}$/.test(number))continue;
+    if(kind==="H")history?.add(Number(number));
+    else if(available.has(token))found.add(token);
+  }
+  return found;
+}
+
 export function answerSources(available:ReadonlyMap<string,UsedNote>) {
-  const cited=new Set<string>();
+  let cited=new Set<string>();
   const history=new Set<number>();
   function bind(answer:string|undefined) {
     cited.clear();
@@ -19,11 +29,7 @@ export function answerSources(available:ReadonlyMap<string,UsedNote>) {
     if(!answer)return answer;
     const prose=withoutSourceLabels(answer).trim();
     if(!prose)return "Не удалось получить читаемый ответ. Повторите сообщение.";
-    for(const [,kind,number] of answer.matchAll(marker)){
-      if(!/^[1-9]\d{0,3}$/.test(number))continue;
-      if(kind==="H")history.add(Number(number));
-      else if(available.has(kind+number))cited.add(kind+number);
-    }
+    cited=markedSources(answer,available,history);
     return prose;
   }
   function notes(report?:ChatArticleReadReport, edit?:CorrectionProposal) {

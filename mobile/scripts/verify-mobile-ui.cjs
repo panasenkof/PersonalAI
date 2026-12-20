@@ -1193,8 +1193,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           const output=request.input.findLast(i=>i.type==="function_call_output");
           const found=JSON.parse(output.output).notes.find(n=>n.id===item.source);
           assert(found,"Target note reached the scripted provider");
-          assert.match(found.linkAs,/^M[1-9]\d*$/);
-          item.answer+=" [["+found.linkAs+"]]";
+          assert.match(found.linkAs,/^\[\[M[1-9]\d*\]\]$/);
+          item.answer+=" "+found.linkAs;
         }
         if (item.dictated) {
           assert.match(JSON.stringify(request), /сразу подготовь запись для подтверждения/);

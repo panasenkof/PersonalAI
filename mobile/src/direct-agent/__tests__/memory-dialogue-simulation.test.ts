@@ -281,7 +281,7 @@ async function approveAndFind(f:ReturnType<typeof fixture>, draft:NoteProposal,
     {tool:"search_local_notes",args:{query}},
     {answer:draft.body+" [[M1]]",inspect:payload=>{
       const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
-      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body,linkAs:"M1"}]);
+      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body,linkAs:"[[M1]]"}]);
     }},
   ],[],options);
   expect(answer.memory?.map(note=>note.id)).toEqual([id]);

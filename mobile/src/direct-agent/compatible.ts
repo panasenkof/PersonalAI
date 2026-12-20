@@ -54,25 +54,30 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     const photos = catalog.takePhotos();
-    const {definitions:tools,guidance,correction}=catalog.forRequest(maxRequests-attempt);
+    const {definitions:tools,guidance,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
-      hasHistoryEvidence:Boolean(search.historySources?.length),
+      ...evidence,hasHistoryEvidence:Boolean(search.historySources?.length),
       protocol:"compatible", contextOnly:options.contextOnly,
       context:options.context, contextEnabled:options.contextClassificationEnabled,
       tools:guidance,
     }) + correction;
     options.diagnostic?.("agent.prompt", {chars:systemText.length});
     options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name), canProposeCorrection:tools.some(t=>t.name===CORRECT_NOTE) });
+    // Anthropic requires tool results first in the returning user message.
+    const last=messages.at(-1);
+    const outgoing=!recap ? messages : anthropic && last?.role==="user" && Array.isArray(last.content) ?
+      [...messages.slice(0,-1),{...last,content:[...last.content,{type:"text",text:recap}]}] :
+      [...messages,{role:"user",content:recap}];
     const payload = anthropic
       ? {
           model, system: systemText, max_tokens: MAX_OUTPUT_TOKENS,
-          messages,
+          messages:outgoing,
           ...(tools.length ? { tools: tools.map(tool => ({
             name: tool.name, description: tool.description, input_schema: tool.parameters,
           })) } : {}),
         }
       : {
-          model, messages:[{role:"system",content:systemText}, ...messages], max_tokens: MAX_OUTPUT_TOKENS,
+          model, messages:[{role:"system",content:systemText}, ...outgoing], max_tokens: MAX_OUTPUT_TOKENS,
           ...(tools.length ? { tools: tools.map(tool => ({
             type: "function", function: {
               name: tool.name, description: tool.description, parameters: tool.parameters,

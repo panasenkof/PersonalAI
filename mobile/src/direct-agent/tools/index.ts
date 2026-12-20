@@ -206,6 +206,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   }
   function forRequest(budget:number,publicOnly=false) {
     remaining=budget;
+    const afterTools=callsInBatch>0;
     callsInBatch=0;
     // A batch can use only passages already delivered to the model.
     edits.beginRequest();
@@ -217,7 +218,16 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
         : " Нет ожидающей подтверждения карточки. Заново оцени последнюю просьбу. Если нужно действие, вызови доступный инструмент. Опирайся только на доступные сейчас данные. Не выдумывай содержимое отсутствующего фото.";
       repair="used";
     }
-    return {...describe(offered),correction};
+    const privateScope=!publicOnly && !options.contextOnly && !options.skipLocalMemory;
+    // On the closing request, the last data may be an unsuccessful lookup
+    // or an unrelated lead. Re-state the actual task at user priority, never
+    // in the system prompt. No new turn, attachment, or public web payload.
+    const recap=privateScope && !budget && afterTools && (used.size || turn.protectedTurn()) &&
+      options.prompt.trim() ? "Исходная просьба пользователя для итогового ответа (тот же ход)\n"+options.prompt : undefined;
+    return {...describe(offered),correction,recap,evidence:{
+      hasMemoryEvidence:privateScope && used.size>0,
+      hasArticleEvidence:privateScope && turn.usedSelectedArticleTool,
+    }};
   }
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject:"", excerpt:"" });

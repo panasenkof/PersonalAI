@@ -220,7 +220,7 @@ async function measure(db:NodeSqlite) {
   const long=turn(),spans=[];
   for(const offset of [0,12000,6000]){
     const r=await read("D03",offset,6000,long);
-    long.finalReply("Фрагмент [["+r.linkAs+"]]");
+    long.finalReply("Фрагмент "+r.linkAs);
     spans.push({offset,coverage:r.readCoverage,more:r.hasMore,range:long.memory()[0]?.range});
   }
   const ordinary=turn();
@@ -228,7 +228,7 @@ async function measure(db:NodeSqlite) {
   for(const id of ids("B",10)){
     const source=await read(id,0,500,ordinary);
     expect(source.outcome).toBe("read");
-    citations.push("[["+source.linkAs+"]]");
+    citations.push(String(source.linkAs));
   }
   ordinary.finalReply("Грядки "+citations.join(" "));
   const shown=ordinary.finish();

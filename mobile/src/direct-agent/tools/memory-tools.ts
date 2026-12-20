@@ -1,7 +1,8 @@
+import { markedSources } from "../answer-sources";
 import { checkedProse } from "../answer-check";
 import { checkedTotals,operationMark,quantityEvidence,subtotal,subtotalPrefix,supportedAmount,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
-import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
+import { ARTICLE_CITATION_RE, bindNoteCitations, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
 import type { DirectAgentOptions } from "../engine";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
@@ -519,7 +520,22 @@ export function memoryTools(
   }] : [];
   function checkProse(answer:string) {
     const evidence=turn.articleCoverage.evidence();
-    return checkedProse(answer,{...evidence,amounts:[...values.values()],incomplete:evidence.incomplete ||
+    // Resolve M and N through the same turn-local locators as the renderer.
+    // Scope arithmetic only. An explicit citation cannot reduce the coverage
+    // required for a claim that *all* materials were read.
+    const report=answer.includes("[[N") && canCite() ?
+      turn.articleCoverage.report(citations,"cited_note_reads") : undefined;
+    function amountsFor(part:string){
+      if(!part.includes("[["))return;
+      const notes:{id:string;version?:number}[]=Array.from(
+        markedSources(part,turn.used),token=>turn.used.get(token)!);
+      if(report)notes.push(...(bindNoteCitations(part,report).report?.entries??[]));
+      if(!notes.length)return;
+      const slots=new Set(citations.flatMap((c,i)=>notes.some(n=>n.id===c.id && n.version===c.version)
+        ? ["N"+(i+1)] : []));
+      return [...values].flatMap(([at,q])=>slots.has(at.split(":")[0])?[q]:[]);
+    }
+    return checkedProse(answer,{...evidence,amountsFor,amounts:[...values.values()],incomplete:evidence.incomplete ||
       incompleteValues || !!continuation});
   }
   return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,
