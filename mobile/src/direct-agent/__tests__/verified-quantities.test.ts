@@ -37,7 +37,8 @@ test("GAP-4: unsupported, ambiguous and truncated values do not become smaller v
 
 test("GAP-4: sums use issued references, never proposed amounts, repeated handles or incompatible corrections",()=>{
   const keys=["N1:0-5","N2:0-5","N3:0-5","N4:0-5","N5:0-5"];
-  const values=new Map(keys.map((k,i)=>[k,read(["100 ₽","100 ₽","100 ₽","130 ₽","120 €"][i])[0]]));
+  const values=new Map(keys.map((k,i)=>[k,read(["А1 100 ₽","Копия А1 100 ₽","Б2 100 ₽",
+    "Б2 130 ₽ вместо 100 ₽","120 €"][i])[0]]));
   const rows=keys.map((at,i)=>({at,role:["add","copy","superseded","add","uncertain"][i],
     target:i===1?keys[0]:i===2?keys[3]:null}));
   const text=checkedTotals(rows,values);
@@ -59,4 +60,27 @@ test("Only a complete number may be offered, not the tail of a decimal, quotient
   const literals=[".50 €","4⁄5 л","2∕3 кг","2…4 кг","7 ÷ 8 м",",50 ₽","9 ⁄ 10 г","4／5 л","A2—10 €","K2: 10 €"];
   expect(read("Счёт 42\n10 €").map(q=>q.literal)).toEqual(["10 €"]);
   expect(literals.flatMap(s=>read(s).map(q=>[s,q.literal]))).toEqual([]);
+});
+
+test("equal amounts never authorize loss of a second transaction",()=>{
+  function compare(a:string,b:string,role="copy"){
+    const rows=[{at:"A",role:"add",target:null},{at:"B",role,target:"A"}];
+    return checkedTotals(rows,new Map([["A",read(a)[0]],["B",read(b)[0]]]));
+  }
+  expect(compare("TX-8 40 €","Копия TX-8 40 €")).toContain("40 €");
+  for(const other of ["TX-9 40 €","Не копия TX-8 40 €","Копия TX-9 40 €","TX-8 40 €","Копия 40 €","Копия TX-8 TX-9 40 €"])
+    expect(compare("TX-8 40 €",other)).toBeUndefined();
+  expect(compare("100 ₽","100 ₽")).toBeUndefined();
+  expect(compare("Т1 90 ₽","Т1 100 ₽","superseded")).toBeUndefined();
+  expect(compare("Т1 90 ₽ вместо 50 ₽","Т1 100 ₽","superseded")).toBeUndefined();
+  expect(compare("Т1 90 ₽ вместо 100 ₽","Т1 100 ₽","superseded")).toContain("90 ₽");
+  const content="Копия ZX2 55 €";
+  const values=quantityEvidence({content,offset:0,hasMore:false,origin:{kind:"mixed",
+    textRanges:[{startChar:content.indexOf("55"),endChar:content.length}]}});
+  expect(values[0].operation).toBeUndefined();
+});
+
+test("a previous value cannot be counted a second time after an explicit correction",()=>{
+  const values=new Map([["old",read("М8 700 ₽")[0]],["new",read("М8 720 ₽ вместо 700 ₽")[0]]]);
+  expect(checkedTotals([...values.keys()].map(at=>({at,role:"add",target:null})),values)).toBeUndefined();
 });

@@ -365,7 +365,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
       },
       {
         "name": "list_local_notes",
-        "description": "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.",
+        "description": "Метаданные разрешённых заметок. Для обзора по датам событий укажи periodFrom и periodBefore. Без них текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -380,6 +380,17 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "string",
                 "null"
               ]
+            },
+            "queryTerms": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 12,
+              "description": "Вместо query — любая из 1–12 точных фраз по 2–100 символов. Без knownBefore. Иначе null."
             },
             "includeDescendants": {
               "type": "boolean",
@@ -423,6 +434,20 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "unknownPublicationOnly": {
               "type": "boolean",
               "description": "Только ссылки без надёжной даты публикации, без других дат."
+            },
+            "periodFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Обзор событий для query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."
+            },
+            "periodBefore": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Конец периода событий YYYY-MM-DD исключительно. Без фильтра по дате сохранения."
             },
             "limit": {
               "type": [
@@ -452,6 +477,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "query",
             "collectionId",
+            "queryTerms",
             "includeDescendants",
             "knownBefore",
             "savedFrom",
@@ -459,6 +485,8 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "publicationFrom",
             "publicationBefore",
             "unknownPublicationOnly",
+            "periodFrom",
+            "periodBefore",
             "limit",
             "beforeUpdatedAt",
             "beforeCreatedAt",
@@ -484,6 +512,17 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "string",
                 "null"
               ]
+            },
+            "queryTerms": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 12,
+              "description": "Вместо query — любая из 1–12 точных фраз по 2–100 символов. Без knownBefore. Иначе null."
             },
             "includeDescendants": {
               "type": "boolean",
@@ -532,6 +571,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "query",
             "collectionId",
+            "queryTerms",
             "includeDescendants",
             "knownBefore",
             "savedFrom",

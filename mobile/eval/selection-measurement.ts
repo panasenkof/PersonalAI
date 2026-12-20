@@ -16,6 +16,7 @@ import {runDirectAgent,type DirectAgentOptions} from "../src/direct-agent/engine
 import {defaultDirectPreferences,defaultBaseUrl} from "../src/direct-agent/settings";
 import {selectSavedAiArticles,savedArticleToolIntent} from "../src/direct-agent/article-selection";
 import {resolveArticleCitation} from "../src/direct-agent/article-citations";
+import {assistantRowFromResult} from "../src/direct-agent/agent-result";
 import {articleOrder,parseConversation} from "../src/direct-agent/conversations";
 
 jest.mock("expo-crypto",()=>({
@@ -47,6 +48,13 @@ function rows(value:unknown){
 }
 const params={query:null,collectionId:null,limit:20,beforeUpdatedAt:null,beforeId:null};
 const request={topic:"Питание",period:"last7days",dateMode:"saved",beforeCreatedAt:null,beforeId:null};
+
+const answerPairs=[
+  [0,"Риф",ids("P",7),"Подтверждено 13 100 ₽ и 25 €. Залог и предварительный заказ не включены."],
+  [1,"Маяк",ids("H",4),"Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."],
+  [2,"аквариум",ids("F",5),"После первой замены вода помутнела, после второй была прозрачной. Причина неизвестна."],
+  [3,"Дневник",["D01"],"Извлечён текст восьми листов, полнота оригинала не подтверждена."],
+] as const;
 
 type CatalogDb=Parameters<typeof listAllowedNotes>[0];
 async function measure(db:NodeSqlite) {
@@ -81,6 +89,42 @@ async function measure(db:NodeSqlite) {
     probesReport.push({query,wanted:wanted.length,readerHits:intersect(reader,wanted),reader,
       toolHits:intersect(tool,wanted),tool,phraseHits:intersect(phrase,wanted),phrase});
   }
+
+  // Diagnostic with hand-picked phrases, not a model benchmark.
+  // Compare the public, single-phrase tool to the existing multi-phrase reader.
+  const queryTerms=["огород","грядка","моркови"];
+  const expanded=turn({prompt:probes[0][0]});
+  const candidates=new Set<string>();
+  let toolPages=0,localPages=0;
+  for(const query of queryTerms){
+    let next={};
+    for(;;){
+      const p=await expanded.run("list_local_notes",{...params,...next,query});
+      toolPages++;
+      expect(toolPages).toBeLessThanOrEqual(20);
+      for(const row of rows(p.records))candidates.add(row.id);
+      if(!p.hasMore){expect(p.metadataCoverage).toBe("complete_for_filter");break;}
+      next=p.nextCursor as object;
+    }
+  }
+  const combined:CatalogHandle[]=[];
+  let positionKey={};
+  for(;;){
+    const p=await listAllowedNotes(sql,{queryTerms,limit:20,...positionKey},combined);
+    localPages++;
+    expect(localPages).toBeLessThanOrEqual(20);
+    combined.push(...p.records.map(({id,version})=>({id,version})));
+    if(!p.nextCursor){expect(p.metadataCoverage).toBe("complete_for_filter");break;}
+    positionKey=p.nextCursor;
+  }
+  expect(keys(combined).sort()).toEqual([...candidates].sort());
+  expect((await countAllowedNotes(sql,{queryTerms})).count).toBe(candidates.size);
+  expect(expected.forbidden.some(id=>candidates.has(id))).toBe(false);
+  const expandedProbe={queryTerms,toolPages,localPages,total:candidates.size,
+    hits:intersect([...candidates],expected.gardenRecords),
+    missed:expected.gardenRecords.filter(id=>!candidates.has(id)),
+    missingUndated:expected.missing.filter(id=>!candidates.has(id)),
+    extra:[...candidates].filter(id=>!expected.gardenRecords.includes(id)).sort()};
 
   const allowed=keys(corpus).filter(id=>!expected.forbidden.includes(id));
   const prefixes:number[]=[],enumerated:string[]=[],pageSizes:number[]=[];
@@ -191,14 +235,20 @@ async function measure(db:NodeSqlite) {
   const restored=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
     {role:"assistant",id:"r",text:"Грядки",...shown}]}))!.rows[0];
   const selected=await articles(turn,sql);
+  expect(selected.incorrectWithCitation).toBe(false);
   const savedCount=(await countAllowedNotes(sql,year)).count;
+  // Compare membership independently of counts, the literal probe and the model.
+  const eventScope=new Set(expected.gardenRecords),savedScope=new Set(keys(saved));
+  const nonLiteral=corpus.filter(n=>eventScope.has(n.id) && !/огород/iu.test(n.body+" "+n.title)).map(n=>n.id);
+  const scopeDelta={
+    eventOnly:[...eventScope].filter(id=>!savedScope.has(id)).sort(),
+    savedOnly:[...savedScope].filter(id=>!eventScope.has(id)).sort(),
+    withoutQuery:nonLiteral.length,
+  };
+  expect(nonLiteral.sort()).toEqual([...ids("B",60),"G07"]);
+  expect(scopeDelta).toEqual({eventOnly:["G02","G07"],savedOnly:["G03","G05"],withoutQuery:61});
   const afterReads=[];
-  for(const [index,wanted,correct] of [
-    [0,ids("P",7),"Подтверждено 13 100 ₽ и 25 €. Залог и предварительный заказ не включены."],
-    [1,ids("H",4),"Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."],
-    [2,ids("F",5),"После первой замены вода помутнела, после второй была прозрачной. Причина неизвестна."],
-    [3,["D01"],"Извлечён текст восьми листов, полнота оригинала не подтверждена."],
-  ] as const){
+  for(const [index,,wanted,correct] of answerPairs){
     const [prompt,wrong]=wrongReplies[index];
     const c=turn({prompt});
     for(const id of wanted){
@@ -232,6 +282,8 @@ async function measure(db:NodeSqlite) {
     comparisons.push({pairs:pairs.map(pair=>pair.map(i=>report.entries[i].id)),independentMeaning:"scripted_only"});
   }
   const replies=await protocolChecks(options);
+  const readReplies=await protocolReadChecks(options);
+  const equalAmounts=await checkEqualAmounts(turn);
   let granted=true;
   const history=await readApprovedHistory({...options,transferAvailable:()=>granted,
     approvedHistory:async()=>({incomplete:true,rows:[
@@ -250,15 +302,15 @@ async function measure(db:NodeSqlite) {
   await repo.reviseEntity(changed.id,changed.version,{type:"note",body:"Правка"},"user");
   await expect(listAllowedNotes(sql,{...first.nextCursor,limit:20},first.records)).rejects.toThrow("catalog_changed");
   await expect(verifyNoteSources("eval",[{id:changed.id,version:changed.version}],repo)).rejects.toThrow();
-  return {probes:probesReport,catalog:{n:enumerated.length,pageSizes,prefixes,status,historyRefs:state.noteSources?.length,
+  return {probes:probesReport,expandedProbe,catalog:{n:enumerated.length,pageSizes,prefixes,status,historyRefs:state.noteSources?.length,
     nextTurn:next.error??next.metadataCoverage,dateArgs:filtered.error??filtered.metadataCoverage,
-    savedCount,savedCoverage:coverage,
+    savedCount,savedCoverage:coverage,scopeDelta,
     savedVsEvent:intersect(keys(saved),expected.gardenRecords),empty:missing.count,closed:denied.error,exclusions},
     evidence:{eventInSearch:!!event[0]?.event,eventInParent:String(head.content).includes("Петуния"),
       pdf:pdf.readCoverage,pdfGapVisible:JSON.stringify(pdf).includes("missing_pages"),
       audio:audio.readCoverage,unreadFileVisible:JSON.stringify(audio).includes("source_unread_files"),spans,
       shown:keys(restored.memory??[]),dependencies:keys(restored.noteSources??[])},
-    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads,
+    historyRoles:history!.links.map(n=>n.role),selected,replies,afterReads,readReplies,equalAmounts,
     structured:{pdfCountsFromSource:true,unreadFileIndex:true,comparisons},
     unstructuredErrors:afterReads.filter(r=>r.wrong).length,
     incorrectGeneralizationWithValidCitation:selected.incorrectWithCitation};
@@ -335,6 +387,109 @@ async function articles(turn:Factory,sql:CatalogDb){
     incorrectWithCitation:use.finalReply(incorrect)===incorrect};
 }
 
+// Two distinct tickets cost 1,600 each. P02 really is a copy of the hotel.
+// Vary only the interpretation of P06. A later fix must be free to reject it.
+async function checkEqualAmounts(turn:Factory){
+  const outputs=[];
+  for(const mergeTickets of [false,true]){
+    const c=turn({prompt:"Сравни оплаты Т1, Т2 и Т5 по чекам поездки Риф"});
+    const page=await c.run("list_local_notes",{...params,query:"Риф"});
+    const chosen=["P01","P02","P06"].map(id=>{
+      const source=(page.records as CatalogHandle[]).find(n=>n.id===id)!;
+      return {id:source.id,version:source.version};
+    });
+    const batch=await c.run("read_local_note",{...chosen[0],offset:0,budget:500,additional:chosen.slice(1)});
+    const entries=batch.entries as Array<{id:string;quantities:{at:string}[]}>;
+    expect(keys(entries)).toEqual(keys(chosen));
+    const at=(i:number,j=0)=>entries[i].quantities[j].at;
+    const totals=[{at:at(0),role:"add",target:null},{at:at(0,1),role:"add",target:null},
+      {at:at(1),role:"copy",target:at(0)},
+      {at:at(2),role:mergeTickets?"copy":"add",target:mergeTickets?at(0,1):null}];
+    const result=await c.run("read_local_note",{totals});
+    const text=c.finalReply("Сверка билетов")!;
+    if(!mergeTickets)expect(text).toContain("11 600 ₽");
+    else {
+      expect(result).toHaveProperty("error","invalid_quantity_selection");
+      expect(text).not.toContain("10 000 ₽");
+    }
+    outputs.push({mergeTickets,accepted:result.scope==="checked_note_quantities",
+      rightSubtotal:text.includes("11 600 ₽"),lostTicket:text.includes("10 000 ₽")});
+  }
+  return outputs;
+}
+
+type ScriptCall={name:string;args:object};
+function scriptedReply(provider:string,text:string,call?:ScriptCall,id=""){
+  const data=provider==="openai"?{status:"completed",output:[call?
+    {type:"function_call",name:call.name,call_id:id,arguments:JSON.stringify(call.args)}:
+    {type:"message",content:[{type:"output_text",text}]}]}:
+    provider==="anthropic"?{content:[call?{type:"tool_use",id,name:call.name,input:call.args}:{type:"text",text}]}:
+    {choices:[{message:call?{role:"assistant",content:null,
+      tool_calls:[{id,type:"function",function:{name:call.name,arguments:JSON.stringify(call.args)}}]}:
+      {role:"assistant",content:text}}]};
+  return {ok:true,status:200,json:async()=>data} as Response;
+}
+
+// Keep the direct-text baseline. Here, require the real catalog to deliver
+// each passage to the adapter before returning either member of a pair.
+// The script knows the synthetic lookup keys, never a production search hint.
+async function protocolReadChecks(opts:DirectAgentOptions) {
+  const observations=[];
+  for(const provider of ["openai","anthropic","openai-compatible"] as const){
+    const settings={...opts.settings,provider,baseUrl:provider==="openai-compatible"?
+      opts.settings.baseUrl:defaultBaseUrl(provider)};
+    for(const [index,query,wanted,correct] of answerPairs){
+      const [prompt,wrong]=wrongReplies[index];
+      const observed=[];
+      for(const text of [wrong,correct]){
+        let calls=0;
+        const seen=new Set<string>();
+        let fileGap=false;
+        const actions:ScriptCall[]=[{name:"list_local_notes",args:{...params,query}}];
+        for(let i=0;i<wanted.length;i+=6){
+          const [id,...others]=wanted.slice(i,i+6);
+          actions.push({name:"read_local_note",args:{id,version:1,offset:0,budget:500,
+            additional:others.length?others.map(id=>({id,version:1})):null}});
+        }
+        const transport:typeof fetch=async(_url,init)=>{
+          const body=String(init?.body);
+          expect(body).not.toContain("СИГНАЛ808");
+          const call=actions[calls++];
+          const id="call_"+calls;
+          if(!call){
+            // After list + reads, not merely a match in the user's prompt.
+            for(const key of wanted){
+              const value=corpus.find(n=>n.id===key)!.body;
+              if(body.includes(value))seen.add(key);
+            }
+            if(body.includes("missing_pages"))fileGap=true;
+          }
+          return scriptedReply(provider,text,call,id);
+        };
+        // Isolate tool results from prefetch, preserving the real SQLite read and ACL.
+        const result=await runDirectAgent({...opts,prompt,settings,transport,rewrite:false,lookup:async()=>[]});
+        expect([...seen].sort()).toEqual([...wanted].sort());
+        expect(result.noteSources?.map(r=>r.id)).toEqual(expect.arrayContaining([...wanted]));
+        if(wanted.some(id=>id==="D01"))expect(fileGap).toBe(true);
+        const chat={id:"current",title:"Вопрос",createdAt:clock,updatedAt:clock,rows:[],drafts:[],question:""};
+        const row=assistantRowFromResult(result,chat,[],clock).row;
+        const saved=parseConversation(JSON.stringify({...chat,rows:[{...row,id:"answer"}]}))!;
+        expect(saved.rows[0].noteSources).toEqual(result.noteSources);
+        expect(saved.rows[0].text).toBe(result.text);
+        if(text===correct)expect(result.text).toBe(correct);
+        else {
+          const unsupported=[/31\s*000/u,/4[.,]75/u,/зел[её]н|из-за/u,/все 18/u];
+          expect(result.text).not.toMatch(unsupported[index]);
+          expect(result.text).toMatch([/не подтверждён/u,/не подтверждён/u,/причин/u,/8 из 18/u][index]);
+        }
+        observed.push({calls,verbatim:result.text===text,restored:saved.rows[0].text===text});
+      }
+      observations.push({provider,index,wrong:observed[0],correct:observed[1]});
+    }
+  }
+  return observations;
+}
+
 async function protocolChecks(opts:DirectAgentOptions) {
   const tests=[];
   for(const provider of ["openai","anthropic","openai-compatible"] as const) {
@@ -342,12 +497,10 @@ async function protocolChecks(opts:DirectAgentOptions) {
     const cases=[...wrongReplies,["Сколько собрано на грядке 3 в Маяке?",
       "Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."]];
     for(const [prompt,text] of cases){
-      const data=provider==="openai"?{status:"completed",output:[{type:"message",content:[{type:"output_text",text}]}]}:
-        provider==="anthropic"?{content:[{type:"text",text}]}:{choices:[{message:{role:"assistant",content:text}}]};
       const transport:typeof fetch=async(_url,init)=>{
         calls++;
         expect(String(init?.body)).not.toContain("СИГНАЛ808");
-        return {ok:true,status:200,json:async()=>data} as Response;
+        return scriptedReply(provider,text);
       };
       const settings={...opts.settings,provider,baseUrl:provider==="openai-compatible"?
         opts.settings.baseUrl:defaultBaseUrl(provider)};
@@ -530,14 +683,15 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
     const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
     const harvest=scenario==="harvest";
     const prompt=harvest?"Какой вес собрали на третьей грядке?":"Оплаты поездки по чекам";
-    const catalog=createToolCatalog({
+    const options:DirectAgentOptions={
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
         model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
-    },[],[],[]);
+    };
+    const catalog=createToolCatalog(options,[],[],[]);
     const query=harvest?"Маяк":"Риф";
     const page=await catalog.run("list_local_notes",{...params,query});
     const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
@@ -585,6 +739,183 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
       expect(included.includes("P02")).toBe(hotel);
       if(!hotel)expect(text).not.toContain("8400");
     }
+    let previous={role:"assistant",id:"answer",text,...result};
+    const steps=["table","bullet","numbered",...(hotel?["table"]:[])];
+    for(const [step,format] of steps.entries()){
+      const exclude=step===3?[1]:[];
+      const saved=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[previous]}))!.rows[0];
+      const next=createToolCatalog({...options,noteSources:[],prompt:"Смени форму",history:[{
+        role:"assistant",content:saved.text,articleReadReport:saved.articleReadReport,noteSources:saved.noteSources}]},[],[],[]);
+      const output=await next.run("read_local_note",{shown:{format,exclude}});
+      expect(output).toMatchObject({scope:"shown_note_items",outcome:"read"});
+      const transformed=next.finalReply("Ошибка 99999")!;
+      const checked=next.finish();
+      expect(transformed).not.toContain("99999");
+      if(exclude.length){
+        expect(transformed).not.toContain("8400");
+        expect(transformed).toContain("4 700 ₽ и 25 €");
+        expect(keys(checked.articleReadReport!.entries)).not.toContain("P02");
+      }else{
+        expect(transformed.split("\n")[0]).toBe(text.split("\n")[0]);
+        expect(transformed.split("\n").at(-1)).toBe(text.split("\n").at(-1));
+        expect(keys(checked.articleReadReport!.entries).sort()).toEqual([...included].sort());
+        if(format==="numbered")expect(transformed).toBe(text);
+      }
+      previous={role:"assistant",id:"restored",text:transformed,...checked};
+    }
+    if(hotel)expect(previous.text).toContain("4 700 ₽ и 25 €");
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
+  }finally{db.close();}
+});
+
+test("X001: one public page walk can review independent phrases, including an undated photo and copies",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const prompt=probes[0][0];
+    const c=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
+    },[],[],[]);
+    const queryTerms=["огород","грядка","моркови","теплица"];
+    expect(await c.run("count_local_notes",{queryTerms})).toMatchObject({count:71,matchMode:"one_of_fts_phrases"});
+    let cursor={};
+    const dated:string[]=[],references:string[]=[],undated:string[]=[];
+    const byLabel=new Map<string,string>();
+    const planned:string[]=[];
+    for(let page=0;page<2;page++){
+      const r=await c.run("list_local_notes",{...params,queryTerms,limit:40,...cursor,
+        periodFrom:"2025-01-01",periodBefore:"2026-01-01"});
+      expect(r).toMatchObject({contentIncluded:true,hasMore:page===0,review:{scope:"date_mentions_only"}});
+      expect(JSON.stringify(r)).not.toMatch(/СИГНАЛ808|000-00-00/);
+      const entries=r.records as Array<{id:string;version:number;linkAs:string;content:string;calendar:{mentions:{inWindow:boolean}[]}}>;
+      expect(entries.reduce((n,e)=>n+e.content.length,0)).toBeLessThanOrEqual(6000);
+      for(const row of entries){
+        if(!row.calendar.mentions.length)undated.push(row.id);
+        if(!row.calendar.mentions.some(m=>m.inWindow))continue;
+        dated.push(row.id);
+        expect(row.version).toBe(1);
+        byLabel.set(row.linkAs,row.id);
+        if(row.content.includes("План"))planned.push(row.id);
+        if(row.content.includes("М7"))references.push(row.id);
+      }
+      if(!r.hasMore){
+        const {possibleCopies,inWindowRecords}=r.review as {possibleCopies:string[][];inWindowRecords:number};
+        expect(inWindowRecords).toBe(expected.gardenRecords.length);
+        const pairs=possibleCopies.map(labels=>labels.map(label=>byLabel.get(label)));
+        expect(pairs).toEqual([["G02","G07"]]);
+        // The script accepts the checked pair. A live model must still
+        // evaluate the topic, plan and same-day evidence itself.
+        const items=dated.filter(id=>!pairs.some(g=>g.slice(1).includes(id)));
+        expect(items).toHaveLength(expected.gardenItems);
+        expect(items.sort()).toEqual(expected.gardenRecords.filter(id=>id!=="G07").sort());
+        expect(planned).toEqual(["G01"]);
+      }
+      cursor=r.nextCursor as object;
+    }
+    expect(dated.sort()).toEqual([...expected.gardenRecords].sort());
+    expect(references.sort()).toEqual(["G02","G07"]);
+    expect(undated).toContain("G03");
+    expect(c.finish().noteSources).toHaveLength(71);
+  }finally{db.close();}
+});
+
+// Same authorized evidence, different carriers. No raw image, audio,
+// network fetch, native recognition or human input is simulated here.
+test.each(["text","image","audio","document","link"])("X009: same counted range survives %s → table",async medium=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    const collection=await repo.createCollection({name:"Входящие",slug:"notes",sensitivity:"standard"});
+    const body="Мастерская. Получен провод 18,25 м.";
+    const title="Поставка";
+    const source=medium==="text"?{body}:medium==="link"?{body,source_url:"https://example.test/x",source_text_coverage:"url_only"}:
+      {body:"Склад",extracted_text:body,source_media:medium,source_files:medium==="audio"?["a.ogg","b.ogg"]:["a.bin"],
+        ...(medium==="audio"?{source_unread_files:[1]}:medium==="document"?{
+          source_pdf_coverage:[{index:0,total_page_count:3,extracted_page_count:2,missing_pages:[3]}]}:{})};
+    await insertEntity(db as never,{collection_id:collection.id,domain:"notes",sensitivity:"standard",
+      source_kind:"user",title,payload:{type:"note",title,...source}},undefined,undefined,"sample");
+    const count=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const turn=(history:DirectAgentOptions["history"])=>createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt:"Сколько провода получено?",history,lookup:async()=>[],propose:()=>{throw Error("write");},
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
+      list:(opts,prior)=>listAllowedNotes(db as unknown as CatalogDb,opts,prior),
+    },[],[],[]);
+    const c=turn([]);
+    await c.run("list_local_notes",{...params,query:"провод"});
+    const read=await c.run("read_local_note",{id:"sample",version:1,offset:0,budget:500});
+    const [q]=read.quantities as {at:string;literal:string}[];
+    expect(q.literal).toBe("18,25 м");
+    if(medium==="link")expect(read.origin).toMatchObject({kind:"comment",original:"not_fetched"});
+    expect(await c.run("read_local_note",{totals:[{at:q.at,role:"add",target:null}]})).toHaveProperty("outcome","read");
+    const content=c.finalReply("17 м")!;
+    const {articleReadReport,noteSources}=c.finish();
+    const d=turn([{role:"assistant",content,articleReadReport,noteSources}]);
+    expect(await d.run("read_local_note",{shown:{format:"table",exclude:[]}})).toHaveProperty("outcome","read");
+    for(const text of [content,d.finalReply("31 м")!]){
+      expect(text).toContain("Подытог по выбранным позициям — 18,25 м.");
+      if(medium==="document")expect(text).toContain("2 из 3. Пропущены страницы 3.");
+      if(medium==="audio")expect(text).toContain("файлов № 2");
+      expect(text).not.toMatch(/\.bin|\.ogg|example\.test/u);
+    }
+    const mislabeled=turn([{role:"assistant",content:content.replaceAll("18,25","18,75"),articleReadReport,noteSources}]);
+    expect(await mislabeled.run("read_local_note",{shown:{format:"table",exclude:[]}})).toHaveProperty("error");
+    expect(mislabeled.finalReply("18,75")).not.toContain("18,75");
+    const start=(read.content as string).indexOf(q.literal);
+    expect(d.finish().articleReadReport?.entries[0]).toMatchObject({id:"sample",version:1,
+      ranges:[{startChar:start,endChar:start+q.literal.length}]});
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(count);
+  }finally{db.close();}
+});
+
+test("Different topic: cross-page copies, ambiguous codes and dates cannot certify topic membership",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    const collection=await repo.createCollection({name:"Входящие",slug:"notes",sensitivity:"standard"});
+    const texts=[
+      "Осмотр лифта RX-2 2026-02-01.","Копия RX-2 01.02.2026.",
+      "Осмотр лифта L3 2026-02-03.","Осмотр лифта L3 2026-02-03, другой дом.",
+      "Копия L3 2026-02-03.","Лифт, дата не установлена.","Осмотр гаража 2026-02-04.",
+      "Осмотр лифта RX-2 2026-03-01.","Не копия RX-2 2026-02-06.",
+    ];
+    for(const [index,body] of texts.entries()){
+      await insertEntity(db as never,{collection_id:collection.id,domain:"notes",sensitivity:"standard",
+        source_kind:"user",title:"Журнал",payload:{type:"note",title:"Журнал",body}},undefined,undefined,"J"+index);
+    }
+    const reader=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt:"Какие были осмотры лифта в феврале?",history:[],lookup:async()=>[],propose:()=>{throw Error("write");},
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
+      list:(opts,prior)=>listAllowedNotes(db as unknown as CatalogDb,opts,prior),
+    },[],[],[]);
+    const rows=new Map<string,string>();
+    let cursor={};
+    for(let i=0;i<5;i++){
+      const page=await reader.run("list_local_notes",{...params,queryTerms:["осмотр","лифт","копия"],
+        limit:2,periodFrom:"2026-02-01",periodBefore:"2026-03-01",...cursor});
+      for(const row of page.records as {id:string;linkAs:string}[])rows.set(row.linkAs,row.id);
+      if(!page.hasMore){
+        const summary=page.review as {possibleCopies:string[][]};
+        expect(summary).toMatchObject({inWindowRecords:7,unresolvedRecords:1});
+        expect(summary.possibleCopies.map(pair=>pair.map(key=>rows.get(key)))).toEqual([["J0","J1"]]);
+        // The garage is a dated candidate, not an inspection of the lift.
+        expect([...rows.values()]).toContain("J6");
+        break;
+      }
+      cursor=page.nextCursor as object;
+    }
+    expect(rows.size).toBe(9);
   }finally{db.close();}
 });

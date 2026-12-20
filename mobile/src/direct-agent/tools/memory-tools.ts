@@ -1,9 +1,10 @@
-import { checkedTotals,quantityEvidence,totalsField,type Quantity } from "../verified-quantities";
+import { checkedProse } from "../answer-check";
+import { checkedTotals,operationMark,quantityEvidence,subtotal,subtotalPrefix,supportedAmount,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
-import { resolveArticleCitation, shownNoteItems } from "../article-citations";
+import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
 import type { DirectAgentOptions } from "../engine";
-import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
+import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
@@ -13,6 +14,8 @@ import { checkedPage, queryParameters, text } from "./helpers";
 const optionalText={type:["string","null"]};
 const filterFields={
   query:optionalText,collectionId:optionalText,
+  queryTerms:{type:["array","null"],items:{type:"string"},maxItems:12,
+    description:"Вместо query — любая из 1–12 точных фраз по 2–100 символов. Без knownBefore. Иначе null."},
   includeDescendants:{type:"boolean",description:"Включить вложенные разделы только с collectionId"},
   knownBefore:{...optionalText,description:"Что было известно до местного дня YYYY-MM-DD исключительно. Без других дат. Только доступные сейчас версии записей. historicalGaps=true означает неполную историю. Фраза ищется в текущем индексе, для всех записей укажи query=null. Не доказывает отсутствие событий."},
   savedFrom:{...optionalText,description:"Дата сохранения с местного дня YYYY-MM-DD включительно. Не дата события."},
@@ -21,18 +24,23 @@ const filterFields={
   publicationBefore:{...optionalText,description:"Конечный день публикации YYYY-MM-DD исключительно."},
   unknownPublicationOnly:{type:"boolean",description:"Только ссылки без надёжной даты публикации, без других дат."},
 };
-const pageFields={limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
+const reviewFields={
+  periodFrom:{...optionalText,description:"Обзор событий для query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."},
+  periodBefore:{...optionalText,description:"Конец периода событий YYYY-MM-DD исключительно. Без фильтра по дате сохранения."},
+};
+const pageFields={...reviewFields,limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
 
 type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore"|"knownBefore">>;
 function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
   if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return;
-  const {query,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
+  const {query,queryTerms,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
   if((query!=null && (typeof query!=="string" || !query.trim() || query.length>200)) ||
+    (queryTerms!=null && (!validPhraseSet(queryTerms) || query!=null || knownBefore!=null)) ||
     (collectionId!=null && (typeof collectionId!=="string" || !collectionId)) ||
     (includeDescendants!==undefined && typeof includeDescendants!=="boolean") ||
     (includeDescendants && !collectionId) ||
     (unknownPublicationOnly!==undefined && typeof unknownPublicationOnly!=="boolean"))return;
-  const base:NoteFilter={...(typeof query==="string"?{query:query.trim()}:{}),
+  const base:NoteFilter={...(validPhraseSet(queryTerms)?{queryTerms:[...new Set(queryTerms.map(t=>t.trim()))].sort()}:{}),...(typeof query==="string"?{query:query.trim()}:{}),
     ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{})};
   const saved=savedFrom!=null || savedBefore!=null,published=publicationFrom!=null || publicationBefore!=null;
   if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)+Number(knownBefore!=null)>1)return;
@@ -73,10 +81,42 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
   return unknownPublicationOnly ? {...base,linkedOnly:true,sortBySaved:true,unknownPublicationOnly:true} : base;
 }
 
+// Keep only labels for explicit, single-day references across pages. No
+// passage is retained or dropped. A duplicated code is not an event identity.
+type DateReview={
+  groups:Map<string,{original:string[];copies:string[]}>;
+  progress:{inWindowRecords:number;unresolvedRecords:number;possibleCopies:string[][]};
+};
+function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateReview {
+  const groups=prior?.groups??new Map<string,{original:string[];copies:string[]}>();
+  let inWindowRecords=prior?.progress.inWindowRecords??0;
+  let unresolvedRecords=prior?.progress.unresolvedRecords??0;
+  for(const row of entries){
+    const dates=row.calendar as ReturnType<typeof calendarMentions>|undefined;
+    const matches=dates?.mentions.filter(m=>m.inWindow)??[];
+    if(matches.length)inWindowRecords++;
+    if(row.status!=="complete_saved_note_text" || !dates?.mentions.length || dates.limited || dates.invalid){
+      unresolvedRecords++;
+      continue;
+    }
+    if(matches.length!==1 || dates.mentions.length!==1 || typeof row.content!=="string" ||
+       typeof row.linkAs!=="string" || (row.origin as NoteReadOrigin|undefined)?.textRanges)continue;
+    const mark=operationMark(row.content);
+    if(!mark)continue;
+    const key=matches[0].day+"/"+mark.operation;
+    const group=groups.get(key)??{original:[],copies:[]};
+    group[mark.copy?"copies":"original"].push(row.linkAs);
+    groups.set(key,group);
+  }
+  const possibleCopies=[...groups.values()].flatMap(g=>g.original.length===1 && g.copies.length?
+    [[...g.original,...g.copies]]:[]);
+  return {groups,progress:{inWindowRecords,unresolvedRecords,possibleCopies}};
+}
+
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string;checkProse:(answer:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -86,7 +126,10 @@ export function memoryTools(
     if(!options.verifyNotes || !turn.readNotes.has(id))return {};
     let slot=citations.findIndex(n=>n.id===id);
     if(slot<0 && citations.length<24)slot=citations.push({id,version})-1;
-    if(citations[slot]?.version!==version)return {};
+    if(citations[slot]?.version!==version){
+      if(passage)incompleteValues=true;
+      return {};
+    }
     const citeAs="N"+(slot+1);
     if(!passage || typeof passage.content!=="string")return {citeAs};
     const matches=quantityEvidence({content:passage.content,offset:Number(passage.offset??0),
@@ -139,6 +182,15 @@ export function memoryTools(
   function canTotal(){
     return canCite() && !incompleteValues;
   }
+  function limitedFiles(refs:CatalogHandle[]){
+    const summaries=new Set<string>();
+    for(const entry of turn.articleCoverage.summary(refs).entries){
+      const origin="origin" in entry && entry.origin;
+      if(origin && (origin.source_unread_files?.length || origin.source_pdf_coverage?.some(
+        p=>p.missing_pages.length || p.total_page_count===null)))summaries.add(extractionSummary(origin));
+    }
+    return summaries;
+  }
   async function totals(args:Record<string,unknown>){
     shownReply="Не удалось проверить все величины и их единицы. Подытог не рассчитан.";
     if(!options.verifyNotes || !canTotal() ||
@@ -152,7 +204,11 @@ export function memoryTools(
     const numeric=items.filter(n=>n.role!=="unmeasured");
     const answer=unmeasured.length && !numeric.length && !values.size ?
       "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values);
-    if(!answer)return invalid;
+    if(!answer){
+      if(numeric.some(n=>n.role==="copy" || n.role==="superseded"))
+        shownReply="Не удалось подтвердить связь между операциями. Сверьте номера и исправления в источниках. Подытог не рассчитан.";
+      return invalid;
+    }
     const extra:string[]=[];
     const ranges:NonNullable<ReturnType<typeof readRange>>[]=[];
     for(const n of items){
@@ -167,7 +223,8 @@ export function memoryTools(
       extra.push("Без измерения — «"+excerpt.content+"» [["+n.at+"]]");
     }
     await options.verifyNotes!(options.noteSources!);
-    shownReply=[answer,...extra].join("\n");
+    if(options.signal?.aborted)throw new Error("aborted");
+    shownReply=[answer,...extra,...limitedFiles(ranges)].join("\n");
     return {scope:"checked_note_quantities",contentIncluded:false};
   }
   async function shown(args:Record<string,unknown>){
@@ -179,14 +236,23 @@ export function memoryTools(
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
         !Array.isArray(choice.exclude) || choice.exclude.length>24 ||
-        choice.format!=="numbered" && choice.format!=="table")return fail;
-    const items=shownNoteItems(last.content,report);
+        choice.format!=="numbered" && choice.format!=="table" && choice.format!=="bullet")return fail;
+    const shown=shownNoteItems(last.content,report);
     const omit=new Set(choice.exclude);
-    if(!items || omit.size!==choice.exclude.length ||
-        choice.exclude.some(n=>!Number.isSafeInteger(n)||n<1||n>items.length))return fail;
+    if(!shown || omit.size!==choice.exclude.length ||
+        choice.exclude.some(n=>!Number.isSafeInteger(n)||n<1||n>shown.items.length))return fail;
+    const {items,before,after}=shown;
     const keep=items.filter((_,i)=>!omit.has(i+1));
     if(!keep.length)return fail;
-    const refs=keep.flatMap(i=>i.refs);
+    const calculation=before[0]?.label.startsWith(subtotalPrefix);
+    if(calculation && (before.length!==1 || before[0].refs.length))return fail;
+    // Do not carry a stale count or a free-form total into a smaller selection.
+    if(omit.size && !calculation && (before.length || after.length)){
+      shownReply="Уточните, как пересчитать сводку при исключении строк.";
+      return fail;
+    }
+    const selected=[...before,...keep,...after];
+    const refs=selected.flatMap(i=>i.refs);
     if(refs.some(ref=>!last.noteSources?.some(n=>n.id===ref.id && n.version===ref.version && !n.event && !n.segment)))return fail;
     // Bound the complete operation before its first read, even for many short rows.
     if(refs.length>24 || refs.reduce((sum,r)=>sum+r.endChar-r.startChar,0)>6000){
@@ -195,8 +261,9 @@ export function memoryTools(
     }
     shownReply="Не удалось проверить исходные записи. Список не изменён.";
     const lines:string[]=[];
-    for(const item of keep){
-      const links:string[]=[];
+    const included:Quantity[]=[];
+    for(const item of selected){
+      const links:string[]=[],passages:string[]=[];
       for(const ref of item.refs){
         const {id,version,startChar,endChar}=ref;
         const read=await turn.verifiedNoteRead({id,version},startChar,endChar-startChar);
@@ -205,14 +272,44 @@ export function memoryTools(
            read.origin?.textRanges && !read.origin.textRanges.some(r=>r.startChar<=startChar && r.endChar>=endChar))
           return fail;
         links.push("[["+label+":"+startChar+"-"+endChar+"]]");
+        passages.push(read.content);
       }
-      const line=item.label+" "+links.join(" ");
-      lines.push(choice.format==="table"?"| "+(lines.length+1)+" | "+line+" |":(lines.length+1)+". "+line);
+      let index=0;
+      const line=item.label.replace(ARTICLE_CITATION_RE,()=>links[index++]);
+      if(index!==links.length)return fail;
+      const position=keep.indexOf(item);
+      if(position===-1){
+        lines.push(line);
+        continue;
+      }
+      if(!calculation){
+        // A linked label is not proof of the numbers printed in that label.
+        const claims=quantityEvidence({content:item.label.replace(ARTICLE_CITATION_RE,""),offset:0,hasMore:false});
+        const found=passages.flatMap(content=>quantityEvidence({content,offset:0,hasMore:false}));
+        if(claims.some(q=>!found.some(f=>f.literal===q.literal) && !supportedAmount(q,found)))return fail;
+      }else{
+        // Recreate each addend from the first re-authorized range, never from
+        // a rendered total. Remaining references are copies or earlier values.
+        const first=passages[0];
+        const quantity=quantityEvidence({content:first,offset:0,hasMore:false})[0];
+        if(!quantity || quantity.literal!==first || !line.startsWith(first+" "+links[0]))return fail;
+        included.push(quantity);
+      }
+      if(choice.format==="table" && !position)lines.push("| № | Позиция |","| --- | --- |");
+      lines.push(choice.format==="table"?"| "+(position+1)+" | "+line+" |":
+        choice.format==="bullet"?"- "+line:(position+1)+". "+line);
     }
+    if(calculation){
+      const result=subtotal(included);
+      if(!result || !omit.size && result!==before[0].label)return fail;
+      lines[0]=result;
+    }
+    for(const gap of limitedFiles(refs))if(!lines.join("\n").includes(gap))lines.push(gap);
     if(options.signal?.aborted)throw new Error("aborted");
     await options.verifyNotes!(last.noteSources!);
-    shownReply=(choice.format==="table"?"| № | Позиция |\n| --- | --- |\n":"")+lines.join("\n");
-    return {scope:"shown_note_items",selectedCount:lines.length,contentIncluded:false};
+    if(options.signal?.aborted)throw new Error("aborted");
+    shownReply=lines.join("\n");
+    return {scope:"shown_note_items",selectedCount:keep.length,contentIncluded:false};
   }
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
@@ -250,8 +347,8 @@ export function memoryTools(
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(offerTotal?{totals:totalsField}:{}),
           ...(report?{shown:{type:["object","null"],
-            description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
-            properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
+            description:"Для смены формы или исключения строк одного последнего показанного списка или расчёта. Сохраняет оговорки, пересчитывает подытог. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
+            properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table","bullet"]}},
             required:["exclude","format"],additionalProperties:false}}:{}),
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
@@ -307,10 +404,10 @@ export function memoryTools(
     }] : []),
   ];
   const windows:SavedWindows=new Map();
-  let continuation:{filter:string;cursor:string;records:CatalogHandle[]}|undefined;
+  let continuation:{filter:string;cursor:string;records:CatalogHandle[];review?:ReturnType<typeof reviewDates>}|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
-      definition: { name: "list_local_notes", description: "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
+      definition: { name: "list_local_notes", description: "Метаданные разрешённых заметок. Для обзора по датам событий укажи periodFrom и periodBefore. Без них текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
         type:"object",properties:{...filterFields,...pageFields},
         required:[...Object.keys(filterFields),...Object.keys(pageFields)], additionalProperties: false,
       } }, effect: "read" as const,
@@ -319,7 +416,14 @@ export function memoryTools(
         const {beforeUpdatedAt,beforeCreatedAt,beforeId,limit}=args;
         if(!scope || (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>50)))
           return {error:"invalid_catalog_arguments"};
-        const filter=JSON.stringify(scope);
+        const {periodFrom,periodBefore}=args;
+        const review=periodFrom!=null || periodBefore!=null;
+        if(review && (!options.read || !options.verifyNotes || !(scope.query || scope.queryTerms) ||
+            scope.sortBySaved || scope.unknownPublicationOnly || scope.knownBefore ||
+            typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
+            !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
+          return {error:"invalid_catalog_arguments"};
+        const filter=JSON.stringify([scope,periodFrom??null,periodBefore??null]);
         const cursor=(o:NotePageOptions)=>JSON.stringify([o.beforeUpdatedAt,o.beforeCreatedAt,o.beforeId]);
         const next=beforeId!=null || beforeUpdatedAt!=null || beforeCreatedAt!=null;
         const opts:NotePageOptions={...scope,...(typeof limit==="number"?{limit}:{}),
@@ -331,6 +435,7 @@ export function memoryTools(
             typeof beforeUpdatedAt!=="string" || beforeCreatedAt!=null) ||
           continuation?.filter!==filter || continuation.cursor!==cursor(opts)))return {error:"invalid_catalog_cursor"};
         const prior=next?continuation?.records:undefined;
+        const reviewed=next?continuation?.review:undefined;
         continuation=undefined;
         const page=await options.list!(opts,prior);
         const c=page.nextCursor as typeof opts|undefined;
@@ -338,12 +443,24 @@ export function memoryTools(
           checkedPage(prior||[],page.records,page.hasMore as boolean,c?.beforeId);
         if(!checked || (page.hasMore && !(scope.sortBySaved?c?.beforeCreatedAt:c?.beforeUpdatedAt)))
           return {error:"invalid_catalog_result"};
+        if(checked.added.length>(opts.limit??50))return {error:"invalid_catalog_result"};
         checked.added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
-        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records};
-        return page;
+        // Only a scoped, explicit date review may attach excerpts. Reuse the
+        // ordinary reader and its total 6k character budget, even on large pages.
+        const overview=review ? await turn.verifiedBatch(checked.added,0,
+          Math.min(500,Math.floor(6000/Math.max(1,checked.added.length))),
+          {from:periodFrom as string,before:periodBefore as string}) : undefined;
+        const summary=overview && reviewDates(overview.entries,reviewed);
+        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records,review:summary};
+        if(!overview)return page;
+        const {entries,...counts}=overview;
+        return {...page,contentIncluded:true,review:{...counts,...summary?.progress,scope:"date_mentions_only",
+          hint:"Счётчики накопительные. Пары с тем же кодом, датой и пометкой копии — подсказки, сохрани оба источника. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
+          records:entries.map(({id,version,content,status,linkAs,calendar,origin,nextOffset})=>
+            ({id,version,content,status,linkAs,calendar,origin,nextOffset}))};
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.records) &&
-        typeof r.hasMore === "boolean" && r.contentIncluded === false ? "read" as const : "failed" as const,
+        typeof r.hasMore === "boolean" && (r.contentIncluded === false || (r.contentIncluded===true && !!r.review)) ? "read" as const : "failed" as const,
     }] : []),
     ...(options.count ? [{
       definition: { name: "count_local_notes", description: "Количество только разрешённых активных заметок. При collectionId по умолчанию считаются только непосредственные записи. Если пользователь спрашивает обо всём дереве, укажи includeDescendants=true: поиск по вложенным разделам с сохранением ACL. Не интерпретируй ноль в приватном/недоступном разделе как отсутствие записей; query — точная FTS-фраза.", parameters: {
@@ -400,5 +517,12 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get shownReply(){return shownReply;}};
+  function checkProse(answer:string) {
+    const evidence=turn.articleCoverage.evidence();
+    return checkedProse(answer,{...evidence,amounts:[...values.values()],incomplete:evidence.incomplete ||
+      incompleteValues || !!continuation});
+  }
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,
+    checkProse,get shownReply(){return shownReply;}};
+
 }

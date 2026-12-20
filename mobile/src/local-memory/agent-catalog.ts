@@ -29,7 +29,7 @@ export type AllowedListOptions = {
   /** Article selection sorts by when it was saved, not when later edited. */
   sortBySaved?: boolean;
 };
-export type NoteFilter = Pick<AllowedListOptions,"query"|"collectionId"|"includeDescendants"|
+export type NoteFilter = Pick<AllowedListOptions,"query"|"queryTerms"|"collectionId"|"includeDescendants"|
   "knownBefore"|"savedFrom"|"savedBefore"|"publicationFrom"|"publicationBefore"|"unknownPublicationOnly"|"linkedOnly"|"sortBySaved">;
 export type NotePageOptions = NoteFilter & Pick<AllowedListOptions,"limit"|"beforeId"|"beforeCreatedAt"|"beforeUpdatedAt">;
 
@@ -39,6 +39,13 @@ type Row = { id: string; record_version: number; title: string | null;
 type Filter = { where: string; params: (string | number)[] };
 const MATCH_SQL = "EXISTS (SELECT 1 FROM memory_search_fts WHERE " +
   "memory_search_fts.entity_id=e.id AND memory_search_fts MATCH ?)";
+
+/** Shared by the SQL path and the model-facing filter. Alternatives are
+ * literal FTS phrases, never raw MATCH syntax or a semantic completeness claim. */
+export function validPhraseSet(terms:unknown):terms is string[] {
+  return Array.isArray(terms) && terms.length>0 && terms.length<=12 &&
+    terms.every(t=>typeof t==="string" && t.trim().length>=2 && t.length<=100);
+}
 
 function filters(options: AllowedListOptions, cursor: boolean, gaps=false): Filter {
   if (options.collectionId !== undefined &&
@@ -50,8 +57,7 @@ function filters(options: AllowedListOptions, cursor: boolean, gaps=false): Filt
   const term = (options.query || "").trim();
   if (term.length > 200) throw new Error("invalid_catalog_query");
   const terms = options.queryTerms;
-  if (terms !== undefined && (!Array.isArray(terms) || !terms.length || terms.length > 12 ||
-      terms.some(t => typeof t !== "string" || t.trim().length < 2 || t.length > 100) || term))
+  if (terms !== undefined && (!validPhraseSet(terms) || term))
     throw new Error("invalid_catalog_query_terms");
   const iso=(v:string|undefined)=>v===undefined || isRecordedInstant(v);
   if (!iso(options.savedFrom) || !iso(options.savedBefore) ||

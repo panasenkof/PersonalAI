@@ -216,3 +216,28 @@ test("GAP-2: a second catalogue page cannot silently repeat a row or change its 
     expect(list).toHaveBeenCalledTimes(2);
   }
 });
+
+test("alternative phrases and review window bind both the visible page and its continuation",async()=>{
+  const cursor={beforeUpdatedAt:"2026-03-01T12:00:00.000Z",beforeId:"a"};
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[{id:"a",version:1}],
+    hasMore:true,nextCursor:cursor,contentIncluded:false});
+  const read=jest.fn(),count=jest.fn();
+  const c=createToolCatalog({settings,prompt:"Сравни события",history:[],lookup:jest.fn(),propose:jest.fn(),
+    read,list,count,verifyNotes:jest.fn()},[],[],[]);
+  const queryTerms=["проект","счёт"],when={periodFrom:"2026-01-01",periodBefore:"2027-01-01"};
+  for(const bad of [{queryTerms:[]},{queryTerms:["ab",null]},{queryTerms:["  "]},{queryTerms:Array(13).fill("abc")},
+    {queryTerms,query:"счёт"},{queryTerms,knownBefore:"2026-01-01"}]){
+    for(const name of ["count_local_notes","list_local_notes"])
+      expect(await c.run(name,bad)).toHaveProperty("error");
+  }
+  for(const bad of [when,{queryTerms,...when,periodBefore:"2026-01-01"},{queryTerms,...when,
+    savedFrom:"2025-01-01",savedBefore:"2026-01-01"}])expect(await c.run("list_local_notes",bad)).toHaveProperty("error");
+  expect(count).not.toHaveBeenCalled();
+  expect(list).not.toHaveBeenCalled();
+  expect(await c.run("list_local_notes",{queryTerms})).toMatchObject({hasMore:true,contentIncluded:false});
+  for(const changed of [{queryTerms,...when},{queryTerms:["акт"]}]){
+    expect(await c.run("list_local_notes",{...cursor,...changed})).toHaveProperty("error","invalid_catalog_cursor");
+  }
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(read).not.toHaveBeenCalled();
+});

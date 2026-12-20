@@ -85,6 +85,7 @@ type Reading = {
   totalChars:number; ranges:VerifiedArticleSpan[];
   origin?:NoteReadOrigin;
   sawContent:boolean; unavailable:boolean; title?:string;
+  negative?:boolean;
 };
 export type ArticleCoverageStatus =
   "unread" | "partial_saved_note" | "complete_saved_note_text" |
@@ -135,6 +136,7 @@ export function createArticleReadCoverage(){
     const origin=read.origin ?? (isWhole ? noteReadOrigin({},[read.content]) : undefined);
     byHandle.set(key,{totalChars:read.totalChars,ranges,origin:origin??old?.origin,
       ...(read.title ? {title:read.title.slice(0,160)} : old?.title ? {title:old.title} : {}),
+      negative:old?.negative || /(?:^|[^\p{L}])(?:нет|не |без |отрица|опроверг|отсутств|not |no |without )/iu.test(read.content),
       sawContent:Boolean(read.content.trim()) || Boolean(old&&!old.unavailable&&old.sawContent),
       unavailable:false});
   };
@@ -199,7 +201,14 @@ export function createArticleReadCoverage(){
       })),
     } : undefined;
   }
-  return {record,unavailable,summary,report};
+  function evidence(){
+    const reads=[...byHandle.values()];
+    return {readCount:reads.length,negative:reads.some(r=>r.negative),
+      incomplete:reads.some(r=>r.unavailable || !r.sawContent || r.origin?.kind==="link_only" ||
+        nextUnread(r.ranges,r.totalChars)!==null),
+      files:reads.flatMap(r=>r.origin?.source_pdf_coverage || r.origin?.source_unread_files ? [r.origin]:[])};
+  }
+  return {record,unavailable,summary,report,evidence};
 }
 
 /** These are extraction counters, never page locators, proof that an
