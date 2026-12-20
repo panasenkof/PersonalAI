@@ -594,6 +594,7 @@ export class DirectChatStore {
         answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0 },
         intent?.inboxApprovalRowId || protectedResult ? undefined : { answer: result.text, sources: result.sources.join("\n") });
       const answerRowId=Crypto.randomUUID();
+      if(result.correctionProposal)trace("memory.correction_preview",{transition:!!result.correctionProposal.transition});
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");
       const updatedAt=new Date().toISOString();
@@ -718,9 +719,16 @@ export class DirectChatStore {
       return { ...d, [field]:value, ...(d.date ? {reviewDate:true} : {}), ...(d.person ? {reviewPerson:true} : {}) };
     }) });
   }
+  private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"undo",
+    outcome:"applied"|"dismissed"|"rejected"|"expired") {
+    diagnosticTrace(this.profile,chat,row)("memory.decision",{action,outcome});
+  }
+
   dismiss(draft: ChatDraft) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
-    if (c && c.savingDraft !== draft.id && c.drafts.includes(draft)) this.update(c.id, {
+    if (!c || c.savingDraft === draft.id || !c.drafts.includes(draft)) return;
+    this.traceDecision(c.id,draft.id,"create","dismissed");
+    this.update(c.id, {
       drafts: c.drafts.filter(d => d.id !== draft.id),
       ...(c.draftError?.id === draft.id ? { draftError: undefined } : {}),
       ...(c.taskState ? { taskState: recordEvidence(c.taskState, { tool: "draft_memory_fact", outcome: "dismissed", subject: draft.id, excerpt: "" }) } : {}),
@@ -762,6 +770,7 @@ export class DirectChatStore {
     const selected = row ? rowProposal(row,target) : undefined;
     if (!c || !selected || c.busy || c.movingRowId || c.deleting || this.disposed) return;
     const { handler, proposal } = selected;
+    let committed=false;
     this.update(c.id, { movingRowId: rowId });
     try {
       if (row?.historySources || row?.noteSources) {
@@ -774,6 +783,25 @@ export class DirectChatStore {
         : handler.kind==="correct_note"
           ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
           : await handler.confirm(this.profile, proposal);
+      committed=true;
+      if(handler.kind==="correct_note"){
+        this.traceDecision(c.id,rowId,"correct_note","applied");
+        const changed=row!.correctionProposal!.change;
+        // Previews are transient. CAS in correctNote remains authoritative
+        // for concurrent reads and edits outside the chat.
+        for(const chat of this.snapshot.conversations){
+          if(this.disposed)break;
+          let expired=false;
+          const rows=chat.rows.map(other=>{
+            const target=other.correctionProposal?.change;
+            if(other===row || target?.id!==changed.id || target.version>changed.version)return other;
+            expired=true;
+            this.traceDecision(chat.id,other.id,"correct_note","expired");
+            return expireCorrection(other);
+          });
+          if(expired)this.update(chat.id,{rows});
+        }
+      }
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);
@@ -795,7 +823,8 @@ export class DirectChatStore {
       if (patch) await this.persist(patch);
       this.afterSave?.();
     } catch (error) {
-      if(handler.kind==="correct_note"){
+      if(handler.kind==="correct_note" && !committed){
+        this.traceDecision(c.id,rowId,"correct_note","rejected");
         const latest=this.snapshot.conversations.find(chat=>chat.id===c.id);
         if(latest && !this.disposed)this.update(c.id,{rows:latest.rows.map(r=>r===row?expireCorrection(r):r)});
       }
@@ -828,6 +857,7 @@ export class DirectChatStore {
     }
     const selected = row ? rowProposal(row,target) : undefined;
     if (!selected) return;
+    if(selected.handler.kind==="correct_note")this.traceDecision(c.id,rowId,"correct_note","dismissed");
     const rows = c.rows.map(r => r.id === rowId ? selected.handler.withoutProposal(r) : r);
     this.update(c.id, { rows: [...rows, {
       id: Crypto.randomUUID(), role: "info" as const,
@@ -849,6 +879,7 @@ export class DirectChatStore {
       const reversed = handler.kind==="correct_note"
         ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!))
         : await handler.undo!(this.profile, receipt);
+      if(handler.kind==="correct_note")this.traceDecision(c.id,rowId,"undo","applied");
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);
@@ -954,6 +985,7 @@ export class DirectChatStore {
         throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
       const noteId = includePhotos ? await this.notePhotos.save(this.profile,c.id,draft)
         : await saveApprovedNote(this.profile, draft, undefined, {conversationId:c.id,draftId:id});
+      this.traceDecision(c.id,id,"create","applied");
       this.recordSavedDraft(c.id,draft,noteId,draft.title);
       this.afterSave?.();
     } catch (error) {

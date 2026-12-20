@@ -260,7 +260,12 @@ export function memoryTools(
         found.forEach(admitNoteHandle);
         web.addNotes(found);
         options.diagnostic?.("memory.tool_search", { queryChars: query.length, found: found.length, noteIds: found.map(n => n.id), excerptCount: found.filter(n => n.excerptOnly).length }, { query });
-        return { notes: found };
+        // Include a ready single-read call only for an unambiguous result.
+        // This is a hint, never a capability. verifiedNoteRead still checks the source.
+        const one=found.length===1 && options.read ? found[0] : undefined;
+        return { notes: found, ...(one && one.version && turn.noteHandles.get(one.id)===one.version
+          ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null}}
+          : {}) };
       }, verify: r => Array.isArray(r.notes) ? r.notes.length ? "found" : "empty" : "failed" },
   ];
   const readSpecs:ToolSpec[] = [

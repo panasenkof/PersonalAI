@@ -2,7 +2,7 @@ import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { attachmentMatch } from "./history-search";
 import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
-import { matchingSnippets } from "../local-memory/query";
+import { matchingSnippets, searchSteps, wordStem, foldText } from "../local-memory/query";
 import type { MemorySnippet } from "./memory";
 import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
@@ -65,12 +65,30 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // attachment context with unrelated personal material.
   const followup=!attached && !dropsPreviousAttachment(options.prompt) &&
     options.history.slice().reverse().find(row=>row.role==="user")?.attachments?.length;
+  let weakOnly=false;
   if (prefetch) {
     status?.("Сначала проверяю память телефона");
     try {
       const candidates=matchingSnippets(options.prompt,await options.lookup(options.prompt));
       const matches=attached || followup ? attachmentMatch(options.prompt) : undefined;
-      notes=candidates.filter(n=>!matches || matches(n.title+" "+n.body+" "+(n.eventText||""))).slice(0,5);
+      // Only automatic background context needs corroboration. Keep explicit
+      // tool search, exact identifiers, short prompts and attachment scope intact.
+      const steps=searchSteps(options.prompt);
+      const stem=(s:string)=>wordStem(foldText(s));
+      const terms=new Set(steps.filter(s=>s.weight===2 && /^\p{L}{3,}$/u.test(s.term)).map(s=>stem(s.term)));
+      const broad=!matches && terms.size>=5 && !steps.some(s=>s.column==="source" && s.weight===8);
+      notes=candidates.filter(n=>{
+        const body=n.title+" "+n.body+" "+(n.eventText||"");
+        if(matches)return matches(body);
+        if(!broad)return true;
+        const hits=new Set<string>();
+        for(const word of body.match(/\p{L}{3,}/gu)??[]){
+          const key=stem(word);
+          if(terms.has(key) && hits.add(key).size>=2)return true;
+        }
+        return false;
+      }).slice(0,5);
+      weakOnly=broad && !!candidates.length && !notes.length;
       options.diagnostic?.("memory.initial_search", { found: notes.length,
         noteIds: notes.map(n => n.id), excerptCount: notes.filter(n => n.excerptOnly).length,
         totalBodyChars: notes.reduce((sum, n) => sum + n.body.length, 0),
@@ -91,7 +109,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // searched again (п. 14). A failure only means the usual «ничего не нашлось».
   const aboutMe = /(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(options.prompt);
   const asksAboutLink = !restricted && (options.previousSources || []).length > 0 && OPEN_LINK_REQUEST.test(options.prompt);
-  if (prefetch && !attached && !followup && !options.verifyHistory && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
+  if (prefetch && !weakOnly && !attached && !followup && !options.verifyHistory && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
     status?.("Ищу в памяти другими словами");
     options.diagnostic?.("memory.rewrite_started");
     try {
