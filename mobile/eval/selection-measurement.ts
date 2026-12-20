@@ -235,6 +235,7 @@ async function measure(db:NodeSqlite) {
   const restored=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
     {role:"assistant",id:"r",text:"Грядки",...shown}]}))!.rows[0];
   const selected=await articles(turn,sql);
+  expect(selected.incorrectWithCitation).toBe(false);
   const savedCount=(await countAllowedNotes(sql,year)).count;
   // Compare membership independently of counts, the literal probe and the model.
   const eventScope=new Set(expected.gardenRecords),savedScope=new Set(keys(saved));
@@ -474,6 +475,13 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
         const row=assistantRowFromResult(result,chat,[],clock).row;
         const saved=parseConversation(JSON.stringify({...chat,rows:[{...row,id:"answer"}]}))!;
         expect(saved.rows[0].noteSources).toEqual(result.noteSources);
+        expect(saved.rows[0].text).toBe(result.text);
+        if(text===correct)expect(result.text).toBe(correct);
+        else {
+          const unsupported=[/31\s*000/u,/4[.,]75/u,/зел[её]н|из-за/u,/все 18/u];
+          expect(result.text).not.toMatch(unsupported[index]);
+          expect(result.text).toMatch([/не подтверждён/u,/не подтверждён/u,/причин/u,/8 из 18/u][index]);
+        }
         observed.push({calls,verbatim:result.text===text,restored:saved.rows[0].text===text});
       }
       observations.push({provider,index,wrong:observed[0],correct:observed[1]});

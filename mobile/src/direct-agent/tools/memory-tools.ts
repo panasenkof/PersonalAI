@@ -1,3 +1,4 @@
+import { checkedProse } from "../answer-check";
 import { checkedTotals,quantityEvidence,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
 import { resolveArticleCitation, shownNoteItems } from "../article-citations";
@@ -83,7 +84,7 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string;checkProse:(answer:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -429,5 +430,12 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get shownReply(){return shownReply;}};
+  function checkProse(answer:string) {
+    const evidence=turn.articleCoverage.evidence();
+    return checkedProse(answer,{...evidence,amounts:[...values.values()],incomplete:evidence.incomplete ||
+      incompleteValues || !!continuation});
+  }
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,
+    checkProse,get shownReply(){return shownReply;}};
+
 }
