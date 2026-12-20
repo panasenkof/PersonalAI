@@ -159,7 +159,11 @@ export function memoryTools(
     const numeric=items.filter(n=>n.role!=="unmeasured");
     const answer=unmeasured.length && !numeric.length && !values.size ?
       "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values);
-    if(!answer)return invalid;
+    if(!answer){
+      if(numeric.some(n=>n.role==="copy" || n.role==="superseded"))
+        shownReply="Не удалось подтвердить связь между операциями. Сверьте номера и исправления в источниках. Подытог не рассчитан.";
+      return invalid;
+    }
     const extra:string[]=[];
     const ranges:NonNullable<ReturnType<typeof readRange>>[]=[];
     for(const n of items){

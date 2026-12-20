@@ -8,7 +8,32 @@ const units={
   "км":["km",6], "km":["km",6], "м":["km",3], "m":["km",3],
 } as const;
 type Unit=keyof typeof units;
-export type Quantity={startChar:number;endChar:number;literal:string;unit:Unit;value:number};
+export type Quantity={startChar:number;endChar:number;literal:string;unit:Unit;value:number;
+  operation?:string;copy?:boolean;replaces?:number;prior?:boolean};
+
+// A visible operation code, not an amount, ties two passages together.
+// Do not carry a code across an unrelated value, URL or unverified chunk.
+function bindOperations(content:string,offset:number,values:Quantity[],ranges?:readonly {startChar:number;endChar:number}[]){
+  const code=/(?:^|[^\p{L}\p{N}_])((?:\p{L}{1,12}[-/]?|№\s*)\d{1,20})(?![\p{L}\p{N}_])/gu;
+  for(const [i,q] of values.entries()){
+    const previous=values[i-1];
+    const range=ranges?.find(r=>r.startChar<=q.startChar&&q.endChar<=r.endChar);
+    const start=Math.max(offset,range?.startChar??0,previous?.endChar??0,q.startChar-128);
+    const before=content.slice(start-offset,q.startChar-offset);
+    const refs=[...before.matchAll(code)].map(m=>m[1].replace(/\s/g,""));
+    const reference=refs.at(-1);
+    if(reference && new Set(refs).size===1){
+      q.operation=reference;
+      if(/(?:^|[^\p{L}])(?:копия|дубликат|copy|duplicate)(?!\p{L})/iu.test(before))q.copy=true;
+    }
+    if(previous?.operation && previous.endChar===start && units[previous.unit][0]===units[q.unit][0] &&
+        /^\s*(?:вместо|instead of)\s*$/iu.test(before)){
+      q.operation=previous.operation;
+      q.prior=true;
+      previous.replaces=q.value;
+    }
+  }
+}
 
 const token=/(?<![\p{L}\d_])([+−-]?[ \u00a0\u202f]{0,3})(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?[ \u00a0\u202f]*(руб|rub|eur|usd|[₽€£]|кг|kg|г|g|мл|ml|л|l|км|km|м|m)(?![\p{L}\d_²³])/giu;
 
@@ -19,12 +44,16 @@ export function quantityEvidence(passage:{
   const {content,offset,origin}=passage;
   const found:Quantity[]=[];
   if(origin?.kind==="link_only")return found;
-  for(const match of content.matchAll(token)){
+  // Do not consume the last digits of an issued code as a thousands group.
+  // Keep the same UTF-16 offsets for the literal and the origin checks.
+  const scan=content.replace(/(?:\p{L}{1,12}[-/]|№[ \u00a0]?)\d{1,20}(?=[ \u00a0\u202f]+\d)/gu,
+    s=>"x".repeat(s.length));
+  for(const match of scan.matchAll(token)){
     const [,sign,whole,fraction="",symbol]=match;
     const literal=match[0].trimStart(),end=match.index!+match[0].length,pos=end-literal.length;
     const startChar=offset+pos,endChar=offset+end;
     if(origin?.textRanges && !origin.textRanges.some(r=>r.startChar<=startChar && r.endChar>=endChar))continue;
-    const left=content.slice(0,pos),right=content.slice(end);
+    const left=scan.slice(0,pos),right=content.slice(end);
     if((offset && (!left.trim() || /^\s*\d+\s*$/.test(left))) || (passage.hasMore && !right.trim()) ||
         // A decimal or expression suffix is not an independent operand.
         /[.,]$|[+−–\/-]\s*$/u.test(left) || /\d[ \u00a0\u202f]*[\p{Sm}\p{Po}]\s*$/u.test(left) ||
@@ -42,6 +71,7 @@ export function quantityEvidence(passage:{
     found.push({startChar,endChar,literal,unit,value});
     if(found.length===12)break;
   }
+  bindOperations(content,offset,found,origin?.textRanges);
   return found;
 }
 
@@ -68,7 +98,7 @@ const roles=["add","copy","superseded","uncertain","cancelled","plan","outside"]
 export type Operand={at:string;role:typeof roles[number];target:string|null};
 export const totalsField={
   type:["array","null"],maxItems:24,
-  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. add — учесть, copy и superseded — копия или заменённое значение с target на учитываемое at. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
+  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. add — учесть, copy и superseded — копия или заменённое значение с target на учитываемое at. Нужен общий код операции и явная пометка копии или замены в тексте. Совпадение цен недостаточно. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
   items:{type:"object",properties:{at:{type:"string"},role:{type:"string",enum:[...roles,"unmeasured"]},target:{type:["string","null"]}},
     required:["at","role","target"],additionalProperties:false},
 };
@@ -93,7 +123,8 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
     if(item.target!==null){
       const target=available.get(item.target);
       if(!target || byKey.get(item.target)?.role!=="add" || units[target.unit][0]!==dimension ||
-          (item.role==="copy" && value.value!==target.value))return;
+          !value.operation || value.operation!==target.operation ||
+          (item.role==="copy" ? !value.copy || value.value!==target.value : target.replaces!==value.value))return;
       continue;
     }
     if(item.role==="outside")continue;
@@ -102,6 +133,7 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       extra.push(value.literal+" "+link+" ("+reason+")");
       continue;
     }
+    if(value.copy || value.prior)return;
     const group=groups.get(dimension)??[];
     group.push(value);
     groups.set(dimension,group);

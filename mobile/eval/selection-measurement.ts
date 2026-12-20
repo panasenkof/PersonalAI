@@ -407,6 +407,10 @@ async function checkEqualAmounts(turn:Factory){
     const result=await c.run("read_local_note",{totals});
     const text=c.finalReply("Сверка билетов")!;
     if(!mergeTickets)expect(text).toContain("11 600 ₽");
+    else {
+      expect(result).toHaveProperty("error","invalid_quantity_selection");
+      expect(text).not.toContain("10 000 ₽");
+    }
     outputs.push({mergeTickets,accepted:result.scope==="checked_note_quantities",
       rightSubtotal:text.includes("11 600 ₽"),lostTicket:text.includes("10 000 ₽")});
   }
