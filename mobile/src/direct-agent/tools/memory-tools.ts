@@ -3,7 +3,7 @@ import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage
 import { resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
 import type { DirectAgentOptions } from "../engine";
-import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
+import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
@@ -13,6 +13,8 @@ import { checkedPage, queryParameters, text } from "./helpers";
 const optionalText={type:["string","null"]};
 const filterFields={
   query:optionalText,collectionId:optionalText,
+  queryTerms:{type:["array","null"],items:{type:"string"},maxItems:12,
+    description:"Вместо query — любая из 1–12 точных фраз по 2–100 символов. Без knownBefore. Иначе null."},
   includeDescendants:{type:"boolean",description:"Включить вложенные разделы только с collectionId"},
   knownBefore:{...optionalText,description:"Что было известно до местного дня YYYY-MM-DD исключительно. Без других дат. Только доступные сейчас версии записей. historicalGaps=true означает неполную историю. Фраза ищется в текущем индексе, для всех записей укажи query=null. Не доказывает отсутствие событий."},
   savedFrom:{...optionalText,description:"Дата сохранения с местного дня YYYY-MM-DD включительно. Не дата события."},
@@ -21,18 +23,23 @@ const filterFields={
   publicationBefore:{...optionalText,description:"Конечный день публикации YYYY-MM-DD исключительно."},
   unknownPublicationOnly:{type:"boolean",description:"Только ссылки без надёжной даты публикации, без других дат."},
 };
-const pageFields={limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
+const reviewFields={
+  periodFrom:{...optionalText,description:"Обзор событий для query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."},
+  periodBefore:{...optionalText,description:"Конец периода событий YYYY-MM-DD исключительно. Без фильтра по дате сохранения."},
+};
+const pageFields={...reviewFields,limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
 
 type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore"|"knownBefore">>;
 function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
   if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return;
-  const {query,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
+  const {query,queryTerms,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
   if((query!=null && (typeof query!=="string" || !query.trim() || query.length>200)) ||
+    (queryTerms!=null && (!validPhraseSet(queryTerms) || query!=null || knownBefore!=null)) ||
     (collectionId!=null && (typeof collectionId!=="string" || !collectionId)) ||
     (includeDescendants!==undefined && typeof includeDescendants!=="boolean") ||
     (includeDescendants && !collectionId) ||
     (unknownPublicationOnly!==undefined && typeof unknownPublicationOnly!=="boolean"))return;
-  const base:NoteFilter={...(typeof query==="string"?{query:query.trim()}:{}),
+  const base:NoteFilter={...(validPhraseSet(queryTerms)?{queryTerms:[...new Set(queryTerms.map(t=>t.trim()))].sort()}:{}),...(typeof query==="string"?{query:query.trim()}:{}),
     ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{})};
   const saved=savedFrom!=null || savedBefore!=null,published=publicationFrom!=null || publicationBefore!=null;
   if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)+Number(knownBefore!=null)>1)return;
@@ -310,7 +317,7 @@ export function memoryTools(
   let continuation:{filter:string;cursor:string;records:CatalogHandle[]}|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
-      definition: { name: "list_local_notes", description: "Постраничный список метаданных только разрешённых активных заметок. Не является полным чтением. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
+      definition: { name: "list_local_notes", description: "Метаданные разрешённых заметок. Для обзора по датам событий укажи periodFrom и periodBefore. Без них текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
         type:"object",properties:{...filterFields,...pageFields},
         required:[...Object.keys(filterFields),...Object.keys(pageFields)], additionalProperties: false,
       } }, effect: "read" as const,
@@ -319,7 +326,14 @@ export function memoryTools(
         const {beforeUpdatedAt,beforeCreatedAt,beforeId,limit}=args;
         if(!scope || (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>50)))
           return {error:"invalid_catalog_arguments"};
-        const filter=JSON.stringify(scope);
+        const {periodFrom,periodBefore}=args;
+        const review=periodFrom!=null || periodBefore!=null;
+        if(review && (!options.read || !options.verifyNotes || !(scope.query || scope.queryTerms) ||
+            scope.sortBySaved || scope.unknownPublicationOnly || scope.knownBefore ||
+            typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
+            !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
+          return {error:"invalid_catalog_arguments"};
+        const filter=JSON.stringify([scope,periodFrom??null,periodBefore??null]);
         const cursor=(o:NotePageOptions)=>JSON.stringify([o.beforeUpdatedAt,o.beforeCreatedAt,o.beforeId]);
         const next=beforeId!=null || beforeUpdatedAt!=null || beforeCreatedAt!=null;
         const opts:NotePageOptions={...scope,...(typeof limit==="number"?{limit}:{}),
@@ -338,12 +352,23 @@ export function memoryTools(
           checkedPage(prior||[],page.records,page.hasMore as boolean,c?.beforeId);
         if(!checked || (page.hasMore && !(scope.sortBySaved?c?.beforeCreatedAt:c?.beforeUpdatedAt)))
           return {error:"invalid_catalog_result"};
+        if(checked.added.length>(opts.limit??50))return {error:"invalid_catalog_result"};
         checked.added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
+        // Only a scoped, explicit date review may attach excerpts. Reuse the
+        // ordinary reader and its total 6k character budget, even on large pages.
+        const overview=review ? await turn.verifiedBatch(checked.added,0,
+          Math.min(500,Math.floor(6000/Math.max(1,checked.added.length))),
+          {from:periodFrom as string,before:periodBefore as string}) : undefined;
         if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records};
-        return page;
+        if(!overview)return page;
+        const {entries,...counts}=overview;
+        return {...page,contentIncluded:true,review:{...counts,scope:"date_mentions_only",
+          hint:"Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
+          records:entries.map(({id,version,content,status,linkAs,calendar,origin,nextOffset})=>
+            ({id,version,content,status,linkAs,calendar,origin,nextOffset}))};
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.records) &&
-        typeof r.hasMore === "boolean" && r.contentIncluded === false ? "read" as const : "failed" as const,
+        typeof r.hasMore === "boolean" && (r.contentIncluded === false || (r.contentIncluded===true && !!r.review)) ? "read" as const : "failed" as const,
     }] : []),
     ...(options.count ? [{
       definition: { name: "count_local_notes", description: "Количество только разрешённых активных заметок. При collectionId по умолчанию считаются только непосредственные записи. Если пользователь спрашивает обо всём дереве, укажи includeDescendants=true: поиск по вложенным разделам с сохранением ACL. Не интерпретируй ноль в приватном/недоступном разделе как отсутствие записей; query — точная FTS-фраза.", parameters: {

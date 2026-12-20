@@ -729,3 +729,44 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
   }finally{db.close();}
 });
+
+test("X001: one public page walk can review independent phrases, including an undated photo and copies",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    await seed(db,repo);
+    const sql=db as unknown as CatalogDb;
+    const prompt=probes[0][0];
+    const c=createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
+    },[],[],[]);
+    const queryTerms=["огород","грядка","моркови","теплица"];
+    expect(await c.run("count_local_notes",{queryTerms})).toMatchObject({count:71,matchMode:"one_of_fts_phrases"});
+    let cursor={};
+    const dated:string[]=[],references:string[]=[],undated:string[]=[];
+    for(let page=0;page<2;page++){
+      const r=await c.run("list_local_notes",{...params,queryTerms,limit:40,...cursor,
+        periodFrom:"2025-01-01",periodBefore:"2026-01-01"});
+      expect(r).toMatchObject({contentIncluded:true,hasMore:page===0,review:{scope:"date_mentions_only"}});
+      expect(JSON.stringify(r)).not.toMatch(/СИГНАЛ808|000-00-00/);
+      const entries=r.records as Array<{id:string;content:string;calendar:{mentions:{inWindow:boolean}[]}}>;
+      expect(entries.reduce((n,e)=>n+e.content.length,0)).toBeLessThanOrEqual(6000);
+      for(const row of entries){
+        if(!row.calendar.mentions.length)undated.push(row.id);
+        if(!row.calendar.mentions.some(m=>m.inWindow))continue;
+        dated.push(row.id);
+        if(row.content.includes("М7"))references.push(row.id);
+      }
+      cursor=r.nextCursor as object;
+    }
+    expect(dated.sort()).toEqual([...expected.gardenRecords].sort());
+    expect(references.sort()).toEqual(["G02","G07"]);
+    expect(undated).toContain("G03");
+    expect(c.finish().noteSources).toHaveLength(71);
+  }finally{db.close();}
+});
