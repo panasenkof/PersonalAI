@@ -1,6 +1,7 @@
 import { checkedTotals,quantityEvidence,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
 import { resolveArticleCitation, shownNoteItems } from "../article-citations";
+import type { correctionTool } from "./correction-tool";
 import type { DirectAgentOptions } from "../engine";
 import type { CatalogHandle, NoteFilter, NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
@@ -74,8 +75,8 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
-  options: DirectAgentOptions, turn: TurnState, correctionSlots=()=>0,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly correction?:import("../note-correction").CorrectionProposal;coverageReply:(raw:string)=>string} {
+  options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -99,6 +100,7 @@ export function memoryTools(
     });
     if(matches.length>=12)incompleteValues=true;
     const origin=passage.origin as NoteReadOrigin|undefined;
+    edits.remember(id,version,Number(passage.offset??0),passage.content,origin);
     return {citeAs,...(quantities.length?{quantities,limited:incompleteValues}:{}),
       ...(origin?.source_pdf_coverage || origin?.source_unread_files ?
         {coverageReply:"Для ответа об охвате оригинала верни только [[coverage:"+citeAs+"]]. Приложение покажет подтверждённые границы."}:{})};
@@ -127,43 +129,12 @@ export function memoryTools(
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
-  let correction:import("../note-correction").CorrectionProposal|undefined;
   const canCite=()=>citations.length>0 && !turn.usedSelectedArticleTool && !turn.mixedArticleFilters;
-  const canCorrect=()=>Boolean(canCite() && correctionSlots() && options.verifyNotes && options.previewCorrection);
   function readRange(at:unknown,observed:Parameters<typeof resolveArticleCitation>[0]){
     const m=typeof at==="string" && /^N([1-9]\d?):(0|[1-9]\d{0,6})-([1-9]\d{0,6})$/.exec(at);
     if(!m)return;
     const ref=resolveArticleCitation(observed,{index:Number(m[1]),startChar:Number(m[2]),endChar:Number(m[3])});
     return ref && turn.readNotes.has(ref.id) ? ref : undefined;
-  }
-  async function review(args:Record<string,unknown>){
-    const fail={error:"unverified_correction"};
-    shownReply="Не удалось проверить место правки. Откройте запись и проверьте текст. Ничего не изменено.";
-    if(!canCorrect() || !options.noteSources?.length ||
-       Object.keys(args).some(k=>k!=="correction" && args[k]!=null))return fail;
-    const value=args.correction as Record<string,unknown>;
-    if(!value || typeof value!=="object" || Object.keys(value).length!==4)return fail;
-    const {at,original,kind,replacement:proposed}=value;
-    if(typeof original!=="string" || typeof proposed!=="string" || !proposed.trim() ||
-       (kind!=="error" && kind!=="transition"))return fail;
-    const ref=readRange(at,turn.articleCoverage.report(citations,"cited_note_reads"));
-    if(!ref || ref.index>correctionSlots())return fail;
-    let replacement=proposed;
-    if(kind==="transition"){
-      // The model selects one intact statement. Neither invent a day nor
-      // copy unrelated requests from the rest of the message into the note.
-      const statements=options.prompt.trim().split(/(?<=[.!?…])\s+/u);
-      if(options.attachments?.length || statements.filter(s=>s===proposed).length!==1)return fail;
-      replacement=original+" (прежнее значение, изменение — «"+proposed+"»)";
-    }
-    const {id,version,startChar,endChar}=ref;
-    const preview=await options.previewCorrection!({id,version,startChar,endChar,original,replacement},options.noteSources);
-    if(!preview || preview.change.id!==id || preview.change.version!==version ||
-       preview.change.startChar!==startChar || preview.change.endChar!==endChar ||
-       preview.change.original!==original || preview.change.replacement!==replacement)return fail;
-    correction=kind==="transition"?Object.freeze({...preview,transition:true}):preview;
-    shownReply="Проверьте фрагмент перед исправлением.";
-    return {scope:"correction_preview",saved:false,requiresUserTap:true};
   }
   function canTotal(){
     return canCite() && !incompleteValues;
@@ -204,7 +175,7 @@ export function memoryTools(
     shownReply="Уточните, какой список и какие строки использовать.";
     const choice=args.shown as {exclude?:unknown;format?:unknown};
     if(!report || !last || turn.usedSelectedArticleTool || turn.persistedArticle || Object.keys(args).some(k=>
-        !["totals","correction","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
+        !["totals","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
         !Array.isArray(choice.exclude) || choice.exclude.length>24 ||
@@ -254,17 +225,19 @@ export function memoryTools(
         options.status?.("Поиск в памяти телефона");
         const matches = await options.lookup(query);
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
-        const found=matchingSnippets(options.prompt,matches).slice(0,5);
+        const found=matchingSnippets(options.prompt,matches,query).slice(0,5);
         found.forEach(turn.trackNote);
         usedNotes(found, "assistant").forEach(rememberSource);
         found.forEach(admitNoteHandle);
+        found.forEach(edits.searched);
         web.addNotes(found);
         options.diagnostic?.("memory.tool_search", { queryChars: query.length, found: found.length, noteIds: found.map(n => n.id), excerptCount: found.filter(n => n.excerptOnly).length }, { query });
         // Include a ready single-read call only for an unambiguous result.
         // This is a hint, never a capability. verifiedNoteRead still checks the source.
         const one=found.length===1 && options.read ? found[0] : undefined;
         return { notes: found, ...(one && one.version && turn.noteHandles.get(one.id)===one.version
-          ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null}}
+          ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
+              ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
           : {}) };
       }, verify: r => Array.isArray(r.notes) ? r.notes.length ? "found" : "empty" : "failed" },
   ];
@@ -276,10 +249,6 @@ export function memoryTools(
         type: "object", properties: {
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(offerTotal?{totals:totalsField}:{}),
-          ...(canCorrect()?{correction:{type:["object","null"],
-            description:"Только просмотр правки собственной заметки. at по citeAs (N1:0-5, UTF-16), точный original. Для исходной ошибки kind=error, replacement — замена. Для явной смены того же свойства одного объекта kind=transition, replacement — одно целое предложение владельца дословно, со временем и пунктуацией, без соседних просьб. Прежнее сохранится. Остальные поля null. Если значения совместимы или дата неизвестна, не закрывай прежнее автоматически. Уточни, только если это меняет решение. Для исправления ответа и обычного чтения correction=null.",
-            properties:{kind:{type:"string",enum:["error","transition"]},at:{type:"string"},original:{type:"string"},replacement:{type:"string"}},
-            required:["kind","at","original","replacement"],additionalProperties:false}}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
@@ -289,12 +258,12 @@ export function memoryTools(
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(offerTotal?["totals"]:[]),...(canCorrect()?["correction"]:[])], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
         } };
       },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
-        if(args.correction!=null)return review(args);
+        if(args.correction!=null)return {error:"invalid_memory_read_request"};
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
         const id = text(args.id, 128);
@@ -330,8 +299,7 @@ export function memoryTools(
         return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => r.scope==="correction_preview" && r.saved===false && r.requiresUserTap===true ?
-        "pending_confirmation" as const : (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
+      verify: (r: Record<string, unknown>) => (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
         typeof r.content === "string" &&
@@ -432,5 +400,5 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get correction(){return correction;},get shownReply(){return shownReply;}};
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,get shownReply(){return shownReply;}};
 }

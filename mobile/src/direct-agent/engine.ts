@@ -1,5 +1,6 @@
 import type { CatalogHandle, NoteFilter, NotePageOptions } from "../local-memory/agent-catalog";
 import { malformedToolText } from "./reply-policy";
+import { CORRECT_NOTE } from "./tools/correction-tool";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentSettings } from "./settings";
@@ -279,7 +280,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
     }) + correction;
     options.diagnostic?.("agent.prompt", { chars: systemText.length });
-    options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name) });
+    options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name), canProposeCorrection:guidance.some(t=>t.name===CORRECT_NOTE) });
     status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     // A public query is the complete, displayed scope of this one web call.
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.

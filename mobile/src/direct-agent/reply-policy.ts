@@ -6,10 +6,9 @@ export type ReplyFacts = {
   photo: "absent" | "available" | "declined" | "local" | "viewed";
   textFile: boolean;
   webRead: boolean;
-  edit: boolean;
 };
 
-type Conflict = "edit" | "draft" | "confirmation" | "saved" | "access" | "vision" | "file" | "web";
+type Conflict = "draft" | "confirmation" | "saved" | "access" | "vision" | "file" | "web";
 
 /** Ordinary provider text is untrusted. Check explicit assertions, not a
  * transcript, a question or quoted source material. No input from the user
@@ -22,7 +21,6 @@ export function unsupportedClaim(answer:string, facts:ReplyFacts): Conflict | un
     const s=sentence.trim().toLowerCase()
       .replace(/(?:^|\s)не\s+(?:обновил|исправил|поправил|изменил|обновится|обновлена|изменена|исправлена|сохранил|записал|добавил|сохран[её]н)[аи]?(?=[\s,.!;]|$)/gu," ");
     if (!s) continue;
-    if (facts.edit && /(?:обновил|исправил|поправил|изменил|обновится|обновлена|изменена|исправлена|после подтверждения)/.test(s)) return "edit";
     if (/приложение (?:ещ[её] |уже )?(?:жд[её]т|ожидает) (?:вашего )?подтверждения/.test(s) && !facts.draft && !facts.otherPreview)
       return "confirmation";
     // Access decisions are awaited, whereas a record preview can remain
@@ -36,7 +34,7 @@ export function unsupportedClaim(answer:string, facts:ReplyFacts): Conflict | un
     // The chat catalog has no note writer. Only a separate owner action
     // can save. Even a verified proposal cannot prove a committed write.
     if (/(?:^|[,.!—:;]\s+)(?:готово[,!]\s*)?(?:я )?(?:уже )?(?:успешно )?(?:(?:вс[её]|это|е[её]) )?(?:сохранил|записал)[аи]?(?: вс[её])?(?=[.!…,;]|$)/u.test(s)) return "saved";
-    if (/(?:^|[,.!—]\s+)(?:готово[,!]\s*)?(?:я )?(?:уже )?(?:успешно )?(?:(?:сохранил|записал|добавил)[аи]? (?:.{0,32} )?(?:запись|заметку|в память)|(?:(?:ваша|твоя|новая|эта) )?(?:запись|заметк[ау]) (?:уже |успешно )?(?:сохран[её]н[ао]?|сохранил[аи]?|добавлена|записана)|i (?:have )?saved (?:the |your )?note)/.test(s)) return "saved";
+    if (/(?:^|[,.!—]\s+)(?:готово[,!]\s*)?(?:я )?(?:уже )?(?:успешно )?(?:(?:сохранил|записал|добавил|исправил|изменил|обновил)[аи]? (?:.{0,32} )?(?:запись|заметку|в память)|(?:(?:ваша|твоя|новая|эта) )?(?:запись|заметк[ау]) (?:уже |успешно )?(?:сохран[её]н[ао]?|сохранил[аи]?|добавлена|записана|исправлена|изменена|обновлена)|i (?:have )?saved (?:the |your )?note)/.test(s)) return "saved";
     if (!facts.draft && /(?:^|[,—]\s+)(?:я )?(?:подготовил[аи]? (?:новый )?черновик|создал[аи]? (?:новый )?черновик|черновик (?:готов|создан|доступен|подготовлен|жд[её]т|ожидает)|(?:the )?draft is ready)/.test(s)) return "draft";
     if (!facts.draft && !facts.otherPreview &&
         /(?:^|[,—–]\s+)(?:(?:сейчас|ниже|уже|теперь) )?(?:карточка (?:для подтверждения )?(?:(?:сейчас|уже|пока) )?(?:(?:жд[её]т|ожидает) (?:вашего |твоего )?(?:подтверждения|разрешения|согласия)|открыта|готова|создана)|подтвердите .{0,40}карточк|(?:the )?(?:confirmation )?card is (?:waiting|ready|open))/.test(s)) return "confirmation";
@@ -53,7 +51,6 @@ export function asksAboutAttachment(answer:string) {
 export function verifiedReply(issue:Conflict,facts:ReplyFacts,answer="") {
   const draft=facts.draft ? "Черновик подготовлен. Сохранение требует вашего подтверждения." : "";
   const notice:Record<Conflict,string>={
-    edit:"Автоматически изменить запись здесь нельзя. Откройте исходную запись в памяти и внесите исправление в ней.",
     access:"Сейчас нет запроса на доступ, который нужно подтвердить.",
     vision:"Фото не передано модели. Его содержимое не проверено.",
     web:"Результатов интернет-поиска для этого ответа нет.",

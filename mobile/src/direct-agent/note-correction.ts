@@ -1,4 +1,5 @@
 import type { NoteCorrection } from "../local-memory/repository/entities";
+import { noteReadOrigin } from "./article-read-coverage";
 import type { ChatRow } from "./conversations";
 import type { NoteSource } from "../local-memory/types";
 import { SqliteMemoryRepository } from "../local-memory/repository";
@@ -35,9 +36,11 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
      !standardCollectionIds(await repo.listCollections()).has(note.collection_id))return;
   const body=note.payload.body;
   if(typeof body!=="string" || endChar>body.length || body.slice(startChar,endChar)!==original)return;
+  // A search excerpt can begin inside an address. Check the original body.
+  const ranges=noteReadOrigin(note.payload,[body]).textRanges;
+  if(ranges && !ranges.some(r=>r.startChar<=startChar && endChar<=r.endChar))return;
   const left=body.slice(Math.max(0,startChar-24),startChar),right=body.slice(endChar,endChar+24);
-  const passage=left+original+right;
-  if(body.indexOf(passage)!==body.lastIndexOf(passage))return;
+  if(body.indexOf(original)!==body.lastIndexOf(original))return;
   return Object.freeze({title:(note.title?.trim()||"Заметка").slice(0,160),sources:sources.slice(),
     change:Object.freeze({id,version,collectionId:note.collection_id,original,replacement,startChar,endChar,left,right})});
 }
@@ -45,7 +48,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
 export function expireCorrection(row:ChatRow):ChatRow{
   if(!row.correctionProposal)return row;
   const {correctionProposal:_private,...rest}=row;
-  return {...rest,text:"Предпросмотр правки истёк. Чтобы продолжить, запросите его заново."};
+  return {...rest,text:row.text+"\n\nПредпросмотр правки истёк. Чтобы продолжить, запросите его заново."};
 }
 
 export async function applyCorrection(profile:string,action:CorrectionProposal|CorrectionReceipt,

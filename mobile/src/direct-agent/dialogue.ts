@@ -58,28 +58,11 @@ export function currentChatOnly(prompt:string):boolean {
     /(?:^| )(?:only (?:in |from |using )?(?:this|the current) (?:chat|conversation)|(?:this|current) (?:chat|conversation) only)(?: |$)/u.test(request);
 }
 
-/** A restriction can remove the create-only tool, never choose an action,
- * authorize an edit, or turn quoted text into an instruction. */
-export function noteCreationLimit(prompt:string): "declined" | "edit" | undefined {
-  const request=withoutQuotes(prompt).toLowerCase().replace(/(?:^|[\s,])пожалуйста(?=[,\s.!?]|$)/gu," ")
-    .replace(/\s+/g," ").replace(/,\s*,/g,",").trim();
-  if (/(?:^|[\s,!.])(?:ничего\s+)?не\s+(?:(?:надо|нужно)\s+)?(?:сохраня(?:й|ть)|записыва(?:й|ть)|запомина(?:й|ть)|(?:делай|делать|создавай|создавать)\s+(?:заметк[уи]|запис[ьи]|черновик))(?:\s*(?:$|[,.!;])|\s+(?:это|ничего|в память|заметку|запись)(?:\s|[,.!;]|$))/u.test(request)) return "declined";
-  const changeText=/(?:^|[\s,])(?:вычитай|проверь|поправь|исправь|отредактируй)[ ,]+(?:.{0,30} )?(?:ошибк|опечатк|текст|фраз|пунктуаци|орфограф|грамматик|предложени)/u.test(request);
-  const existing=/(?:исправь|измени|поправь|обнови|отредактируй).{0,40}(?:в (?:записи|заметке)|(?:стар|прежн|существующ|предыдущ)\p{L}* (?:запись|заметку))/u.test(request);
-  if(existing)return "edit";
-  if(/(?:^|[\s,])не (?:создавай|делай|добавляй) (?:новую |новой )?(?:запис|заметк)/u.test(request))return "declined";
-  const create=/(?:^|[\s,])(?:создай|сделай|запиши|сохрани|добавь|запомни)(?:[\s,.!]|$)/u.test(request);
-  // A correction may follow the corrected statement, including a separate
-  // sentence. Restrict creation only. Never select a target or apply an edit.
-  const independent=create && (changeText || /(?:новую|отдельную) (?:заметку|запись)/u.test(request));
-  if(!independent && /(?:^|[\s.!?…;,])(?:исправь|поправь|измени|обнови)(?=$|[\s.!?,;:])/u.test(request) &&
-     (!changeText || /(?:ошиб(?:ся|лась)|неправильно|неверно)(?:[\s,.!]|$)/u.test(request)))return "edit";
-  if(changeText){
-    if(/(?:^|\s)не (?:создавай|сохраняй|записывай|делай)(?: |$)/.test(request))return "declined";
-    if(create)return;
-    return "declined";
-  }
-  if (/^(?:пожалуйста[, ]+)?(?:исправь|поправь|измени|обнови|отредактируй)(?:[,.:!]| (?:запись|заметку|это|предыдущ|в (?:записи|заметке))|$)/u.test(request)) return "edit";
+/** Respect explicit opt-outs. These vetoes never infer an edit or select a tool. */
+export function declinedWrites(prompt:string): "all" | "creation" | undefined {
+  const request=withoutQuotes(prompt).toLowerCase();
+  if (/(?:^|[\s,!.])(?:ничего\s+)?не\s+(?:(?:надо|нужно)\s+)?(?:сохраня(?:й|ть)|записыва(?:й|ть)|запомина(?:й|ть))(?:\s*(?:$|[,.!;])|\s+(?:это|ничего|в память|заметку|запись)(?:\s|[,.!;]|$))/u.test(request)) return "all";
+  if(/(?:^|[\s,!.])не\s+(?:(?:надо|нужно)\s+)?(?:создава(?:й|ть)|дела(?:й|ть)|добавля(?:й|ть))\s+(?:нов\p{L}*\s+)?(?:запис[ьи]|заметк[уи]|черновик)(?=$|[\s,.!;])/u.test(request))return "creation";
 }
 
 /** An explicit boundary can only discard a temporary attachment. It cannot
