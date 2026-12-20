@@ -97,24 +97,23 @@ export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
  * Never infer a list from source order, unlinked prose or an old task draft. */
 export function shownNoteItems(text:string,report:ChatArticleReadReport) {
   if(text.length>6000)return;
-  const items:Array<{label:string;refs:ResolvedArticleCitation[]}>=[];
+  type Line={label:string;refs:ResolvedArticleCitation[]};
+  const items:Line[]=[],before:Line[]=[],after:Line[]=[];
   let mode:"numbered"|"bullet"|"table"|undefined,ended=false;
   const lines=parseMarkdown(text,true);
   const seen=new Set<string>();
   for(const block of lines){
     const table=block.kind==="paragraph" && block.spans[0]?.text.trimStart().startsWith("|");
-    if(block.kind!=="numbered" && block.kind!=="bullet" && !table){
-      if("spans" in block && block.spans.some(span=>span.citation))return;
-      if(items.length && block.kind!=="blank")ended=true;
-      continue;
-    }
-    if(!("spans" in block) || ended || items.length>=24)return;
+    if(block.kind==="blank")continue;
+    if(!("spans" in block))return;
     const kind=table?"table":block.kind;
-    if(kind!=="numbered" && kind!=="bullet" && kind!=="table")return;
-    if(mode && mode!==kind)return;
-    mode=kind;
-    if("depth" in block && block.depth!==0)return;
-    if(block.kind==="numbered" && Number(block.number)!==items.length+1)return;
+    const isItem=kind==="numbered" || kind==="bullet" || kind==="table";
+    if(isItem){
+      if(ended || items.length>=24 || mode && mode!==kind)return;
+      mode=kind;
+      if("depth" in block && block.depth!==0)return;
+      if(block.kind==="numbered" && Number(block.number)!==items.length+1)return;
+    }else if(kind!=="paragraph" && kind!=="heading")return;
     const refs:ResolvedArticleCitation[]=[];
     let label="";
     for(const span of block.spans){
@@ -125,10 +124,17 @@ export function shownNoteItems(text:string,report:ChatArticleReadReport) {
         if(seen.has(key))return;
         seen.add(key);
         refs.push(ref);
+        label+=span.text;
       }else{
         if(span.code || span.url || span.text.includes("[[") || span.text.includes("〔источник не проверен〕"))return;
         label+=span.text;
       }
+    }
+    if(!isItem){
+      // A caption or caveat belongs to the answer, not to the next numbered row.
+      if(items.length)ended=true;
+      (ended?after:before).push({label:label.trim(),refs});
+      continue;
     }
     if(table){
       if(!items.length && !refs.length && ["| № | Позиция |","| --- | --- |"].includes(label.trim()))continue;
@@ -136,8 +142,8 @@ export function shownNoteItems(text:string,report:ChatArticleReadReport) {
       if(cells.length!==4 || cells[0] || cells[3] || cells[1].trim()!==String(items.length+1))return;
       label=cells[2];
     }
-    if(!refs.length || !label.trim() || label.includes("|"))return;
+    if(!refs.length || !label.replace(ARTICLE_CITATION_RE,"").trim() || label.includes("|"))return;
     items.push({label:label.trim(),refs});
   }
-  return items.length?items:undefined;
+  return items.length?{items,before,after}:undefined;
 }

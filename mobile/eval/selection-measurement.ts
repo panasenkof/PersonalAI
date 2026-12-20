@@ -683,14 +683,15 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
     const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
     const harvest=scenario==="harvest";
     const prompt=harvest?"Какой вес собрали на третьей грядке?":"Оплаты поездки по чекам";
-    const catalog=createToolCatalog({
+    const options:DirectAgentOptions={
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
         model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
-    },[],[],[]);
+    };
+    const catalog=createToolCatalog(options,[],[],[]);
     const query=harvest?"Маяк":"Риф";
     const page=await catalog.run("list_local_notes",{...params,query});
     const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
@@ -738,6 +739,31 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
       expect(included.includes("P02")).toBe(hotel);
       if(!hotel)expect(text).not.toContain("8400");
     }
+    let previous={role:"assistant",id:"answer",text,...result};
+    const steps=["table","bullet","numbered",...(hotel?["table"]:[])];
+    for(const [step,format] of steps.entries()){
+      const exclude=step===3?[1]:[];
+      const saved=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[previous]}))!.rows[0];
+      const next=createToolCatalog({...options,noteSources:[],prompt:"Смени форму",history:[{
+        role:"assistant",content:saved.text,articleReadReport:saved.articleReadReport,noteSources:saved.noteSources}]},[],[],[]);
+      const output=await next.run("read_local_note",{shown:{format,exclude}});
+      expect(output).toMatchObject({scope:"shown_note_items",outcome:"read"});
+      const transformed=next.finalReply("Ошибка 99999")!;
+      const checked=next.finish();
+      expect(transformed).not.toContain("99999");
+      if(exclude.length){
+        expect(transformed).not.toContain("8400");
+        expect(transformed).toContain("4 700 ₽ и 25 €");
+        expect(keys(checked.articleReadReport!.entries)).not.toContain("P02");
+      }else{
+        expect(transformed.split("\n")[0]).toBe(text.split("\n")[0]);
+        expect(transformed.split("\n").at(-1)).toBe(text.split("\n").at(-1));
+        expect(keys(checked.articleReadReport!.entries).sort()).toEqual([...included].sort());
+        if(format==="numbered")expect(transformed).toBe(text);
+      }
+      previous={role:"assistant",id:"restored",text:transformed,...checked};
+    }
+    if(hotel)expect(previous.text).toContain("4 700 ₽ и 25 €");
     expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(before);
   }finally{db.close();}
 });
@@ -780,5 +806,53 @@ test("X001: one public page walk can review independent phrases, including an un
     expect(references.sort()).toEqual(["G02","G07"]);
     expect(undated).toContain("G03");
     expect(c.finish().noteSources).toHaveLength(71);
+  }finally{db.close();}
+});
+
+// Same authorized evidence, different carriers. No raw image, audio,
+// network fetch, native recognition or human input is simulated here.
+test.each(["text","image","audio","document","link"])("X009: same counted range survives %s → table",async medium=>{
+  const db=new NodeSqlite(SCHEMA_SQL);
+  try{
+    const repo=new SqliteMemoryRepository(db as never);
+    const collection=await repo.createCollection({name:"Входящие",slug:"notes",sensitivity:"standard"});
+    const body="Мастерская. Получен провод 18,25 м.";
+    const title="Поставка";
+    const source=medium==="text"?{body}:medium==="link"?{body,source_url:"https://example.test/x",source_text_coverage:"url_only"}:
+      {body:"Склад",extracted_text:body,source_media:medium,source_files:medium==="audio"?["a.ogg","b.ogg"]:["a.bin"],
+        ...(medium==="audio"?{source_unread_files:[1]}:medium==="document"?{
+          source_pdf_coverage:[{index:0,total_page_count:3,extracted_page_count:2,missing_pages:[3]}]}:{})};
+    await insertEntity(db as never,{collection_id:collection.id,domain:"notes",sensitivity:"standard",
+      source_kind:"user",title,payload:{type:"note",title,...source}},undefined,undefined,"sample");
+    const count=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
+    const turn=(history:DirectAgentOptions["history"])=>createToolCatalog({
+      settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
+        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      prompt:"Сколько провода получено?",history,lookup:async()=>[],propose:()=>{throw Error("write");},
+      verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
+      list:(opts,prior)=>listAllowedNotes(db as unknown as CatalogDb,opts,prior),
+    },[],[],[]);
+    const c=turn([]);
+    await c.run("list_local_notes",{...params,query:"провод"});
+    const read=await c.run("read_local_note",{id:"sample",version:1,offset:0,budget:500});
+    const [q]=read.quantities as {at:string;literal:string}[];
+    expect(q.literal).toBe("18,25 м");
+    if(medium==="link")expect(read.origin).toMatchObject({kind:"comment",original:"not_fetched"});
+    expect(await c.run("read_local_note",{totals:[{at:q.at,role:"add",target:null}]})).toHaveProperty("outcome","read");
+    const content=c.finalReply("17 м")!;
+    const {articleReadReport,noteSources}=c.finish();
+    const d=turn([{role:"assistant",content,articleReadReport,noteSources}]);
+    expect(await d.run("read_local_note",{shown:{format:"table",exclude:[]}})).toHaveProperty("outcome","read");
+    for(const text of [content,d.finalReply("31 м")!]){
+      expect(text).toContain("Подытог по выбранным позициям — 18,25 м.");
+      if(medium==="document")expect(text).toContain("2 из 3. Пропущены страницы 3.");
+      if(medium==="audio")expect(text).toContain("файлов № 2");
+      expect(text).not.toMatch(/\.bin|\.ogg|example\.test/u);
+    }
+    const start=(read.content as string).indexOf(q.literal);
+    expect(d.finish().articleReadReport?.entries[0]).toMatchObject({id:"sample",version:1,
+      ranges:[{startChar:start,endChar:start+q.literal.length}]});
+    expect(db.sqlite.prepare("SELECT total_changes() n").get()!.n).toBe(count);
   }finally{db.close();}
 });

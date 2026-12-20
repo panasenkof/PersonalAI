@@ -128,6 +128,21 @@ export const totalsField={
     required:["at","role","target"],additionalProperties:false},
 };
 
+export const subtotalPrefix="Подытог по выбранным позициям — ";
+export function subtotal(items:readonly Quantity[]){
+  const groups=new Map<string,Quantity[]>();
+  for(const item of items){
+    const dimension=units[item.unit][0];
+    const group=groups.get(dimension)??[];
+    group.push(item);
+    groups.set(dimension,group);
+  }
+  const totals=[...groups.values()].map(exactSum);
+  if(totals.some(t=>!t))return;
+  return totals.length ? subtotalPrefix+totals.join(" и ")+"."
+    : "Нет подтверждённых величин для расчёта.";
+}
+
 /** Evaluate the model's grouping, never its arithmetic. The only operands are
  * previously revealed ranges, identified by ephemeral per-answer labels. */
 export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity>){
@@ -139,7 +154,7 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
        (item.role==="copy" || item.role==="superseded" ? typeof item.target!=="string":item.target!==null))return;
     byKey.set(item.at,item);
   }
-  const groups=new Map<string,Quantity[]>();
+  const included:Quantity[]=[];
   const extra:string[]=[],lines:string[]=[];
   for(const [at,item] of byKey){
     const value=available.get(at)!;
@@ -159,17 +174,13 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       continue;
     }
     if(value.copy || value.prior || value.unsettled)return;
-    const group=groups.get(dimension)??[];
-    group.push(value);
-    groups.set(dimension,group);
+    included.push(value);
     const supports=[...byKey.values()].filter(old=>old.target===at).map(old=>
       (old.role==="copy"?"копия":"до поправки "+available.get(old.at)!.literal)+" [["+old.at+"]]");
     lines.push((lines.length+1)+". "+value.literal+" "+link+
       (supports.length?" ("+supports.join(", ")+")":""));
   }
-  const totals=[...groups.values()].map(exactSum);
-  if(totals.some(t=>!t))return;
-  const result=totals.length ? "Подытог по выбранным позициям — "+totals.join(" и ")+"."
-    : "Нет подтверждённых величин для расчёта.";
+  const result=subtotal(included);
+  if(!result)return;
   return [result,...lines,...(extra.length?["В расчёт не вошли "+extra.join(", ")+"."]:[])].join("\n");
 }

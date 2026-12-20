@@ -1,7 +1,7 @@
 import { checkedProse } from "../answer-check";
-import { checkedTotals,quantityEvidence,totalsField,type Quantity } from "../verified-quantities";
+import { checkedTotals,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
-import { resolveArticleCitation, shownNoteItems } from "../article-citations";
+import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
 import type { DirectAgentOptions } from "../engine";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
@@ -147,6 +147,15 @@ export function memoryTools(
   function canTotal(){
     return canCite() && !incompleteValues;
   }
+  function limitedFiles(refs:CatalogHandle[]){
+    const summaries=new Set<string>();
+    for(const entry of turn.articleCoverage.summary(refs).entries){
+      const origin="origin" in entry && entry.origin;
+      if(origin && (origin.source_unread_files?.length || origin.source_pdf_coverage?.some(
+        p=>p.missing_pages.length || p.total_page_count===null)))summaries.add(extractionSummary(origin));
+    }
+    return summaries;
+  }
   async function totals(args:Record<string,unknown>){
     shownReply="Не удалось проверить все величины и их единицы. Подытог не рассчитан.";
     if(!options.verifyNotes || !canTotal() ||
@@ -179,7 +188,8 @@ export function memoryTools(
       extra.push("Без измерения — «"+excerpt.content+"» [["+n.at+"]]");
     }
     await options.verifyNotes!(options.noteSources!);
-    shownReply=[answer,...extra].join("\n");
+    if(options.signal?.aborted)throw new Error("aborted");
+    shownReply=[answer,...extra,...limitedFiles(ranges)].join("\n");
     return {scope:"checked_note_quantities",contentIncluded:false};
   }
   async function shown(args:Record<string,unknown>){
@@ -191,14 +201,23 @@ export function memoryTools(
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
         !Array.isArray(choice.exclude) || choice.exclude.length>24 ||
-        choice.format!=="numbered" && choice.format!=="table")return fail;
-    const items=shownNoteItems(last.content,report);
+        choice.format!=="numbered" && choice.format!=="table" && choice.format!=="bullet")return fail;
+    const shown=shownNoteItems(last.content,report);
     const omit=new Set(choice.exclude);
-    if(!items || omit.size!==choice.exclude.length ||
-        choice.exclude.some(n=>!Number.isSafeInteger(n)||n<1||n>items.length))return fail;
+    if(!shown || omit.size!==choice.exclude.length ||
+        choice.exclude.some(n=>!Number.isSafeInteger(n)||n<1||n>shown.items.length))return fail;
+    const {items,before,after}=shown;
     const keep=items.filter((_,i)=>!omit.has(i+1));
     if(!keep.length)return fail;
-    const refs=keep.flatMap(i=>i.refs);
+    const calculation=before[0]?.label.startsWith(subtotalPrefix);
+    if(calculation && (before.length!==1 || before[0].refs.length))return fail;
+    // Do not carry a stale count or a free-form total into a smaller selection.
+    if(omit.size && !calculation && (before.length || after.length)){
+      shownReply="Уточните, как пересчитать сводку при исключении строк.";
+      return fail;
+    }
+    const selected=[...before,...keep,...after];
+    const refs=selected.flatMap(i=>i.refs);
     if(refs.some(ref=>!last.noteSources?.some(n=>n.id===ref.id && n.version===ref.version && !n.event && !n.segment)))return fail;
     // Bound the complete operation before its first read, even for many short rows.
     if(refs.length>24 || refs.reduce((sum,r)=>sum+r.endChar-r.startChar,0)>6000){
@@ -207,8 +226,9 @@ export function memoryTools(
     }
     shownReply="Не удалось проверить исходные записи. Список не изменён.";
     const lines:string[]=[];
-    for(const item of keep){
-      const links:string[]=[];
+    const included:Quantity[]=[];
+    for(const item of selected){
+      const links:string[]=[],passages:string[]=[];
       for(const ref of item.refs){
         const {id,version,startChar,endChar}=ref;
         const read=await turn.verifiedNoteRead({id,version},startChar,endChar-startChar);
@@ -217,14 +237,39 @@ export function memoryTools(
            read.origin?.textRanges && !read.origin.textRanges.some(r=>r.startChar<=startChar && r.endChar>=endChar))
           return fail;
         links.push("[["+label+":"+startChar+"-"+endChar+"]]");
+        passages.push(read.content);
       }
-      const line=item.label+" "+links.join(" ");
-      lines.push(choice.format==="table"?"| "+(lines.length+1)+" | "+line+" |":(lines.length+1)+". "+line);
+      let index=0;
+      const line=item.label.replace(ARTICLE_CITATION_RE,()=>links[index++]);
+      if(index!==links.length)return fail;
+      const position=keep.indexOf(item);
+      if(position===-1){
+        lines.push(line);
+        continue;
+      }
+      if(calculation){
+        // Recreate each addend from the first re-authorized range, never from
+        // a rendered total. Remaining references are copies or earlier values.
+        const first=passages[0];
+        const quantity=quantityEvidence({content:first,offset:0,hasMore:false})[0];
+        if(!quantity || quantity.literal!==first || !line.startsWith(first+" "+links[0]))return fail;
+        included.push(quantity);
+      }
+      if(choice.format==="table" && !position)lines.push("| № | Позиция |","| --- | --- |");
+      lines.push(choice.format==="table"?"| "+(position+1)+" | "+line+" |":
+        choice.format==="bullet"?"- "+line:(position+1)+". "+line);
     }
+    if(calculation){
+      const result=subtotal(included);
+      if(!result || !omit.size && result!==before[0].label)return fail;
+      lines[0]=result;
+    }
+    for(const gap of limitedFiles(refs))if(!lines.join("\n").includes(gap))lines.push(gap);
     if(options.signal?.aborted)throw new Error("aborted");
     await options.verifyNotes!(last.noteSources!);
-    shownReply=(choice.format==="table"?"| № | Позиция |\n| --- | --- |\n":"")+lines.join("\n");
-    return {scope:"shown_note_items",selectedCount:lines.length,contentIncluded:false};
+    if(options.signal?.aborted)throw new Error("aborted");
+    shownReply=lines.join("\n");
+    return {scope:"shown_note_items",selectedCount:keep.length,contentIncluded:false};
   }
   const searchSpecs:ToolSpec[] = [
     { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
@@ -262,8 +307,8 @@ export function memoryTools(
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(offerTotal?{totals:totalsField}:{}),
           ...(report?{shown:{type:["object","null"],
-            description:"Для смены формы или исключения строк одного последнего показанного списка. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
-            properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table"]}},
+            description:"Для смены формы или исключения строк одного последнего показанного списка или расчёта. Сохраняет оговорки, пересчитывает подытог. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
+            properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table","bullet"]}},
             required:["exclude","format"],additionalProperties:false}}:{}),
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
