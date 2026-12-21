@@ -15,6 +15,15 @@ test("the rewrite answer is read safely; only the person can lift matching recor
   expect(found[0].id).toBe("lena");
 });
 
+test("rewritten queries keep every distinct approved note and rank repeated hits first",async()=>{
+  const hits=Array.from({length:15},(_,i)=>({id:String(i),title:"Договор "+i,body:"Аренда"}));
+  const found=await searchRewritten({queries:["аренда","прокат"]},async q=>
+    q==="аренда" ? hits.slice(0,8) : hits.slice(7));
+  expect(found[0]).toEqual(hits[7]);
+  expect(found).toHaveLength(hits.length);
+  expect(found).toEqual(expect.arrayContaining(hits));
+});
+
 test("when memory finds nothing, the model's other wording finds the record before «ничего не нашлось»", async () => {
   const sent: any[] = [];
   const transport = jest.fn(async (_url: string, init: RequestInit) => {

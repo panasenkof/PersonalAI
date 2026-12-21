@@ -35,7 +35,7 @@ export function answerSources(available:ReadonlyMap<string,UsedNote>) {
   function notes(report?:ChatArticleReadReport, edit?:CorrectionProposal) {
     const links=new Map<string,UsedNote>();
     function add(note?:UsedNote) {
-      if(!note || links.size>=8)return;
+      if(!note)return;
       // Distinct attachment ranges and events may share the same parent.
       const key=JSON.stringify([note.id,note.version,note.event,note.segment,note.segment && note.range]);
       if(!links.has(key))links.set(key,note);

@@ -315,7 +315,7 @@ export function memoryTools(
         options.status?.("Поиск в памяти телефона");
         const matches = await options.lookup(query);
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
-        const found=matchingSnippets(options.prompt,matches,query).slice(0,5);
+        const found=matchingSnippets(options.prompt,matches,query);
         found.forEach(turn.trackNote);
         const labels=usedNotes(found,"assistant").map(rememberSource);
         found.forEach(admitNoteHandle);

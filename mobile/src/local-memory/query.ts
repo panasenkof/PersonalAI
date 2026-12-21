@@ -104,24 +104,6 @@ function lexicalTerms(q:string){
   return {names,eligible};
 }
 
-/** Narrow automatic context only. Use all informative words in the bounded
- * prompt, including the middle omitted from the FTS query budget. */
-export function prefetchMatch(query:string){
-  const q=query.length>4096 ? query.slice(0,2048)+" "+query.slice(-2048) : query;
-  if(searchIdentifiers(q).length)return;
-  const stem=(s:string)=>wordStem(foldText(s));
-  const terms=new Set(lexicalTerms(q).eligible.filter(w=>/^\p{L}{3,}$/u.test(w)).map(stem));
-  if(terms.size<5)return;
-  return (body:string)=>{
-    const hits=new Set<string>();
-    for(const word of body.match(/\p{L}{3,}/gu)??[]){
-      const key=stem(word);
-      if(terms.has(key) && hits.add(key).size>=2)return true;
-    }
-    return false;
-  };
-}
-
 /** Searches from the most specific to the broadest. A question about the user
  * («что ты знаешь обо мне») returns one empty search: the latest records. */
 export function searchSteps(query: string): MemorySearchStep[] {

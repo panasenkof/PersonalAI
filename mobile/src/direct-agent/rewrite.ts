@@ -48,5 +48,5 @@ export async function searchRewritten(rewrite: QuestionRewrite, lookup: (q: stri
   }
   const boost = (n: MemorySnippet) =>
     (rewrite.person && (n.title + " " + n.body).toLowerCase().includes(rewrite.person.toLowerCase()) ? 0.01 : 0);
-  return [...found.values()].sort((a, b) => (b.score + boost(b.note)) - (a.score + boost(a.note)) || a.order - b.order).slice(0, 5).map(v => v.note);
+  return [...found.values()].sort((a, b) => (b.score + boost(b.note)) - (a.score + boost(a.note)) || a.order - b.order).map(v => v.note);
 }
