@@ -9,7 +9,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
 import * as Sharing from "expo-sharing";
 
-export type DiagnosticSettings = { enabled: boolean; includeContent: boolean };
+export type DiagnosticSettings = { enabled: boolean; includeContent: boolean; answerConsent?: true };
 export type DiagnosticFile = { name: string; size: number };
 export type DiagnosticTrace = (event: string, fields?: Record<string, unknown>, content?: Record<string, string>) => void;
 
@@ -30,6 +30,13 @@ async function directory(profile: string): Promise<Directory> {
 }
 const settingKey = async (profile: string) => "persai.diag." + await profileHash(profile);
 
+// Older installations never agreed to saving replies derived from protected sources.
+function checkedSettings(value: Partial<DiagnosticSettings>): DiagnosticSettings {
+  const enabled = value.enabled === true;
+  const includeContent = enabled && value.includeContent === true;
+  return { enabled, includeContent, ...(includeContent && value.answerConsent === true ? {answerConsent:true} : {}) };
+}
+
 export async function getDiagnosticSettings(profile: string): Promise<DiagnosticSettings> {
   if (cache.has(profile)) return cache.get(profile)!;
   if (loading.has(profile)) return loading.get(profile)!;
@@ -38,7 +45,7 @@ export async function getDiagnosticSettings(profile: string): Promise<Diagnostic
       const raw = await SecureStore.getItemAsync(await settingKey(profile));
       const saved = raw ? JSON.parse(raw) as Partial<DiagnosticSettings> : {};
       // A settings change may have completed while SecureStore was reading.
-      const value = { enabled: saved.enabled === true, includeContent: saved.enabled === true && saved.includeContent === true };
+      const value = checkedSettings(saved);
       if (!cache.has(profile)) cache.set(profile, value);
       return value;
     } catch {
@@ -53,7 +60,7 @@ export async function getDiagnosticSettings(profile: string): Promise<Diagnostic
 }
 
 export async function setDiagnosticSettings(profile: string, value: DiagnosticSettings): Promise<void> {
-  const checked = { enabled: value.enabled === true, includeContent: value.enabled === true && value.includeContent === true };
+  const checked = checkedSettings(value);
   await SecureStore.setItemAsync(await settingKey(profile), JSON.stringify(checked));
   cache.set(profile, checked);
 }
@@ -141,23 +148,39 @@ function buildEvidence() {
 
 export function diagnosticTrace(profile: string, conversation: string, turn: string): DiagnosticTrace {
   let sequence = 0;
+  let started: Promise<DiagnosticSettings> | undefined;
   return (event, fields = {}, content) => {
+    if (event === "turn.start") started = getDiagnosticSettings(profile);
     if (cache.get(profile)?.enabled === false) return;
     const time = new Date().toISOString();
     const seq = ++sequence;
-    const atEvent = getDiagnosticSettings(profile);
+    const atStart = started;
+    const atEvent = event === "turn.start" && started ? started : getDiagnosticSettings(profile);
     // Never throw into chat flow. All writes are serialized and fail closed.
     void enqueue(async () => {
       const settings = await atEvent;
+      const sameSession = !atStart || settings === await atStart;
       if (!settings.enabled || settings !== cache.get(profile)) return;
+      const full = sameSession && settings.answerConsent === true && atStart !== undefined;
+      const protectedAnswer = event === "turn.completed" && fields.answerPolicy !== "opt_in";
+      const include = settings.includeContent && sameSession && (!protectedAnswer || full);
       const cuts: Cuts = { chars:0, items:0, fields:0, nested:0 };
       const entry: Record<string, unknown> = {
         format: 2, time, seq, event: event.slice(0, 80), conversation, turn,
         ...(event === "turn.start" ? buildEvidence() : {}),
-        contentMode: !settings.includeContent ? "metadata" : content ? "included" : "not_supplied",
+        contentMode: !settings.includeContent ? "metadata" : !sameSession ? "settings_changed"
+          : !include ? "consent_required" : content ? "included" : "not_supplied",
         data: clean(fields, cuts),
       };
-      if (settings.includeContent && content) entry.content = clean(content, cuts);
+      if (include && content) {
+        // Only the final visible exchange may exceed the excerpt limit.
+        // Never lift the cap for tool payloads or export a provider envelope.
+        if (full && event === "turn.completed" && typeof content.answer === "string")
+          entry.content = { answer: redactDiagnostic(content.answer) };
+        else if (full && event === "turn.start" && typeof content.prompt === "string")
+          entry.content = { prompt: redactDiagnostic(content.prompt) };
+        else entry.content = clean(content, cuts);
+      }
       if (Object.values(cuts).some(n => n > 0)) entry.truncated = cuts;
       await append(profile, entry);
     }).catch(() => {});

@@ -597,12 +597,6 @@ export class DirectChatStore {
       const c = this.snapshot.conversations.find(c => c.id === id);
       if (!c || this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
-      trace("turn.completed", { elapsedMs: Date.now() - startedAt, requests: result.requests,
-        answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0,
-        answerPolicy: intent?.inboxApprovalRowId ? "inbox" : protectedResult ? "protected" : "opt_in",
-        noteDependencies: result.noteSources?.length ?? 0, historyDependencies: result.historySources?.length ?? 0,
-        proposals: result.proposalIds?.length ?? 0, hasReport: Boolean(result.articleReadReport) },
-        intent?.inboxApprovalRowId || protectedResult ? undefined : { answer: result.text, sources: result.sources.join("\n") });
       if(result.correctionProposal)trace("memory.correction_preview",{transition:!!result.correctionProposal.transition});
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");
@@ -658,7 +652,13 @@ export class DirectChatStore {
           !this.snapshot.conversations.some(row=>row.id===id&&!row.deleting))
           throw new Error("conversation_unavailable_after_context_commit");
       }
-      this.update(id,patch);
+      const published = this.update(id,patch);
+      if (published) trace("turn.completed", { elapsedMs: Date.now() - startedAt, requests: result.requests,
+        answerChars: view.row.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0,
+        answerPolicy: intent?.inboxApprovalRowId ? "inbox" : protectedResult ? "protected" : "opt_in",
+        noteDependencies: result.noteSources?.length ?? 0, historyDependencies: result.historySources?.length ?? 0,
+        proposals: result.proposalIds?.length ?? 0, hasReport: Boolean(result.articleReadReport) },
+        { answer: view.row.text, sources: result.sources.join("\n") });
     } catch (e) {
       trace("turn.failed", { elapsedMs: Date.now() - startedAt, aborted: aborter.signal.aborted,
         accepted, errorType: (e as Error)?.name || "Error" },
@@ -685,7 +685,13 @@ export class DirectChatStore {
       this.requests.delete(id);
       cancel();
       const final = this.update(id, { accepting:undefined, busy: false, progress: "", progressSince: undefined, streamText: undefined });
-      if (final) await this.persist(final).catch(() => {});
+      // The writer can resolve without a commit (deleted chat, disposed store).
+      // Observe its existing acknowledgement without retrying or adding writes.
+      let outcome = "skipped";
+      if (final) await this.persist(final, () => { outcome = "committed"; })
+        .catch(() => { outcome = "failed"; });
+      trace("turn.persistence", { outcome, includesAnswer: final?.rows.at(-1)?.id === answerRowId,
+        elapsedMs: Date.now() - startedAt });
     }
   }
   /** Re-run the last submitted turn without borrowing the draft slot. */

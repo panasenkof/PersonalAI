@@ -1,5 +1,5 @@
 import { useFocusEffect } from "@react-navigation/native";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import Constants from "expo-constants";
 import { ActivityIndicator, Pressable, ScrollView, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,6 +16,11 @@ import type { AndroidCrash } from "../direct-agent/android-crash-diagnostics";
 /** Temporary QA-only screen. Files are private; nothing is uploaded automatically. */
 export function DiagnosticLogsScreen() {
   const profile = useProfile();
+  // Keep pending confirmations and in-flight reads scoped to their original profile.
+  return <ProfileDiagnostics key={profile} profile={profile} />;
+}
+
+function ProfileDiagnostics({ profile }: { profile: string }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const [prefs, setPrefs] = useState<DiagnosticSettings>(DEFAULT_DIAGNOSTICS);
@@ -26,8 +31,7 @@ export function DiagnosticLogsScreen() {
   const operationPending = useRef(false);
   const [notice, setNotice] = useState("");
   const [clearScope, setClearScope] = useState<{ profile: string; names: string[] } | null>(null);
-  // A pending destructive confirmation must never survive a profile switch.
-  useEffect(() => { setClearScope(null); }, [profile]);
+  const [consentProfile, setConsentProfile] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const card = { backgroundColor: t.panel, borderWidth: 1, borderColor: t.line, borderRadius: 18, padding: 16 };
   const refresh = useCallback(async () => {
@@ -48,6 +52,7 @@ export function DiagnosticLogsScreen() {
       ]).then(([settings, files]) => {
         if (current) {
           setPrefs(settings); setLogs(files);
+          if (settings.enabled && !settings.answerConsent) setConsentProfile(profile);
           try {
             const native = systemCrashDiagnosticsAvailable();
             setCrashAvailable(native); setCrashes(native ? recentAndroidCrashes() : []);
@@ -59,7 +64,7 @@ export function DiagnosticLogsScreen() {
         }
       }).catch(() => { if (current) { setNotice("Не удалось прочитать диагностику"); setReady(true); } });
     }
-    return () => { current = false; setClearScope(null); };
+    return () => { current = false; setClearScope(null); setConsentProfile(null); };
   }, [profile]));
   const run = async (operation: () => Promise<void>, success?: string) => {
     if (!profile || busy || operationPending.current) return;
@@ -80,7 +85,13 @@ export function DiagnosticLogsScreen() {
   };
   const update = (next: DiagnosticSettings) => void run(async () => {
     await setDiagnosticSettings(profile!, next);
+    setPrefs(next);
   });
+  const confirmRecording = () => {
+    if (!profile || consentProfile !== profile || !ready || busy) return;
+    setConsentProfile(null);
+    update({ enabled: true, includeContent: true, answerConsent: true });
+  };
   const confirmClear = () => {
     if (!profile || !ready || busy || !logs.length) return;
     setClearScope({ profile, names: logs.map(file => file.name).sort() });
@@ -103,24 +114,23 @@ export function DiagnosticLogsScreen() {
     <View style={{ ...card, gap: 10 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
         <Text style={{ color: t.text, fontSize: 16, fontWeight: "700", flex: 1 }}>{title}</Text>
-        <Switch accessibilityLabel={title} disabled={disabled || busy || !ready} value={checked} onValueChange={change} />
+        <Switch style={{ minHeight: 48 }} accessibilityLabel={title} disabled={disabled || busy || !ready} value={checked} onValueChange={change} />
       </View>
       <Text style={{ color: t.muted, lineHeight: 20 }}>{detail}</Text>
     </View>;
   return <><ScrollView style={{ flex: 1, backgroundColor: t.bg }} contentContainerStyle={{ padding: 18, paddingBottom: insets.bottom + 30, gap: 14 }}>
     <Text style={{ color: t.text, fontSize: 24, fontWeight: "800" }}>Диагностика PersAI</Text>
     <Text style={{ color: t.muted, lineHeight: 21 }}>Временная функция для тестирования PersAI. Журналы JSONL сохраняются только во внутреннем хранилище приложения. Они не отправляются разработчикам автоматически.</Text>
-    {control("Записывать диагностические события",
-      "Этапы обработки вопроса, решения о поиске, вызовы LLM, инструменты, время и ошибки. По умолчанию отключено.",
-      prefs.enabled, false, enabled => update({ enabled, includeContent: enabled && prefs.includeContent }))}
-    {control("Включить тексты запросов и ответов",
-      "Для детального анализа LLM. Файл может содержать личные сведения из диалога, поэтому включайте только на время воспроизведения ошибки и проверяйте перед отправкой. Ключи маскируются по типовым шаблонам, но полная автоматическая очистка личных данных не гарантируется.",
-      prefs.includeContent, !prefs.enabled, includeContent => update({ enabled: true, includeContent }))}
-    <Text style={{ color: t.muted, lineHeight: 21 }}>Хранение: до 7 дней, не более 12 файлов примерно по 2 МБ. После отключения уже собранные журналы сохраняются до удаления или истечения срока хранения.</Text>
+    {control("Записывать диагностику",
+      prefs.enabled && !prefs.answerConsent
+        ? "Действует прежний режим. Чтобы записывать ответы по памяти и прошлым чатам, выключите и снова включите диагностику."
+        : "В журнал попадут вопросы, ответы, этапы поиска, вызовы ИИ, время и ошибки. После проверки выключите запись.",
+      prefs.enabled, !profile, enabled => enabled ? setConsentProfile(profile) : update(DEFAULT_DIAGNOSTICS))}
+    <Text style={{ color: t.muted, lineHeight: 21 }}>До 12 файлов примерно по 2 МБ. При записи удаляются журналы старше 7 дней. Выключение диагностики сохраняет файлы. Удалить их можно внизу экрана.</Text>
     <View style={{ gap: 9 }}>
       <Text accessibilityRole="header" style={{ color: t.text, fontSize: 20, fontWeight: "700" }}>Сбои Android ({crashes.length})</Text>
       <Text style={{ color: t.muted, lineHeight: 20 }}>
-        История вылетов и зависаний Android за последние 7 дней. Для новых Java-сбоев приложение также пытается сохранить стек ошибки в приватном хранилище. Доступно после повторного запуска; отправка — только вручную.
+        История вылетов и зависаний Android за последние 7 дней. Для новых Java-сбоев приложение также пытается сохранить стек ошибки в приватном хранилище. Отчёт доступен после повторного запуска. Отправить его можно вручную.
       </Text>
       {!crashAvailable ? <Text style={{ color: t.muted }}>Системная диагностика недоступна в этой сборке или на устройстве.</Text> :
         crashes.length === 0 ? <Text style={{ color: t.muted }}>Недавних сбоев не обнаружено.</Text> : crashes.map(crash =>
@@ -162,5 +172,10 @@ export function DiagnosticLogsScreen() {
       message={`Файлов диагностики для удаления: ${clearScope?.names.length ?? 0}. Восстановить их нельзя. Заметки и диалоги сохранятся.`}
       confirmLabel="Удалить журналы" cancelLabel="Оставить журналы" danger disabled={busy || !ready}
       onCancel={() => setClearScope(null)} onConfirm={finishClear} />
+    <NebulaConfirmSheet visible={!!profile && consentProfile === profile}
+      title="Записывать вопросы и ответы?"
+      message="Журнал сохранит новые вопросы и ответы целиком, включая сведения из памяти, прошлых чатов и входящих. В него могут попасть черновики, результаты поиска и личные данные. Типовые ключи доступа маскируются. Файлы останутся на телефоне до ручной отправки."
+      confirmLabel="Включить запись" cancelLabel={prefs.enabled ? "Оставить как было" : "Отмена"}
+      disabled={busy || !ready} onCancel={() => setConsentProfile(null)} onConfirm={confirmRecording} />
   </>;
 }

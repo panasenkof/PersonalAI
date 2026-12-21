@@ -8,6 +8,9 @@ export function historyEvidence(rows: ChatRow[], history: AgentTurn[]) {
   // is also protected. Do not match previous messages by text or role alone.
   return {
     storedRows: rows.length, previousRole: last?.role ?? null,
+    previousTurn: last?.role === "assistant" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(last.id)
+      ? last.id : undefined,
+    previousChars: last?.text.length ?? 0,
     previousHistoryGuard: Boolean(last?.historySources),
     previousHistorySources: last?.historySources?.length ?? 0,
     previousHistoryLinks: last?.historyCitations?.length ?? 0,

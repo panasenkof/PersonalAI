@@ -132,7 +132,7 @@ test("ordered trace identifies build, missing content, redaction and truncation"
   trace("turn.start",{maxOutputTokens:4000,accessToken:123,outputTokens:"SECRET"},
     {prompt:'{"api_key":"HIDDEN","password":"one more HIDDEN"} '+ "а".repeat(6000)});
   trace("agent.tools_available",{names:Array(25).fill("safe")});
-  trace("turn.completed",{answerPolicy:"protected"});
+  trace("turn.completed",{answerPolicy:"protected"},{answer:"HIDDEN"});
   const [file]=await listDiagnosticFiles("alpha");
   const raw=mockFileContents.get(path(file.name))!;
   const rows=raw.trim().split("\n").map(line=>JSON.parse(line));
@@ -141,7 +141,7 @@ test("ordered trace identifies build, missing content, redaction and truncation"
     contentMode:"included",data:{maxOutputTokens:4000,accessToken:"[REDACTED]",outputTokens:"[REDACTED]"}});
   expect(rows[0].truncated.chars).toBeGreaterThan(0);
   expect(rows[1].truncated.items).toBe(5);
-  expect(rows[2].contentMode).toBe("not_supplied");
+  expect(rows[2].contentMode).toBe("consent_required");
   expect(rows[2].content).toBeUndefined();
   expect(raw).not.toMatch(/DO_NOT_LOG|HIDDEN|SECRET/);
 });
@@ -161,12 +161,51 @@ test("turns interleave independently, metadata never measures suppressed content
   expect(rows[2].data).toEqual({inputTokens:123,outputTokens:20});
 });
 
-test("protected follow-up: on-device trace and outbound body agree at all three privacy settings",async()=>{
+const confirmed = { enabled: true, includeContent: true, answerConsent: true } as const;
+
+test.each(["inbox","protected","opt_in"])("confirmed logging preserves long visible exchanges for %s", async answerPolicy => {
+  await setDiagnosticSettings("alpha", confirmed);
+  resetDiagnosticsForTests();
+  expect(await getDiagnosticSettings("alpha")).toEqual(confirmed);
+  expect((await getDiagnosticSettings("beta")).answerConsent).toBeUndefined();
+  const trace = diagnosticTrace("alpha","chat","long");
+  const prompt = "в".repeat(9000) + "\nпоследний вопрос";
+  const answer = "а".repeat(9000) + "\nитого 11 400 ₽";
+  trace("turn.start", {}, {prompt});
+  trace("turn.completed", {answerPolicy}, {answer:answer+' Bearer sk-1234567890 {"password":"private value"}',sources:"SOURCE_ONLY"});
+  const [file] = await listDiagnosticFiles("alpha");
+  const raw = mockFileContents.get(path(file.name))!;
+  const rows = raw.trim().split("\n").map(line=>JSON.parse(line));
+  expect(rows).toHaveLength(2);
+  expect(rows[0].content).toEqual({prompt});
+  expect(rows[1].contentMode).toBe("included");
+  expect(rows[1].content.answer).toBe(answer+' Bearer [REDACTED] {"password":"[REDACTED]"}');
+  expect(rows[1].truncated).toBeUndefined();
+  expect(raw).not.toMatch(/SOURCE_ONLY|1234567890|private value/);
+  expect(Sharing.shareAsync).not.toHaveBeenCalled();
+});
+
+test.each([true,false])("enabling or re-enabling mid-turn never backfills answers (started enabled %s)", async enabled => {
+  await setDiagnosticSettings("alpha", {...confirmed,enabled});
+  const trace = diagnosticTrace("alpha","chat","old");
+  trace("turn.start");
+  await listDiagnosticFiles("alpha");
+  await setDiagnosticSettings("alpha", {...confirmed,enabled:false});
+  expect(await getDiagnosticSettings("alpha")).toEqual({enabled:false,includeContent:false});
+  await setDiagnosticSettings("alpha",confirmed);
+  trace("turn.completed", {answerPolicy:"protected"}, {answer:"OLD_ANSWER"});
+  const [file] = await listDiagnosticFiles("alpha");
+  const raw = mockFileContents.get(path(file.name))!;
+  expect(JSON.parse(raw.trim().split("\n").at(-1)!).contentMode).toBe("settings_changed");
+  expect(raw).not.toContain("OLD_ANSWER");
+});
+
+test("protected follow-up: outbound body stays identical with diagnostics off, metadata, legacy and confirmed content",async()=>{
   const bodies:string[]=[];
-  for(const [enabled,includeContent] of [[false,false],[true,false],[true,true]]){
-    await setDiagnosticSettings("alpha",{enabled,includeContent});
+  for(const [enabled,includeContent,allowAnswers] of [[false,false,false],[true,false,false],[true,true,false],[true,true,true]]){
+    await setDiagnosticSettings("alpha",allowAnswers ? confirmed : {enabled,includeContent});
     const rows=[{id:"q",role:"user" as const,text:"Первый вопрос"},
-      {id:"a",role:"assistant" as const,text:"HIDDEN_PRIOR",historyCitations:[],
+      {id:"55bba188-3333-4444-a222-115588ee3131",role:"assistant" as const,text:"HIDDEN_PRIOR",historyCitations:[],
         historySources:Array.from({length:5},(_,i)=>({role:"user" as const,rowId:"r"+i,
           conversationId:"other",version:"a".repeat(64)}))}];
     const repo={load:async()=>[{id:"fixture",title:"",createdAt:"now",updatedAt:"now",
@@ -174,7 +213,7 @@ test("protected follow-up: on-device trace and outbound body agree at all three 
     const transport=jest.fn(async(_url:unknown,init:any)=>{
       bodies.push(init.body);
       return {ok:true,status:200,json:async()=>({usage:{prompt_tokens:1234,completion_tokens:22},
-        choices:[{message:{role:"assistant",content:"HIDDEN_FINAL [[M1]]"},finish_reason:"stop"}]})};
+        choices:[{message:{role:"assistant",content:"RESULT_FINAL [[M1]]"},finish_reason:"stop"}]})};
     });
     const date="2026-01-02T03:04:05.000Z";
     const store=new DirectChatStore("alpha",repo,options=>{
@@ -190,22 +229,46 @@ test("protected follow-up: on-device trace and outbound body agree at all three 
       expect(transport).toHaveBeenCalledTimes(1);
       expect(bodies.at(-1)).not.toContain("HIDDEN_PRIOR");
       expect(bodies.at(-1)).toContain("Первый вопрос");
-      expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toBe("HIDDEN_FINAL");
+      expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toBe("RESULT_FINAL");
       const files=await listDiagnosticFiles("alpha");
       if(!enabled){ expect(files).toHaveLength(0); continue; }
       const raw=mockFileContents.get(path(files[0].name))!;
       const entries=raw.trim().split("\n").map(line=>JSON.parse(line));
       const event=(name:string)=>entries.find(row=>row.event===name);
       expect(event("turn.history").data).toMatchObject({previousHistoryGuard:true,
+        previousTurn:rows[1].id,previousChars:rows[1].text.length,
         previousHistorySources:5,previousHistoryLinks:0,preparedRoles:["user"]});
       expect(event("agent.history").data.validatedRoles).toEqual(["user"]);
       expect(event("llm.dispatch").data.roles).toEqual(["system","user","user"]);
       expect(event("llm.request_completed").data).toMatchObject({inputTokens:1234,outputTokens:22});
       expect(event("turn.completed").data.answerPolicy).toBe("protected");
-      expect(event("turn.completed").content).toBeUndefined();
+      expect(event("turn.completed").content).toEqual(allowAnswers ? {answer:"RESULT_FINAL"} : undefined);
+      expect(event("turn.persistence").data).toMatchObject({outcome:"committed",includesAnswer:true});
+      expect(raw.includes("RESULT_FINAL")).toBe(allowAnswers);
       expect(Boolean(event("turn.start").content)).toBe(includeContent);
       expect(raw).not.toContain("HIDDEN_");
     }finally{ store.dispose(); await deleteDiagnosticFiles("alpha"); }
   }
   expect(new Set(bodies).size).toBe(1);
+});
+
+test("the published reply and a failed final save are independently observable without extra writes", async () => {
+  await setDiagnosticSettings("alpha",confirmed);
+  const save = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error("PRIVATE_DISK_DETAILS"));
+  const repo = {load:async()=>[{id:"fixture",title:"",createdAt:"now",updatedAt:"now",
+    drafts:[],question:"Вопрос",rows:[]}],save,remove:async()=>{}};
+  const store = new DirectChatStore("alpha",repo,async()=>({text:"Ответ",requests:1,sources:[]}));
+  try {
+    await store.initialize();
+    await store.send({provider:"openai-compatible",apiKey:"HIDDEN_KEY",model:"fixture-model",
+      baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false});
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().error).toMatch(/Не удалось сохранить историю/);
+    const [file] = await listDiagnosticFiles("alpha");
+    const raw = mockFileContents.get(path(file.name))!;
+    const entries = raw.trim().split("\n").map(line=>JSON.parse(line));
+    expect(entries.find(row=>row.event==="turn.completed").content.answer).toBe("Ответ");
+    expect(entries.at(-1)).toMatchObject({event:"turn.persistence",data:{outcome:"failed",includesAnswer:true}});
+    expect(raw).not.toContain("PRIVATE_DISK_DETAILS");
+  } finally { store.dispose(); }
 });
