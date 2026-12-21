@@ -160,7 +160,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   }
   let citedReport:DirectResult["articleReadReport"];
   function finalReply(raw:string) {
-    return chosen.bind(verifiedText(raw));
+    const text=chosen.bind(verifiedText(raw));
+    const warning=memory.coverageWarning();
+    return text && warning ? text+"\n\n"+warning : text;
   }
   function verifiedText(raw:string):string | undefined {
     citedReport=undefined;

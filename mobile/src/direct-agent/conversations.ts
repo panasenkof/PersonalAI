@@ -211,7 +211,7 @@ export function parseConversation(json: string): SavedConversation | null {
     const rr = r.articleReadReport;
     const refs=r.role==="assistant" && "noteSources" in r ? parseNoteSources(r.noteSources):undefined;
     const ordinary=rr?.kind==="cited_note_reads" && Array.isArray(rr.entries) &&
-      rr.entries.length>0 && rr.entries.length<=24 &&
+      rr.entries.length>0 && refs && rr.entries.length<=refs.length &&
       new Set(rr.entries.map((e:any)=>e?.id)).size===rr.entries.length;
     const handles=ordinary ? rr.entries.map((e:any)=>refs?.find(n=>!n.originRowId && !n.event && !n.segment &&
       n.id===e?.id && n.version===e?.version)) :

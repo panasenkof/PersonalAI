@@ -634,3 +634,86 @@ test("D04: reading the parent keeps the verified observation link through reload
     expect(await f.repo.noteSourcesCurrent([ref])).toBe(false);
   } finally {f.sql.close();}
 });
+
+test.each([[60,"₽","покупок","6 000 ₽",50],[113,"л","заправок","11 300 л",50],
+  [365,"₽","покупок","36 500 ₽",200]] as const)(
+  "X007–009: %i notes across pages, amounts in %s, automatic calculation with reopenable sources",
+  async(count,unit,topic,expected,limit)=>{
+    const f=fixture();
+    try{
+      for(let i=0;i<count;i++)await saveApprovedNote("dialogue-fixture",{
+        title:"Операция "+i,body:"2025-"+String(i%12+1).padStart(2,"0")+"-10. Чек TX-"+(i+1)+" на 100 "+unit+".",
+        kind:"note",section:"notes",
+      },f.repo);
+      const prompt="Посчитай итог всех "+topic+" за 2025 год.";
+      const scope={readPage:true,periodFrom:"2025-01-01",periodBefore:"2026-01-01",limit};
+      const script:LLMReply[]=[];
+      for(let start=0;start<count;start+=limit){
+        const args:Record<string,unknown>={...scope};
+        script.push({tool:"list_local_notes",args,inspect:payload=>{
+          if(!start)return;
+          const previous=JSON.parse(payload.messages.at(-1).content);
+          expect(previous.hasMore).toBe(true);
+          expect(previous.records).toHaveLength(limit);
+          expect(previous.records.at(-1).citeAs).toBe("N"+start);
+          Object.assign(args,previous.nextCursor);
+        }});
+      }
+      script.push({tool:"read_local_note",args:{totals:[{at:"N1-N"+count,role:"add",target:null}]},
+        inspect:payload=>{
+          const page=JSON.parse(payload.messages.at(-1).content);
+          expect(page.hasMore).toBe(false);
+          expect(page.metadataCoverage).toBe("complete_for_filter");
+          expect(page.records.at(-1)).toMatchObject({citeAs:"N"+count,quantities:[{literal:"100 "+unit}]});
+        }});
+      const list=jest.fn((...args:Parameters<NonNullable<DirectAgentOptions["list"]>>)=>
+        listAllowedNotes(f.sql as never,...args));
+      const {answer}=await f.run(prompt,script,[],{
+        list,
+        verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);},
+      });
+      expect(list).toHaveBeenCalledTimes(Math.ceil(count/50));
+      expect(answer.requests).toBe(Math.ceil(count/limit)+1);
+      expect(answer.text).toContain("Подытог по выбранным позициям — "+expected+".");
+      expect(answer.text).toContain("[[S"+count+":");
+      expect(answer.text).not.toContain("не завершён");
+      expect(answer.articleReadReport?.entries).toHaveLength(count);
+      const restored=parseConversation(JSON.stringify({id:"test",createdAt:"now",updatedAt:"now",
+        rows:[{...answer,id:"r",role:"assistant"}]}));
+      expect(restored?.rows[0].articleReadReport).toEqual(answer.articleReadReport);
+    }finally{f.sql.close();}
+  },30000);
+
+test("X007: a change on the phone between two internal SQL pages invalidates the combined selection",async()=>{
+  const f=fixture();
+  try{
+    for(let i=0;i<51;i++)await saveApprovedNote("dialogue-fixture",{
+      title:"Чек "+i,body:"2025-03-01. Покупка на 100 ₽.",kind:"note",section:"notes",
+    },f.repo);
+    let pages=0;
+    const {answer}=await f.run("Что известно за 2025 год?",[
+      {tool:"list_local_notes",args:{readPage:true,limit:200,periodFrom:"2025-01-01",periodBefore:"2026-01-01"}},
+      {answer:"Данные изменились, расчёт не выполнен.",inspect:payload=>{
+        const tool=JSON.parse(payload.messages.at(-1).content);
+        expect(tool.error).toBe("catalog_changed");
+        expect(tool.records).toBeUndefined();
+      }},
+    ],[],{
+      lookup:async()=>[],verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);},
+      list:async(scope,previous)=>{
+        const page=await listAllowedNotes(f.sql as never,scope,previous);
+        if(++pages===1){
+          const first=page.records[0];
+          await f.repo.reviseEntity(first.id,first.version,{
+            type:"note",title:"Исправленный чек",body:"2025-03-01. Покупка на 150 ₽.",
+          },"Поправка в другой беседе");
+        }
+        return page;
+      },
+    });
+    expect(pages).toBe(1);
+    expect(f.read).not.toHaveBeenCalled();
+    expect(answer.articleReadReport).toBeUndefined();
+    expect(answer.text).not.toContain("₽");
+  }finally{f.sql.close();}
+});

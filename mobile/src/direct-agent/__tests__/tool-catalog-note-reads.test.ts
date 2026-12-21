@@ -622,3 +622,71 @@ test("X009: transfer a forecast as written, recheck its citation and reject a fa
   expect(verifyNotes).toHaveBeenCalledWith([ref]);
   expect(next.finalReply("Другая строка")).toContain("| 1 | За два месяца 7600 ₽ [[S1:0-6]] |");
 });
+
+test("paged totals: an interrupted scan stays visibly partial, even for an otherwise valid sum",async()=>{
+  const text="2025-02-01 оплата 100 ₽.";
+  const page={scope:"standard_active_notes",records:[{id:"receipt",version:1}],hasMore:true,
+    metadataCoverage:"partial",nextCursor:{beforeUpdatedAt:"2026-03-01T12:00:00.000Z",beforeId:"receipt"}};
+  const list=jest.fn().mockResolvedValue(page);
+  const read=jest.fn().mockResolvedValue({id:"receipt",title:"Счёт",revision:1,offset:0,content:text,
+    totalChars:text.length,hasMore:false,evidence:{recordId:"receipt",recordVersion:1,startChar:0,endChar:text.length,coverage:"complete"}});
+  const catalog=createToolCatalog({settings,prompt:"Итог за 2025 год",history:[],
+    lookup:jest.fn(),read,list,verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+  const scope={readPage:true,periodFrom:"2025-01-01",periodBefore:"2026-01-01"};
+  for(const bad of [{readPage:true},{...scope,readPage:"true"},{...scope,readPage:false},
+    {...scope,knownBefore:"2025-06-01"},{...scope,periodBefore:scope.periodFrom}]){
+    expect(await catalog.run("list_local_notes",bad)).toHaveProperty("error");
+  }
+  expect(list).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  const result=await catalog.run("list_local_notes",scope);
+  expect(result).toMatchObject({records:[{citeAs:"N1",quantities:[{literal:"100 ₽"}]}]});
+  expect(await catalog.run("list_local_notes",{...scope,query:"Счёт",...page.nextCursor}))
+    .toHaveProperty("error","invalid_catalog_cursor");
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(catalog.finalReply("Сумма 100 ₽.")).toContain("Обход записей не завершён");
+  const start=text.indexOf("100");
+  const totals=[{at:"N1:"+start+"-"+(start+5),role:"add",target:null}];
+  expect(await catalog.run("read_local_note",{totals})).toHaveProperty("scope","checked_note_quantities");
+  const reply=catalog.finalReply("Итого 999 ₽.");
+  expect(reply).toContain("Подытог по выбранным позициям — 100 ₽.");
+  expect(reply).toContain("Обход записей не завершён");
+  expect(reply).not.toContain("999");
+});
+
+test("page excerpts retain a warning until the missing tail is read and verified",async()=>{
+  const body="2025-02-01 оплата 100 ₽. "+"x".repeat(513);
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[{id:"tail",version:1}],
+    hasMore:false,metadataCoverage:"complete_for_filter"});
+  const read=jest.fn().mockImplementation(async(id:string,version:number,offset:number,budget:number)=>{
+    const content=body.slice(offset,offset+budget),end=offset+content.length,hasMore=end<body.length;
+    return {id,title:"Счёт",revision:version,offset,content,totalChars:body.length,hasMore,
+      ...(hasMore?{nextOffset:end}:{}),evidence:{recordId:id,recordVersion:version,startChar:offset,endChar:end,
+        coverage:offset===0&&!hasMore?"complete":"excerpt"}};
+  });
+  const catalog=createToolCatalog({settings,prompt:"Прочитай счета",history:[],
+    lookup:jest.fn(),read,list,verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+  expect(await catalog.run("list_local_notes",{query:"Счёт",readPage:true})).toMatchObject({
+    hasMore:false,records:[{status:"partial_saved_note",nextOffset:500}]});
+  expect(catalog.finalReply("Ответ.")).toContain("Прочитано не полностью");
+  await catalog.run("read_local_note",{id:"tail",version:1,offset:500});
+  expect(catalog.finalReply("Ответ.")).toBe("Ответ.");
+});
+
+test("wide reviews cannot promote a repeated ID, changed version, or a cursor with a different filter",async()=>{
+  for(const version of [1,2]){
+    const first={id:"receipt",version:1},stamp="2026-03-01T12:00:00.000Z";
+    const list=jest.fn().mockResolvedValueOnce({scope:"standard_active_notes",records:[first],hasMore:true,
+      nextCursor:{beforeUpdatedAt:stamp,beforeId:first.id,query:"other",limit:999}})
+      .mockResolvedValueOnce({scope:"standard_active_notes",records:[{...first,version}],hasMore:false});
+    const read=jest.fn();
+    const cat=createToolCatalog({settings,prompt:"Сводка",history:[],lookup:jest.fn(),read,list,
+      verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
+    for(const bad of [{query:"чек",limit:51},{query:"чек",readPage:true,limit:201}])
+      expect(await cat.run("list_local_notes",bad)).toHaveProperty("error","invalid_catalog_arguments");
+    expect(list).not.toHaveBeenCalled();
+    expect(await cat.run("list_local_notes",{query:"чек",limit:200,readPage:true})).toHaveProperty("error","invalid_catalog_result");
+    expect(list).toHaveBeenLastCalledWith({query:"чек",limit:50,beforeUpdatedAt:stamp,beforeId:first.id},[first]);
+    expect(read).not.toHaveBeenCalled();
+  }
+});

@@ -1,4 +1,4 @@
-import {checkedTotals,quantityEvidence, exactSum} from "../verified-quantities";
+import {checkedTotals,expandQuantityRanges,quantityEvidence, exactSum} from "../verified-quantities";
 
 const read=(content:string,offset=0,hasMore=false)=>quantityEvidence({content,offset,hasMore});
 test("GAP-4: exact written values, checked sign, UTF-16 coordinates and dimensions",()=>{
@@ -32,7 +32,10 @@ test("GAP-4: unsupported, ambiguous and truncated values do not become smaller v
   expect(quantityEvidence({...passage,origin:{kind:"link_only"}})).toEqual([]);
   expect(quantityEvidence({...passage,origin:{kind:"mixed",textRanges:[{startChar:10,endChar:22}]}}))
     .toMatchObject([{startChar:16,endChar:21,literal:"120 ₽"}]);
-  expect(read("1 ₽. ".repeat(100))).toHaveLength(12);
+  const hundred=read("1 ₽. ".repeat(100));
+  expect(hundred).toHaveLength(100);
+  expect(hundred[99]).toMatchObject({startChar:495,endChar:498,literal:"1 ₽"});
+  expect(exactSum(hundred)).toBe("100 ₽");
 });
 
 test("GAP-4: sums use issued references, never proposed amounts, repeated handles or incompatible corrections",()=>{
@@ -83,4 +86,25 @@ test("equal amounts never authorize loss of a second transaction",()=>{
 test("a previous value cannot be counted a second time after an explicit correction",()=>{
   const values=new Map([["old",read("М8 700 ₽")[0]],["new",read("М8 720 ₽ вместо 700 ₽")[0]]]);
   expect(checkedTotals([...values.keys()].map(at=>({at,role:"add",target:null})),values)).toBeUndefined();
+});
+
+test("ranges are shorthand for complete, single-value notes and never authorize extra operands",()=>{
+  const keys=(n:number)=>"N"+n+":0-5";
+  const values=new Map(Array.from({length:60},(_,i)=>[keys(i+1),read("100 ₽")[0]] as const));
+  const add=(at:string)=>({at,role:"add",target:null});
+  const all=expandQuantityRanges([add("N1-N60")],values,()=>true);
+  expect(checkedTotals(all,values)).toContain("6 000 ₽");
+  const mixed=expandQuantityRanges([{...add("N1-N10"),role:"outside"},add("N11-N60")],values,()=>true);
+  expect(checkedTotals(mixed,values)).toContain("5 000 ₽");
+  expect(checkedTotals(mixed,values)).not.toContain("[[N10:");
+  for(const rows of [[add("N1-N59")],[add("N1-N30"),add("N30-N59")],[add("N60-N1")],
+    [add("N1-N9007199254740991")],[add("N1-N61")],[add("N1-N60"),add(keys(1))],
+    [{...add("N1-N60"),role:"copy",target:keys(1)}],[{...add("N1-N60"),value:999}]]){
+    expect(checkedTotals(expandQuantityRanges(rows,values,()=>true),values)).toBeUndefined();
+  }
+  expect(expandQuantityRanges([add("N1-N60")],values,i=>i!==60)).toBeUndefined();
+  values.set(keys(60),read("Отменено 100 ₽")[0]);
+  expect(checkedTotals(all,values)).toBeUndefined();
+  values.set("N60:9-14",read("500 ₽")[0]);
+  expect(expandQuantityRanges([add("N1-N60")],values,()=>true)).toBeUndefined();
 });

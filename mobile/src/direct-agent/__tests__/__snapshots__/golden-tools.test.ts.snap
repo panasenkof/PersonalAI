@@ -7,7 +7,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
     "definitions": [
       {
         "name": "search_local_notes",
-        "description": "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.",
+        "description": "Быстрый поиск по 1–3 словам, до 12 совпадений. Для полного списка используй list_local_notes. Найденный фрагмент не является полным чтением записи.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -135,7 +135,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
       },
       {
         "name": "search_local_notes",
-        "description": "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.",
+        "description": "Быстрый поиск по 1–3 словам, до 12 совпадений. Для полного списка используй list_local_notes. Найденный фрагмент не является полным чтением записи.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -365,7 +365,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
       },
       {
         "name": "list_local_notes",
-        "description": "Метаданные разрешённых заметок. Для обзора по датам событий укажи periodFrom и periodBefore. Без них текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.",
+        "description": "Список разрешённых заметок. limit до 50, с readPage=true до 200. Для обзора событий укажи periodFrom и periodBefore. Без периода и readPage текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -440,7 +440,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Обзор событий для query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."
+              "description": "Обзор событий с readPage=true, query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."
             },
             "periodBefore": {
               "type": [
@@ -448,6 +448,13 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "null"
               ],
               "description": "Конец периода событий YYYY-MM-DD исключительно. Без фильтра по дате сохранения."
+            },
+            "readPage": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "true — прочитать фрагменты для сводки и расчёта. Можно объединить до четырёх страниц по 50 записей и 6000 знаков. Для полного обзора за период можно без ключевых слов. Для одних метаданных null."
             },
             "limit": {
               "type": [
@@ -487,6 +494,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "unknownPublicationOnly",
             "periodFrom",
             "periodBefore",
+            "readPage",
             "limit",
             "beforeUpdatedAt",
             "beforeCreatedAt",
