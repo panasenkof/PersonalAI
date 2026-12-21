@@ -41,6 +41,11 @@ test("H-SAVE1b: planning selects an exact range and never copies attachment byte
 test("H-SAVE1b: changed dialogue or provider invalidates consent",()=>{
   const c=conversation(rows());
   const previous=planDialogueSummary(c,"all",settings.model,settings.provider);
+  c.rows[1].sentAt="2026-10-12T11:00:00.000Z";
+  const timed=planDialogueSummary(c,"all",settings.model,settings.provider);
+  expect(timed.source).toContain(c.rows[1].sentAt);
+  expect(timed.approvalKey).not.toBe(previous.approvalKey);
+  delete c.rows[1].sentAt;
   c.rows[1].text="Ответ изменён";
   expect(planDialogueSummary(c,"all",settings.model,settings.provider).approvalKey).not.toBe(previous.approvalKey);
   expect(planDialogueSummary(c,"all",settings.model,"different-provider").approvalKey).not.toBe(previous.approvalKey);

@@ -19,7 +19,7 @@ function noteTimes(entity:{created_at:string;updated_at:string}):NoteTimes {
     ? {versionRecordedAt:entity.updated_at}:{})};
 }
 
-export type MemorySnippet = { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
   repository?:SqliteMemoryRepository) {
   const db=repository || await localMemoryRepository(profile);
@@ -145,7 +145,7 @@ export async function searchApprovedNotes(
       const sourceOffset=!complete && text ? (range ? range.start+start : body.indexOf(text)) : -1;
       remaining-=text.length;
       snippets.push({
-        id:entity.id, ...match,
+        id:entity.id, ...noteTimes(entity), ...match,
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
         title:range!==undefined || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0,160),
         body:text,

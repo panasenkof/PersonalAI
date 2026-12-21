@@ -32,7 +32,7 @@ import type { SectionActionRequest, ChatSectionProposal } from "./section-action
 import type { ContextCandidate, ConversationContext } from "./conversation-context";
 
 
-export type AgentTurn = { articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
+export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
@@ -55,6 +55,7 @@ export type DirectAgentOptions = {
   settings: DirectAgentSettings;
   prompt: string;
   history: AgentTurn[];
+  promptSentAt?: string;
   /** Re-read with fresh scoped permissions, preserving order. No default grant. */
   approvedHistory?: (query?:string,room?:number) => Promise<{rows:readonly HistoryExcerpt[]; incomplete?:boolean}>;
   refineHistory?: (query:string) => Promise<{evidence?:string; incomplete:boolean}>;

@@ -149,7 +149,9 @@ test("DIALOGUE-02 SAVE-03/06 SEC-08: mid-dialogue source correction blocks stale
     expect(result.answer.requests).toBe(3);
     expect(await searchApprovedNotes("dialogue-fixture","тимьян",f.repo)).toEqual([]);
     const fresh=await searchApprovedNotes("dialogue-fixture","базилик",f.repo);
-    expect(fresh).toEqual([expect.objectContaining({id,version:2})]);
+    const revised=await f.repo.entity(id);
+    expect(fresh).toEqual([expect.objectContaining({id,version:2,
+      noteCreatedAt:revised!.created_at,versionRecordedAt:revised!.updated_at})]);
     await expect(readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo))
       .rejects.toThrow("stale_memory_version");
     expect((await readApprovedNote("dialogue-fixture",id,2,0,1200,f.repo)).content)
@@ -277,17 +279,19 @@ async function approveAndFind(f:ReturnType<typeof fixture>, draft:NoteProposal,
   question:string,query:string,other:string,options:Partial<DirectAgentOptions>={}) {
   expect(await f.lookup(query)).toEqual([]);
   const id=await saveApprovedNote("dialogue-fixture",draft,f.repo);
+  const saved=await f.repo.entity(id);
+  const times={noteCreatedAt:saved!.created_at,versionRecordedAt:saved!.updated_at};
   const {answer}=await f.run(question,[
     {tool:"search_local_notes",args:{query}},
     {answer:draft.body+" [[M1]]",inspect:payload=>{
       const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
-      expect(result.notes).toEqual([{id,version:1,title:draft.title,body:draft.body,linkAs:"[[M1]]"}]);
+      expect(result.notes).toEqual([{id,version:1,...times,title:draft.title,body:draft.body,linkAs:"[[M1]]"}]);
     }},
   ],[],options);
   expect(answer.memory?.map(note=>note.id)).toEqual([id]);
   expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
   const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
-  expect(source).toMatchObject({title:draft.title,content:draft.body,evidence:{recordId:id,recordVersion:1}});
+  expect(source).toMatchObject({...times,title:draft.title,content:draft.body,evidence:{recordId:id,recordVersion:1}});
   expect(await f.sql.getFirstAsync("SELECT count(*) AS n FROM memory_entities")).toEqual({n:1});
   return id;
 }

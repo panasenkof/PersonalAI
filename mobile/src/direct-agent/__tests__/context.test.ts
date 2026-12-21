@@ -93,6 +93,15 @@ test("questions about the user are answered from memory only", async () => {
   expect(transport).not.toHaveBeenCalled();
   expect(notify).not.toHaveBeenCalled();
 });
+test("active chat times follow the transmitted window, leaving missing and invalid dates unknown",async()=>{
+  const history=Array.from({length:9},(_,i)=>({role:"user" as const,content:"Строка "+i,
+    sentAt:i===0 ? "2026-01-01T10:00:00.000Z" : i===1 ? "invalid-time" :
+      i===8 ? "2026-01-10T18:00:00.000Z" : undefined}));
+  const {context}=await prepareDirectContext({...options("Когда я это писал?",jest.fn(async()=>[]),jest.fn()),history});
+  expect(context).not.toMatch(/2026-01-01T10:00:00.000Z|invalid-time/);
+  expect(context).toContain(JSON.stringify([{номер:8,role:"user",sentAt:history[8].sentAt}]));
+});
+
 test("the model is told today's date from the phone clock", async () => {
   const { todayLine } = require("../context");
   expect(todayLine(new Date(2026, 9, 15, 15, 22))).toContain("Сегодня 15 октября 2026 г., четверг, 15:22");
