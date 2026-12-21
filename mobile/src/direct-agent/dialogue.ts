@@ -1,4 +1,5 @@
 import type { ChatRow } from "./conversations";
+import { isRecordedInstant } from "../local-memory/temporal-claims";
 import type { AgentTurn, DirectAgentOptions } from "./engine";
 
 export const DIALOGUE_GUIDE =
@@ -38,6 +39,7 @@ export function visibleMessageText(row:ChatRow) {
 export function plainHistoryMessage(row:ChatRow) {
   return (row.role==="user" || row.role==="assistant") && Object.keys(row).every(key=>
     key==="id" || key==="role" || key==="text" ||
+    (key==="sentAt" && isRecordedInstant(row.sentAt ?? "")) ||
     (key==="sources" && Array.isArray(row.sources) && row.sources.length===0));
 }
 

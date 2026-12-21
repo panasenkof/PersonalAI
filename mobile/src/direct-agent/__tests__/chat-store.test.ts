@@ -178,6 +178,8 @@ test("X016: retry sends only the uncaptioned turn once and leaves the next draft
   runner.mockRejectedValueOnce(new Error("Нет связи"));
   await store.send(settings);
   expect(records.get(id)?.rows.at(-1)).toMatchObject({role:"info",error:true});
+  const times=records.get(id)!.rows.slice(0,3).map(row=>row.sentAt);
+  for(const time of times) expect(new Date(time!).toISOString()).toBe(time);
   store.setQuestion("Другой вопрос");
   store.setAttachments(id,[{...file,id:"next",data:"Другой документ"}]);
   const errorId=records.get(id)!.rows.at(-1)!.id;
@@ -187,7 +189,11 @@ test("X016: retry sends only the uncaptioned turn once and leaves the next draft
   expect(retry.prompt).toBe("");
   expect(retry.attachments).toEqual([expect.objectContaining({id:"receipt"})]);
   expect(retry.history.map((turn:any)=>turn.content)).toEqual(["Сейчас пришлю чек","Пришлите чек"]);
+  expect(retry.history.map((turn:any)=>turn.sentAt)).toEqual(times.slice(0,2));
+  expect(retry.promptSentAt).toBe(times[2]);
+  expect(runner.mock.calls[1][0].promptSentAt).toBe(times[2]);
   const saved=records.get(id)!;
+  expect(saved.rows.slice(0,3).map(row=>row.sentAt)).toEqual(times);
   expect(saved.rows.filter(row=>row.role==="user").map(row=>row.text)).toEqual(["Сейчас пришлю чек",""]);
   expect(saved.question).toBe("Другой вопрос");
   expect(saved.attachments).toEqual([expect.objectContaining({id:"next"})]);

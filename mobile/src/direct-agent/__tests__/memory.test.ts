@@ -46,6 +46,20 @@ test("only standard active notes can leave the device", async () => {
   expect(repo.searchMemory).toHaveBeenCalledWith("паста", { collectionIds: ["standard"], sensitivities: ["standard", "inherit"], limit: 12 });
 });
 
+test("search carries the note's own creation and revision times and rejects impossible dates",async()=>{
+  const repo=fake();
+  const [hit]=await repo.searchMemory();
+  const created_at="2026-02-01T09:00:00.000Z",updated_at="2026-02-02T09:00:00.000Z";
+  repo.searchMemory.mockResolvedValue([updated_at,"2026-02-30T09:00:00.000Z","2026-01-31T09:00:00.000Z"]
+    .map((time,i)=>({...hit,entity:{...hit.entity,id:String(i),created_at,updated_at:time}})));
+  const [valid,invalid,earlier]=await searchApprovedNotes("guest","паста",repo as unknown as MemoryRepository);
+  expect(valid).toMatchObject({noteCreatedAt:created_at,versionRecordedAt:updated_at});
+  for(const snippet of [invalid,earlier]){
+    expect(snippet.noteCreatedAt).toBe(created_at);
+    expect(snippet.versionRecordedAt).toBeUndefined();
+  }
+});
+
 test("short queries never bulk-export the database", async () => {
   const repo = fake();
   const found = await searchApprovedNotes("guest", "a", repo as unknown as MemoryRepository);

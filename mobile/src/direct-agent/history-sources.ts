@@ -1,5 +1,6 @@
 import type { DirectAgentOptions } from "./engine";
 import type { HistoryExcerpt, HistorySource } from "./conversations";
+import { isRecordedInstant } from "../local-memory/temporal-claims";
 
 export const HISTORY_CHARS = 480;
 export const HISTORY_LIMIT = 5;
@@ -43,10 +44,14 @@ function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly Histor
     const excerpt=excerpts.find(row=>row.conversationId===conversationId && row.rowId===rowId && row.version===version)!;
     return {источник:index+1,беседа:groups.get(conversationId),
       автор:role==="user" ? "пользователь" : "помощник",
+      ...(isRecordedInstant(excerpt.sentAt ?? "") ? {sentAt:excerpt.sentAt} : {}),
       текст:excerpt.text,...(excerpt.truncated ? {неполный:true} : {})};
   });
+  const timing=entries.some(row=>row.sentAt)
+    ? "sentAt — время сообщения в UTC. Между беседами сравнивай только известные разные метки. Порядок выдачи и номера источников время не задают."
+    : "Порядок разных бесед и даты реплик неизвестны.";
   const text="Прошлые беседы, от поздних сообщений к ранним в каждой беседе. "+
-    "Порядок разных бесед и даты реплик неизвестны.\n"+JSON.stringify(entries);
+    timing+"\n"+JSON.stringify(entries);
   return {links,text};
 }
 

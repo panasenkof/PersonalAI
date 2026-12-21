@@ -315,6 +315,9 @@ test("X017: a link is local to the profile, author and complete original, includ
   const excerpt=(await repo.readHistory(scope).next()).value.excerpts[0];
   expect(excerpt.text).toBe("я".repeat(479));
   expect(excerpt.truncated).toBe(true);
+  expect(excerpt.sentAt).toBeUndefined();
+  expect(excerpt.version).toBe(require("node:crypto").createHash("sha256")
+    .update(JSON.stringify(["guest","origin","fact","user",text])).digest("hex"));
   const [ref]=historyLinks([excerpt,excerpt]);
   const answer=JSON.stringify({...old,id:"current",rows:[{id:"answer",role:"assistant",
     text:"Размер",historySources:[{...ref,text:"Запасная копия"},ref,{...ref,version:"bad"}]}]});
@@ -322,6 +325,22 @@ test("X017: a link is local to the profile, author and complete original, includ
   expect(restored.historySources).toEqual([ref]);
   expect(JSON.stringify(restored)).not.toMatch(/Купил|Запасная копия|today/);
   const open=()=>repo.readHistorySource(scope,restored.historySources![0]);
+  expect((await open())?.text).toBe(text);
+  const sentAt="2026-03-01T22:04:03.002Z";
+  const timed={...old,updatedAt:"2026-04-04T00:00:00.000Z",rows:[
+    {...old.rows[0],sentAt},{id:"legacy",role:"assistant" as const,text:"Понял"},
+    {id:"bad",role:"user" as const,text:"Некорректная дата",sentAt:"2026-02-31T12:00:00.000Z"}]};
+  await repo.save(timed);
+  expect((await repo.load())[0].rows.map(r=>r.sentAt)).toEqual([sentAt,undefined,undefined]);
+  const mixed=(await repo.readHistory(scope).next()).value.excerpts;
+  expect(mixed.map((r:any)=>[r.rowId,r.sentAt])).toEqual([["legacy",undefined],["fact",sentAt]]);
+  const [dated]=historyLinks([mixed[1]]);
+  expect(dated).not.toHaveProperty("sentAt");
+  expect(await repo.readHistorySource(scope,dated)).toMatchObject({sentAt,text});
+  expect(await open()).toBeUndefined();
+  await repo.save({...timed,rows:[{...old.rows[0],sentAt:"2026-03-01T22:04:03.003Z"}]});
+  expect(await repo.readHistorySource(scope,dated)).toBeUndefined();
+  await repo.save(old);
   expect((await open())?.text).toBe(text);
   expect(await conversationRepository("other").readHistorySource(scope,ref)).toBeUndefined();
   expect(await repo.readHistorySource({...scope,conversationIds:[]},ref)).toBeUndefined();

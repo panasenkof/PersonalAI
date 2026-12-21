@@ -289,7 +289,7 @@ export function prepareTurnHistory(
         // later removes this row there is no fallback to another list.
         const report=!restricted && r===current.rows.at(-1) && role==="assistant" &&
           noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
-        return { role, content, ...(report?{articleReadReport:report}:{}), ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
+        return { role, content, ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}), ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;
@@ -313,7 +313,7 @@ export function pendingTurnPatch(input: {
   const updatedAt = new Date().toISOString();
   const preserve = rerun || intent?.preserveDraft;
   const row = rerun ? undefined : {
-    id:Crypto.randomUUID(),role:"user" as const,text:prompt,
+    id:Crypto.randomUUID(),role:"user" as const,text:prompt,sentAt:updatedAt,
     ...(photoCount ? {photoCount} : {}), ...(textFiles.length ? {attachments:textFiles} : {}),
   };
   // Apply the same row to the durable snapshot and to the then-current UI.
@@ -413,7 +413,7 @@ export async function summarizeWithAgentHost(input: {
         throw new Error("История изменилась во время составления итога. Результат не сохранён.");
       const rowId=Crypto.randomUUID();
       const createdAt=new Date().toISOString();
-      const rows=[...beforeSave.rows,{id:rowId,role:"assistant" as const,text:result.body,
+      const rows=[...beforeSave.rows,{id:rowId,role:"assistant" as const,text:result.body,sentAt:createdAt,
         dialogueSummary:{scope:plan.scope,includedRows:plan.includedRows,totalRows:plan.totalRows,
           omittedAttachments:plan.omittedAttachments,sourceChars:plan.source.length,
           parts:plan.parts.length,firstRowId:plan.firstRowId,lastRowId:plan.lastRowId,

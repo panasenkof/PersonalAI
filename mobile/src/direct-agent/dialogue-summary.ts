@@ -1,5 +1,6 @@
 import { isolatedAnalysis } from "./dialogue";
 import { visibleMessageText } from "./dialogue";
+import { isRecordedInstant } from "../local-memory/temporal-claims";
 import type { SavedConversation } from "./conversations";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import { splitDocumentText, type DocumentPart } from "../media/document-chunks";
@@ -30,7 +31,8 @@ export function planDialogueSummary(
   if (!selected.length) throw new Error("В диалоге пока нет текстовых сообщений для итогового конспекта.");
   const source = selected.map((row, i) =>
     "[Сообщение " + (i + 1) + " из " + selected.length + "; " +
-    (row.role === "user" ? "пользователь" : "ассистент") + "; id=" + row.id + "]\n" +
+    (row.role === "user" ? "пользователь" : "ассистент") +
+    (isRecordedInstant(row.sentAt ?? "") ? ", отправлено "+row.sentAt : "") + "; id=" + row.id + "]\n" +
     visibleMessageText(row) + (row.text.includes(TRUNCATED_NOTE) ? "\n[Ответ был обрезан моделью; не считать полным.]" : "")
   ).join("\n\n");
   if (source.length > 240_000)
@@ -47,7 +49,7 @@ export function planDialogueSummary(
     // Exact in-memory comparison between approval and execution (not persisted
     // or put in navigation). Profile/lock are separately guarded by ChatStore.
     approvalKey: JSON.stringify([conversation.id,scope,model,provider,all.length,
-      selected.map(row => [row.id,row.role,row.text])]),
+      selected.map(row => [row.id,row.role,row.text,row.sentAt])]),
   };
 }
 function check(signal?: AbortSignal) {

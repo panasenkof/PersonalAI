@@ -25,7 +25,7 @@ export function assistantRowFromResult(
     row: {
       // The card owns the decision, even if it was resolved before the reply.
       ...(result.proposalIds?.length ? { memoryProposal: true } : {}),
-      role: "assistant", text: result.text, sources: result.sources,
+      role: "assistant", text: result.text, sources: result.sources, sentAt: now,
       ...(result.noteSources?.length ? {noteSources:result.noteSources} : {}),
       ...(result.historySources?.length ? { historySources:result.historySources,historyCitations:result.historyCitations ?? [] } : {}),
       ...(result.memory?.length ? { memory: result.memory } : {}),
@@ -55,6 +55,7 @@ export function interruptedAssistantPatch(input: {
   photos?: Omit<NonNullable<import("./chat-store").LiveConversation["turnPhotos"]>, "rowId">;
   inboxTriageResult?: boolean;
   signalAborted: boolean;
+  sentAt?: string;
   latest: string;
   error: unknown;
   newId: () => string;
@@ -67,6 +68,7 @@ export function interruptedAssistantPatch(input: {
     taskState: {...(conversation.taskState || taskState),turnStatus:"interrupted"},
     rows: [...conversation.rows,
       ...(partial ? [{id:newId(),role:"assistant" as const,text:partial,
+        ...(input.sentAt ? {sentAt:input.sentAt} : {}),
         ...(inboxTriageResult ? {inboxTriageResult:true} : {})}] : []),
       {id:errorRowId,role:"info",...(signalAborted ? {} : {error:true}),
         text:signalAborted ? (partial ? "Ответ остановлен" : "Запрос остановлен") : String((error as Error).message)}],

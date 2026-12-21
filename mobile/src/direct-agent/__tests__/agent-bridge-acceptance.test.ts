@@ -849,6 +849,8 @@ test.each(connections)("X005/X017 %s: scoped quotes preserve corrections, speake
   const system=payload.system ?? (payload.input ?? payload.messages)[0].content;
   expect(system).toMatch(/План, совет.*не подтверждают событие/);
   expect(system).toContain("При противоречии");
+  expect(system).toContain("если нет однозначной актуальной записи");
+  expect(system).not.toContain("приоритет у актуальной записи");
   const request=JSON.stringify(payload);
   expect(request).not.toMatch(/local-garden|local-other|local-row|444444444444/);
   expect(request).toContain("даты реплик неизвестны");
@@ -865,6 +867,41 @@ test.each(connections)("X005/X017 %s: scoped quotes preserve corrections, speake
   const saved=parseConversation(JSON.stringify({...chat,rows:[{...answer,id:"reply"}]}))!;
   expect(saved.rows[0].historySources).toEqual(quotes.slice(1).map(({text,...ref})=>ref));
   expect(JSON.stringify(saved.rows[0])).not.toContain("теплицу");
+});
+
+test.each(connections)("X005/X017 %s: current memory takes precedence while both conversations remain available",async(provider,baseUrl,model)=>{
+  const note={id:"lesson",version:2,title:"Расписание",body:"Занятие в четверг в 17:00.",
+    noteCreatedAt:"2026-03-01T10:00:00.000Z",versionRecordedAt:"2026-03-02T11:00:00.000Z"};
+  const rows=["Исправь время на 19:00. Вход со двора.","Поправь время на 17:00."].map((text,i)=>({
+    role:"user" as const,text,conversationId:"chat"+i,rowId:"message"+i,version:String(i).repeat(64),
+    sentAt:i===0 ? "2026-03-02T11:00:01.000Z" : "2026-03-02T10:59:59.000Z",
+  }));
+  const sentAt="2026-03-03T08:30:01.000Z", promptSentAt="2026-03-03T08:31:00.000Z";
+  // Inspect what reaches the provider. The scripted answer only tests the two citation paths.
+  const transport=jest.fn().mockResolvedValueOnce(step(provider,"search_local_notes",{query:"расписание"}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"В четверг в 17:00.[[M1]] По переписке вход со двора.[[H1]]"));
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+    transferAvailable:()=>true,history:[{role:"user",content:"Про расписание",sentAt}],promptSentAt,
+    approvedHistory:async()=>({rows}),verifyNotes:jest.fn(),
+    prompt:"Когда занятие?",lookup:async()=>[note],maxRequests:2,propose:jest.fn()});
+  expect(transport).toHaveBeenCalledTimes(2);
+  for(const [,init] of transport.mock.calls){
+    const body=JSON.parse(init.body);
+    const system=body.system??(body.input??body.messages)[0].content;
+    expect(system).toContain("приоритет у актуальной записи");
+    expect(system).toContain("не проси подтверждения и не предлагай правку");
+    expect(system).toContain("явную поправку в текущем сообщении");
+    expect(system).not.toContain("При противоречии без надёжного порядка укажи расхождение и уточни");
+    expect(system).toContain("versionRecordedAt");
+    expect(init.body).not.toContain("даты реплик неизвестны");
+    for(const text of [sentAt,promptSentAt,note.body,note.noteCreatedAt,note.versionRecordedAt,...rows.flatMap(r=>[r.text,r.sentAt])])
+      expect(init.body).toContain(text);
+  }
+  expect(result.memory?.map(m=>m.id)).toEqual([note.id]);
+  expect(result.historySources).toHaveLength(2);
+  expect(JSON.stringify(result.historySources)).not.toContain("sentAt");
+  expect(result.historyCitations).toEqual([1]);
+  expect(result.text).toBe("В четверг в 17:00. По переписке вход со двора.");
 });
 
 test.each(connections)("X010/X012/X017 %s: a revoked original cannot reach a first, repeated or late response",async(provider,baseUrl,model)=>{
@@ -2138,6 +2175,7 @@ test.each(connections)("X017 %s: closing request keeps the task, full candidates
         const system=body.system??chain[0].content;
         expect(body.tools??[]).toHaveLength(0);
         expect(system).toContain("Не пересказывай посторонние совпадения");
+        expect(system).toContain("приоритет у актуальной записи");
         expect(system).toContain("linkAs");
         expect(system).not.toContain("search_local_notes");
         expect(system).not.toContain(prompt);

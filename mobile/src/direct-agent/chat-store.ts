@@ -492,7 +492,8 @@ export class DirectChatStore {
       });
       // Keep the live composer intact if this write fails. The original row ID
       // is allocated once and is also used on subsequent explicit retries.
-      await this.persist({...before,...pending(before)},()=>{
+      const submittedTurn=pending(before);
+      await this.persist({...before,...submittedTurn},()=>{
         const live = this.snapshot.conversations.find(c=>c.id===id);
         if (!live || this.disposed) return;
         accepted = true;
@@ -541,6 +542,9 @@ export class DirectChatStore {
         update: (patch, save) => this.update(id, patch, save),
         persist: conversation => this.persist(conversation),
       });
+      // A retry reuses the original question, including its timestamp.
+      const question=submittedTurn.rows?.at(-1);
+      if(question?.role==="user" && question.sentAt) agentOptions.promptSentAt=question.sentAt;
       if(articleAnchor)agentOptions.articleAnchor=articleAnchor;
       if (pinned?.historySources) {
         agentOptions.articleSources=pinned.historySources;
@@ -665,7 +669,7 @@ export class DirectChatStore {
           conversation:c,taskState,
           photos:localPhotos.length && currentTransfer() ? {files:localPhotos} : undefined,
           inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
-          signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,
+          signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,sentAt:new Date().toISOString(),
           newId:Crypto.randomUUID,
         }));
       }

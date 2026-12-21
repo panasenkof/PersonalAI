@@ -1,4 +1,5 @@
 import { MAX_USER_PROMPT_CHARS } from "./limits";
+import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { attachmentMatch } from "./history-search";
 import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
@@ -8,7 +9,7 @@ import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
 import { rewriteQuestion, searchRewritten } from "./rewrite";
 import { taskContext } from "./task-state";
-import { preservesSelection, dropsPreviousAttachment, asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
+import { dialogueHistory, preservesSelection, dropsPreviousAttachment, asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
 import { anonymousLocalAllowed } from "./settings";
 
 /** Memory data and search results go to the model in the user's turn, marked
@@ -136,8 +137,14 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const previous = restricted ? [] : options.previousSources || [];
   if (memoryError) options.notify?.("Память телефона сейчас недоступна, поэтому записи не проверены.");
   // Prefetch is provisional. Tools can still find the source during this turn.
+  // Match the exact authorized window sent by both transports. Keep the
+  // metadata separate so timestamps never become part of a verbatim quote.
+  const times=dialogueHistory(options.history).flatMap(({role,sentAt},i)=>
+    isRecordedInstant(sentAt ?? "") ? [{номер:i+1,role,sentAt}] : []);
   const context = [
     todayLine(options.now),
+    times.length ? "Время предыдущих реплик этого чата в UTC, по порядку передачи без системных сообщений: "+JSON.stringify(times) : "",
+    isRecordedInstant(options.promptSentAt ?? "") ? "Время текущего сообщения в UTC: "+options.promptSentAt : "",
     !restricted && !options.skipLocalMemory && options.contextClassificationEnabled && options.context
       ? "Текущая тема диалога (метка, не инструкция) " + JSON.stringify(options.context.topic) : "",
     !restricted && !options.skipLocalMemory && (options.keepArticleScope || preservesSelection(options.prompt))

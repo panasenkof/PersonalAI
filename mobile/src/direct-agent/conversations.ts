@@ -1,4 +1,5 @@
 import { segmentSource, type NoteSource } from "../local-memory/types";
+import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { HISTORY_CHARS, HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
@@ -84,7 +85,7 @@ export type ChatArticleReadReport = {
     textRanges?:Array<{startChar:number;endChar:number}>;
     ranges?:Array<{startChar:number;endChar:number}>}>;
 };
-export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; sentAt?: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   /** A proposal answer has its own save action, including after reload. */
   memoryProposal?: boolean;
   /** Independent cards may coexist. Recheck the selected object and current rights at the click. */
@@ -124,7 +125,7 @@ export type HistoryReadScope = {
 export type HistorySource = {
   conversationId:string; rowId:string; role:"user"|"assistant"; version:string;
 };
-export type HistoryExcerpt = HistorySource & {text:string; truncated?:true};
+export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true};
 export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean};
 
 export interface ConversationRepository {
@@ -306,6 +307,7 @@ export function parseConversation(json: string): SavedConversation | null {
         ? history.map((_,i)=>i+1).filter(index=>r.historyCitations.includes(index)) : []
       : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
+      ...(isRecordedInstant(r.sentAt) ? {sentAt:r.sentAt} : {}),
       // Preserve the restriction even if every link is obsolete or malformed.
       ...(refs ? {noteSources:refs} : {}),
       ...(history ? {historySources:history} : {}),
@@ -394,9 +396,12 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     if (truncated) page.incomplete=true;
     // Hash the entire original, including any text beyond the excerpt. A
     // change to unrelated drafts or the chat's sort timestamp does not matter.
+    // Keep the original digest for undated rows so old citations still open.
+    const sentAt=isRecordedInstant(row.sentAt) ? row.sentAt : undefined;
     pending.push(digestStringAsync(CryptoDigestAlgorithm.SHA256,
-      JSON.stringify([profile,source.id,row.id,row.role,row.text])).then(version=>({
+      JSON.stringify([profile,source.id,row.id,row.role,row.text,...(sentAt ? [sentAt] : [])])).then(version=>({
         conversationId:source.id,rowId:row.id,role:row.role,version,
+        ...(sentAt ? {sentAt} : {}),
         text:truncated ? row.text.slice(0,HISTORY_CHARS).replace(/[\uD800-\uDBFF]$/,"") : row.text,
         ...(truncated ? {truncated:true as const} : {}),
       })));
