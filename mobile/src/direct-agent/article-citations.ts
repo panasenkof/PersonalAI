@@ -129,7 +129,7 @@ export function shownNoteItems(text:string,report:ChatArticleReadReport) {
     const kind=block.kind;
     const isItem=kind==="numbered" || kind==="bullet";
     if(isItem){
-      if(ended || items.length>=24 || mode && mode!==kind)return;
+      if(ended || mode && mode!==kind)return;
       mode=kind;
       if(block.depth!==0)return;
       if(kind==="numbered" && block.number!==String(items.length+1))return;

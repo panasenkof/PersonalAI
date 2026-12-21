@@ -46,7 +46,7 @@ function bindOperations(content:string,offset:number,values:Quantity[],ranges?:r
   }
 }
 
-const token=/(?<![\p{L}\d_])([+−-]?[ \u00a0\u202f]{0,3})(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?[ \u00a0\u202f]*(руб|rub|eur|usd|[₽€£]|кг|kg|г|g|мл|ml|л|l|км|km|м|m)(?![\p{L}\d_²³])/giu;
+const token=/(?<![\p{L}\d_])([+−-]?[ \u00a0\u202f]{0,3})(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,](\d+))?[ \u00a0\u202f]*(руб(?:ль|ля|лей)?|rub|евро|eur|usd|[₽€£]|кг|kg|г|g|мл|ml|литр(?:а|ов)?|л|l|км|km|м|m)(?![\p{L}\d_²³])/giu;
 
 export function quantityEvidence(passage:{
   content:string;offset:number;hasMore:boolean;
@@ -71,7 +71,9 @@ export function quantityEvidence(passage:{
         /\d\s*—\s*$/.test(left) && !/[\p{L}]\d+\s+—\s+$/u.test(left) ||
         /(?:^|[^\p{L}\d_])\d+[ \u00a0\u202f]+$/u.test(left) ||
         /^\s*[/²³]/u.test(right) || /^[.,]\d/.test(right))continue;
-    const unit=symbol.toLowerCase() as Unit;
+    // Normalize only the unit. Offsets and literal must still open the source.
+    const raw=symbol.toLowerCase();
+    const unit=raw.startsWith("руб")?"руб":raw.startsWith("литр")?"л":raw==="евро"?"€":raw as Unit;
     if(!Object.hasOwn(units,unit))continue;
     const scale=units[unit][1];
     const integral=whole.replace(/\s/g,"");
@@ -80,7 +82,6 @@ export function quantityEvidence(passage:{
     const value=Number(integral+fraction.padEnd(scale,"0"))*(/[-−]/.test(sign)?-1:1);
     if(!Number.isSafeInteger(value))continue;
     found.push({startChar,endChar,literal,unit,value});
-    if(found.length===12)break;
   }
   bindOperations(content,offset,found,origin?.textRanges);
   return found;
@@ -108,11 +109,53 @@ export function exactSum(items:readonly Quantity[]):string|undefined {
 const roles=["add","copy","superseded","uncertain","cancelled","plan","outside"] as const;
 export type Operand={at:string;role:typeof roles[number];target:string|null};
 export const totalsField={
-  type:["array","null"],maxItems:24,
-  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. add — учесть, copy и superseded — копия или заменённое значение с target на учитываемое at. Нужен общий код операции и явная пометка копии или замены в тексте. Совпадение цен недостаточно. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
+  type:["array","null"],
+  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. Для полностью прочитанных записей с одной величиной и одинаковой ролью после проверки каждой можно сгруппировать номера, например at=N1-N50,N52,N54-N80. add — учесть, copy и superseded — копия или заменённое значение с target на учитываемое at. Нужен общий код операции и явная пометка копии или замены в тексте. Совпадение цен недостаточно. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
   items:{type:"object",properties:{at:{type:"string"},role:{type:"string",enum:[...roles,"unmeasured"]},target:{type:["string","null"]}},
     required:["at","role","target"],additionalProperties:false},
 };
+
+// Abbreviate consecutive, individually checked one-value records. Intervals
+// are resolved locally and never create amounts, capabilities or new labels.
+export function expandQuantityRanges(items:unknown,available:ReadonlyMap<string,Quantity>,
+  complete:(index:number)=>boolean):Array<{at:string;role:string;target:unknown}>|undefined {
+  if(!Array.isArray(items))return;
+  // Only free-text annotations require additional individual reads. The
+  // number of numeric operands is bounded by the actual observed values.
+  let operands=0,annotations=0;
+  const single=new Map<number,string|null>();
+  for(const key of available.keys()){
+    const n=Number(key.slice(1,key.indexOf(":")));
+    single.set(n,single.has(n)?null:key);
+  }
+  const expanded=[];
+  for(const row of items){
+    if(!row || typeof row!=="object" || typeof row.at!=="string" ||
+       typeof row.role!=="string" || !Object.hasOwn(row,"target") || Object.keys(row).length!==3)return;
+    if(row.at.includes(":")){
+      if(row.role==="unmeasured"){
+        if(++annotations>6)return;
+      }else if(++operands>available.size)return;
+      expanded.push(row);
+      continue;
+    }
+    if(row.target!==null || !["add","outside","uncertain","cancelled","plan"].includes(row.role))return;
+    for(const group of row.at.split(",")){
+      const range=/^N([1-9]\d*)(?:-N([1-9]\d*))?$/.exec(group.trim());
+      if(!range)return;
+      const first=Number(range[1]),last=Number(range[2]??range[1]);
+      if(!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last<first ||
+         last-first+1>available.size-operands)return;
+      operands+=last-first+1;
+      for(let i=first;i<=last;i++){
+        const at=single.get(i);
+        if(!at || !complete(i))return;
+        expanded.push({at,role:row.role,target:null});
+      }
+    }
+  }
+  return expanded;
+}
 
 export const subtotalPrefix="Подытог по выбранным позициям — ";
 export function subtotal(items:readonly Quantity[]){
@@ -132,13 +175,27 @@ export function subtotal(items:readonly Quantity[]){
 /** Evaluate the model's grouping, never its arithmetic. The only operands are
  * previously revealed ranges, identified by ephemeral per-answer labels. */
 export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity>){
-  if(!Array.isArray(rows) || !rows.length || rows.length>24 || rows.length!==available.size)return;
+  if(!Array.isArray(rows) || !rows.length || rows.length!==available.size)return;
   const byKey=new Map<string,Operand>();
   for(const item of rows){
     if(!item || typeof item!=="object" || Object.keys(item).length!==3 ||
        !available.has(item.at) || byKey.has(item.at) || !roles.includes(item.role) ||
        (item.role==="copy" || item.role==="superseded" ? typeof item.target!=="string":item.target!==null))return;
     byKey.set(item.at,item);
+  }
+  const supports=new Map<string,string[]>(),replacements=new Map<string,Set<Quantity>>();
+  for(const [at,item] of byKey){
+    const value=available.get(at)!;
+    if(value.operation && value.replaces!==undefined){
+      const key=JSON.stringify([value.operation,units[value.unit][0],value.replaces]);
+      const updated=replacements.get(key)??new Set<Quantity>();
+      replacements.set(key,updated.add(value));
+    }
+    if(item.target!==null){
+      const links=supports.get(item.target)??[];
+      links.push((item.role==="copy"?"копия":"до поправки "+value.literal)+" [["+at+"]]");
+      supports.set(item.target,links);
+    }
   }
   const included:Quantity[]=[];
   const extra:string[]=[],lines:string[]=[];
@@ -159,14 +216,11 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       extra.push(value.literal+" "+link+" ("+reason+")");
       continue;
     }
-    if(value.copy || value.prior || value.unsettled ||
-       value.operation && [...available.values()].some(t=>t!==value && t.operation===value.operation &&
-         units[t.unit][0]===dimension && t.replaces===value.value))return;
+    const updated=value.operation && replacements.get(JSON.stringify([value.operation,dimension,value.value]));
+    if(value.copy || value.prior || value.unsettled || updated && (updated.size>1 || !updated.has(value)))return;
     included.push(value);
-    const supports=[...byKey.values()].filter(old=>old.target===at).map(old=>
-      (old.role==="copy"?"копия":"до поправки "+available.get(old.at)!.literal)+" [["+old.at+"]]");
-    lines.push((lines.length+1)+". "+value.literal+" "+link+
-      (supports.length?" ("+supports.join(", ")+")":""));
+    const links=supports.get(at);
+    lines.push((lines.length+1)+". "+value.literal+" "+link+(links?" ("+links.join(", ")+")":""));
   }
   const result=subtotal(included);
   if(!result)return;

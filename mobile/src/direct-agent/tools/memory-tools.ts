@@ -1,4 +1,4 @@
-import { checkedTotals,operationMark,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
+import { checkedTotals,expandQuantityRanges,operationMark,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
 import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
@@ -24,10 +24,15 @@ const filterFields={
   unknownPublicationOnly:{type:"boolean",description:"Только ссылки без надёжной даты публикации, без других дат."},
 };
 const reviewFields={
-  periodFrom:{...optionalText,description:"Обзор событий для query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."},
+  periodFrom:{...optionalText,description:"Обзор событий с readPage=true, query или queryTerms. Начало YYYY-MM-DD. Читаются короткие фрагменты страницы, включая записи без даты. Иначе null."},
   periodBefore:{...optionalText,description:"Конец периода событий YYYY-MM-DD исключительно. Без фильтра по дате сохранения."},
 };
-const pageFields={...reviewFields,limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
+// Group successive verified catalogue pages only when the model explicitly
+// requests a wide review. Never increase the SQL page or model call limit.
+const PAGE_SIZE=50, PAGE_CHARS=6000, REVIEW_PAGES=4;
+const pageFields={...reviewFields,
+  readPage:{type:["boolean","null"],description:"true — прочитать фрагменты для сводки и расчёта. Можно объединить до четырёх страниц по 50 записей и 6000 знаков. Для полного обзора за период можно без ключевых слов. Для одних метаданных null."},
+  limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
 
 type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore"|"knownBefore">>;
 function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
@@ -115,7 +120,7 @@ function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateRev
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageWarning:()=>string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -124,7 +129,7 @@ export function memoryTools(
   function cite(id:string,version:number,passage?:Record<string,unknown>):Record<string,unknown>&{citeAs?:string}{
     if(!options.verifyNotes || !turn.readNotes.has(id))return {};
     let slot=citations.findIndex(n=>n.id===id);
-    if(slot<0 && citations.length<24)slot=citations.push({id,version})-1;
+    if(slot<0)slot=citations.push({id,version})-1;
     if(citations[slot]?.version!==version){
       if(passage)incompleteValues=true;
       return {};
@@ -136,12 +141,11 @@ export function memoryTools(
       hasMore:passage.hasMore===true,origin});
     const quantities=matches.map(q=>{
       const at=citeAs+":"+q.startChar+"-"+q.endChar;
-      if(values.has(at) && values.get(at)!.literal!==q.literal || !values.has(at) && values.size>=24)
+      if(values.has(at) && values.get(at)!.literal!==q.literal)
         incompleteValues=true;
       else values.set(at,q);
       return {at,literal:q.literal};
     });
-    if(matches.length>=12)incompleteValues=true;
     edits.remember(id,version,Number(passage.offset??0),passage.content,origin);
     return {citeAs,...(quantities.length?{quantities,limited:incompleteValues}:{}),
       ...(origin?.source_pdf_coverage || origin?.source_unread_files ?
@@ -149,7 +153,7 @@ export function memoryTools(
   }
   function coverageReply(raw:string){
     const fail="Не удалось проверить охват исходного материала.";
-    const markers=[...raw.matchAll(/\[\[coverage:N([1-9]\d?)\]\]/g)];
+    const markers=[...raw.matchAll(/\[\[coverage:N([1-9]\d*)\]\]/g)];
     if(markers.length!==1 || turn.usedSelectedArticleTool || turn.mixedArticleFilters)return fail;
     const index=Number(markers[0][1]),handle=citations[index-1];
     if(!handle || !turn.readNotes.has(handle.id))return fail;
@@ -173,7 +177,7 @@ export function memoryTools(
     last.noteSources?.length ? last.articleReadReport:undefined;
   const canCite=()=>citations.length>0 && !turn.usedSelectedArticleTool && !turn.mixedArticleFilters;
   function readRange(at:unknown,observed:Parameters<typeof resolveArticleCitation>[0]){
-    const m=typeof at==="string" && /^N([1-9]\d?):(0|[1-9]\d{0,6})-([1-9]\d{0,6})$/.exec(at);
+    const m=typeof at==="string" && /^N([1-9]\d*):(0|[1-9]\d{0,6})-([1-9]\d{0,6})$/.exec(at);
     if(!m)return;
     const ref=resolveArticleCitation(observed,{index:Number(m[1]),startChar:Number(m[2]),endChar:Number(m[3])});
     return ref && turn.readNotes.has(ref.id) ? ref : undefined;
@@ -195,11 +199,11 @@ export function memoryTools(
     if(!options.verifyNotes || !canTotal() ||
        Object.keys(args).some(k=>k!=="totals" && args[k]!=null))return {error:"invalid_quantity_selection"};
     const invalid={error:"invalid_quantity_selection"};
-    const items=args.totals;
-    if(!Array.isArray(items) || items.length>24 || items.some(n=>!n || typeof n!=="object"))return invalid;
-    const unmeasured=items.filter(n=>n.role==="unmeasured");
-    if(unmeasured.length>6)return invalid;
     const observed=turn.articleCoverage.report(citations,"cited_note_reads");
+    const items=expandQuantityRanges(args.totals,values,
+      i=>observed?.entries[i-1]?.status==="complete_saved_note_text");
+    if(!items)return invalid;
+    const unmeasured=items.filter(n=>n.role==="unmeasured");
     const numeric=items.filter(n=>n.role!=="unmeasured");
     const answer=unmeasured.length && !numeric.length && !values.size ?
       "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values);
@@ -209,11 +213,14 @@ export function memoryTools(
       return invalid;
     }
     const extra:string[]=[];
-    const ranges:NonNullable<ReturnType<typeof readRange>>[]=[];
+    const ranges=new Map<string,NonNullable<ReturnType<typeof readRange>>[]>();
     for(const n of items){
       const ref=readRange(n.at,observed);
-      if(!ref || ranges.some(r=>r.id===ref.id && r.startChar<ref.endChar && ref.startChar<r.endChar))return invalid;
-      ranges.push(ref);
+      if(!ref)return invalid;
+      const previous=ranges.get(ref.id)??[];
+      if(previous.some(r=>r.startChar<ref.endChar && ref.startChar<r.endChar))return invalid;
+      previous.push(ref);
+      ranges.set(ref.id,previous);
       if(n.role!=="unmeasured")continue;
       const length=ref.endChar-ref.startChar;
       if(n.target!==null || Object.keys(n).length!==3 || length>160)return invalid;
@@ -223,7 +230,7 @@ export function memoryTools(
     }
     await options.verifyNotes!(options.noteSources!);
     if(options.signal?.aborted)throw new Error("aborted");
-    shownReply=[answer,...extra,...limitedFiles(ranges)].join("\n");
+    shownReply=[answer,...extra,...limitedFiles([...ranges.values()].map(group=>group[0]))].join("\n");
     return {scope:"checked_note_quantities",contentIncluded:false};
   }
   async function shown(args:Record<string,unknown>){
@@ -234,7 +241,7 @@ export function memoryTools(
         !["totals","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
-        !Array.isArray(choice.exclude) || choice.exclude.length>24 ||
+        !Array.isArray(choice.exclude) ||
         choice.format!=="numbered" && choice.format!=="table" && choice.format!=="bullet")return fail;
     const shown=shownNoteItems(last.content,report);
     const omit=new Set(choice.exclude);
@@ -254,7 +261,7 @@ export function memoryTools(
     const refs=selected.flatMap(i=>i.refs);
     if(refs.some(ref=>!last.noteSources?.some(n=>n.id===ref.id && n.version===ref.version && !n.event && !n.segment)))return fail;
     // Bound the complete operation before its first read, even for many short rows.
-    if(refs.length>24 || refs.reduce((sum,r)=>sum+r.endChar-r.startChar,0)>6000){
+    if(refs.reduce((sum,r)=>sum+r.endChar-r.startChar,0)>6000){
       shownReply="Список слишком велик для одной проверки. Уточните, какие строки оставить.";
       return fail;
     }
@@ -306,7 +313,7 @@ export function memoryTools(
     return {scope:"shown_note_items",selectedCount:keep.length,contentIncluded:false};
   }
   const searchSpecs:ToolSpec[] = [
-    { definition: { name: "search_local_notes", description: "Найти заметки на телефоне по 1–3 ключевым словам. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
+    { definition: { name: "search_local_notes", description: "Быстрый поиск по 1–3 словам, до 12 совпадений. Для полного списка используй list_local_notes. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
       execute: async args => {
         const query = text(args.query, 120).trim();
         if (query.length < 2) return { error: "invalid_search_query" };
@@ -342,7 +349,7 @@ export function memoryTools(
           ...(offerTotal?{totals:totalsField}:{}),
           ...(report?{shown:{type:["object","null"],
             description:"Для смены формы или исключения строк одного последнего показанного списка или расчёта. Сохраняет оговорки, пересчитывает подытог. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
-            properties:{exclude:{type:"array",maxItems:24,items:{type:"integer"}},format:{type:"string",enum:["numbered","table","bullet"]}},
+            properties:{exclude:{type:"array",items:{type:"integer"}},format:{type:"string",enum:["numbered","table","bullet"]}},
             required:["exclude","format"],additionalProperties:false}}:{}),
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
@@ -398,26 +405,42 @@ export function memoryTools(
     }] : []),
   ];
   const windows:SavedWindows=new Map();
+  // A complete metadata page alone does not prove a complete read. Recheck
+  // coverage after any additional reads, including the tail of a long note.
+  const pageReviews=new Map<string,{records:CatalogHandle[];complete:boolean}>();
+  function coverageWarning(){
+    const warnings:string[]=[];
+    for(const {records,complete} of pageReviews.values()){
+      if(!complete)warnings.push("Обход записей не завершён. Просмотрено записей по фильтру — "+records.length+".");
+      const summary=turn.articleCoverage.summary(records);
+      const gaps=records.length-summary.fullyReadCount;
+      if(gaps)warnings.push("Прочитано не полностью — "+gaps+" из "+records.length+".");
+    }
+    return [...new Set(warnings)].join(" ");
+  }
   let continuation:{filter:string;cursor:string;records:CatalogHandle[];review?:ReturnType<typeof reviewDates>}|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
-      definition: { name: "list_local_notes", description: "Метаданные разрешённых заметок. Для обзора по датам событий укажи periodFrom и periodBefore. Без них текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
+      definition: { name: "list_local_notes", description: "Список разрешённых заметок. limit до 50, с readPage=true до 200. Для обзора событий укажи periodFrom и periodBefore. Без периода и readPage текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
         type:"object",properties:{...filterFields,...pageFields},
         required:[...Object.keys(filterFields),...Object.keys(pageFields)], additionalProperties: false,
       } }, effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
         const scope=noteFilter(args,windows,true);
-        const {beforeUpdatedAt,beforeCreatedAt,beforeId,limit}=args;
-        if(!scope || (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>50)))
+        const {beforeUpdatedAt,beforeCreatedAt,beforeId,limit,readPage}=args;
+        if(!scope || (readPage!=null && typeof readPage!=="boolean") || (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>PAGE_SIZE*(readPage===true ? REVIEW_PAGES:1))))
           return {error:"invalid_catalog_arguments"};
         const {periodFrom,periodBefore}=args;
         const review=periodFrom!=null || periodBefore!=null;
-        if(review && (!options.read || !options.verifyNotes || !(scope.query || scope.queryTerms) ||
-            scope.sortBySaved || scope.unknownPublicationOnly || scope.knownBefore ||
+        const withText=review || readPage===true;
+        if(withText && (!options.read || !options.verifyNotes ||
+            !(scope.query || scope.queryTerms || (readPage===true && (review || scope.collectionId))) ||
+            scope.knownBefore))return {error:"invalid_catalog_arguments"};
+        if(review && (scope.sortBySaved || scope.unknownPublicationOnly ||
             typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
             !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
           return {error:"invalid_catalog_arguments"};
-        const filter=JSON.stringify([scope,periodFrom??null,periodBefore??null]);
+        const filter=JSON.stringify([scope,periodFrom??null,periodBefore??null,readPage===true]);
         const cursor=(o:NotePageOptions)=>JSON.stringify([o.beforeUpdatedAt,o.beforeCreatedAt,o.beforeId]);
         const next=beforeId!=null || beforeUpdatedAt!=null || beforeCreatedAt!=null;
         const opts:NotePageOptions={...scope,...(typeof limit==="number"?{limit}:{}),
@@ -431,27 +454,44 @@ export function memoryTools(
         const prior=next?continuation?.records:undefined;
         const reviewed=next?continuation?.review:undefined;
         continuation=undefined;
-        const page=await options.list!(opts,prior);
-        const c=page.nextCursor as typeof opts|undefined;
-        const checked=page.scope==="standard_active_notes" && Array.isArray(page.records) &&
-          checkedPage(prior||[],page.records,page.hasMore as boolean,c?.beforeId);
-        if(!checked || (page.hasMore && !(scope.sortBySaved?c?.beforeCreatedAt:c?.beforeUpdatedAt)))
-          return {error:"invalid_catalog_result"};
-        if(checked.added.length>(opts.limit??50))return {error:"invalid_catalog_result"};
-        checked.added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
-        // Only a scoped, explicit date review may attach excerpts. Reuse the
-        // ordinary reader and its total 6k character budget, even on large pages.
-        const overview=review ? await turn.verifiedBatch(checked.added,0,
-          Math.min(500,Math.floor(6000/Math.max(1,checked.added.length))),
-          {from:periodFrom as string,before:periodBefore as string}) : undefined;
-        const summary=overview && reviewDates(overview.entries,reviewed);
-        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records:checked.records,review:summary};
+        let page:Record<string,unknown>, c:NotePageOptions|undefined, records=prior;
+        let request=opts;
+        const added:CatalogHandle[]=[];
+        const pages=Math.ceil((opts.limit??PAGE_SIZE)/PAGE_SIZE);
+        for(let i=0;;i++){
+          if(options.signal?.aborted)throw new Error("aborted");
+          const remaining=(opts.limit??PAGE_SIZE)-added.length;
+          if(opts.limit)request={...request,limit:Math.min(PAGE_SIZE,remaining)};
+          page=await options.list!(request,records);
+          c=page.nextCursor as NotePageOptions|undefined;
+          const checked=page.scope==="standard_active_notes" && Array.isArray(page.records) &&
+            checkedPage(records||[],page.records,page.hasMore as boolean,c?.beforeId);
+          if(!checked || checked.added.length>(request.limit??PAGE_SIZE) ||
+              (page.hasMore && !(scope.sortBySaved?c?.beforeCreatedAt:c?.beforeUpdatedAt)))
+            return {error:"invalid_catalog_result"};
+          records=checked.records;
+          added.push(...checked.added);
+          if(!page.hasMore || !c || i+1>=pages || added.length>=(opts.limit??PAGE_SIZE))break;
+          // Carry over only the issued keyset, never filters from the response.
+          request={...scope,beforeId:c.beforeId,...(scope.sortBySaved ?
+            {beforeCreatedAt:c.beforeCreatedAt}:{beforeUpdatedAt:c.beforeUpdatedAt})};
+        }
+        added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
+        const overview=withText ? await turn.verifiedBatch(added,0,
+          Math.min(500,Math.floor(PAGE_CHARS*pages/Math.max(1,added.length))),
+          review?{from:periodFrom as string,before:periodBefore as string}:undefined) : undefined;
+        const summary=overview && review ? reviewDates(overview.entries,reviewed):undefined;
+        if(page.hasMore && c)continuation={filter,cursor:cursor(c),records,review:summary};
         if(!overview)return page;
         const {entries,...counts}=overview;
-        return {...page,contentIncluded:true,review:{...counts,...summary?.progress,scope:"date_mentions_only",
-          hint:"Счётчики накопительные. Пары с тем же кодом, датой и пометкой копии — подсказки, сохрани оба источника. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
-          records:entries.map(({id,version,content,status,linkAs,calendar,origin,nextOffset})=>
-            ({id,version,content,status,linkAs,calendar,origin,nextOffset}))};
+        pageReviews.set(filter,{records,complete:!page.hasMore && page.metadataCoverage==="complete_for_filter"});
+        return {...page,contentIncluded:true,review:{...counts,...summary?.progress,scope:review?"date_mentions_only":"note_text",
+          hint:"Счётчики дат накопительные. Пары с тем же кодом, датой и пометкой копии — подсказки, сохрани оба источника. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
+          records:entries.map(row=>{
+            const {id,version,content,status,linkAs,calendar,origin,nextOffset,title}=row;
+            return {id,version,title,content,status,linkAs,calendar,origin,nextOffset,
+              ...cite(String(id),Number(version),row)};
+          })};
       },
       verify: (r: Record<string, unknown>) => Array.isArray(r.records) &&
         typeof r.hasMore === "boolean" && (r.contentIncluded === false || (r.contentIncluded===true && !!r.review)) ? "read" as const : "failed" as const,
@@ -511,6 +551,6 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,coverageWarning,
     get shownReply(){return shownReply;}};
 }
