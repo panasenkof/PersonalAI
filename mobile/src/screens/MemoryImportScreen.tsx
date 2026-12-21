@@ -60,6 +60,7 @@ const IMPORT_KIND_LABELS: Record<string, string> = {
 export function MemoryImportScreen() {
   const route = useRoute<RouteProp<RootStackParams, "MemoryImport">>();
   const incoming = route.params?.incoming;
+  const manual = route.params?.manual && !incoming;
   // One Android Share event containing files (including an optional caption)
   // is one proposed note. Text-only multi-item Share keeps the existing
   // sequential confirmation workflow.
@@ -170,7 +171,7 @@ export function MemoryImportScreen() {
       setCollectionId(incoming && (!requested || requested.slug === "inbox") ? "" :
         requested?.id || cols.find(c => c.slug === "notes")?.id || "");
     }
-  }).catch(() => { if (alive.current) setNotice("Не удалось загрузить разделы."); }); }, [profile]);
+  }).catch(() => { if (alive.current) setNotice("Не удалось открыть память."); }); }, [profile]);
   useEffect(() => {
     const payload = incoming?.[position]; if (!payload) return;
     let cancelled = false; const staged: File[] = [];
@@ -314,17 +315,14 @@ export function MemoryImportScreen() {
         (currentKind !== "audio" || (fileAsrMode === "online" && officialAudioProvider(currentProcessor))));
   };
   const canExtract = files.some(canExtractFile);
-  const canClassifyWithModel = classification === "standard" &&
-    (!collectionId || collections.find(c=>c.id===collectionId)?.sensitivity === "standard") &&
-    classificationExcerpt(body, extractedText).substantive && collections.some(c => c.sensitivity === "standard" && c.slug !== "inbox");
   const field = { color: t.text, backgroundColor: t.panel, borderWidth: 1, borderColor: t.line, borderRadius: 16, padding: 14, minHeight: 50 };
   const button = { backgroundColor: t.accent, padding: 14, borderRadius: 17, minHeight: 50, justifyContent: "center" as const, alignItems: "center" as const };
 
-  /** Separate Android Share/import classification: opt-in provider egress,
+  /** Manual import classification: opt-in provider egress,
    * no original, screenshot, URI or external web content is transmitted.
    * The user still has to press the canonical Save button afterwards. */
   function askModelForCollection() {
-    if (!profile || !alive.current || busy || preparing || controller.current) return;
+    if (!manual || !profile || !alive.current || busy || preparing || controller.current) return;
     if (!localMemorySessionUnlocked()) { setNotice("Разблокируйте память перед отправкой текста модели."); return; }
     if (classification !== "standard" || (collectionId && collections.find(c=>c.id===collectionId)?.sensitivity !== "standard")) {
       setNotice("Личные материалы нельзя передавать модели для определения раздела.");
@@ -350,7 +348,7 @@ export function MemoryImportScreen() {
   }
 
   async function classifyWithModel(connection: DirectConnection) {
-    if (!profile || !alive.current || busy || preparing || controller.current || classification !== "standard" ||
+    if (!manual || !profile || !alive.current || busy || preparing || controller.current || classification !== "standard" ||
         (collectionId && collections.find(c=>c.id===collectionId)?.sensitivity !== "standard") ||
         !localMemorySessionUnlocked()) return;
     const aborter=new AbortController(); controller.current=aborter;
@@ -365,7 +363,7 @@ export function MemoryImportScreen() {
       if (aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked()) return;
       if (!proposal) {
         setModelCollectionHint(null);
-        setNotice("ИИ не смог уверенно подобрать существующий раздел. Ничего не изменено; можно сохранить во «Входящие».");
+        setNotice("ИИ не смог уверенно подобрать существующий раздел. Можно сохранить без изменений.");
         return;
       }
       // The model is only allowed to select an existing standard collection.
@@ -618,7 +616,7 @@ export function MemoryImportScreen() {
           setExtractedText(text);
           const errors = results.filter(r => r.status === "error").length;
           if (recognitionMode === "joint" && results.some(r => r.status === "success")) {
-            if (!providerApproved) throw new Error("Для совместного анализа нужны обычная запись и обычная коллекция с разрешённым подключением.");
+            if (!providerApproved) throw new Error("Для совместного анализа нужно разрешить передачу текста выбранной модели.");
             setJointAnalyzing(true);
             try {
               const analysis = await analyzeFilesTogether(results.filter(r => r.status === "success" && r.text).map(r => ({ index: r.index, name: r.name, text: r.text! })),
@@ -643,23 +641,9 @@ export function MemoryImportScreen() {
     } catch (e) { if (alive.current) setNotice(aborter.signal.aborted ? "Разбор остановлен." : (e as Error).message); }
     finally { if (alive.current) { setBusy(false); setRecognizingIndex(-1); } if (controller.current === aborter) controller.current = null; }
   }
-  async function save(allowSeparateCopy = false, aiMode: "ask" | "approved" | "skip" = "ask") {
+  async function save(allowSeparateCopy = false) {
     if (!keepOriginal && !body.trim() && !extractedText.trim() && !linkOnly) { setNotice("Добавьте текст или распознайте материал перед сохранением без оригинала."); return; }
     if (!profile || (!file && !body.trim() && !extractedText.trim() && !(linkOnly && sourceUrl)) || busy || preparing || controller.current) return;
-    // Never silently transmit a Share or attachment caption to a provider.
-    // Consent is one-off and covers ONLY visible text, not file originals.
-    if (aiMode === "ask" && !allowSeparateCopy && !modelCollectionHint &&
-        !tagDraft.trim() && canClassifyWithModel &&
-        selected && (selected.apiKey || anonymousLocalAllowed(selected))) {
-      Alert.alert("Автоматические теги и раздел",
-        "При сохранении ИИ предложит до 5 тегов и подходящий существующий раздел. " +
-        "Выбранной модели будет передан только видимый текст подписи/распознавания " +
-        "(не более 6000 символов) и названия обычных разделов. " +
-        "Оригиналы фото, PDF, аудио и видео не передаются. Возможно до 2 запросов к модели.",
-        [{text:"Сохранить без ИИ",onPress:()=>{void save(false,"skip");}},
-         {text:"Разрешить ИИ и сохранить",onPress:()=>{void save(false,"approved");}}]);
-      return;
-    }
     let tags: string[];
     try { tags = parseNoteTagsInput(tagDraft); }
     catch (error) { setNotice((error as Error).message); return; }
@@ -673,34 +657,10 @@ export function MemoryImportScreen() {
       // the combined text (or an extra joint analysis) are only note content.
       // When a text file is opened locally at Save without prior recognition,
       // record that successful read under its own original as well.
-      let metadata = modelCollectionHint;
-      let metadataError = "";
-      if (aiMode === "approved" && selected && localMemorySessionUnlocked() &&
-          classification === "standard" && canClassifyWithModel) {
-        try {
-          const limit = await loadModelCallLimit(profile);
-          metadata = await classifyImportCollectionWithAgent({
-            title,body,extractedText:content,collections,settings:selected,
-            explicitConsent:true,sensitivity:classification,modelCallLimit:limit,signal:aborter.signal,
-          });
-        } catch (error) {
-          metadataError = (error as Error).message || "Модель недоступна";
-        }
-        if (aborter.signal.aborted || !localMemorySessionUnlocked()) throw new Error("Разбор отменён");
-        if (metadata?.tags?.length && !tagDraft.trim()) {
-          tags=metadata.tags;
-          generatedTags.current=true;
-          setTagDraft(tags.join(" "));
-        }
-        if (metadata) setModelCollectionHint(metadata);
-      } else if (metadata?.tags?.length && !tagDraft.trim()) {
-        tags=metadata.tags;
-      }
-      // A user-chosen section wins over the model. Android Share's empty
-      // collection id can be replaced by the permitted LLM suggestion.
-      const destinationId = collectionId || metadata?.collectionId || undefined;
-      const aiSelectedSection = Boolean(metadata?.collectionId && destinationId === metadata.collectionId);
-      const aiGeneratedTags = Boolean(metadata && tags.length && (aiMode === "approved" || generatedTags.current));
+      // Classification is available only as a separate manual action before Save.
+      const metadata = manual ? modelCollectionHint : null;
+      const aiSelectedSection = Boolean(metadata?.collectionId && collectionId === metadata.collectionId);
+      const aiGeneratedTags = Boolean(metadata && tags.length && generatedTags.current);
       const sourceRecognitions: FileRecognition[] = recognitionResults.length
         ? recognitionResults
         : keepOriginal && files.length === 1 && file && mediaKind(file) === "text" && content.trim()
@@ -709,14 +669,14 @@ export function MemoryImportScreen() {
       let replay: ShareReplay | null = null;
       const savedId = await saveMediaNote(profile, {
         ...(keepOriginal && files.length > 1 ? { files } : { file: keepOriginal ? file || undefined : undefined }),
-        title, body, tags, ...(aiMode==="skip" ? {indexEnrichmentOptOut:true} : {}),
+        title, body, tags, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
         ...(aiGeneratedTags ? {generatedTags:true} : {}),
         ...(aiSelectedSection ? {generatedSection:true} : {}), extractedText: content,
         ...(keepOriginal && sourceRecognitions.length ? { recognitions: sourceRecognitions } : {}),
         sourceUrl: sourceUrl || undefined, sourceCoverage: sourceCoverage || undefined,
         ...(telegramObservation && sourceCoverage === "telegram_post_text_only" && content.trim() ? {telegramObservation} : {}),
         ...(sourceUrl && !linkOnly && publicationClaim && !keepOriginal ? {publicationClaim} : {}),
-        sensitivity: classification, collectionId: destinationId,
+        sensitivity: classification, collectionId: collectionId || undefined,
         ...(incoming ? {
           receipt: JSON.stringify(groupedIncoming ? incoming : incoming[position]),
           ...(allowSeparateCopy ? { allowSeparateCopy: true } : {}),
@@ -740,26 +700,15 @@ export function MemoryImportScreen() {
       scheduleIndexTerms(profile); scheduleVectors(profile);
       // Derived visual vectors are written only after the note commits.
       // A failed model must never imply the original note was not saved.
-      let photoIndexPending = false;
       if (keepOriginal && files.length) {
         try {
           const indexed = await autoIndexNotePhotos83(profile, savedId, aborter.signal);
           if (indexed.pending || indexed.failed) {
-            photoIndexPending = true;
             Alert.alert("Заметка сохранена", "Не все фотографии удалось подготовить для поиска. Повторите индексацию в настройках фото.");
           }
         } catch {
-          photoIndexPending = true;
           Alert.alert("Заметка сохранена", "Фото сохранено, но индексация не завершена. Повторите её в настройках.");
         }
-      }
-      if (metadataError) {
-        Alert.alert("Заметка сохранена без автотегов",
-          "ИИ не смог подобрать теги: "+metadataError+". Оригиналы и текст сохранены.");
-      } else if (metadata && !photoIndexPending) {
-        Alert.alert("Заметка сохранена",
-          (metadata.sectionName ? "Раздел предложен ИИ: «"+metadata.sectionName+"». " : "Раздел не определён. ") +
-          "Теги: "+(tags.length ? tags.map(t=>"#"+t).join(" ") : "не определены")+".");
       }
       if (!keepOriginal) for (const item of files) { await FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => {}); }
       if (alive.current) { if (incoming && !groupedIncoming && position + 1 < incoming.length) setPosition(p => p + 1); else setLeaving(true); }
@@ -840,6 +789,7 @@ export function MemoryImportScreen() {
       {hasMaterial ? <>
         <TextInput accessibilityLabel="Сведения из файла" editable={!busy} multiline value={body} onChangeText={value=>{setBody(value);setModelCollectionHint(null);}} maxLength={60_000} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
         {body.trim() ? <NebulaAction icon="zap" label="Улучшить подпись с ИИ" size="compact" disabled={busy} onPress={() => setAiField("body")} /> : null}
+        {manual ? <>
         {tagEditorOpen || tagDraft ? <>
           <TextInput accessibilityLabel="Теги заметки" editable={!busy} value={tagDraft}
             onChangeText={value=>{generatedTags.current=false;setTagDraft(value);}} maxLength={440} style={field}
@@ -849,7 +799,7 @@ export function MemoryImportScreen() {
           </Text>
         </> : <NebulaAction icon="tag" label="Добавить теги" size="compact"
           disabled={busy} onPress={()=>setTagEditorOpen(true)} />}
-        <Pressable accessibilityRole="button" accessibilityLabel="Выбрать коллекцию" disabled={busy} onPress={() => { Keyboard.dismiss(); setSectionOpen(true); }} style={{ ...button, backgroundColor: t.panel, alignItems: "flex-start" }}><Text style={{ color: t.text }}>Коллекция: {collections.find(c => c.id === collectionId)?.name || (incoming ? inboxCollection?.name || "Входящие" : "Заметки")} · Изменить</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Выбрать коллекцию" disabled={busy} onPress={() => { Keyboard.dismiss(); setSectionOpen(true); }} style={{ ...button, backgroundColor: t.panel, alignItems: "flex-start" }}><Text style={{ color: t.text }}>Коллекция: {collections.find(c => c.id === collectionId)?.name || "Заметки"} · Изменить</Text></Pressable>
         <View style={{ gap: 4 }}>
           <NebulaAction icon="cpu" label="Определить раздел и теги с ИИ" accessibilityLabel="Определить раздел с ИИ" size="compact"
             disabled={busy || preparing}
@@ -859,9 +809,10 @@ export function MemoryImportScreen() {
             ИИ предложил: «{modelCollectionHint.sectionName || "Раздел не определён"}» · теги {modelCollectionHint.tags.map(t=>"#"+t).join(" ") || "не определены"}. Можно исправить перед сохранением.
             {modelCollectionHint.excerptTruncated ? " Использован только фрагмент текста." : ""}
           </Text> : <Text style={{ color: t.muted, fontSize: 12 }}>
-            При сохранении ИИ может автоматически подобрать теги и раздел после отдельного разрешения. Для фото без подписи/распознанного текста ИИ не угадывает содержимое. Личные записи и оригиналы не отправляются.
+            Подбор доступен только с вашего разрешения. Для фото без подписи/распознанного текста ИИ не угадывает содержимое. Личные записи и оригиналы не отправляются.
           </Text>}
         </View>
+        </> : null}
         <View testID="import-access-options" style={{ gap: 8 }}>
           <Text accessibilityRole="header" style={{ color: t.text, fontWeight: "700" }}>Доступ к записи</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -885,8 +836,8 @@ export function MemoryImportScreen() {
               </Pressable>;
             })}
           </View>
-          {collections.find(c => c.id === collectionId)?.sensitivity !== "standard"
-            ? <Text style={{ color: t.muted }}>Выбранная коллекция закрыта для агента независимо от настройки записи.</Text> : null}
+          {!collectionAllowsProvider
+            ? <Text style={{ color: t.muted }}>Текст останется на телефоне независимо от настройки записи.</Text> : null}
         </View>
         {file ? <NoteEditorSection title="Распознавание" summary={extractedText ? "Текст получен · можно повторить" : "Необязательно · для поиска по содержимому"} expanded={recognitionOpen} onToggle={() => setRecognitionOpen(v => !v)}>
         <Text style={{ color: t.muted, fontSize: 12 }}>{kind === "video" ? "Речь и пять выборочных кадров обрабатываются отдельно. Максимум 10 минут; частичные результаты явно отмечены." : kind === "audio" ? (fileAsrMode === "device" ? "На телефоне · Whisper. Без сети и без автоматического переключения. Если модель не скачана, установите её в настройках голоса." : "Онлайн · только официальный OpenAI. Оригинал звука уйдёт провайдеру после подтверждения, возможна оплата.") : kind === "text" ? "Текстовый файл читается на телефоне, без отправки в интернет." : kind === "document" ? "PDF читается локально: Android 15+ или Android 12–14 с расширением S v13+. У сканов без текстового слоя страницы останутся непрочитанными; оригинал сохранится." : "Выбранная модель должна поддерживать изображения."}</Text>
@@ -905,7 +856,7 @@ export function MemoryImportScreen() {
             <Text style={{ color: imageExtractionMode === "offline-ocr" ? t.secondary : t.text }}>{imageExtractionMode === "offline-ocr" ? "● " : "○ "}Прочитать русский текст на телефоне (OCR)</Text>
           </Pressable>
           {imageExtractionMode === "document-text" ? <Text accessibilityRole="text" style={{ color: t.muted, fontSize: 13, lineHeight: 19 }}>
-            Фото отправится выбранной модели по вашему нажатию на кнопку разбора. Это не локальное OCR: возможны ошибки в буквах и цифрах; проверьте результат. Для личной записи или закрытой коллекции отправка запрещена: сохраните оригинал без распознавания.
+            Фото отправится выбранной модели по вашему нажатию на кнопку разбора. Это не локальное OCR: возможны ошибки в буквах и цифрах; проверьте результат. Если доступ ограничен, сохраните оригинал без распознавания.
           </Text> : null}
         </View> : null}
         {kind === "document" ? <View style={{ gap: 6 }}>
@@ -939,7 +890,7 @@ export function MemoryImportScreen() {
             <Text style={{ color: recognitionMode === "joint" ? t.secondary : t.text }}>{recognitionMode === "joint" ? "● " : "○ "}Вместе — дополнительно сопоставить все материалы</Text>
           </Pressable>
           <Text style={{ color: t.muted, fontSize: 12 }}>
-            В режиме «Вместе» сначала распознаём каждый файл, затем отправляем полученный текст выбранной LLM для общего анализа. Это дополнительный запрос, время и возможные расходы. Для личных записей и закрытых коллекций этот режим недоступен.
+            В режиме «Вместе» сначала распознаём каждый файл, затем отправляем полученный текст выбранной LLM для общего анализа. Это дополнительный запрос, время и возможные расходы. При ограниченном доступе этот режим недоступен.
           </Text>
         </View> : null}
         {(files.length > 1 || (kind !== "text" && kind !== "document" && !localAudio)) ? <NoteEditorSection testID="import-processing-options" title="Параметры распознавания" summary="Модель и подключение" expanded={processingOptionsOpen} onToggle={() => setProcessingOptionsOpen(v => !v)}>
@@ -1053,16 +1004,8 @@ export function MemoryImportScreen() {
     <Text style={{color:t.secondary}}>Текущий текст</Text><Text selectable style={{color:t.text}}>{extractedText}</Text>
     <Text style={{color:t.secondary}}>После замены</Text><Text selectable style={{color:t.text}}>{comparison?.updated}</Text>
   </BottomSheet>
-  <BottomSheet visible={sectionOpen} title="Коллекция для записи" onClose={() => setSectionOpen(false)}>
-        {incoming ? <Pressable disabled={busy} accessibilityRole="button"
-          accessibilityLabel={"Коллекция: " + (inboxCollection?.name || "Входящие")}
-          onPress={() => { setCollectionId(""); setModelCollectionHint(null); setSectionOpen(false); }}
-          style={choiceStyle(!collectionId, busy)}>
-          <Text style={{ color: !collectionId ? t.secondary : t.text }}>
-            {!collectionId ? "● " : "○ "}{inboxCollection?.name || "Входящие"} · по умолчанию
-          </Text>
-        </Pressable> : null}
-        {collections.filter(c => !(incoming && c.slug === "inbox")).map(c =>
+  {manual ? <BottomSheet visible={sectionOpen} title="Коллекция для записи" onClose={() => setSectionOpen(false)}>
+        {collections.map(c =>
           <Pressable key={c.id} disabled={busy} accessibilityRole="button"
             accessibilityLabel={"Коллекция: " + c.name}
             onPress={() => { setCollectionId(c.id);  setModelCollectionHint(null); setSectionOpen(false); }}
@@ -1071,6 +1014,6 @@ export function MemoryImportScreen() {
               {c.id === collectionId ? "● " : "○ "}{c.name}
             </Text>
           </Pressable>)}
-  </BottomSheet>
+  </BottomSheet> : null}
   </View>;
 }

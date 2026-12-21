@@ -10,6 +10,7 @@ export interface NebulaHomeSignals {
   error?: string | null;
   /** Before connection & history initialization there is no real model status. */
   ready: boolean;
+  needsSetup?: boolean;
 }
 
 export function resolveNebulaHomePhase(signals: NebulaHomeSignals): NebulaPhase {
@@ -34,7 +35,7 @@ export function resolveNebulaStatus(signals: NebulaHomeSignals & { progress?: st
   if (!signals.ready) return "Загружаю";
   if (!signals.busy) {
     const phase = resolveNebulaHomePhase(signals);
-    return phase === "offline" ? "Нет сети" : phase === "error" ? "Ошибка" : "Готов";
+    return phase === "offline" ? "Нет сети" : phase === "error" ? "Ошибка" : signals.needsSetup ? "Без модели" : "Готов";
   }
   const progress = signals.progress || "";
   // Bounded document/chunk counters ("1/3 parts") are real progress and stay.

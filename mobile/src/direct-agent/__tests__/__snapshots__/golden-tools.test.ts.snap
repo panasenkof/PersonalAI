@@ -35,10 +35,6 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
               "type": "string",
               "description": "Сам факт полным предложением"
             },
-            "section": {
-              "type": "string",
-              "description": "Название раздела памяти. Существующие: «Обо мне», «Люди», «Дела и проекты», «Предпочтения», «Важные даты», «Заметки». Если пользователь просит раздел, которого нет, — его название; приложение предложит создать"
-            },
             "kind": {
               "type": "string",
               "enum": [
@@ -68,7 +64,6 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
           "required": [
             "title",
             "body",
-            "section",
             "kind",
             "person",
             "date"
@@ -114,7 +109,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
     "definitions": [
       {
         "name": "set_conversation_context",
-        "description": "Определить или исправить ТЕМУ и РАЗДЕЛ текущего диалога — не переносит, не сохраняет и не читает записи памяти. Вызывай при первой содержательной теме и при явном изменении темы/раздела, включая запрос пользователя исправить классификацию. Не вызывай из-за короткого уточнения. Раздел — только существующий slug; если не уверен, null. При закреплённом разделе менять можно только тему. Приложение покажет изменение в конце ответа ПОСЛЕ успешного сохранения истории, не повторяй статус в тексте.",
+        "description": "Предложить короткую тему диалога при первом содержательном сообщении или смене темы. Не изменяет память.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -124,23 +119,15 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
               "maxLength": 80,
               "description": "Короткое содержательное название темы на языке пользователя."
             },
-            "sectionSlug": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Точный slug уже существующей коллекции: about=Обо мне; people=Люди; projects=Дела и проекты; preferences=Предпочтения; dates=Важные даты; notes=Заметки. null при отсутствии основания."
-            },
             "reason": {
               "type": "string",
               "minLength": 2,
               "maxLength": 180,
-              "description": "Одно короткое основание по текущему пользовательскому сообщению или реально прочитанным вложениям."
+              "description": "Основание по сообщению или реально прочитанному вложению."
             }
           },
           "required": [
             "topic",
-            "sectionSlug",
             "reason"
           ],
           "additionalProperties": false
@@ -583,7 +570,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Точный slug родительского раздела либо null. Доступные: about=Обо мне; people=Люди; projects=Дела и проекты; preferences=Предпочтения; dates=Важные даты; notes=Заметки"
+              "description": "Точный slug родительского раздела либо null."
             },
             "reason": {
               "type": "string",
@@ -609,7 +596,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
               "type": "string",
               "minLength": 1,
               "maxLength": 64,
-              "description": "Точный slug раздела; доступные: about=Обо мне; people=Люди; projects=Дела и проекты; preferences=Предпочтения; dates=Важные даты; notes=Заметки"
+              "description": "Точный slug раздела."
             },
             "reason": {
               "type": "string",
@@ -637,10 +624,6 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
             "body": {
               "type": "string",
               "description": "Сам факт полным предложением"
-            },
-            "section": {
-              "type": "string",
-              "description": "Название раздела памяти. Существующие: «Обо мне», «Люди», «Дела и проекты», «Предпочтения», «Важные даты», «Заметки». Если пользователь просит раздел, которого нет, — его название; приложение предложит создать"
             },
             "kind": {
               "type": "string",
@@ -671,7 +654,6 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
           "required": [
             "title",
             "body",
-            "section",
             "kind",
             "person",
             "date"
@@ -787,7 +769,7 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
     "definitions": [
       {
         "name": "set_conversation_context",
-        "description": "Определить или исправить ТЕМУ и РАЗДЕЛ текущего диалога — не переносит, не сохраняет и не читает записи памяти. Вызывай при первой содержательной теме и при явном изменении темы/раздела, включая запрос пользователя исправить классификацию. Не вызывай из-за короткого уточнения. Раздел — только существующий slug; если не уверен, null. При закреплённом разделе менять можно только тему. Приложение покажет изменение в конце ответа ПОСЛЕ успешного сохранения истории, не повторяй статус в тексте.",
+        "description": "Определить тему и существующий раздел импортируемой заметки.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -802,13 +784,13 @@ exports[`ARCH-0: complete registry definitions in four configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Точный slug уже существующей коллекции: . null при отсутствии основания."
+              "description": "Разрешённый slug или null. "
             },
             "reason": {
               "type": "string",
               "minLength": 2,
               "maxLength": 180,
-              "description": "Одно короткое основание по текущему пользовательскому сообщению или реально прочитанным вложениям."
+              "description": "Основание по сообщению или реально прочитанному вложению."
             }
           },
           "required": [

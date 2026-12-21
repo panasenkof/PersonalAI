@@ -135,13 +135,13 @@ test("9T3-C1: exact search → read → LLM proposal → user confirm → real r
   expect(JSON.parse(proposalResponse.output)).toMatchObject({
     saved:false,requiresUserTap:true,status:"awaiting_user_confirmation",
   });
-  await store.confirmMoveProposal(proposalRow.id);
+  await store.confirmProposal(proposalRow.id);
   expect(confirmMove).toHaveBeenCalledWith("guest",move);
   const confirmed=store.getSnapshot().conversations[0].rows.find(r=>r.id===proposalRow.id);
   expect(confirmed?.moveReceipt).toEqual(receipt);
   expect(parseConversation(JSON.stringify(records.get(id)))?.rows.find(r=>r.id===proposalRow.id)?.moveReceipt)
     .toEqual(receipt);
-  await store.undoConfirmedMove(proposalRow.id);
+  await store.undoProposal(proposalRow.id);
   expect(undoMove).toHaveBeenCalledWith("guest",receipt);
   expect(store.getSnapshot().conversations[0].rows.find(r=>r.id===proposalRow.id)?.moveReceipt?.undone)
     .toBe(true);

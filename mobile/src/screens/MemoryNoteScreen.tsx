@@ -96,6 +96,7 @@ export function MemoryNoteScreen() {
   const [beforeAi, setBeforeAi] = useState<(NoteDraft & { extracted?: string }) | null>(null);
   const closeAi = useCallback(() => setAiField(null), []);
   const [selected, setSelected] = useState<EntityRecord | null>(null);
+  const manual = !route.params?.chatReply && !route.params?.fromChat;
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
   const [collectionId, setCollectionId] = useState(route.params?.collectionId);
   const [title, setTitle] = useState(""); const [body, setBody] = useState("");
@@ -217,7 +218,7 @@ const [termsOpen, setTermsOpen] = useState(false);
       (activeProfile.current !== profile || sourceAtOpen.current?.profile !== profile ||
        !fromChat || sourceAtOpen.current?.body !== fromChat.body))
       throw new Error("Исходный ответ или профиль изменился. Откройте ответ из диалога заново.");
-    const tags = parseNoteTagsInput(tagDraft);
+    const tags = manual ? parseNoteTagsInput(tagDraft) : selected?.payload.tags || [];
     const finalTitle = title.trim() || body.trim().split("\n")[0].slice(0, 80);
     const payload: Record<string,unknown> = { ...selected?.payload, type: "note", title: finalTitle, tags,
       // H-SAVE1a preserves Markdown and its trailing newlines exactly;
@@ -256,7 +257,7 @@ const [termsOpen, setTermsOpen] = useState(false);
     void attachmentsForEntity(profile, noteId).then(files => {
       if (!alive.current || activeProfile.current !== profile || !localMemorySessionUnlocked()) return;
       const image = files.find(file => attachmentPreviewKind(file) === "image");
-      if (image) navigation.push("MemoryNote", { entityId: noteId, photoAttachmentId: image.id });
+      if (image) navigation.push("MemoryNote", { entityId: noteId, photoAttachmentId: image.id, fromChat: !manual });
       else setError("Оригинал фотографии не найден.");
     }).catch(e => { if (alive.current && activeProfile.current === profile) setError(memoryErrorMessage(e)); });
   };
@@ -454,7 +455,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? headerHeight : 0}>
     <ScrollView testID="note-editor-scroll" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: Math.max(insets.bottom, 24) + nebulaSpacing.xl, gap: nebulaSpacing.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
-        <Text accessibilityRole="header" style={{ flex: 1, color: t.text, ...(editing ? nebulaTypography.heading : nebulaTypography.label), fontWeight: "600" }}>{editing ? selected ? "Редактирование" : "Новая запись" : collections.find(c => c.id === collectionId)?.name || "Заметка"}</Text>
+        <Text accessibilityRole="header" style={{ flex: 1, color: t.text, ...(editing ? nebulaTypography.heading : nebulaTypography.label), fontWeight: "600" }}>{editing ? selected ? "Редактирование" : "Новая запись" : manual ? collections.find(c => c.id === collectionId)?.name || "Заметка" : "Источник"}</Text>
         {selected && !editing && selected.record_status !== "trashed" ? <Pressable testID="note-edit-action" accessibilityRole="button" accessibilityLabel="Редактировать запись" disabled={busy} onPress={() => setEditing(true)}
           style={{ minHeight: nebulaTouch.minimum, minWidth: nebulaTouch.minimum, alignItems: "center", justifyContent: "center", borderRadius: nebulaRadii.field, backgroundColor: t.soft }}>
           <Feather name="edit-3" size={21} color={t.secondary} />
@@ -494,7 +495,7 @@ const [termsOpen, setTermsOpen] = useState(false);
             <MemoryCover profile={profile} entityId={selected.id} height={210} label={readingTitle} />
           </Pressable> : null}
           <Text accessibilityRole="header" selectable style={{ color: t.text, fontSize: 23, lineHeight: 31, fontWeight: "700" }}>{readingTitle || "Без названия"}</Text>
-          {selected && noteTagsFromPayload(selected.payload.tags).length ?
+          {manual && selected && noteTagsFromPayload(selected.payload.tags).length ?
             <Text accessibilityLabel="Теги заметки" style={{color:t.secondary,fontSize:12}}>
               {noteTagsDraft(selected.payload.tags)}
             </Text> : null}
@@ -556,12 +557,14 @@ const [termsOpen, setTermsOpen] = useState(false);
           </Pressable>
         </View>
 
-        <Pressable accessibilityRole="button" accessibilityLabel="Выбрать раздел записи" onPress={() => setSectionOpen(true)}
+        {manual ? <Pressable accessibilityRole="button" accessibilityLabel="Выбрать раздел записи" onPress={() => setSectionOpen(true)}
           style={{ ...button, backgroundColor: t.soft, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
           <Feather name="folder" size={18} color={t.secondary} />
           <Text numberOfLines={2} style={{ flex: 1, color: t.secondary, ...nebulaTypography.body }}>Раздел: {collections.find(c => c.id === collectionId)?.name || "Заметки"}</Text>
           <Feather name="chevron-down" size={20} color={t.secondary} />
-        </Pressable>
+        </Pressable> : route.params?.chatReply ? <Text style={{color:t.muted}}>
+          Если доступ разрешён, текст записи может получить выбранная модель.
+        </Text> : null}
         {beforeAi ? <NebulaAction icon="rotate-ccw" label="Отменить правку ИИ" size="compact"
           accessibilityLabel="Вернуть текст до правки ИИ"
           onPress={() => { if (beforeAi.extracted !== undefined) setExtractedText(beforeAi.extracted); else { setTitle(beforeAi.title); setBody(beforeAi.body); } setBeforeAi(null); }} /> : null}
@@ -574,10 +577,12 @@ const [termsOpen, setTermsOpen] = useState(false);
             style={{ minHeight: nebulaTouch.minimum, paddingHorizontal: nebulaSpacing.sm, justifyContent: "center", borderRadius: nebulaRadii.chip, borderWidth: 1, borderColor: chosen ? t.accent : t.line, backgroundColor: chosen ? t.soft : t.panel }}>
             <Text style={{ color: chosen ? t.secondary : t.text, fontSize: 13 }}>{KIND_NAMES[k]}</Text></Pressable>; })}
         </View>
+        {manual ? <>
         <TextInput accessibilityLabel="Теги заметки" value={tagDraft} onChangeText={setTagDraft}
           editable={!busy} maxLength={440} placeholder="Необязательно: #авто #рецепты"
           placeholderTextColor={t.muted} style={field}/>
         <Text style={{color:t.muted,fontSize:12}}>До 12 тегов, через пробел или запятую. Доступность в поиске соответствует правам на заметку.</Text>
+        </> : null}
         <TextInput accessibilityLabel="Другие имена и прозвища" value={names} onChangeText={next => { namesForSave.current = next; setNames(next); }} editable={!busy} maxLength={600}
           placeholder={kind === "person" ? "Другие имена через запятую: Маша, Мария Петровна" : "Другие названия через запятую (по желанию)"} placeholderTextColor={t.muted} style={field} />
         <Text style={{ color: t.muted, fontSize: 12 }}>Необязательно. По этим именам запись тоже находится в поиске.</Text>
@@ -628,7 +633,7 @@ const [termsOpen, setTermsOpen] = useState(false);
             disabled={busy} onPress={() => setConfirmKind("agent")} />
         </> : null}
         {sourceDescription ? <SourceProvenanceCard source={sourceDescription} onOpenError={()=>setError("Не удалось открыть источник.")}/> : null}
-        {Array.isArray(selected?.payload.merged_sources) ? <View><Text style={{ color: t.muted }}>Исходные записи, их даты и связи сохранены:</Text>{(selected.payload.merged_sources as { id: string; title: string }[]).filter(n => n.id !== selected.id).map(n => <Pressable key={n.id} style={button} onPress={() => navigation.push("MemoryNote", { entityId: n.id })}><Text style={{ color: t.secondary }}>{n.title || "Исходная запись"}</Text></Pressable>)}</View> : null}
+        {Array.isArray(selected?.payload.merged_sources) ? <View><Text style={{ color: t.muted }}>Исходные записи, их даты и связи сохранены:</Text>{(selected.payload.merged_sources as { id: string; title: string }[]).filter(n => n.id !== selected.id).map(n => <Pressable key={n.id} style={button} onPress={() => navigation.push("MemoryNote", { entityId: n.id, fromChat: !manual })}><Text style={{ color: t.secondary }}>{n.title || "Исходная запись"}</Text></Pressable>)}</View> : null}
         {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} collapsedByDefault={!route.params?.verifiedOriginal && memoryNoteHasPhoto(selected)} /> : null}
         {selected ? <>
           {selected.record_status === "trashed" ? <Text style={{ color: t.muted }}>Запись в корзине. Восстановите её на странице памяти, чтобы агент снова мог её находить.</Text> : null}
@@ -709,9 +714,9 @@ const [termsOpen, setTermsOpen] = useState(false);
       {hasRecognizedText ? <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(false); setEditing(true); setFileContentOpen(true); }}><Text style={{ color: t.text }}>Распознанный текст и оригиналы</Text></Pressable> : null}
       </> : <Text style={{ color: t.muted }}>Восстановите запись из корзины, чтобы редактировать её.</Text>}
     </BottomSheet>
-    <BottomSheet visible={sectionOpen} title="Раздел записи" onClose={() => setSectionOpen(false)}>
+    {manual ? <BottomSheet visible={sectionOpen} title="Раздел записи" onClose={() => setSectionOpen(false)}>
       {collections.length ? collectionTree(collections).map(({collection:c,path}) => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={"Поместить в раздел " + path} accessibilityState={{ selected: c.id === collectionId }} style={button} onPress={() => { setCollectionId(c.id); setSectionOpen(false); if (!selected && !kindTouched.current) setKind(defaultKind(c.slug)); }}><Text style={{ color: c.id === collectionId ? t.secondary : t.text }}>{path}</Text></Pressable>) : <Text style={{ color: t.muted }}>Первая запись будет в разделе «Заметки». Другие разделы можно создать на странице памяти.</Text>}
-    </BottomSheet>
+    </BottomSheet> : null}
     <BottomSheet visible={linkOpen} title="Связать записи" onClose={() => { setLinkOpen(false); void loadDetails(); }}>
       <TextInput accessibilityLabel="Найти связанную запись" value={linkSearch} onChangeText={setLinkSearch} placeholder="Поиск" placeholderTextColor={t.muted} style={field} />
       {related.filter(e => e.id !== selected?.id && !relations.some(r => r.source_entity_id === e.id || r.target_entity_id === e.id)).map(e => <Pressable key={e.id} accessibilityRole="button" style={button} onPress={() => void run(async db => {
@@ -742,7 +747,7 @@ const [termsOpen, setTermsOpen] = useState(false);
       title={confirmKind === "leave" ? "Изменения не сохранены" : "Разрешить доступ агенту?"}
       message={confirmKind === "leave"
         ? "Изменения в записи не сохранятся. Продолжить редактирование или выйти без сохранения?"
-        : "После сохранения запись перейдёт в обычные «Заметки». Текст и распознанное содержимое смогут передаваться модели при поиске. Оригинал автоматически не отправляется."}
+        : "После сохранения доступ к записи изменится. Текст и распознанное содержимое смогут передаваться модели при поиске. Оригинал автоматически не отправляется."}
       confirmLabel={confirmKind === "leave" ? "Выйти без сохранения" : "Разрешить"}
       cancelLabel={confirmKind === "leave" ? "Продолжить редактирование" : "Отмена"}
       danger={confirmKind === "leave"} disabled={busy}

@@ -117,7 +117,7 @@ export function ChatComposer({
         <View style={{ flex: 1, minWidth: 0 }} />
         <IconAction compact explainOnTap={false} icon={busy ? "square" : "arrow-up"} label={busy ? "Стоп" : "Отправить"} accessibilityLabel={busy ? "Остановить запрос" : "Отправить запрос"}
           hint={busy ? "Остановить ответ ИИ в этом диалоге." : "Сообщение обрабатывает выбранная LLM, которая при необходимости вызывает локальные инструменты памяти, фото или сохранённых статей."} hintAbove emphasized={!busy}
-          disabled={!busy && (pickingAttachment || !canSend || (!question.trim() && !attachments?.length))} onPress={onSendOrStop} />
+          disabled={!busy && (!canSend || (!question.trim() && !attachments?.length))} onPress={onSendOrStop} />
       </View>
     </View>;
 }

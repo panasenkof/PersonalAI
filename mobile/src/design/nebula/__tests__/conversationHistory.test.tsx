@@ -133,14 +133,14 @@ test("history: topic transitions remain searchable under both old and new sectio
       sectionName:"Рецепты",previousSectionName:"Авто",reason:"Новая тема",at:"2026-11-07T18:05:00Z"}},
   ];
   const index=indexConversationHistory([c]);
-  expect(searchConversationHistory(index,"аккумулятор","cars")).toHaveLength(1);
-  expect(searchConversationHistory(index,"лазанья","recipes")).toHaveLength(1);
-  expect(searchConversationHistory(index,"","cars")).toHaveLength(1);
-  expect(searchConversationHistory(index,"","work")).toHaveLength(0);
+  expect(searchConversationHistory(index,"аккумулятор авто")).toHaveLength(1);
+  expect(searchConversationHistory(index,"лазанья рецепты")).toHaveLength(1);
+  expect(searchConversationHistory(index,"cars")).toHaveLength(1);
+  expect(searchConversationHistory(index,"work")).toHaveLength(0);
   const ui=render(<ConversationHistorySheet visible conversations={[c]} activeId="mixed"
     onClose={jest.fn()} onSelect={jest.fn()} onDelete={jest.fn()} onNewChat={jest.fn()} />);
-  expect(ui.getByLabelText("Фильтр: Авто")).toBeTruthy();
-  fireEvent.press(ui.getByLabelText("Фильтр: Авто"));
+  expect(ui.queryByLabelText("Фильтр: Авто")).toBeNull();
+  fireEvent.changeText(ui.getByLabelText("Поиск диалогов"),"аккумулятор");
   expect(ui.getByText("Найдено диалогов: 1")).toBeTruthy();
   expect(ui.getByText("Тема: Лазанья")).toBeTruthy();
 });
@@ -159,15 +159,15 @@ test("history jump resolves the actual message, not merely the last reply in a m
       topic:"Лазанья",sectionSlug:"recipes",previousTopic:"Аккумулятор",previousSectionSlug:"cars",
       sectionName:"Рецепты",previousSectionName:"Авто",reason:"Новая тема",at:"2026-11-07T18:05:00Z"}},
   ];
-  expect(findHistoryMessageMatch(c,"включить","cars")?.rowId).toBe("car-q");
-  expect(findHistoryMessageMatch(c,"контроллер","cars")?.rowId).toBe("car-a");
-  expect(findHistoryMessageMatch(c,"помидорами","recipes")?.rowId).toBe("recipe-q");
-  expect(findHistoryMessageMatch(c,"","cars")?.rowId).toBe("car-a");
-  expect(findHistoryMessageMatch(c,"","recipes")?.rowId).toBe("recipe-a");
-  expect(findHistoryMessageMatch(c,"включить","recipes")).toBeNull();
+  expect(findHistoryMessageMatch(c,"включить")?.rowId).toBe("car-q");
+  expect(findHistoryMessageMatch(c,"контроллер")?.rowId).toBe("car-a");
+  expect(findHistoryMessageMatch(c,"помидорами")?.rowId).toBe("recipe-q");
+  expect(findHistoryMessageMatch(c,"авто")?.rowId).toBe("car-a");
+  expect(findHistoryMessageMatch(c,"рецепты")?.rowId).toBe("recipe-a");
+  expect(findHistoryMessageMatch(c,"ненайденное")).toBeNull();
   expect(findHistoryMessageMatch(c,"")).toBeNull();
   expect(findHistoryMessageMatch(c,"диалог")).toBeNull(); // title-only is not a made-up row
-  expect(searchConversationHistory(indexConversationHistory([c]),"включить","cars")).toHaveLength(1);
+  expect(searchConversationHistory(indexConversationHistory([c]),"включить")).toHaveLength(1);
 });
 
 test("opening a searched history result passes a precise row anchor, without altering ordinary selection", () => {

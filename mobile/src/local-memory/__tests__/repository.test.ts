@@ -260,7 +260,8 @@ test("memory finds other Russian word forms and ranks the best match first", asy
   expect(wordStem("сестры")).toBe("сестр");
   const found = await searchApprovedNotes("guest", "Где машина сестры?", repo);
   expect(found.map((n: any) => n.title)).toEqual(["Машина", "Аня"]);
-  expect(found[0].section).toBe("Люди");
+  expect(found[0]).not.toHaveProperty("section");
+  expect((await repo.entity(found[0].id))?.collection_id).toBe(people.id);
   expect(found.some((n: any) => n.title === "ОСАГО")).toBe(false);
   expect(await searchApprovedNotes("guest", "Что с самолётом?", repo)).toEqual([]);
 });

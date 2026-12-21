@@ -48,8 +48,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
         ? Array.isArray(r.sources) && typeof r.context === "string" ? r.sources.length ? "found" : "empty" : "failed"
         : typeof r.content === "string" && r.content.trim() && typeof r.url === "string" ? "read" : "failed" })),
   ];
-  // ARCH-3b: source the same literal instruction blocks as the golden
-  // Responses prompt. This still does NOT alter the messages sent to a model.
   // Missing/disabled tools have no advertised guidance.
   for (const spec of specs) {
     const guidance = TOOL_GUIDANCE[spec.definition.name];
@@ -102,7 +100,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
-  function finish(): Pick<DirectResult, "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
+  function finish(): Pick<DirectResult, "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "photoAction" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate" | "importTags"> {
     turn.state = { ...turn.state, turnStatus: "answered" }; emit();
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const checked = selected && articleCoverage.summary(selected);
@@ -126,6 +124,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       })),
     } : undefined;
     return { taskState: turn.state, proposalIds: [...proposalIds],
+      ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(turn.persistedArticle ? {articlePage:turn.persistedArticle} :
         turn.usedSelectedArticleTool && options.articleSelection ? {articlePage:options.articleSelection} : {}),
       ...(articleReadReport ? {articleReadReport} : {}),

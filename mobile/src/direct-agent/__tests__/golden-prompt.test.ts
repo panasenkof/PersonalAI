@@ -1,9 +1,4 @@
-import { systemPrompt } from "../engine";
-import { restrictedSystemPrompt } from "../prompt";
-import { system } from "../compatible";
-import { DEFAULT_SECTIONS } from "../fact-tool";
-import type { MemorySection } from "../fact-tool";
-import type { ConversationContext } from "../conversation-context";
+import { buildAgentSystemPrompt, restrictedSystemPrompt, TOOL_GUIDANCE } from "../prompt";
 
 // Snapshot the complete serialized values in stable JSON, without Jest's
 // noisy object-wrapper formatting. No prompts, names, descriptions or schemas
@@ -15,30 +10,16 @@ expect.addSnapshotSerializer({
     (value as { actual: unknown }).actual, null, 2),
 });
 
-/** ARCH-0: capture the EXACT prompt bytes for both existing LLM protocols.
- * Do not normalize whitespace or strip rules: ARCH-1 must preserve all text.
- */
-const dialogue: ConversationContext = { topic: "Тест", sectionSlug: "notes", pinned: false };
-const variants: Array<{
-  name: string; sections?: MemorySection[]; context?: ConversationContext; enabled?: boolean;
-}> = [
-  { name: "default" },
-  { name: "sections-and-context-enabled", sections: DEFAULT_SECTIONS, enabled: true },
-  { name: "context-unpinned", sections: DEFAULT_SECTIONS, context: dialogue, enabled: true },
-  { name: "context-pinned", sections: DEFAULT_SECTIONS,
-    context: { ...dialogue, pinned: true }, enabled: true },
-];
-
-test("ARCH-0: exact system prompts for Responses and compatible protocols (four contexts)", () => {
-  const actual = variants.map(({ name, sections, context, enabled }) => ({
-    name,
-    responses: systemPrompt(sections, context, enabled),
-    compatible: system(sections, context, enabled),
-  }));
-  expect(actual).toHaveLength(4);
-  expect(actual[2].responses).toContain("Текущая тема диалога");
-  expect(actual[3].responses).toContain("раздел закреплён пользователем");
-  expect(actual[3].compatible).toContain("закреплён пользователем");
+test("ARCH-0: both protocols render the same active chat instructions, including old dialogue topics", () => {
+  const tools=Object.entries(TOOL_GUIDANCE).map(([name,guidance])=>({name,guidance}));
+  const render = (protocol:"responses"|"compatible", pinned:boolean) =>
+    buildAgentSystemPrompt({protocol,tools,contextEnabled:true,context:{topic:"Тест",sectionSlug:"hidden-pin",pinned}});
+  const actual = render("responses", false);
+  expect(actual).toContain("Текущая тема диалога");
+  expect(actual).not.toContain("hidden-pin");
+  for (const protocol of ["responses","compatible"] as const) {
+    for (const pinned of [true,false]) expect(render(protocol,pinned)).toBe(actual);
+  }
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });
 
