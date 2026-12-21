@@ -221,7 +221,9 @@ function toolArguments(value: unknown): Record<string, unknown> {
  * Native OpenAI requests use Responses; compatible endpoints use their own protocol.
  */
 export async function runDirectAgent(options: DirectAgentOptions): Promise<DirectResult> {
+  const historyInput = options.history.length;
   options=scopeAgentInputs(options);
+  const scopedHistory = options.history.length;
   const { settings, signal, status } = options;
   if (!settings.model || (!settings.apiKey && !anonymousLocalAllowed(settings))) throw new Error("Сначала настройте API-ключ и модель");
   // Validate the same complete turn before any lookup or provider-specific work.
@@ -243,6 +245,11 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     }
     options.history=history;
   }
+  options.diagnostic?.("agent.history", {
+    removedByScope: historyInput - scopedHistory, removedByNoteCheck: scopedHistory - options.history.length,
+    validatedTurns: options.history.length, validatedRoles: options.history.map(t => t.role),
+    lastHasReport: Boolean(options.history.at(-1)?.articleReadReport),
+  });
   options.diagnostic?.("agent.route", { provider: settings.provider, model: settings.model });
   if (settings.provider !== "openai") return runCompatibleAgent(options);
   const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);

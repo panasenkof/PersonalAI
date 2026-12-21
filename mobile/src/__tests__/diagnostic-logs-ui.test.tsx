@@ -1,7 +1,7 @@
 import React from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { DiagnosticLogsScreen } from "../screens/DiagnosticLogsScreen";
-import { deleteDiagnosticFiles, getDiagnosticSettings, listDiagnosticFiles } from "../direct-agent/diagnostics";
+import { deleteDiagnosticFiles, getDiagnosticSettings, listDiagnosticFiles, setDiagnosticSettings } from "../direct-agent/diagnostics";
 import { recentAndroidCrashes, shareAndroidCrashReport } from "../direct-agent/android-crash-diagnostics";
 
 let mockProfile = "guest";
@@ -42,9 +42,74 @@ beforeEach(() => {
     { name: "diagnostic-2.jsonl", size: 2048 },
   ];
   (getDiagnosticSettings as jest.Mock).mockResolvedValue({ enabled: false, includeContent: false });
+  (setDiagnosticSettings as jest.Mock).mockImplementation(async (_profile, next) => {
+    (getDiagnosticSettings as jest.Mock).mockResolvedValue(next);
+  });
   (recentAndroidCrashes as jest.Mock).mockReturnValue([]);
   (listDiagnosticFiles as jest.Mock).mockImplementation(async () => mockFiles);
   (deleteDiagnosticFiles as jest.Mock).mockImplementation(async () => { mockFiles = []; });
+});
+
+const recording = "Записывать диагностику";
+const warning = "Записывать вопросы и ответы?";
+// Android's native Switch exposes "on", iOS exposes "value".
+function recordingEnabled(view: ReturnType<typeof render>) {
+  const { on, value } = view.getByLabelText(recording).props;
+  return on ?? value;
+}
+
+test("full logging needs confirmation on each activation and stops without deleting existing files", async () => {
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  const toggle = () => view.getByLabelText(recording);
+  fireEvent(toggle(), "valueChange", true);
+  expect(view.getByText(/памяти, прошлых чатов и входящих/)).toBeTruthy();
+  fireEvent.press(view.getByLabelText("Отмена"));
+  expect(setDiagnosticSettings).not.toHaveBeenCalled();
+  expect(recordingEnabled(view)).toBe(false);
+  fireEvent(toggle(), "valueChange", true);
+  fireEvent.press(view.getByLabelText("Включить запись"));
+  await waitFor(() => expect(recordingEnabled(view)).toBe(true));
+  expect(setDiagnosticSettings).toHaveBeenCalledWith("guest", {enabled:true, includeContent:true, answerConsent:true});
+  fireEvent(toggle(), "valueChange", false);
+  await waitFor(() => expect(recordingEnabled(view)).toBe(false));
+  expect(setDiagnosticSettings).toHaveBeenLastCalledWith("guest", {enabled:false, includeContent:false});
+  expect(deleteDiagnosticFiles).not.toHaveBeenCalled();
+  fireEvent(toggle(), "valueChange", true);
+  expect(view.getByText(warning)).toBeTruthy();
+  expect(setDiagnosticSettings).toHaveBeenCalledTimes(2);
+});
+
+test.each([true,false])("existing diagnostics ask before expanding collection (content %s)", async includeContent => {
+  (getDiagnosticSettings as jest.Mock).mockResolvedValue({enabled:true,includeContent});
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText(warning));
+  fireEvent.press(view.getByLabelText("Оставить как было"));
+  expect(setDiagnosticSettings).not.toHaveBeenCalled();
+  expect(view.getByText(/Действует прежний режим/)).toBeTruthy();
+  expect(recordingEnabled(view)).toBe(true);
+});
+
+test("pending consent cannot follow a profile change", async () => {
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  fireEvent(view.getByLabelText(recording), "valueChange", true);
+  expect(view.getByText(warning)).toBeTruthy();
+  mockProfile = "second";
+  view.rerender(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  expect(view.queryByText(warning)).toBeNull();
+  expect(setDiagnosticSettings).not.toHaveBeenCalled();
+});
+
+test("failed consent write leaves the switch off and reports the error", async () => {
+  (setDiagnosticSettings as jest.Mock).mockRejectedValueOnce(new Error("storage unavailable"));
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  fireEvent(view.getByLabelText(recording), "valueChange", true);
+  fireEvent.press(view.getByLabelText("Включить запись"));
+  await waitFor(() => view.getByText(/Операция с журналом не выполнена/));
+  expect(recordingEnabled(view)).toBe(false);
 });
 
 test("deletion has a contextual Nebula button, file count, safe cancel and separate irreversible action", async () => {

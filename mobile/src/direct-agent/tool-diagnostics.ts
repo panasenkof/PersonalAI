@@ -1,3 +1,22 @@
+/** Count only evidence returned by the host. A requested sum may be rejected,
+ * and a model can answer after a plain read without asking for arithmetic. */
+export function diagnosticMemoryOperation(name: string, args: Record<string, unknown> | null,
+  result: Record<string, unknown>) {
+  if (name !== "read_local_note" && name !== "list_local_notes") return {};
+  const operation = name === "list_local_notes" ? (result.contentIncluded || args?.readPage ? "page" : "list")
+    : args?.totals != null ? "totals" : args?.shown != null ? "shown" : "read";
+  if ("error" in result) return { operation, catalogChanged: result.error === "catalog_changed" };
+  if (result.scope === "checked_note_quantities" || result.scope === "shown_note_items")
+    return { operation, verifiedResult: result.scope };
+  const rows = Array.isArray(result.records) ? result.records : Array.isArray(result.entries) ? result.entries : [result];
+  return {
+    operation, records: rows.length, more: typeof result.hasMore === "boolean" ? result.hasMore : undefined,
+    completeTexts: rows.filter(r => (r?.status ?? r?.readCoverage) === "complete_saved_note_text").length,
+    partialTexts: rows.filter(r => (r?.status ?? r?.readCoverage) === "partial_saved_note").length,
+    quantities: rows.reduce((n, r) => n + (Array.isArray(r?.quantities) ? r.quantities.length : 0), 0),
+  };
+}
+
 /** Provider-neutral boundary: approved Inbox excerpts must never be serialized into
  * diagnostic files, even when optional content logging is enabled.
  * The LLM tool response itself is unchanged; only the diagnostic copy is removed.

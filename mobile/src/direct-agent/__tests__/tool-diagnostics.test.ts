@@ -1,8 +1,24 @@
-import { diagnosticToolResultContent, diagnosticToolArguments } from "../tool-diagnostics";
+import { diagnosticToolResultContent, diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
 
 test("approved Inbox content is never copied to diagnostics", () => {
   const sensitive = {items:[{noteId:"n1",excerpt:"СЕКРЕТНЫЙ ТЕКСТ ИЗ ВХОДЯЩИХ"}]};
   expect(diagnosticToolResultContent("list_inbox_for_triage",sensitive)).toBeUndefined();
+});
+
+test("summaries distinguish page coverage, arithmetic, rejected calculation and plain reads",()=>{
+  const records=[{status:"complete_saved_note_text",quantities:[{literal:"PRIVATE"}]},
+    {status:"partial_saved_note",content:"PRIVATE"}];
+  expect(diagnosticMemoryOperation("list_local_notes",{readPage:true},{records,hasMore:true})).toEqual({
+    operation:"page",records:2,quantities:1,more:true,completeTexts:1,partialTexts:1,
+  });
+  expect(diagnosticMemoryOperation("read_local_note",{},records[0])).toMatchObject({operation:"read",quantities:1});
+  const args={totals:[{at:"PRIVATE"}]};
+  expect(diagnosticMemoryOperation("read_local_note",args,{scope:"checked_note_quantities"})).toEqual({
+    operation:"totals",verifiedResult:"checked_note_quantities",
+  });
+  expect(diagnosticMemoryOperation("read_local_note",args,{error:"PRIVATE"}))
+    .toEqual({operation:"totals",catalogChanged:false});
+  expect(diagnosticMemoryOperation("list_inbox_for_triage",null,{records})).toEqual({});
 });
 test("other tool diagnostics retain existing behavior", () => {
   const result = {items:[],outcome:"empty"};
