@@ -61,7 +61,7 @@ export function currentChatOnly(prompt:string):boolean {
 /** Respect explicit opt-outs. These vetoes never infer an edit or select a tool. */
 export function declinedWrites(prompt:string): "all" | "creation" | undefined {
   const request=withoutQuotes(prompt).toLowerCase();
-  if (/(?:^|[\s,!.])(?:ничего\s+)?не\s+(?:(?:надо|нужно)\s+)?(?:сохраня(?:й|ть)|записыва(?:й|ть)|запомина(?:й|ть))(?:\s*(?:$|[,.!;])|\s+(?:это|ничего|в память|заметку|запись)(?:\s|[,.!;]|$))/u.test(request)) return "all";
+  if (/(?:^|[\s,!.])(?:ничего\s+)?не\s+(?:(?:надо|нужно)\s+)?(?:сохраня(?:й|ть)|записыва(?:й|ть)|запомина(?:й|ть)|(?:из)?меня(?:й|ть))(?:\s*(?:$|[,.!;])|\s+(?:это|ничего|в память|в памяти|заметку|запись)(?:\s|[,.!;]|$))/u.test(request)) return "all";
   if(/(?:^|[\s,!.])не\s+(?:(?:надо|нужно)\s+)?(?:создава(?:й|ть)|дела(?:й|ть)|добавля(?:й|ть))\s+(?:нов\p{L}*\s+)?(?:запис[ьи]|заметк[уи]|черновик)(?=$|[\s,.!;])/u.test(request))return "creation";
 }
 

@@ -139,3 +139,49 @@ test("setup reads are owner-scoped, allowlisted and excluded from replay, quoted
   expect(readSetup).toHaveBeenCalledTimes(1);
   expect(options.propose).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["Подскажи цену, ничего не меняй.",false,false],
+  ["Ничего не сохраняй, только посмотри.",false,false],
+  ["Ничего не меняй в памяти и дай расчёт.",false,false],
+  ["Сравни цены. Ничего не изменяй!",false,false],
+  ["Исправь время, не создавай новую запись.",false,true],
+  ["В письме сказано «ничего не меняй». У меня замени время.",true,true],
+] as const)("keep explicit boundaries after a search — %s",async (prompt,create,edit)=>{
+  const stage=jest.fn().mockReturnValue("new-draft");
+  const opts:DirectAgentOptions={prompt,settings:{provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
+    apiKey:"key",webSearchKey:"",allowWeb:false},history:[],lookup:async()=>[
+      {id:"rental",version:1,title:"Велосипед",body:"Прокат с 10 часов, цена 300 ₽."}],
+    verifyNotes:jest.fn(),read:jest.fn(),previewCorrection:jest.fn(),previewSectionAction:jest.fn(),
+    previewMove:jest.fn(),propose:stage,stageHistoryDraft:stage};
+  const cat=createToolCatalog(opts,[],[],[]);
+  cat.forRequest(3);
+  expect(await cat.run("search_local_notes",{query:"прокат"})).toMatchObject({outcome:"found"});
+  const names=cat.forRequest(2).definitions.map(t=>t.name);
+  expect(names).toContain("read_local_note");
+  expect(names.includes("draft_memory_fact")).toBe(create);
+  expect(names.includes("propose_note_correction")).toBe(edit);
+  if(!edit){
+    expect(names.filter(n=>n.startsWith("propose_"))).toEqual([]);
+    for(const name of ["draft_memory_fact","draft_local_note","propose_note_correction","propose_move_local_note"]){
+      expect(await cat.run(name,{title:"Встреча",body:"В субботу"})).toHaveProperty("error");
+    }
+    expect(stage).not.toHaveBeenCalled();
+    expect(opts.previewCorrection).not.toHaveBeenCalled();
+    expect(opts.previewMove).not.toHaveBeenCalled();
+  }
+});
+
+test.each([true,false])("a failed lookup can be retried, a completed lookup cannot — throws=%s",async throws=>{
+  const lookup=jest.fn().mockResolvedValue([]);
+  if(throws)lookup.mockRejectedValueOnce(new Error("offline"));
+  else lookup.mockResolvedValueOnce([{id:"bad"}]);
+  const cat=createToolCatalog({prompt:"Когда выезд?",history:[],settings:{provider:"openai",model:"test-model",
+    baseUrl:"https://api.openai.com/v1",apiKey:"key",webSearchKey:"",allowWeb:false},lookup,propose:jest.fn()},[],[],[]);
+  const search=()=>cat.run("search_local_notes",{query:"выезд"});
+  expect(await search()).toHaveProperty("error");
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(await search()).toMatchObject({outcome:"empty"});
+  expect(await search()).toMatchObject({error:"search_already_checked"});
+  expect(lookup).toHaveBeenCalledTimes(2);
+});

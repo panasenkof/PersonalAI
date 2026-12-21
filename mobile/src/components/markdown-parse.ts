@@ -62,10 +62,13 @@ export function parseMarkdown(source: string, citationsEnabled = false): Block[]
 export const hasMarkdown = (text: string, citationsEnabled = false) => (citationsEnabled &&
   /\[\[S[0-9]{1,4}:[0-9]{1,9}-[0-9]{1,9}\]\]/.test(text)) || /(\*\*|__|`|\[[^\]\n]+\]\(https?:|^\s*(#{1,6}\s|[-*+•]\s|\d{1,3}[.)]\s|>|```)|(?<![\w*])\*(?!\s)[^*\n]+?\*(?![\w*]))/m.test(text);
 
-/** Presentation only. Evidence and follow-up selections still parse the
- * original message. Leave ragged, oversized and fenced tables as text. */
+/** Shared table boundaries for display, checking and follow-up. Leave
+ * ragged, oversized and fenced tables as text. */
 export function tableParts(source:string) {
-  const parts:(string|string[][])[]=[];
+  return splitTables(source).map(part=>typeof part==="string" ? part : part.rows);
+}
+export function splitTables(source:string) {
+  const parts:(string|{rows:string[][];lines:string[]})[]=[];
   const lines=source.replace(/\r\n?/g,"\n").split("\n");
   const cells=(s:string)=>s.trim().replace(/^\|/,"").replace(/(?<!\\)\|$/,"")
     .split(/(?<!\\)\|/).map(v=>v.trim().replace(/\\\|/g,"|"));
@@ -82,7 +85,7 @@ export function tableParts(source:string) {
     const rows=[header,...lines.slice(i+2,end).map(cells)];
     if(rows.some(row=>row.length!==header.length))continue;
     if(i>from)parts.push(lines.slice(from,i).join("\n"));
-    parts.push(rows);
+    parts.push({rows,lines:lines.slice(i,end)});
     from=end;
     i=end-1;
   }

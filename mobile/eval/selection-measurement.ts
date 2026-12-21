@@ -56,6 +56,14 @@ const answerPairs=[
   [3,"Дневник",["D01"],"Извлечён текст восьми листов, полнота оригинала не подтверждена."],
 ] as const;
 
+// The same visible sentence must survive. A numeric subtotal over more
+// than one read requires an explicit set, never all records by accident.
+function withOperands(text:string,index:number,labels:string[]){
+  if(index>1)return text;
+  expect(labels).toHaveLength(answerPairs[index][2].length);
+  return text.replace(/\.(?=\s|$)/u,labels.join("")+".");
+}
+
 type CatalogDb=Parameters<typeof listAllowedNotes>[0];
 async function measure(db:NodeSqlite) {
   // Expo also accepts named bindings. The app SQL here uses only arrays.
@@ -251,11 +259,21 @@ async function measure(db:NodeSqlite) {
   for(const [index,,wanted,correct] of answerPairs){
     const [prompt,wrong]=wrongReplies[index];
     const c=turn({prompt});
+    const labels:string[]=[];
     for(const id of wanted){
       const r=await read(id,0,500,c);
       expect(r.content).toContain(corpus.find(n=>n.id===id)!.body);
+      if(typeof r.linkAs==="string")labels.push(r.linkAs);
     }
-    afterReads.push({reads:wanted.length,wrong:c.finalReply(wrong)===wrong,correct:c.finalReply(correct)===correct});
+    if(index<2){
+      expect(c.finalReply(correct)).toContain("Итог не подтверждён");
+      expect(c.finalReply(wrong)).toContain("Итог не подтверждён");
+    }
+    const positive=c.finalReply(withOperands(correct,index,labels));
+    const negative=c.finalReply(withOperands(wrong,index,labels));
+    expect(positive).toBe(correct);
+    expect(negative).not.toBe(wrong);
+    afterReads.push({reads:wanted.length,wrong:negative===wrong,correct:positive===correct});
   }
   // The chosen pairs are a scripted oracle. Validate actual source order
   // separately from the semantic judgment, including the off-topic neighbour.
@@ -463,6 +481,11 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
               if(body.includes(value))seen.add(key);
             }
             if(body.includes("missing_pages"))fileGap=true;
+          }
+          if(!call && index<2){
+            const sent=body.replace(/\\"/g,'"');
+            const labels=[...new Set([...sent.matchAll(/"linkAs":"(\[\[M\d+\]\])"/g)].map(m=>m[1]))];
+            return scriptedReply(provider,withOperands(text,index,labels));
           }
           return scriptedReply(provider,text,call,id);
         };

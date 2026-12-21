@@ -1,4 +1,4 @@
-import { bindNoteCitations, ARTICLE_CITATION_RE, articleCitationCounts, resolveArticleCitation }
+import { shownNoteItems, bindNoteCitations, ARTICLE_CITATION_RE, articleCitationCounts, resolveArticleCitation }
   from "../article-citations";
 import type { ChatArticleReadReport } from "../conversations";
 import { parseInline, parseMarkdown, hasMarkdown } from "../../components/markdown-parse";
@@ -92,4 +92,19 @@ test("GAP-2: never bind invented, stale, URL-only, gapped or over-budget note re
   expect(bindNoteCitations("[[N1:1-3]]")).toEqual({text:"〔источник не проверен〕"});
   expect(bindNoteCitations("[[S1:0-3]] [[N1:1-3]]",{...report,kind:"cited_note_reads"}))
     .toEqual({text:"[[S1:0-3]] 〔источник не проверен〕"});
+});
+
+test.each([
+  "| № | Позиция |\n| --- | --- |", "| № | Материал |\n|---|---|",
+  "Номер | Наименование\n:---:|:---", "| **№** | Работы |\n| ---: | :--- |",
+])("preserve the displayed order independently of column labels — %s",header=>{
+  const table=header+"\n| 1 | Установка [[S2:6000-6010]] |\n| 2 | Доставка [[S1:0-5]] |";
+  const result=shownNoteItems("Заказ\n"+table+"\nБез подъёма на этаж",report);
+  expect(result?.items.map(r=>r.refs[0].id)).toEqual(["partial-2","full-1"]);
+  expect(result?.before[0].label).toBe("Заказ");
+  expect(result?.after[0].label).toBe("Без подъёма на этаж");
+  for(const unsafe of [table.replace("| 2 |","| 3 |"),table.replace("S1:0-5","S4:0-5"),
+    table.replace("S1:0-5","S2:6000-6010"),table+"\n3. Такси [[S1:6-9]]",
+    table.replace("Доставка","Оплата | Доставка"),table.replace(header,header+" [[S1:1-3]]")])
+    expect(shownNoteItems(unsafe,report)).toBeUndefined();
 });

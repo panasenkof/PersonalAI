@@ -70,7 +70,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }] : []),
     ...photos.specs,
     ...memory.read,
-    ...(declined==="all" ? [] : [edits.spec]),
+    edits.spec,
     ...sourceTools(options,turn),
     ...memory.listing,
     ...memory.duplicates,
@@ -81,7 +81,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // The model never executes a section write: it only stages a card for a user tap.
     ...proposals.section,
     ...inbox.specs,
-    ...(declined ? [] : [proposals.draft]),
+    proposals.draft,
     conversations.taskTool,
     ...conversations.workspace,
     ...(offerBuiltin ? [builtinConsentTool(options)] : []),
@@ -113,6 +113,10 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   let offered=activeSpecs;
   function availability(spec:ToolSpec):ToolAvailability {
     const name=spec.definition.name;
+    // Inbox consent and the isolated, host-authored triage turn have their
+    // own two-step boundary. The opt-out applies to the user's own message.
+    if(declined && (spec===proposals.draft || declined==="all" &&
+        spec.effect==="proposal" && !inbox.specs.includes(spec)))return "declined";
     if (memory.shownReply)return "exhausted";
     if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
     if(name==="get_setup_status" && turn.protectedTurn())return "forbidden";
