@@ -1,8 +1,6 @@
-import { markedSources } from "../answer-sources";
-import { checkedProse, statedCauses } from "../answer-check";
-import { checkedTotals,operationMark,quantityEvidence,subtotal,subtotalPrefix,supportedAmount,totalsField,type Quantity } from "../verified-quantities";
+import { checkedTotals,operationMark,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
-import { ARTICLE_CITATION_RE, type ResolvedArticleCitation, bindNoteCitations, resolveArticleCitation, shownNoteItems } from "../article-citations";
+import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
 import type { DirectAgentOptions } from "../engine";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
@@ -117,12 +115,11 @@ function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateRev
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string;checkProse:(answer:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
   const values=new Map<string,Quantity>();
-  const causes=new Map<number,ReturnType<typeof statedCauses>>();
   let incompleteValues=false;
   function cite(id:string,version:number,passage?:Record<string,unknown>):Record<string,unknown>&{citeAs?:string}{
     if(!options.verifyNotes || !turn.readNotes.has(id))return {};
@@ -135,10 +132,8 @@ export function memoryTools(
     const citeAs="N"+(slot+1);
     if(!passage || typeof passage.content!=="string")return {citeAs};
     const origin=passage.origin as NoteReadOrigin|undefined;
-    const source={content:passage.content,offset:Number(passage.offset??0),hasMore:passage.hasMore===true,origin};
-    const matches=quantityEvidence(source);
-    const reported=statedCauses(source);
-    if(reported.length)causes.set(slot+1,[...(causes.get(slot+1)??[]),...reported]);
+    const matches=quantityEvidence({content:passage.content,offset:Number(passage.offset??0),
+      hasMore:passage.hasMore===true,origin});
     const quantities=matches.map(q=>{
       const at=citeAs+":"+q.startChar+"-"+q.endChar;
       if(values.has(at) && values.get(at)!.literal!==q.literal || !values.has(at) && values.size>=24)
@@ -286,12 +281,7 @@ export function memoryTools(
         lines.push(line);
         continue;
       }
-      if(!calculation){
-        // A linked label is not proof of the numbers printed in that label.
-        const claims=quantityEvidence({content:item.label.replace(ARTICLE_CITATION_RE,""),offset:0,hasMore:false});
-        const found=passages.flatMap(content=>quantityEvidence({content,offset:0,hasMore:false}));
-        if(claims.some(q=>!found.some(f=>f.literal===q.literal) && !supportedAmount(q,found)))return fail;
-      }else{
+      if(calculation){
         // Recreate each addend from the first re-authorized range, never from
         // a rendered total. Remaining references are copies or earlier values.
         const first=passages[0];
@@ -521,45 +511,6 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  function checkProse(answer:string) {
-    const evidence=turn.articleCoverage.evidence();
-    // Resolve M and N through the same turn-local locators as the renderer.
-    // An explicit citation cannot reduce the coverage
-    // required for a claim that *all* materials were read.
-    const report=answer.includes("[[N") && canCite() ?
-      turn.articleCoverage.report(citations,"cited_note_reads") : undefined;
-    function forClaim(part:string){
-      const notes=Array.from(markedSources(part,turn.used),token=>turn.used.get(token)!);
-      const exact:ResolvedArticleCitation[]=[];
-      if(report && part.includes("[[N"))bindNoteCitations(part,report,ref=>exact.push(ref));
-      const marked=part.includes("[[");
-      // A single unmarked read can be checked for consistency. Multiple
-      // independent reads cannot silently become one calculation.
-      function contains(index:number,span:{startChar:number;endChar:number}){
-        const note=citations[index-1];
-        if(!note || !turn.readNotes.has(note.id))return false;
-        if(!marked)return citations.length===1;
-        const ranges=exact.filter(r=>r.index===index);
-        const inside=(r:typeof span)=>r.startChar<=span.startChar && r.endChar>=span.endChar;
-        if(ranges.length)return ranges.some(inside);
-        return notes.some(n=>n.id===note.id && n.version===note.version && !n.event && !n.segment &&
-          (!n.range || inside(n.range)));
-      }
-      const reported:string[]=[];
-      for(const [index,list] of causes)
-        for(const c of list)if(contains(index,c))reported.push(c.text);
-      const scoped:Quantity[]=[];
-      for(const [at,q] of values)
-        if(contains(Number(at.slice(1,at.indexOf(":"))),q))scoped.push(q);
-      // A search snippet alone is not a read receipt. Do not validate it
-      // against a different record that happened to be read.
-      const searchOnly=notes.length && !exact.length && notes.every(n=>!turn.readNotes.has(n.id));
-      return {amounts:searchOnly || !values.size && !exact.length ? undefined : scoped,causes:reported};
-    }
-    return checkedProse(answer,{...evidence,forClaim,incomplete:evidence.incomplete ||
-      incompleteValues || !!continuation});
-  }
   return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,
-    checkProse,get shownReply(){return shownReply;}};
-
+    get shownReply(){return shownReply;}};
 }

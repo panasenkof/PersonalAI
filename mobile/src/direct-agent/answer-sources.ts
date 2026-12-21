@@ -10,11 +10,11 @@ export function withoutSourceLabels(text:string) {
   return text.replace(marker,"").replace(/\[\[[MH]\d*\]?$/u,"");
 }
 
-export function markedSources(text:string,available:ReadonlyMap<string,UsedNote>,history?:Set<number>){
+function markedSources(text:string,available:ReadonlyMap<string,UsedNote>,history:Set<number>){
   const found=new Set<string>();
   for(const [token,kind,number] of text.matchAll(marker)){
     if(!/^[1-9]\d{0,3}$/.test(number))continue;
-    if(kind==="H")history?.add(Number(number));
+    if(kind==="H")history.add(Number(number));
     else if(available.has(token))found.add(token);
   }
   return found;

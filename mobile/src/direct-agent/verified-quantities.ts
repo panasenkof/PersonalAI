@@ -105,24 +105,6 @@ export function exactSum(items:readonly Quantity[]):string|undefined {
   return (total<0?"−":"")+whole+(fraction?","+fraction:"")+" "+label;
 }
 
-/** Consistency check for prose, not a way to infer which operations were
- * paid. Only the structured calculator publishes an authoritative subtotal.
- * Require an actual amount or a reproducible sum. Ignore superseded numbers
- * and keep currencies separate. Never infer a conversion from a reply. */
-export function supportedAmount(claim:Quantity,source:readonly Quantity[]){
-  const dimension=units[claim.unit][0];
-  const compatible=source.filter(q=>units[q.unit][0]===dimension);
-  if(!compatible.length)return false;
-  const active=compatible.filter(q=>!q.unsettled && !q.copy && !q.prior &&
-    !compatible.some(t=>q.operation && t.operation===q.operation && t.replaces===q.value));
-  if(active.some(q=>q.value===claim.value))return true;
-  const sameTotal=(items:Quantity[])=>{
-    const rendered=exactSum(items);
-    return !!rendered && quantityEvidence({content:rendered,offset:0,hasMore:false})[0]?.value===claim.value;
-  };
-  return sameTotal(active);
-}
-
 const roles=["add","copy","superseded","uncertain","cancelled","plan","outside"] as const;
 export type Operand={at:string;role:typeof roles[number];target:string|null};
 export const totalsField={

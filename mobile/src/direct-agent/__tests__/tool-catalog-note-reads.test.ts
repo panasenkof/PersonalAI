@@ -494,98 +494,131 @@ test("X005: a correction and a separately cited price should both open, with unc
   expect(answer.correctionProposal?.sources).toEqual(answer.noteSources);
 });
 
-test.each([
-  ["Итого 150 ₽. [[M1]]",true],
-  ["Итого 230 ₽. [[M1]]",false],
-  ["Итого 80 ₽. [[M1]]",false],
-  ["Итого 230 ₽. [[M1]] [[M2]]",true],
-  ["| Смета | Итого 150 ₽ | Мастерская [[M1]] |",true],
-  ["| Смета | Итого 230 ₽ | Мастерская [[M1]] |",false],
-  ["Итого 150 ₽. [[N1:0-5]]",false],
-  ["Итого 150 ₽. [[N1:0-12]]",false],
-  ["Итого 50 ₽. [[N1:0-12]]",false],
-  ["Итого 150 ₽. [[N1:0-12]] [[N1:14-25]]",true],
-  ["Итого 150 ₽. [[N1:0-25]]",true],
-  ["Итого 200 ₽. [[N1:0-12]] [[N1:0-12]]",false],
-  ["Итого 100 ₽. [[N1:0-12]] [[N1:0-12]]",true],
-  ["Итого 150 ₽. [[N1:0-12]] [[M1]]",false],
-  ["Итого 230 ₽. [[N1:0-5]]",false],
-  ["Итого 150 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",true],
-  ["Итого 230 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",false],
-  ["Итого 230 ₽.",false],
-  ["Итого 230 ₽. [[M99]]",false],
-  ["Итого 280 ₽. [[M99]]",false],
-] as const)("read an extra estimate without mixing the cited amounts — %s",async (answer,accept)=>{
-  const read=jest.fn(async(id:string,revision:number)=>{
-    const content=id==="estimate-a"?"Крепёж 100 ₽. Краска 50 ₽.":"Кофе 80 ₽.";
-    return {id,revision,title:"Смета",offset:0,content,totalChars:content.length,hasMore:false,
-      evidence:{recordId:id,recordVersion:revision,startChar:0,endChar:content.length,coverage:"complete",
-        originalPage:null,originalTime:null}};
-  });
-  const catalog=createToolCatalog({settings,prompt:"Сколько по смете?",history:[],read,
-    verifyNotes:jest.fn(),lookup:jest.fn(),propose:jest.fn()},[],[],[]);
-  for(const id of ["estimate-a","estimate-b"]){
-    expect(await catalog.run("read_local_note",{id,version:2,offset:0,budget:4000})).toMatchObject({outcome:"read"});
-  }
-  const reply=catalog.finalReply(answer);
-  if(accept)expect(reply).toContain(answer.split(".")[0].split("[[")[0]);
-  else expect(reply).toContain("Итог не подтверждён");
-  if(answer.includes("другой"))expect(reply).toContain("В другой смете всего 80 ₽.");
-});
-
-async function readExamples(examples:string[]){
+async function readExamples(examples:string[],onText?: (text:string)=>void){
   const read=jest.fn(async(id:string,revision:number)=>{
     const content=examples[Number(id)];
     return {id,revision,title:"Сводка",offset:0,content,totalChars:content.length,hasMore:false,
       evidence:{recordId:id,recordVersion:revision,startChar:0,endChar:content.length,coverage:"complete",
         originalPage:null,originalTime:null}};
   });
-  const catalog=createToolCatalog({settings,prompt:"Сделай сводку",history:[],read,
+  const catalog=createToolCatalog({settings,prompt:"Сделай сводку",history:[],read,onText,
     verifyNotes:jest.fn(),lookup:jest.fn(),propose:jest.fn()},[],[],[]);
   for(const [index] of examples.entries())
     expect(await catalog.run("read_local_note",{id:String(index),version:1})).toMatchObject({outcome:"read"});
   return catalog;
 }
 
+// Model prose has no authority to calculate a host subtotal. A range proves
+// where a citation leads, even if the statement beside it is wrong.
+test.each([
+  "Итого 150 ₽. [[M1]]",
+  "Итого 230 ₽. [[M1]]",
+  "Итого 80 ₽. [[M1]]",
+  "Итого 230 ₽. [[M1]] [[M2]]",
+  "| Смета | Итого 150 ₽ | Мастерская [[M1]] |",
+  "| Смета | Итого 230 ₽ | Мастерская [[M1]] |",
+  "Итого 150 ₽. [[N1:0-5]]",
+  "Итого 150 ₽. [[N1:0-12]]",
+  "Итого 50 ₽. [[N1:0-12]]",
+  "Итого 150 ₽. [[N1:0-12]] [[N1:14-25]]",
+  "Итого 150 ₽. [[N1:0-25]]",
+  "Итого 200 ₽. [[N1:0-12]] [[N1:0-12]]",
+  "Итого 100 ₽. [[N1:0-12]] [[N1:0-12]]",
+  "Итого 150 ₽. [[N1:0-12]] [[M1]]",
+  "Итого 230 ₽. [[N1:0-5]]",
+  "Итого 150 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",
+  "Итого 230 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",
+  "Итого 230 ₽.",
+  "Итого 230 ₽. [[M99]]",
+  "Итого 280 ₽. [[M99]]",
+])("X017: bind only the issued sources, never rewrite an estimate — %s",async answer=>{
+  const cat=await readExamples(["Крепёж 100 ₽. Краска 50 ₽.","Кофе 80 ₽."]);
+  const visible=answer.replace(/\[\[M\d+\]\]/g,"").replace(/\[\[N1:/g,"[[S1:").trim();
+  expect(cat.finalReply(answer)).toBe(visible);
+  const expected=[];
+  if(answer.includes("[[M1]]") || answer.includes("[[N1:"))expected.push("0");
+  if(answer.includes("[[M2]]"))expected.push("1");
+  expect(cat.memory().map(n=>n.id)).toEqual(expected);
+  expect(cat.finish().noteSources?.map(n=>n.id)).toEqual(["0","1"]);
+});
+
+test.each([
+  "Сумма за билеты 1300 ₽. Всего 5100 рублей.",
+  "Если цена останется прежней, за два месяца всего 7600 рублей.",
+  "Фраза «всего 6000 ₽» неверна.",
+  "Не все подтверждают повышение цены.",
+  "Вероятно, рейс отложили из-за ветра.",
+  "По словам диспетчера, рейс отложили из-за ветра.",
+  "Сумма 6200 ₽ указана ошибочно.",
+  "Всего 6500 рублей?",
+  "Оба документа подтверждают стоимость.",
+  "Итого 5300 ₽.", "Общая сумма 6 000 рублей.", "Всего 51 €.",
+  "Оплачено 200 ₽.", "Всего **5000 руб.**", "Подтверждено 5,1 кг.",
+  "Лампа погасла из-за сырости.", "Оба отчёта подтверждают вывод.", "Прочитал всё полностью.",
+  "Все материалы прочитаны. Итого 999 ₽. Доставка 30 ₽.",
+])("X004: deliver ordinary words in both stream and final reply — %s",async text=>{
+  const emit=jest.fn();
+  const cat=await readExamples(["Тариф 3800 ₽. Билет 1300 ₽.","Заказ 200 ₽ отменён. Нет оплаты."],emit);
+  cat.onText!(text);
+  expect(emit).toHaveBeenLastCalledWith(text);
+  expect(cat.finalReply(text)).toBe(text);
+  expect(cat.memory()).toEqual([]);
+  expect(cat.finish().articleReadReport).toBeUndefined();
+});
+
 test.each([
   ["Тариф 100 ₽. Установка 50 ₽.","Чай 80 ₽.","₽"],
   ["Грунт 100 кг. Песок 50 кг.","Цемент 80 кг.","кг"],
-])("same scope in prose, lists and tables, even in reverse order — %s",async(a,b,unit)=>{
+])("formatting and read order preserve model text and linked records — %s",async(a,b,unit)=>{
   for(const reversed of [false,true]){
     const cat=await readExamples(reversed?[b,a]:[a,b]);
     const [main,other]=reversed?["[[M2]]","[[M1]]"]:["[[M1]]","[[M2]]"];
+    const first=String(Number(reversed)),second=String(Number(!reversed));
     for(const prefix of ["","- ","1. "])for(const space of [" ","\n","\r\n  "]){
-      const check=(n:number,labels:string)=>cat.finalReply(prefix+"**Итого "+n+" "+unit+"**."+space+labels);
-      expect(check(150,main)).toContain("150 "+unit);
-      expect(check(230,main)).not.toContain("230");
-      expect(check(230,main+space+other)).toContain("230 "+unit);
+      for(const amount of [150,230]){
+        const phrase=prefix+"**Итого "+amount+" "+unit+"**.";
+        expect(cat.finalReply(phrase+space+main)).toBe(phrase);
+        expect(cat.memory().map(n=>n.id)).toEqual([first]);
+        expect(cat.finalReply(phrase+space+main+space+other)).toBe(phrase);
+        expect(cat.memory().map(n=>n.id)).toEqual([first,second]);
+      }
     }
-    const table=(n:number)=>"До\n| Заказ | Итог | Откуда |\n|---|---:|---|\n"+
-      "| Первый | "+n+" "+unit+" | А "+main+" |\n| Второй | 80 "+unit+" | Б "+other+" |\nПосле";
-    expect(cat.finalReply(table(150))).toContain("150 "+unit);
-    const rejected=cat.finalReply(table(230));
-    expect(rejected).not.toContain("230");
-    expect(rejected).toMatch(/\| Первый \| [^|\n]+ \|/u);
-    expect(rejected).toContain("Итог не подтверждён");
-    expect(rejected).toContain("| Второй | 80 "+unit+" |");
-    expect(rejected).toContain("После");
-    expect(cat.memory().map(n=>n.id)).toEqual([String(Number(!reversed))]);
-    expect(cat.finish().noteSources).toHaveLength(2);
+    for(const header of ["Итог","Сумма","Ответ"]){
+      const table="До\n| Заказ | "+header+" | Откуда |\n|---|---:|---|\n"+
+        "| Первый | 230 "+unit+" | А"+main+" |\n| Второй | 80 "+unit+" | Б"+other+" |\nПосле";
+      expect(cat.finalReply(table)).toBe(table.replace(main,"").replace(other,""));
+      expect(cat.memory().map(n=>n.id)).toEqual([first,second]);
+    }
   }
 });
 
-test("one rejected calculation leaves coverage, separate answers and their links intact",async()=>{
-  const cat=await readExamples(["Часы работы с 9. Услуги 100 ₽.","Доставка 30 ₽."]);
-  const reply=cat.finalReply("Все материалы прочитаны. Итого 999 ₽. [[M1]] Доставка 30 ₽. [[M2]]");
-  expect(reply).toContain("Все материалы прочитаны.");
-  expect(reply).not.toContain("999");
-  expect(reply).toContain("Доставка 30 ₽.");
-  expect(cat.memory().map(n=>n.id)).toEqual(["1"]);
-});
-test("a reported cause stays with its source and cannot certify a different cause",async()=>{
+test("X004: reported and disputed explanations retain their actual references",async()=>{
   const claim="Вентилятор остановился из-за перегрева.";
   const cat=await readExamples([claim,"Заказ запчастей отправлен."]);
-  expect(cat.finalReply(claim+" [[M1]]")).toBe(claim);
-  expect(cat.finalReply(claim+" [[M2]]")).toContain("не доказывает");
-  expect(cat.finalReply("Вентилятор остановился из-за поломки. [[M1]]")).toContain("не доказывает");
+  for(const text of [claim,"Вентилятор остановился из-за поломки."]){
+    for(const n of [1,2]){
+      expect(cat.finalReply(text+" [[M"+n+"]]")).toBe(text);
+      expect(cat.memory().map(note=>note.id)).toEqual([String(n-1)]);
+    }
+  }
+});
+
+test("X009: transfer a forecast as written, recheck its citation and reject a false range",async()=>{
+  const source="3800 ₽",ref={id:"0",version:1};
+  const first=await readExamples([source]);
+  const content=first.finalReply("1. За два месяца 7600 ₽ [[N1:0-6]]")!;
+  const saved=first.finish();
+  expect(content).toBe("1. За два месяца 7600 ₽ [[S1:0-6]]");
+  expect(first.finalReply("Цена [[N1:0-9]]")).toContain("Не удалось проверить ссылку");
+  const read=jest.fn(async()=>({id:"0",revision:1,title:"Тариф",content:source,offset:0,
+    totalChars:6,hasMore:false,evidence:{recordId:"0",recordVersion:1,startChar:0,endChar:6,
+      coverage:"complete" as const,originalPage:null,originalTime:null}}));
+  const verifyNotes=jest.fn().mockResolvedValue(undefined);
+  const next=createToolCatalog({settings,prompt:"Теперь таблицей",read,verifyNotes,
+    lookup:jest.fn(),propose:jest.fn(),history:[{role:"assistant",content,
+      articleReadReport:saved.articleReadReport,noteSources:[ref]}]},[],[],[]);
+  expect(await next.run("read_local_note",{shown:{format:"table",exclude:[]}})).toMatchObject({outcome:"read"});
+  expect(read).toHaveBeenCalledWith("0",1,0,6);
+  expect(verifyNotes).toHaveBeenCalledWith([ref]);
+  expect(next.finalReply("Другая строка")).toContain("| 1 | За два месяца 7600 ₽ [[S1:0-6]] |");
 });
