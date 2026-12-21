@@ -31,7 +31,7 @@ export function ChatEmptyState({
   return <View style={{ flexGrow: 1, alignItems: "center", justifyContent: "center", gap: nebulaSpacing.sm }}>
     <NebulaAction variant="primary" icon="message-circle" label="Подключить модель" onPress={() => setChoosing(true)} />
     <Text style={{ color: t.muted, fontSize: 15, lineHeight: 21, textAlign: "center", maxWidth: 315 }}>
-      Без модели можно добавлять и искать записи на вкладке «Память».
+      Без модели можно добавлять и искать записи в настройках.
     </Text>
     <BottomSheet visible={choosing} title="Модель для чата" onClose={() => setChoosing(false)}>
       <Text style={{ color: t.text, lineHeight: 21 }}>Модель может получать сообщения и разрешённые записи. Выберите сервис, укажите ключ и проверьте связь.</Text>
