@@ -635,8 +635,8 @@ test("D04: reading the parent keeps the verified observation link through reload
   } finally {f.sql.close();}
 });
 
-test.each([[60,"₽","покупок","6 000 ₽",50],[113,"л","заправок","11 300 л",50],
-  [365,"₽","покупок","36 500 ₽",200]] as const)(
+test.each([[60,"₽","покупок","6 000 ₽",50],[113,"литров","заправок","11 300 л",50],
+  [365,"рублей","покупок","36 500 ₽",200]] as const)(
   "X007–009: %i notes across pages, amounts in %s, automatic calculation with reopenable sources",
   async(count,unit,topic,expected,limit)=>{
     const f=fixture();

@@ -108,3 +108,35 @@ test("ranges are shorthand for complete, single-value notes and never authorize 
   values.set("N60:9-14",read("500 ₽")[0]);
   expect(expandQuantityRanges([add("N1-N60")],values,()=>true)).toBeUndefined();
 });
+
+test("Russian money and volume preserve their exact original ranges and units",()=>{
+  const text="1 рубль, 2 рубля и 3 800 рублей. Ещё 500 РУБЛЕЙ и 0,50 ₽.";
+  const values=read(text);
+  expect(values.map(q=>q.literal)).toEqual(["1 рубль","2 рубля","3 800 рублей","500 РУБЛЕЙ","0,50 ₽"]);
+  for(const q of values)expect(text.slice(q.startChar,q.endChar)).toBe(q.literal);
+  expect(exactSum(values)).toBe("4 303,5 ₽");
+  expect(exactSum(read("1 литр, 2 литра, 4,25 литров и 750 мл."))).toBe("8 л");
+  expect(exactSum(read("25 евро и 10 €"))).toBe("35 €");
+  for(const bad of ["10 рублёвых", "100 рублей/кг", "2 литровых", "1/2 литра", "2,555 рубля"])
+    expect(read(bad)).toEqual([]);
+});
+
+test("a mixed yearly selection fits the compatible call limit without counting unrelated rows",()=>{
+  const values=new Map(Array.from({length:365},(_,i)=>["N"+(i+1)+":0-5",read("100 ₽")[0]] as const));
+  const select=(role:string,start:number)=>({role,target:null,
+    at:Array.from({length:Math.floor((365-start)/2)+1},(_,i)=>"N"+(start+i*2)).join(",")});
+  const totals=[select("add",1),select("outside",2)];
+  expect(JSON.stringify({totals}).length).toBeLessThan(5000);
+  const expanded=expandQuantityRanges(totals,values,()=>true);
+  expect(expanded).toHaveLength(365);
+  const text=checkedTotals(expanded,values);
+  expect(text).toContain("18 300 ₽");
+  expect(text).toContain("[[N365:0-5]]");
+  expect(text).not.toContain("[[N364:");
+  for(const at of ["N1-N363, N364-N365","N1,N2-N365"]){
+    expect(checkedTotals(expandQuantityRanges([{at,role:"add",target:null}],values,()=>true),values))
+      .toContain("36 500 ₽");
+  }
+  for(const at of ["N1-N363,N363-N364","N1,N1-N365","N1-N365,","N1-N366","N0-N364","N1-N365.0"])
+    expect(checkedTotals(expandQuantityRanges([{at,role:"add",target:null}],values,()=>true),values)).toBeUndefined();
+});
