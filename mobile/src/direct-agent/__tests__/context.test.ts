@@ -207,18 +207,21 @@ test("X008: a cited answer defers unrelated prefetch, without removing explicit 
   expect(transport).not.toHaveBeenCalled();
 });
 
-test("X017: a shared year or single weak term cannot seed an unrelated turn or trigger a paid rewrite",async()=>{
+test("X017: the model sees weak candidates too, without a paid rewrite or an automatic citation",async()=>{
   const prompt="Дочь занимается в театральной студии с января 2026 года. Репетиции проходят по четвергам.";
   const weak={id:"old",title:"Расходы",body:"В январе 2026 куплены билеты",version:1};
   const match={id:"right",title:"Студия",body:"Театральная студия, репетиции 2026",version:1};
   const lookup=jest.fn().mockResolvedValue([weak]), transport=jest.fn();
   const input={...options(prompt,lookup,transport),rewrite:true};
-  const empty=await prepareDirectContext(input);
-  expect(empty.used).toEqual([]);
-  expect(empty.context).not.toContain("билеты");
+  const first=await prepareDirectContext(input);
+  expect(first.notes).toEqual([weak]);
+  expect(first.context).toContain("билеты");
+  const catalog=createToolCatalog(input,[],first.notes,first.used);
+  catalog.finalReply("Пока нет подтверждения.");
+  expect(catalog.memory()).toEqual([]);
   expect(transport).not.toHaveBeenCalled();
   lookup.mockResolvedValue([weak,match]);
-  expect((await prepareDirectContext(input)).notes).toEqual([match]);
+  expect((await prepareDirectContext(input)).notes).toEqual([weak,match]);
   const long="Дочь с января 2026 года занимается в театральной студии. Репетиции по четвергам. Адрес, преподаватель, стоимость, поездки, спорт, билеты, гостиница, музыка, покупки, кафе.";
   expect((await prepareDirectContext({...input,prompt:long})).notes).toContain(match);
   expect((await prepareDirectContext({...input,prompt:"билеты"})).notes).toContain(weak);

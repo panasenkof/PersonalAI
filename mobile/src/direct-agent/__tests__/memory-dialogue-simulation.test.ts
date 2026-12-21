@@ -86,6 +86,28 @@ function fixture(){
   return {sql,repo,proposals,lookup,read,run};
 }
 
+test("X017: every authorized SQLite match reaches the model, including the last cited note",async()=>{
+  const f=fixture();
+  try{
+    for(let i=1;i<=12;i++)await saveApprovedNote("dialogue-fixture",{
+      title:"Сервис "+i,body:"Заменил масло на пробеге "+i+"000 км.",kind:"note",section:"notes",
+    },f.repo);
+    const prompt="Подскажи, пожалуйста, когда я последний раз менял масло и сколько заплатил?";
+    const hits=await f.lookup(prompt);
+    expect(hits).toHaveLength(12);
+    const {answer,transport}=await f.run(prompt,[{answer:hits[11].body+" [[M12]]"}],[],{
+      verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);},
+    });
+    const payload=JSON.parse(String(transport.mock.calls[0][1].body));
+    const content=payload.messages.at(-1).content;
+    for(const [i,n] of hits.entries())
+      expect(content).toContain(JSON.stringify({...n,linkAs:"[[M"+(i+1)+"]]"}));
+    expect(answer.noteSources?.map(s=>s.id)).toEqual(hits.map(n=>n.id));
+    expect(answer.memory?.map(s=>s.id)).toEqual([hits[11].id]);
+    expect(answer.text).toBe(hits[11].body);
+  }finally{f.sql.close();}
+});
+
 test("DIALOGUE-01 DOC-02/08 SAVE-01: draft -> NOT saved -> explicit approval -> SQL FTS -> source read",async()=>{
   const f=fixture();
   try{

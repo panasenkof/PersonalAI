@@ -1145,7 +1145,7 @@ test("X016: a caption sharing one word with a saved screenshot does not import i
   store.dispose();
 });
 
-test("X017: an exhausted search cannot repeat, expand the excerpt budget or displace the request",async()=>{
+test("X017: the entire note result cannot expand the history budget, repeat a search or displace the request",async()=>{
   const notify=jest.fn();
   const notes=Array.from({length:6},(_,i)=>({id:"n"+i,title:"Заголовок "+i,body:"Сумма "+i,version:1}));
   const lookup=jest.fn(async()=>notes);
@@ -1159,8 +1159,7 @@ test("X017: an exhausted search cannot repeat, expand the excerpt budget or disp
     lookup,transport,propose:jest.fn()};
   await runDirectAgent(options);
   expect(approvedHistory).toHaveBeenCalledTimes(2);
-  expect(transport.mock.calls[0][1].body).toContain("Сумма 4");
-  expect(transport.mock.calls[0][1].body).not.toContain("Сумма 5");
+  for(const n of notes)expect(transport.mock.calls[0][1].body).toContain(n.body);
   expect(transport.mock.calls[2][1].body).toContain("tool_not_allowed");
   expect(notify).not.toHaveBeenCalled();
   expect(transport.mock.calls[1][1].body).toContain("incomplete");
@@ -1564,7 +1563,7 @@ test.each(connections)("GAP-3 %s: the answer preserves the approved segment with
   const {store,transport,records,diagnostic}=fixture([
     step(provider,"list_local_sources",{...args,limit:10}),
     step(provider,"read_local_source_segment",{...args,attachmentId:"doc",extractionId:"run",segmentId:"fragment",
-      offset:2,budget:90}),step(provider,undefined,{},"Проверил часть документа. [[M1]]"),
+      offset:2,budget:90}),step(provider,undefined,{},"Проверил часть документа. [[M2]]"),
   ]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -1573,9 +1572,18 @@ test.each(connections)("GAP-3 %s: the answer preserves the approved segment with
     await store.send({...settings,baseUrl,provider,model});
     expect(read).toHaveBeenCalledWith("guest",move.noteId,4,"doc","run","fragment",2,90);
     expect(transport).toHaveBeenCalledTimes(3);
-    expect(transport.mock.calls[2][1].body).toContain(marker);
+    // The parent note is already present. The later excerpt has its own label.
+    const data=transport.mock.calls.map(([,init])=>{
+      const body=JSON.parse(init.body);
+      return JSON.stringify((body.input??body.messages).at(-1));
+    });
+    expect(data[0]).toContain("[[M1]]");
+    expect(data[1]).not.toContain("[[M2]]");
+    expect(data[2]).toContain("[[M2]]");
+    expect(data[2]).toContain(marker);
     const row=parseConversation(JSON.stringify(records.get(id)))?.rows.at(-1);
     expect(row?.noteSources).toContainEqual({...args,segment});
+    expect(row?.memory).toHaveLength(1);
     expect(row?.memory?.[0]).toMatchObject({...args,segment,range:{startChar:2,endChar:2+marker.length}});
     expect(JSON.stringify([records.get(id),diagnostic.mock.calls])).not.toContain(marker);
   } finally {store.dispose();}
@@ -2159,6 +2167,31 @@ test.each(connections)("X017 %s: two sources at the same price, late history and
   expect(restore({...row,historyCitations:[]}).historyCitations).toEqual([]);
   expect(restore({...row,historySources:[null,...row.historySources!]}).historyCitations).toEqual([]);
   expect(restore({...row,historyCitations:undefined}).historyCitations).toBeUndefined();
+});
+
+test.each(connections)("X017 %s: send the entire search result, expose only selected sources",async(provider,baseUrl,model)=>{
+  const notes=Array.from({length:23},(_,i)=>({id:"item-"+i,version:1,title:"Журнал "+i,
+    body:i===11?"Заменил масло на 82 000 км.":"Масло для блюда №"+i+"."}));
+  const transport=jest.fn()
+    .mockResolvedValueOnce(step(provider,"search_local_notes",{query:"масло"}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"Пробег 82 000 км.[[M12]][[M12]][[M24]]"));
+  const verifyNotes=jest.fn().mockResolvedValue(undefined);
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,verifyNotes,
+    history:[],prompt:"Подскажи, пожалуйста, когда я последний раз менял масло и сколько заплатил?",
+    lookup:async q=>q==="масло" ? notes.slice(11) : notes.slice(0,12),maxRequests:2,propose:jest.fn()});
+  expect(transport).toHaveBeenCalledTimes(2);
+  for(const [i,[,init]] of transport.mock.calls.entries()){
+    const request=init.body;
+    for(const [j,n] of notes.slice(0,i===0 ? 12 : 23).entries()){
+      expect(request).toContain(n.body);
+      expect(request).toContain("[[M"+(j+1)+"]]");
+    }
+    if(i===0)expect(request).not.toContain(notes[12].body);
+  }
+  expect(result.text).toBe("Пробег 82 000 км.");
+  expect(result.memory?.map(m=>m.id)).toEqual([notes[11].id]);
+  expect(result.noteSources?.map(m=>m.id)).toEqual(notes.map(n=>n.id));
+  expect(verifyNotes).toHaveBeenLastCalledWith(result.noteSources);
 });
 
 test.each(connections)("X017 %s: closing request keeps the task, full candidates and copyable references", async(provider,baseUrl,model)=>{

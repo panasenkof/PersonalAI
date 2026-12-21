@@ -230,7 +230,7 @@ test("9T1-R2: model absence produces an actionable assistant row",async()=>{
 });
 
 
-test("9T1-R2 regression: ordinary memory references retain the previous eight-note limit",async()=>{
+test("9T1-R2: all cited notes survive alongside the independent photo results and after reopening",async()=>{
   const ordinary=Array.from({length:14},(_,i)=>({
     id:"note-"+i,title:"Ordinary note "+i,via:"assistant" as const,
   }));
@@ -242,12 +242,17 @@ test("9T1-R2 regression: ordinary memory references retain the previous eight-no
   const catalog=createToolCatalog(options,[],[],ordinary);
   expect(catalog.memory()).toHaveLength(0);
   catalog.finalReply("Список "+ordinary.map((_,i)=>"[[M"+(i+1)+"]]").join(" "));
-  expect(catalog.memory()).toHaveLength(8);
+  expect(catalog.memory()).toEqual(ordinary);
   await catalog.run("search_local_photos",query());
   const refs=catalog.memory();
-  expect(refs).toHaveLength(found.length+8);
+  expect(refs).toHaveLength(found.length+ordinary.length);
   expect(refs.slice(0,found.length)).toEqual(found);
-  expect(refs.filter(r=>!("photo" in r))).toHaveLength(8);
+  expect(refs.filter(r=>!("photo" in r))).toEqual(ordinary);
+  for(const memory of [ordinary,refs]){
+    const restored=parseConversation(JSON.stringify({id:"chat",createdAt:"now",updatedAt:"now",
+      rows:[{id:"a",role:"assistant",text:"Список",memory}]}));
+    expect(restored?.rows[0].memory).toEqual(memory);
+  }
 });
 
 test("9T-R2: one local-photo tool serves selected image and text; image never goes to LLM",async()=>{

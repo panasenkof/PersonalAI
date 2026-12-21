@@ -155,11 +155,15 @@ export function parseConversation(json: string): SavedConversation | null {
     // Build 833 stored a technical coverage notification as a chat row.
     if (r.role==="info" && !r.error && r.text===HISTORY_PARTIAL) return [];
     const sources = Array.isArray(r.sources) ? r.sources.filter((url: unknown) => typeof url === "string" && url.startsWith("https://")) : undefined;
+    // Photos have their own result budget. A cited note must not disappear
+    // when the same answer is reopened from the encrypted snapshot.
+    let photoCount=0;
     const memory = Array.isArray(r.memory) ? r.memory.filter((m: any) => m && typeof m.id === "string" && typeof m.title === "string" && VIA.has(m.via))
       .filter((m:any)=>!("segment" in m) || (segmentSource(m.segment) && !m.event && !m.photo &&
         Number.isSafeInteger(m.version) && m.version>0 && noteRange(m.range) &&
         m.range.endChar<=6000 && m.range.endChar-m.range.startChar<=4000))
-      .slice(0, r.memory.some((m: any) => m?.photo === true) ? 40 : 8).map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via,
+      .filter((m:any)=>m.photo!==true || ++photoCount<=40)
+      .map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via,
           ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(eventLink(m.event)?{event:eventLink(m.event)}:noteRange(m.range)?{range:noteRange(m.range)}:{})} : {}),
           ...(m.segment ? {segment:segmentSource(m.segment)} : {}),
           ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;

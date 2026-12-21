@@ -3,7 +3,7 @@ import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { attachmentMatch } from "./history-search";
 import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
-import { matchingSnippets, prefetchMatch } from "../local-memory/query";
+import { matchingSnippets } from "../local-memory/query";
 import type { MemorySnippet } from "./memory";
 import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
@@ -72,14 +72,14 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // attachment context with unrelated personal material.
   const followup=!attached && !dropsPreviousAttachment(options.prompt) &&
     options.history.slice().reverse().find(row=>row.role==="user")?.attachments?.length;
-  let weakOnly=false;
   if (prefetch) {
     status?.("Сначала проверяю память телефона");
     try {
       const candidates=matchingSnippets(options.prompt,await options.lookup(options.prompt));
-      const matches=attached || followup ? attachmentMatch(options.prompt) : prefetchMatch(options.prompt);
-      notes=candidates.filter(n=>!matches || matches(n.title+" "+n.body+" "+(n.eventText||""))).slice(0,5);
-      weakOnly=!!candidates.length && !notes.length;
+      // The authorized lookup already ranks and budgets the results. Only
+      // attachment turns have a separate scope tied to the user's caption.
+      const matches=attached || followup ? attachmentMatch(options.prompt) : undefined;
+      notes=matches ? candidates.filter(n=>matches(n.title+" "+n.body+" "+(n.eventText||""))) : candidates;
       options.diagnostic?.("memory.initial_search", { found: notes.length, candidates:candidates.length,
         noteIds: notes.map(n => n.id), excerptCount: notes.filter(n => n.excerptOnly).length,
         totalBodyChars: notes.reduce((sum, n) => sum + n.body.length, 0),
@@ -100,7 +100,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // searched again (п. 14). A failure only means the usual «ничего не нашлось».
   const aboutMe = /(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(options.prompt);
   const asksAboutLink = !restricted && (options.previousSources || []).length > 0 && OPEN_LINK_REQUEST.test(options.prompt);
-  if (prefetch && !weakOnly && !attached && !followup && !options.verifyHistory && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
+  if (prefetch && !attached && !followup && !options.verifyHistory && !evidence?.links?.length && !notes.length && !memoryError && options.rewrite && !asksAboutLink && settings.model && (settings.apiKey || anonymousLocalAllowed(settings)) && !aboutMe) {
     status?.("Ищу в памяти другими словами");
     options.diagnostic?.("memory.rewrite_started");
     try {
@@ -122,7 +122,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const native = eligible && builtin && settings.provider === "openai";
   // A standalone explicit query may be answered directly, even with one call.
   // Any mixed task first needs a public description, then a private synthesis.
-  const explicit=native && !weakOnly && !attached && !notes.length && !evidence && !options.verifyHistory &&
+  const explicit=native && !attached && !notes.length && !evidence && !options.verifyHistory &&
     !options.history.length && !options.context && !options.taskState?.evidence.length &&
     options.prompt.length<=128 && asksForWeb(options.prompt);
   const builtinWeb=explicit && await options.confirmWeb!(builtinWebRequest(options.prompt))===true;
