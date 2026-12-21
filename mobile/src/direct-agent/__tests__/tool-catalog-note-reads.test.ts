@@ -501,11 +501,19 @@ test.each([
   ["Итого 230 ₽. [[M1]] [[M2]]",true],
   ["| Смета | Итого 150 ₽ | Мастерская [[M1]] |",true],
   ["| Смета | Итого 230 ₽ | Мастерская [[M1]] |",false],
-  ["Итого 150 ₽. [[N1:0-5]]",true],
+  ["Итого 150 ₽. [[N1:0-5]]",false],
+  ["Итого 150 ₽. [[N1:0-12]]",false],
+  ["Итого 50 ₽. [[N1:0-12]]",false],
+  ["Итого 150 ₽. [[N1:0-12]] [[N1:14-25]]",true],
+  ["Итого 150 ₽. [[N1:0-25]]",true],
+  ["Итого 200 ₽. [[N1:0-12]] [[N1:0-12]]",false],
+  ["Итого 100 ₽. [[N1:0-12]] [[N1:0-12]]",true],
+  ["Итого 150 ₽. [[N1:0-12]] [[M1]]",false],
   ["Итого 230 ₽. [[N1:0-5]]",false],
   ["Итого 150 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",true],
   ["Итого 230 ₽. [[M1]] В другой смете всего 80 ₽. [[M2]]",false],
-  ["Итого 230 ₽.",true],
+  ["Итого 230 ₽.",false],
+  ["Итого 230 ₽. [[M99]]",false],
   ["Итого 280 ₽. [[M99]]",false],
 ] as const)("read an extra estimate without mixing the cited amounts — %s",async (answer,accept)=>{
   const read=jest.fn(async(id:string,revision:number)=>{
@@ -523,4 +531,61 @@ test.each([
   if(accept)expect(reply).toContain(answer.split(".")[0].split("[[")[0]);
   else expect(reply).toContain("Итог не подтверждён");
   if(answer.includes("другой"))expect(reply).toContain("В другой смете всего 80 ₽.");
+});
+
+async function readExamples(examples:string[]){
+  const read=jest.fn(async(id:string,revision:number)=>{
+    const content=examples[Number(id)];
+    return {id,revision,title:"Сводка",offset:0,content,totalChars:content.length,hasMore:false,
+      evidence:{recordId:id,recordVersion:revision,startChar:0,endChar:content.length,coverage:"complete",
+        originalPage:null,originalTime:null}};
+  });
+  const catalog=createToolCatalog({settings,prompt:"Сделай сводку",history:[],read,
+    verifyNotes:jest.fn(),lookup:jest.fn(),propose:jest.fn()},[],[],[]);
+  for(const [index] of examples.entries())
+    expect(await catalog.run("read_local_note",{id:String(index),version:1})).toMatchObject({outcome:"read"});
+  return catalog;
+}
+
+test.each([
+  ["Тариф 100 ₽. Установка 50 ₽.","Чай 80 ₽.","₽"],
+  ["Грунт 100 кг. Песок 50 кг.","Цемент 80 кг.","кг"],
+])("same scope in prose, lists and tables, even in reverse order — %s",async(a,b,unit)=>{
+  for(const reversed of [false,true]){
+    const cat=await readExamples(reversed?[b,a]:[a,b]);
+    const [main,other]=reversed?["[[M2]]","[[M1]]"]:["[[M1]]","[[M2]]"];
+    for(const prefix of ["","- ","1. "])for(const space of [" ","\n","\r\n  "]){
+      const check=(n:number,labels:string)=>cat.finalReply(prefix+"**Итого "+n+" "+unit+"**."+space+labels);
+      expect(check(150,main)).toContain("150 "+unit);
+      expect(check(230,main)).not.toContain("230");
+      expect(check(230,main+space+other)).toContain("230 "+unit);
+    }
+    const table=(n:number)=>"До\n| Заказ | Итог | Откуда |\n|---|---:|---|\n"+
+      "| Первый | "+n+" "+unit+" | А "+main+" |\n| Второй | 80 "+unit+" | Б "+other+" |\nПосле";
+    expect(cat.finalReply(table(150))).toContain("150 "+unit);
+    const rejected=cat.finalReply(table(230));
+    expect(rejected).not.toContain("230");
+    expect(rejected).toMatch(/\| Первый \| [^|\n]+ \|/u);
+    expect(rejected).toContain("Итог не подтверждён");
+    expect(rejected).toContain("| Второй | 80 "+unit+" |");
+    expect(rejected).toContain("После");
+    expect(cat.memory().map(n=>n.id)).toEqual([String(Number(!reversed))]);
+    expect(cat.finish().noteSources).toHaveLength(2);
+  }
+});
+
+test("one rejected calculation leaves coverage, separate answers and their links intact",async()=>{
+  const cat=await readExamples(["Часы работы с 9. Услуги 100 ₽.","Доставка 30 ₽."]);
+  const reply=cat.finalReply("Все материалы прочитаны. Итого 999 ₽. [[M1]] Доставка 30 ₽. [[M2]]");
+  expect(reply).toContain("Все материалы прочитаны.");
+  expect(reply).not.toContain("999");
+  expect(reply).toContain("Доставка 30 ₽.");
+  expect(cat.memory().map(n=>n.id)).toEqual(["1"]);
+});
+test("a reported cause stays with its source and cannot certify a different cause",async()=>{
+  const claim="Вентилятор остановился из-за перегрева.";
+  const cat=await readExamples([claim,"Заказ запчастей отправлен."]);
+  expect(cat.finalReply(claim+" [[M1]]")).toBe(claim);
+  expect(cat.finalReply(claim+" [[M2]]")).toContain("не доказывает");
+  expect(cat.finalReply("Вентилятор остановился из-за поломки. [[M1]]")).toContain("не доказывает");
 });

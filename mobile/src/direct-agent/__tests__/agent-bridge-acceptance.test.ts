@@ -2161,3 +2161,33 @@ test.each(connections)("X017 %s: closing request keeps the task, full candidates
     expect(answer.text).not.toContain("[[M");
   }
 });
+
+test.each(connections)("X007/X017 %s: rental forecast, actual charge and a separate receipt",async(provider,baseUrl,model)=>{
+  const notes=[{id:"rental",title:"Велопрокат",version:1,body:"Час 300 ₽. Шлем 50 ₽."},
+    {id:"cafe",title:"Кафе",version:1,body:"Чай 80 ₽."}];
+  const answer=["| За что | Итого | Основание |","| --- | ---: | --- |",
+    "| Прокат за час | 350 ₽ | Прайс [[M1]] |",
+    "| Два таких заказа при той же цене | 700 ₽ | Прайс [[M1]] |",
+    "| Уже оплачено за прокат | 430 ₽ | Прайс [[M1]] |",
+    "| Кафе | 80 ₽ | Чек |","[[M2]]"].join("\n");
+  const transport=jest.fn()
+    .mockResolvedValueOnce(step(provider,"read_local_note",{id:notes[0].id,version:1}))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{id:notes[1].id,version:1}))
+    .mockResolvedValueOnce(step(provider,undefined,{},answer));
+  const propose=jest.fn();
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+    transferAvailable:()=>true,history:[],propose,lookup:async()=>notes,verifyNotes:jest.fn(),
+    prompt:"Сколько стоит час с шлемом и сколько выйдет за два таких заказа? Сколько уже заплатил? Чай отдельно. Ничего не меняй.",
+    read:async id=>{
+      const note=notes.find(n=>n.id===id)!;
+      return {id,revision:1,title:note.title,content:note.body,offset:0,totalChars:note.body.length,
+        hasMore:false,evidence:{recordId:id,recordVersion:1,startChar:0,endChar:note.body.length,coverage:"complete"}};
+    }});
+  expect(result.text).toContain("| --- | ---: | --- |");
+  for(const amount of ["350 ₽","700 ₽","80 ₽"])expect(result.text).toContain(amount);
+  expect(result.text).not.toContain("430");
+  expect(result.text).toContain("Итог не подтверждён");
+  expect(result.memory?.map(n=>n.id)).toEqual(["rental","cafe"]);
+  expect(propose).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(3);
+});

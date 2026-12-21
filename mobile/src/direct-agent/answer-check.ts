@@ -1,3 +1,4 @@
+import { splitTables } from "../components/markdown-parse";
 import { extractionSummary, type NoteReadOrigin } from "./article-read-coverage";
 import { quantityEvidence, supportedAmount, type Quantity } from "./verified-quantities";
 
@@ -5,8 +6,8 @@ import { quantityEvidence, supportedAmount, type Quantity } from "./verified-qua
 // This is a consistency check, not a proof of an arbitrary interpretation.
 type Evidence={
   readCount:number;
-  amounts:readonly Quantity[];
-  amountsFor?:(part:string)=>readonly Quantity[]|undefined;
+  amounts?:readonly Quantity[];
+  forClaim?:(part:string)=>{amounts?:readonly Quantity[];causes:readonly string[]};
   files:readonly NoteReadOrigin[];
   incomplete:boolean;
   negative:boolean;
@@ -29,61 +30,107 @@ function fileConflict(line:string,files:readonly NoteReadOrigin[]){
   return pages.length===1 && !!count && Number(count[1])>pages[0].extracted_page_count;
 }
 
-export function checkedProse(answer:string,e:Evidence):string {
-  if(!e.readCount)return answer;
-  const problems=new Set<string>();
-  const kept:string[]=[];
-  // Keep unrelated sentences, including a separate answer in the same paragraph.
+
+const sentenceBoundary=/(?<=[.!?…])(?=\s)|(?=\n)/u;
+const links=/\[\[[^\]\n]*\]\]/gu;
+const normalize=(text:string)=>text.replace(links,"").replace(/[*_\x60]/g,"").trim();
+
+// Only directly reported explanations can override the chronology warning.
+// Keep the original coordinates and require a complete sentence in one read.
+export function statedCauses({content,offset,hasMore,origin}:{
+  content:string;offset:number;hasMore:boolean;origin?:NoteReadOrigin;
+}){
+  if(origin?.kind==="link_only" || !inference.test(content))return [];
+  let at=offset;
+  return content.split(sentenceBoundary).flatMap(part=>{
+    const start=at;
+    at+=part.length;
+    if(!inference.test(part) || offset && start===offset || hasMore && at===offset+content.length)return [];
+    const startChar=start+part.length-part.trimStart().length,endChar=start+part.trimEnd().length;
+    if(origin?.textRanges && !origin.textRanges.some(r=>r.startChar<=startChar && r.endChar>=endChar))return [];
+    return [{text:normalize(part),startChar,endChar}];
+  });
+}
+
+function statements(text:string){
   const parts:string[]=[];
-  for(const segment of answer.split(/(?<=[.!?…])(?=\s)|(?=\n)/u)){
-    const marker=segment.match(/^(?:[ \t]*\[\[[^\]\n]*\]\])+/u)?.[0];
+  for(const segment of text.split(sentenceBoundary)){
+    // A trailing reference belongs to the preceding assertion even on a
+    // separate line. Never attach the words of the following assertion.
+    const marker=segment.match(/^(?:[ \t\n]*\[\[[^\]\n]*\]\])+/u)?.[0];
     if(marker && parts.length){
       parts[parts.length-1]+=marker;
       if(segment.length>marker.length)parts.push(segment.slice(marker.length));
     }else parts.push(segment);
   }
-  for(const part of parts){
-      const line=part.replace(/\[\[[^\]\n]*\]\]/gu,"").replace(/[*_\x60]/g,"")
-        .replace(/«[^»]+»|“[^”]+”|"[^"]+"/gu,"").trim();
-      if(!line || line.startsWith(">") || line.endsWith("?") || disputed.test(line)){
-        kept.push(part);
-        continue;
+  return parts;
+}
+
+export function checkedProse(answer:string,e:Evidence):string {
+  if(!e.readCount)return answer;
+  const problems=new Set<string>();
+  function check(text:string,refs=text,heading=""){
+    const statement=normalize(text);
+    const line=statement.replace(/«[^»]+»|“[^”]+”|"[^"]+"/gu,"").trim();
+    if(!line || line.startsWith(">") || line.endsWith("?") || disputed.test(line))return true;
+    if(fileConflict(line,e.files)){
+      for(const file of e.files)problems.add(extractionSummary(file));
+      return false;
+    }
+    if(e.incomplete && complete.test(line) && readClaim.test(line) &&
+       !/(?:не все|не удалось|не прочит|не провер)/iu.test(line)){
+      problems.add("Проверена только часть материалов. Полнота не подтверждена.");
+      return false;
+    }
+    const scope=e.forClaim?.(refs);
+    if(e.readCount>1 && !qualified.test(line)){
+      if((e.negative || e.incomplete) && agreement.test(line)){
+        problems.add("Общий вывод по всем источникам не подтверждён. Нужно сопоставить их по отдельности.");
+        return false;
       }
-      let problem=false;
-      if(fileConflict(line,e.files)){
-        for(const file of e.files)problems.add(extractionSummary(file));
-        problem=true;
-      }else if(e.incomplete && complete.test(line) && readClaim.test(line) &&
-        !/(?:не все|не удалось|не прочит|не провер)/iu.test(line)){
-        problems.add("Проверена только часть материалов. Полнота не подтверждена.");
-        problem=true;
+      if(inference.test(line) && !scope?.causes.includes(statement) &&
+        !/^(?:по словам|согласно |источник указывает|according to )/iu.test(line)){
+        problems.add("Последовательность событий в этих записях сама по себе не доказывает причину.");
+        return false;
       }
-      if(e.readCount>1 && !qualified.test(line)){
-        if((e.negative || e.incomplete) && agreement.test(line)){
-          problems.add("Общий вывод по всем источникам не подтверждён. Нужно сопоставить их по отдельности.");
-          problem=true;
-        }
-        if(inference.test(line) && !/^(?:по словам|согласно |источник указывает|according to )/iu.test(line)){
-          problems.add("Последовательность событий в этих записях сама по себе не доказывает причину.");
-          problem=true;
-        }
-      }
-      const source=e.amountsFor?.(part)??e.amounts;
-      const asserted=total.test(line) || source.length>=2 && /^[-+\d]/u.test(line);
-      if(!source.length || !asserted || projected.test(line)){
-        if(!problem)kept.push(part);
-        continue;
-      }
-      const content=line.replace(/рубл(?:ей|я|ь|ях)|руб\./giu,"₽")
-        .replace(/килограмм(?:а|ов)?/giu,"кг").replace(/грамм(?:а|ов)?/giu,"г");
-      const amounts=quantityEvidence({content,offset:0,hasMore:false});
-      if(amounts.some(q=>!supportedAmount(q,source))){
-        problems.add("Итог не подтверждён прочитанными величинами и единицами. Нужен расчёт по исходным позициям.");
-        problem=true;
-      }
-      if(!problem)kept.push(part);
+    }
+    const source=scope ? scope.amounts : e.amounts;
+    if(!source || projected.test(line) || projected.test(heading) ||
+        !(total.test(heading) || total.test(line) || source.length>=2 && /^[-+\d]/u.test(line)))return true;
+    const content=line.replace(/рубл(?:ей|я|ь|ях)|руб\./giu,"₽")
+      .replace(/килограмм(?:а|ов)?/giu,"кг").replace(/грамм(?:а|ов)?/giu,"г");
+    if(quantityEvidence({content,offset:0,hasMore:false}).some(q=>!supportedAmount(q,source))){
+      problems.add("Итог не подтверждён прочитанными величинами и единицами. Нужен расчёт по исходным позициям.");
+      return false;
+    }
+    return true;
   }
+  const normalized=answer.replace(/\r\n?/g,"\n");
+  const parts=normalized.includes("|") ? splitTables(normalized):[];
+  if(!parts.length)parts.push(normalized);
+  const kept=parts.map((part,index)=>{
+    if(typeof part==="string")return statements(part).filter(s=>check(s)).join("");
+    const [header,...rows]=part.rows;
+    const next=parts[index+1];
+    // Only a standalone reference immediately following the last row can
+    // belong to it. Do not copy it onto earlier, independent rows.
+    const suffix=typeof next==="string" && next.match(/^(?:[ \t]*\[\[[^\]\n]*\]\][ \t]*)+(?=\n|$)/u)?.[0];
+    for(const [j,row] of rows.entries()){
+      const tail=j===rows.length-1 && suffix ? suffix : "";
+      const refs=row.join(" ")+tail;
+      const cells=row.map((cell,i)=>check(cell,cell.includes("[[")?cell:refs,normalize(header[i]+" "+row[0]))
+        ? cell : "Не подтверждено");
+      if(cells.every((cell,i)=>cell===row[i]))continue;
+      if(tail)parts[index+1]=String(next).slice(tail.length);
+      // Drop orphaned references, preserving the original headings, alignment
+      // and every untouched row verbatim.
+      for(const [i,cell] of cells.entries())if(cell.includes("[[") &&
+          !quantityEvidence({content:cell,offset:0,hasMore:false}).length)
+        cells[i]=cell.replace(links,"").trim()||"—";
+      part.lines[j+2]="| "+cells.map(c=>c.replace(/\|/g,"\\|")).join(" | ")+" |";
+    }
+    return part.lines.join("\n");
+  });
   if(!problems.size)return answer;
-  const safe=kept.filter(b=>!(complete.test(b) && readClaim.test(b) && !disputed.test(b))).join("").trim();
-  return [safe,...problems].filter(Boolean).join("\n\n");
+  return [kept.join("\n").trim(),...problems].filter(Boolean).join("\n\n");
 }

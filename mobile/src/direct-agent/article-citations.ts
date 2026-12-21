@@ -1,4 +1,4 @@
-import { parseMarkdown } from "../components/markdown-parse";
+import { parseInline, parseMarkdown, tableParts, type Block } from "../components/markdown-parse";
 import type { ChatArticleReadReport } from "./conversations";
 
 /** Model-side notation is never an authorization. A click becomes possible only
@@ -77,15 +77,18 @@ export function articleCitationCounts(text:string,report:ChatArticleReadReport){
 /** Ordinary reads get temporary N labels to prevent collisions with the
  * selected-article numbering. Persist only the references in the final reply,
  * in first appearance order. The existing renderer validates them again. */
-export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
+export function bindNoteCitations(answer:string,source?:ChatArticleReadReport,
+  onResolved?:(ref:ResolvedArticleCitation)=>void):
   {text:string;report?:ChatArticleReadReport} {
   const entries:ChatArticleReadReport["entries"]=[];
   const mixed=answer.includes("[[S");
   const text=answer.replace(/\[\[N(\d{1,4}):(\d{1,9})-(\d{1,9})\]\]/g,(_,n,a,b)=>{
     const pointer={index:Number(n),startChar:Number(a),endChar:Number(b)};
     const row=source?.entries[pointer.index-1];
-    if(!row || mixed || !resolveArticleCitation(source,pointer) || pointer.endChar-pointer.startChar>6000)
+    const ref=resolveArticleCitation(source,pointer);
+    if(!row || mixed || !ref || pointer.endChar-pointer.startChar>6000)
       return "〔источник не проверен〕";
+    onResolved?.(ref);
     let selectedIndex=entries.findIndex(e=>e.id===row.id);
     if(selectedIndex<0)selectedIndex=entries.push({...row,selectedIndex:entries.length})-1;
     return "[[S"+(selectedIndex+1)+":"+pointer.startChar+"-"+pointer.endChar+"]]";
@@ -99,20 +102,39 @@ export function shownNoteItems(text:string,report:ChatArticleReadReport) {
   if(text.length>6000)return;
   type Line={label:string;refs:ResolvedArticleCitation[]};
   const items:Line[]=[],before:Line[]=[],after:Line[]=[];
-  let mode:"numbered"|"bullet"|"table"|undefined,ended=false;
-  const lines=parseMarkdown(text,true);
+  let mode:"numbered"|"bullet"|undefined,ended=false;
+  const lines:Block[]=[];
+  const parts=tableParts(text);
+  if(!parts.length)lines.push(...parseMarkdown(text,true));
+  else {
+    let found=false;
+    for(const part of parts){
+      if(typeof part==="string"){
+        const blocks=parseMarkdown(part,true);
+        if(blocks.some(b=>b.kind==="bullet" || b.kind==="numbered"))return;
+        lines.push(...blocks);
+        continue;
+      }
+      const [header,...rows]=part;
+      // Only a single ordinal + description table is a shown list.
+      // Keep headings with references, numbers or currency out of this conversion.
+      if(found || header.length!==2 || header.some(cell=>!cell || /[\d\[\]₽€£]/u.test(cell)))return;
+      found=true;
+      for(const [number,label] of rows)
+        lines.push({kind:"numbered",depth:0,number,spans:parseInline(label,{},true)});
+    }
+  }
   const seen=new Set<string>();
   for(const block of lines){
-    const table=block.kind==="paragraph" && block.spans[0]?.text.trimStart().startsWith("|");
     if(block.kind==="blank")continue;
     if(!("spans" in block))return;
-    const kind=table?"table":block.kind;
-    const isItem=kind==="numbered" || kind==="bullet" || kind==="table";
+    const kind=block.kind;
+    const isItem=kind==="numbered" || kind==="bullet";
     if(isItem){
       if(ended || items.length>=24 || mode && mode!==kind)return;
       mode=kind;
-      if("depth" in block && block.depth!==0)return;
-      if(block.kind==="numbered" && Number(block.number)!==items.length+1)return;
+      if(block.depth!==0)return;
+      if(kind==="numbered" && block.number!==String(items.length+1))return;
     }else if(kind!=="paragraph" && kind!=="heading")return;
     const refs:ResolvedArticleCitation[]=[];
     let label="";
@@ -135,12 +157,6 @@ export function shownNoteItems(text:string,report:ChatArticleReadReport) {
       if(items.length)ended=true;
       (ended?after:before).push({label:label.trim(),refs});
       continue;
-    }
-    if(table){
-      if(!items.length && !refs.length && ["| № | Позиция |","| --- | --- |"].includes(label.trim()))continue;
-      const cells=label.trim().split("|");
-      if(cells.length!==4 || cells[0] || cells[3] || cells[1].trim()!==String(items.length+1))return;
-      label=cells[2];
     }
     if(!refs.length || !label.replace(ARTICLE_CITATION_RE,"").trim() || label.includes("|"))return;
     items.push({label:label.trim(),refs});
