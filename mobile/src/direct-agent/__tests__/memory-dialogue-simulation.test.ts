@@ -4,10 +4,15 @@
  * the Expo->SQLite native bridge are controlled. No network or LLM credentials.
  * The scripted provider does NOT measure live-model understanding/accuracy.
  */
+import {listAllowedNotes} from "../../local-memory/agent-catalog";
 import {runDirectAgent} from "../engine";
 import {saveApprovedNote,searchApprovedNotes,readApprovedNote} from "../memory";
 import {SqliteMemoryRepository} from "../../local-memory/repository";
-import {SCHEMA_SQL} from "../../local-memory/storage";
+import {authorizeLocalMemorySession, revokeLocalMemorySession, SCHEMA_SQL} from "../../local-memory/storage";
+import {DirectChatStore} from "../chat-store";
+import {parseConversation, type SavedConversation} from "../conversations";
+import {appendDictation} from "../../media/voice";
+import {MAX_USER_PROMPT_CHARS} from "../limits";
 import type {NoteProposal} from "../fact-tool";
 import type {AgentTurn,DirectAgentOptions} from "../engine";
 import {defaultDirectPreferences} from "../settings";
@@ -19,6 +24,7 @@ jest.mock("expo-crypto",()=>({
     require("node:crypto").createHash("sha256").update(value).digest("hex"),
 }));
 
+jest.mock("../agent-preferences",()=>({loadModelCallLimit:async()=>5}));
 const {DatabaseSync}=require("node:sqlite");
 class RealSql {
   private readonly sql=new DatabaseSync(":memory:");
@@ -73,11 +79,34 @@ function fixture(){
       lookup,read,propose:(p)=>{proposals.push(p);return "proposal-"+proposals.length;},
       ...override,
     });
-    expect(index).toBe(script.length);
+    // Every scripted step must reach the model endpoint, never a search service.
+    expect(transport.mock.calls.map(([url])=>url)).toEqual(Array(script.length).fill(settings.baseUrl+"/chat/completions"));
     return {answer,transport};
   }
   return {sql,repo,proposals,lookup,read,run};
 }
+
+test("X017: every authorized SQLite match reaches the model, including the last cited note",async()=>{
+  const f=fixture();
+  try{
+    for(let i=1;i<=12;i++)await saveApprovedNote("dialogue-fixture",{
+      title:"Сервис "+i,body:"Заменил масло на пробеге "+i+"000 км.",kind:"note",section:"notes",
+    },f.repo);
+    const prompt="Подскажи, пожалуйста, когда я последний раз менял масло и сколько заплатил?";
+    const hits=await f.lookup(prompt);
+    expect(hits).toHaveLength(12);
+    const {answer,transport}=await f.run(prompt,[{answer:hits[11].body+" [[M12]]"}],[],{
+      verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);},
+    });
+    const payload=JSON.parse(String(transport.mock.calls[0][1].body));
+    const content=payload.messages.at(-1).content;
+    for(const [i,n] of hits.entries())
+      expect(content).toContain(JSON.stringify({...n,linkAs:"[[M"+(i+1)+"]]"}));
+    expect(answer.noteSources?.map(s=>s.id)).toEqual(hits.map(n=>n.id));
+    expect(answer.memory?.map(s=>s.id)).toEqual([hits[11].id]);
+    expect(answer.text).toBe(hits[11].body);
+  }finally{f.sql.close();}
+});
 
 test("DIALOGUE-01 DOC-02/08 SAVE-01: draft -> NOT saved -> explicit approval -> SQL FTS -> source read",async()=>{
   const f=fixture();
@@ -102,7 +131,7 @@ test("DIALOGUE-01 DOC-02/08 SAVE-01: draft -> NOT saved -> explicit approval -> 
         const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
         expect(result.notes).toEqual([expect.objectContaining({id,version:1})]);
       }},
-      {answer:"Зира указана в лазанье с грибами.",inspect:payload=>{
+      {answer:"Зира указана в лазанье с грибами. [[M1]]",inspect:payload=>{
         const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
         expect(result).toMatchObject({
           id,revision:1,evidence:{recordId:id,recordVersion:1,originalPage:null,originalTime:null},
@@ -142,7 +171,9 @@ test("DIALOGUE-02 SAVE-03/06 SEC-08: mid-dialogue source correction blocks stale
     expect(result.answer.requests).toBe(3);
     expect(await searchApprovedNotes("dialogue-fixture","тимьян",f.repo)).toEqual([]);
     const fresh=await searchApprovedNotes("dialogue-fixture","базилик",f.repo);
-    expect(fresh).toEqual([expect.objectContaining({id,version:2})]);
+    const revised=await f.repo.entity(id);
+    expect(fresh).toEqual([expect.objectContaining({id,version:2,
+      noteCreatedAt:revised!.created_at,versionRecordedAt:revised!.updated_at})]);
     await expect(readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo))
       .rejects.toThrow("stale_memory_version");
     expect((await readApprovedNote("dialogue-fixture",id,2,0,1200,f.repo)).content)
@@ -260,4 +291,346 @@ test("DIALOGUE-06 SEARCH-07: missing memory remains empty; the engine never sile
     expect(turn.answer.sources).toEqual([]);
     expect(turn.answer.memory ?? []).toEqual([]);
   }finally{f.sql.close();}
+});
+
+const everydayCases = [
+  ["Лён для фестиваля","Купил лён на фестиваль за 840 ₽.","Сколько стоила ткань?","фестиваль","лён"],
+  ["Птицы у воды","У пруда на рассвете появились цапли.","Кого я видел рано утром?","цапли","пруда"],
+];
+async function approveAndFind(f:ReturnType<typeof fixture>, draft:NoteProposal,
+  question:string,query:string,other:string,options:Partial<DirectAgentOptions>={}) {
+  expect(await f.lookup(query)).toEqual([]);
+  const id=await saveApprovedNote("dialogue-fixture",draft,f.repo);
+  const saved=await f.repo.entity(id);
+  const times={noteCreatedAt:saved!.created_at,versionRecordedAt:saved!.updated_at};
+  const {answer}=await f.run(question,[
+    {tool:"search_local_notes",args:{query}},
+    {answer:draft.body+" [[M1]]",inspect:payload=>{
+      const result=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(result.notes).toEqual([{id,version:1,...times,title:draft.title,body:draft.body,linkAs:"[[M1]]"}]);
+    }},
+  ],[],options);
+  expect(answer.memory?.map(note=>note.id)).toEqual([id]);
+  expect((await f.lookup(other)).map(note=>note.id)).toEqual([id]);
+  const source=await readApprovedNote("dialogue-fixture",id,1,0,1200,f.repo);
+  expect(source).toMatchObject({...times,title:draft.title,content:draft.body,evidence:{recordId:id,recordVersion:1}});
+  expect(await f.sql.getFirstAsync("SELECT count(*) AS n FROM memory_entities")).toEqual({n:1});
+  return id;
+}
+
+test.each(everydayCases)("X002/X011/X014: %s — approve once, recover one source by two clues",async(title,body,question,query,other)=>{
+  const f=fixture();
+  try{
+    await f.run("Запомни. "+body,[
+      {tool:"draft_memory_fact",args:{title,body,kind:"note",date:null,person:null}},
+      {answer:"Проверьте текст."},
+    ]);
+    expect(f.proposals).toEqual([{title,body,kind:"note"}]);
+    await approveAndFind(f,f.proposals[0],question,query,other);
+  }finally{f.sql.close();}
+});
+
+test.each(everydayCases)("X016: %s — typed and dictated caption, source and return to draft",async(title,body,question,query,other)=>{
+  const f=fixture(), records=new Map<string,SavedConversation>();
+  const enabled={...settings,allowWeb:true,webSearchKey:"fixture-only"};
+  const confirmWeb=jest.fn(async()=>false);
+  const store=new DirectChatStore("dialogue-fixture",{
+    load:async()=>[...records.values()],
+    save:async row=>{records.set(row.id,parseConversation(JSON.stringify(row))!);},
+    remove:async id=>{records.delete(id);},
+  },async turn=>{
+    const {answer}=await f.run(turn.prompt,[
+      {tool:"draft_memory_fact",args:{title,body,kind:"note",date:null,person:null},inspect:p=>{
+        const parts=p.messages.at(-1).content;
+        expect(parts.filter((part:{text:string})=>part.text.includes(body))).toHaveLength(1);
+        expect(parts.at(-1).text).toContain("Сохрани текст из файла");
+      }},
+      {answer:"Проверьте текст."},
+    ],turn.history,{settings:enabled,confirmWeb,attachments:turn.attachments,propose:turn.propose});
+    return answer;
+  });
+  authorizeLocalMemorySession();
+  try{
+    await store.initialize();
+    const id=store.getSnapshot().activeId!;
+    store.setAttachments(id,[{id:"file",kind:"text",mime:"text/plain",name:"note.txt",data:body,size:body.length*3}]);
+    store.setQuestion(appendDictation("Сохрани","текст из файла",MAX_USER_PROMPT_CHARS)!);
+    await store.send(enabled);
+    const submitted=records.get(id)!;
+    expect(submitted.drafts).toMatchObject([{title,body}]);
+    const savedId=await approveAndFind(f,submitted.drafts[0],question,query,other,{settings:enabled,confirmWeb});
+    expect(confirmWeb).not.toHaveBeenCalled();
+    store.setQuestion("Продолжу позже");
+    store.create();
+    expect((await f.read(savedId,1)).content).toBe(body);
+    store.select(id);
+    await store.checkpoint();
+    expect(records.get(id)?.question).toBe("Продолжу позже");
+  }finally{store.dispose();revokeLocalMemorySession();f.sql.close();}
+});
+
+test("X014: owner keeps old records, only the ordinary control reaches the provider", async()=>{
+  const f=fixture();
+  try {
+    const standard=await f.repo.createCollection({name:"Старый личный каталог",slug:"legacy",sensitivity:"standard"});
+    const closed=await f.repo.createCollection({name:"Закрытый каталог",slug:"private",sensitivity:"sensitive"});
+    const add=(id:string,title:string,sensitivity:"sensitive"|"standard")=>f.repo.createEntity({
+      collection_id:id,domain:"notes",title,sensitivity,payload:{type:"note",title,body:"витрина "+title},
+    });
+    const allowed=await add(standard.id,"Контрольная запись","standard");
+    const privateRows=[await add(closed.id,"CLOSED_FOLDER","standard"),await add(standard.id,"CLOSED_RECORD","sensitive")];
+    const manual=await f.repo.searchNotes("витрина");
+    expect(manual.map(row=>row.id).sort()).toEqual([allowed,...privateRows].map(row=>row.id).sort());
+    for (const row of privateRows) {
+      expect((await f.repo.entity(row.id))?.payload.body).toBe("витрина "+row.title);
+      await expect(f.read(row.id,1)).rejects.toThrow("memory_read_not_available");
+    }
+    const turn=await f.run("Что там про витрину?",[
+      {tool:"search_local_notes",args:{query:"витрина"}},
+      {answer:"Нашлась запись."},
+    ]);
+    const outbound=JSON.stringify(turn.transport.mock.calls);
+    expect(outbound).toContain("Контрольная запись");
+    expect(outbound).not.toMatch(/CLOSED_|Старый личный каталог|Закрытый каталог/);
+  } finally {f.sql.close();}
+});
+
+// Transfer across domains in one profile. The provider chooses scripted clues,
+// so this measures continuity and the real SQL path, not model comprehension.
+const transferCases = [
+ { title:"Настройка клавесина", body:"В мастерской «Сапфир» клавесин настроили к премьере сюиты. Стоимость 4200 рублей.", queries:["Сапфир","клавесин","сюиты"], question:"Где готовили старинный инструмент для постановки?" },
+ { title:"Условия хранения", body:"Капсулы лишайника хранятся в контейнере Нордик при температуре восемь градусов. Инвентарная метка XR82.",queries:["лишайника","Нордик","XR82"],question:"Where did we put the biological samples?" },
+ { title:"Резервная декорация", body:"Для спектакля взяли трафарет Вега, оттенок баклажан. Хранят его в пенале.", queries:["Вега","баклажан","пенале"],question:"Чем делали запасные узоры для сцены?" }
+];
+for(const order of [transferCases,[...transferCases].reverse()]) test("Transfer / re-entry / stable original, first = "+order[0].title,async()=>{
+ const f=fixture();
+ const ids=new Map<string,string>();
+ const count=async()=>Number((await f.sql.getFirstAsync<any>("select count(*) as n from memory_entities")).n);
+ try{
+  for(const [i,c] of order.entries()){
+   const before=await count();
+   const draft=await f.run("Хочу иметь под рукой. "+c.body,[
+    {tool:"draft_memory_fact",args:{title:c.title,body:c.body,kind:"note",date:null,person:null},inspect:p=>{
+     expect(JSON.stringify(p)).not.toMatch(/Дела и проекты|Разделы памяти пользователя/);
+     const t=p.tools.find((t:any)=>t.function.name==="draft_memory_fact");
+     expect(t.function.parameters.properties).not.toHaveProperty("section");
+    }},
+    {answer:"Проверьте перед сохранением."}
+   ]);
+   expect(draft.answer.proposalIds).toHaveLength(1);
+   expect(await count()).toBe(before);
+   expect(f.proposals[i]).not.toHaveProperty("section");
+   const id=await saveApprovedNote("dialogue-fixture",f.proposals[i],f.repo);
+   ids.set(c.title,id);
+   expect(await count()).toBe(before+1);
+  }
+  for(const c of transferCases){
+   const id=ids.get(c.title)!;
+   for(const query of c.queries){
+    const hits=await searchApprovedNotes("dialogue-fixture",query,f.repo);
+    expect(hits.map(hit=>hit.id)).toEqual([id]);
+   }
+   const turn=await f.run(c.question,[
+    {tool:"search_local_notes",args:{query:c.queries[0]}},
+    {tool:"read_local_note",args:{id,version:1,offset:0,budget:1200},inspect:p=>{
+      const result=JSON.parse(p.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(result.notes.map((n:any)=>n.id)).toEqual([id]);
+    }},
+    {answer:"Подходящий оригинал найден. [[M1]]",inspect:p=>{
+      const original=JSON.parse(p.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+      expect(original.content).toContain(c.body);
+      expect(original.evidence).toMatchObject({recordId:id,recordVersion:1});
+    }}
+   ]);
+   expect(turn.answer.memory?.some(note=>note.id===id)).toBe(true);
+  }
+  expect(await count()).toBe(3);
+  const target=transferCases[0];
+  const id=ids.get(target.title)!;
+  await f.repo.reviseEntity(id,1,{type:"note",title:target.title,body:"Клавесин теперь в мастерской Малахит."},"Исправление");
+  expect(await searchApprovedNotes("dialogue-fixture","Сапфир",f.repo)).toEqual([]);
+  expect((await searchApprovedNotes("dialogue-fixture","Малахит",f.repo)).map(x=>[x.id,x.version])).toEqual([[id,2]]);
+  expect(await count()).toBe(3);
+ }finally{f.sql.close();}
+},30000);
+
+test("SAVE-07: failing link rolls back the note, person, index and replay key",async()=>{
+  const f=fixture();
+  const draft={title:"Посадки",body:"Высадили баклажаны",person:"Вера"};
+  const key={conversationId:"c",draftId:"d"};
+  try{
+    await f.sql.execAsync("CREATE TRIGGER reject_link BEFORE INSERT ON memory_relations BEGIN SELECT RAISE(ABORT,'link_failure'); END;");
+    await expect(saveApprovedNote("guest",draft,f.repo,key)).rejects.toThrow("link_failure");
+    for(const table of ["memory_entities","memory_relations","memory_search_fts","memory_chunks"])
+      expect(await f.sql.getFirstAsync("SELECT count(*) n FROM "+table)).toEqual({n:0});
+    await f.sql.execAsync("DROP TRIGGER reject_link");
+    const id=await saveApprovedNote("guest",draft,f.repo,key);
+    const reopened=new SqliteMemoryRepository(f.sql as never);
+    expect(await saveApprovedNote("guest",draft,reopened,key)).toBe(id);
+    expect(await f.sql.getFirstAsync("SELECT count(*) n FROM memory_entities")).toEqual({n:2});
+    expect(await f.sql.getFirstAsync("SELECT count(*) n FROM memory_relations")).toEqual({n:1});
+    await expect(saveApprovedNote("guest",{...draft,body:"Изменено"},reopened,key)).rejects.toThrow();
+    expect(await saveApprovedNote("guest",draft,reopened,{...key,draftId:"d2"})).not.toBe(id);
+    expect(await saveApprovedNote("guest",draft,reopened,{...key,conversationId:"other"})).not.toBe(id);
+    await f.repo.reviseEntity(id,1,{body:"Изменение"},"Исправление");
+    await expect(saveApprovedNote("guest",draft,reopened,key)).rejects.toThrow();
+  }finally{f.sql.close();}
+});
+
+test.each(["Посадки весной","Грядки. ".repeat(1700)])("SEARCH-04: event-only hit has its own version and source %#",async body=>{
+  const f=fixture();
+  try{
+    const id=await saveApprovedNote("guest",{title:"Теплица",body},f.repo);
+    const add=(text:string,sensitivity:"inherit"|"secret")=>f.repo.createObservation({
+      entity_id:id,kind:"note_event",occurred_at:"2026-05-17",payload:{text},sensitivity});
+    await add("Перцы не передавать", "secret");
+    const event=await add("Перцы высажены 17 мая", "inherit");
+    const hits=await f.lookup("Перцы");
+    expect(hits[0]).toMatchObject({id,version:1,eventText:"Перцы высажены 17 мая",
+      event:{id:event.id,version:1,field:"text",startChar:0,endChar:21}});
+    expect(JSON.stringify(hits)).not.toContain("не передавать");
+    const {answer}=await f.run("Перцы",[{answer:"17 мая [[M1]]",inspect:payload=>{
+      expect(JSON.stringify(payload)).toContain("Перцы высажены 17 мая");
+    }}]);
+    const row={...answer,id:"r",role:"assistant"};
+    const parsed=parseConversation(JSON.stringify({id:"c",title:"",createdAt:"now",updatedAt:"now",
+      question:"",drafts:[],rows:[row]}));
+    expect(parsed?.rows[0].memory?.[0].event).toEqual(hits[0].event);
+    expect(JSON.stringify(parsed?.rows[0].memory)).not.toContain("17 мая");
+    const refs=[{id,version:1,event:hits[0].event}];
+    expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);
+    await f.repo.reviseObservation(event.id,1,{text:"Перцы высажены 19 мая"},"Правка");
+    expect(await f.repo.noteSourcesCurrent(refs)).toBe(false);
+    expect((await f.lookup("Перцы"))[0]).toMatchObject({version:1,eventText:"Перцы высажены 19 мая",event:{version:2}});
+  }finally{f.sql.close();}
+});
+
+test.each(["edit","trash","close","event"])("SEC-07/08: %s between model steps invalidates the response before replay",async change=>{
+  const f=fixture();
+  const marker="ONLY_IN_NOTE_2754";
+  try{
+    const id=await saveApprovedNote("guest",{title:"Рассада",body:marker},f.repo);
+    const event=await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-03-01",payload:{text:"Петуния 5 мая"}});
+    const verifyNotes=(refs:import("../../local-memory/types").NoteSource[])=>
+      require("../memory").verifyNoteSources("guest",refs,f.repo);
+    const again=jest.fn();
+    await expect(f.run("Петуния",[
+      {tool:"draft_memory_fact",args:{title:"Вчера",body:marker},inspect:async p=>{
+        expect(JSON.stringify(p)).toContain(marker);
+        if(change==="trash") await f.repo.changeNotes("trash",[{id,record_version:1}]);
+        if(change==="close") await f.sql.execAsync("UPDATE memory_collections SET sensitivity='sensitive' WHERE slug='notes'");
+        if(change==="edit") await f.repo.reviseEntity(id,1,{body:"Изменено"},"Правка");
+        if(change==="event") await f.repo.reviseObservation(event.id,1,{text:"Скоро"},"Правка");
+      }},
+      {answer:"Старый ответ",inspect:again},
+    ],[],{verifyNotes})).rejects.toThrow("изменил");
+    expect(f.proposals).toHaveLength(0);
+    expect(again).not.toHaveBeenCalled();
+  }finally{f.sql.close();}
+});
+
+test("old task excerpts cannot survive a restored chat, receipts can",async()=>{
+  const marker="OLD_NOTE_1756";
+  const evidence=[
+    {tool:"read_local_note",subject:marker,outcome:"read",excerpt:marker},
+    {tool:"search_local_notes",subject:"find",outcome:"found",excerpt:marker},
+    {tool:"draft_memory_fact",subject:"draft-1",outcome:"saved",excerpt:""}];
+  const saved=parseConversation(JSON.stringify({id:"old",title:"",createdAt:"now",updatedAt:"now",
+    rows:[],drafts:[],question:"",taskState:{version:1,evidence}}))!;
+  const f=fixture();
+  try{
+    const result=await f.run("Что дальше?",[{answer:"Продолжаем"}],[],{taskState:saved.taskState});
+    expect(JSON.stringify(result.transport.mock.calls)).not.toContain(marker);
+    expect(result.answer.taskState?.evidence).toContainEqual(evidence[2]);
+  }finally{f.sql.close();}
+});
+
+// Exercise the evidence actually delivered to the provider. The arithmetic
+// reference is 10 000 ₽. This does not measure live-model arithmetic.
+test("a trip spans several receipts, a repeated charge, a cancellation and an undated correction",async()=>{
+  const f=fixture();
+  try{
+    const c=await f.repo.createCollection({name:"Поездки",slug:"trips",sensitivity:"standard"});
+    const texts=[
+      "Остров. Чек 48 оплачен 8400 ₽. Билет 9 оплачен 1600 ₽.",
+      "Остров. Копия чека 48 на 8400 ₽. Смета 8300 ₽ отменена.",
+      "Остров. Дневник, дата неизвестна. Поправка к смете — оплаты не было. Залог 12 € без статуса.",
+    ];
+    const records:Array<{id:string;record_version:number}>=[];
+    for(const body of texts) records.push(await f.repo.createEntity({collection_id:c.id,domain:"notes",title:"Архив",payload:{body}}));
+    const args={query:"Остров",collectionId:c.id,beforeId:null,beforeUpdatedAt:null,limit:10};
+    const turn=await f.run("Что оплачено по теме Остров? Сверь копии и уточнения.",[
+      {tool:"list_local_notes",args},
+      ...records.map(r=>({tool:"read_local_note",args:{id:r.id,version:r.record_version,offset:0,budget:800}})),
+      {answer:"Проверил источники. [[M1]] [[M2]] [[M3]]",inspect:payload=>{
+        const [catalog,...reads]=payload.messages.filter((m:any)=>m.role==="tool").map((m:any)=>JSON.parse(m.content));
+        expect(catalog).toMatchObject({metadataCoverage:"complete_for_filter",contentIncluded:false,hasMore:false});
+        expect(catalog.records.map((r:any)=>r.id).sort()).toEqual(records.map(r=>r.id).sort());
+        expect(reads.map((r:any)=>r.content)).toEqual(texts);
+        reads.forEach((r:any,i:number)=>expect(r).toMatchObject({readCoverage:"complete_saved_note_text",
+          evidence:{recordId:records[i].id,recordVersion:1,startChar:0,endChar:texts[i].length}}));
+      }},
+    ],[],{list:(opts,previous)=>listAllowedNotes(f.sql as never,opts,previous)});
+    expect(turn.answer.memory?.map(m=>m.id).sort()).toEqual(records.map(r=>r.id).sort());
+  }finally{f.sql.close();}
+});
+
+test.each(["2026-03-01","2026-03-01T22:13:46.000Z"])("D04: an observation timestamp %s is distinct from a date in its text",async occurred_at=>{
+  const f=fixture();
+  try {
+    const id=await saveApprovedNote("guest",{title:"Рассада",body:"Подоконник"},f.repo);
+    await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-04-04",
+      payload:{text:"Петуния закрытая"},sensitivity:"secret"});
+    await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-06-22",
+      payload:{text:"Удобрение внесено"}});
+    const event=await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at,
+      payload:{text:"Петуния 5 мая"}});
+    const hits=await f.lookup("Петуния");
+    expect(hits[0]).toMatchObject({id,version:1,eventText:"Петуния 5 мая",eventOccurredAt:occurred_at,
+      event:{id:event.id,version:1,field:"text",startChar:0,endChar:13}});
+    expect(JSON.stringify(hits)).not.toMatch(/закрытая|2026-04-04|2026-06-22|Удобрение/);
+    const parent=await f.read(id,1);
+    expect(JSON.stringify(parent)).not.toContain("Петуния");
+    expect(parent).not.toHaveProperty("eventOccurredAt");
+  } finally {f.sql.close();}
+});
+
+test("D04: an impossible legacy date does not turn into evidence for another day",async()=>{
+  const f=fixture();
+  try {
+    const id=await saveApprovedNote("guest",{title:"Детали",body:"Коробка"},f.repo);
+    await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-02-30",payload:{text:"Плата контроллера"}});
+    const [hit]=await f.lookup("Плата");
+    expect(hit.eventText).toBe("Плата контроллера");
+    expect(hit).not.toHaveProperty("eventOccurredAt");
+  } finally {f.sql.close();}
+});
+
+test("D04: reading the parent keeps the verified observation link through reload",async()=>{
+  const f=fixture();
+  try {
+    const id=await saveApprovedNote("guest",{title:"Окно",body:"Подоконник"},f.repo);
+    const event=await f.repo.createObservation({entity_id:id,kind:"note_event",occurred_at:"2026-03-01",
+      payload:{text:"Петуния 5 мая"}});
+    const verifyNotes=jest.fn((refs:import("../../local-memory/types").NoteSource[])=>
+      require("../memory").verifyNoteSources("guest",refs,f.repo));
+    const {answer,transport}=await f.run("Петуния",[
+      {tool:"read_local_note",args:{id,version:1,offset:0,budget:1200}},
+      {answer:"Даты различаются. [[M1]]"},
+    ],[],{verifyNotes});
+    const ref={id,version:1,event:{id:event.id,version:1,field:"text",startChar:0,endChar:13}} as const;
+    expect(answer.memory?.[0]).toMatchObject(ref);
+    expect(verifyNotes).toHaveBeenLastCalledWith(expect.arrayContaining([ref,{id,version:1}]));
+    const sent=JSON.stringify(transport.mock.calls[0]);
+    expect(sent).toContain("2026-03-01");
+    expect(sent).toContain("Петуния 5 мая");
+    const parsed=parseConversation(JSON.stringify({id:"c",title:"",createdAt:"now",updatedAt:"now",
+      question:"",drafts:[],rows:[{...answer,id:"r",role:"assistant"}]}));
+    const links=parsed?.rows[0].memory;
+    expect(links).toHaveLength(1);
+    expect(links?.[0]).toMatchObject(ref);
+    expect(JSON.stringify(links)).not.toMatch(/2026-03-01|Петуния/);
+    await f.repo.reviseObservation(event.id,1,{text:"Исправлено"},"Правка");
+    expect(await f.repo.noteSourcesCurrent([ref])).toBe(false);
+  } finally {f.sql.close();}
 });

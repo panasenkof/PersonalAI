@@ -9,6 +9,7 @@ import {SCHEMA_SQL} from "../../src/local-memory/storage";
 import {searchApprovedNotes,readApprovedNote} from "../../src/direct-agent/memory";
 import {saveExtractionRun,extractionEvidence} from "../../src/local-memory/extractions";
 import {listApprovedSourceSegments} from "../../src/local-memory/source-retrieval";
+import {NodeSqlite} from "../evaluate";
 import {CASES,type DomainCase} from "../domain-fixtures";
 import {runDirectAgent} from "../../src/direct-agent/engine";
 import {defaultDirectPreferences} from "../../src/direct-agent/settings";
@@ -20,20 +21,10 @@ jest.mock("expo-crypto",()=>({
     require("node:crypto").createHash("sha256").update(text).digest("hex"),
 }));
 
-const {DatabaseSync}=require("node:sqlite");
-class MemorySql {
-  private sql=new DatabaseSync(":memory:");
-  constructor(){this.sql.exec("PRAGMA foreign_keys=ON;"+SCHEMA_SQL);}
-  async getFirstAsync<T>(q:string,p:unknown[]=[]):Promise<T|null>{return (this.sql.prepare(q).get(...p) as T)??null;}
-  async getAllAsync<T>(q:string,p:unknown[]=[]):Promise<T[]>{return this.sql.prepare(q).all(...p) as T[];}
-  async runAsync(q:string,p:unknown[]=[]){return {changes:Number(this.sql.prepare(q).run(...p).changes)};}
-  async execAsync(q:string){this.sql.exec(q);}
-  close(){this.sql.close();}
-}
-type Fixture={sql:MemorySql;repo:SqliteMemoryRepository;ids:Map<string,string>;
+type Fixture={sql:NodeSqlite;repo:SqliteMemoryRepository;ids:Map<string,string>;
   collections:Map<string,string>;people:Map<string,string>};
 async function seed():Promise<Fixture>{
-  const sql=new MemorySql(),repo=new SqliteMemoryRepository(sql as never);
+  const sql=new NodeSqlite("PRAGMA foreign_keys=ON;"+SCHEMA_SQL),repo=new SqliteMemoryRepository(sql as never);
   const collections=new Map<string,string>();
   for(const [key,title,level] of [
     ["car-standard","Обслуживание автомобиля","standard"],["car-sensitive","Документы автомобиля","sensitive"],
@@ -72,7 +63,19 @@ async function seed():Promise<Fixture>{
   return {sql,repo,ids,collections,people};
 }
 let f:Fixture;
-beforeAll(async()=>{f=await seed();},30000);
+beforeAll(async()=>{
+  f=await seed();
+  if (process.env.PIA_RETRIEVAL_REPORT) {
+    for(const field of ["q","phrase"] as const) {
+      const ranks:number[]=[];
+      for(const row of CASES.filter(row=>row.scope==="standard")){
+        const notes=await searchApprovedNotes("fixture",row[field],f.repo);
+        ranks.push(1+notes.findIndex(hit=>hit.id===f.ids.get(row.id)));
+      }
+      console.log("DOMAIN",field,JSON.stringify(ranks));
+    }
+  }
+},30000);
 afterAll(()=>f?.sql.close());
 
 test("domain fixture covers all requested families with 54 independently named records",()=>{
@@ -151,7 +154,7 @@ test.each(CASES)("AGENT-$id — $q: real tool dispatch preserves ACL and correct
     sent.push(row.id);
     return {ok:true,status:200,json:async()=>({
       choices:[{message:{role:"assistant",content:row.scope==="standard"
-        ?"Результат поиска доступен и подтверждён источником."
+        ?"Результат поиска доступен и подтверждён источником. "+data.notes.find((n:any)=>n.id===id).linkAs
         :"Закрытые записи не передаются в облачную модель."}}],
     })};
   }) as unknown as typeof fetch;

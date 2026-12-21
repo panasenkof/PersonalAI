@@ -39,7 +39,7 @@ const full = (): DirectAgentOptions => ({
   selectArticles: jest.fn(), searchPhotos: jest.fn(),
   previewMove: jest.fn(), previewSectionAction: jest.fn(),
   saveWorkspace: jest.fn(), workspaceAvailable: jest.fn(() => true),
-  contextClassificationEnabled: true, photoQueryAvailable: true,
+  contextClassificationEnabled: true, localPhotoCount: 1, requestPhotoAccess: jest.fn(),
   articleContinuation: article, articleSelection: article,
 });
 const modes: Array<{ name: string; options: () => DirectAgentOptions }> = [
@@ -48,23 +48,18 @@ const modes: Array<{ name: string; options: () => DirectAgentOptions }> = [
   { name: "context-only", options: () => ({
     ...base(), contextOnly: true, contextClassificationEnabled: true,
   }) },
-  { name: "context-only-with-import-tags", options: () => ({
-    ...base(), contextOnly: true, contextClassificationEnabled: true,
-    importTagsEnabled: true,
-  }) },
 ];
 
-test("ARCH-0: complete registry definitions in four configurations", () => {
+test("ARCH-0: complete registry definitions in three configurations", () => {
   const actual = modes.map(({ name, options }) => ({
     name,
     // This is the entire advertised array including actual descriptions,
     // property types, required keys and their order. Do not filter or sort.
     definitions: createToolCatalog(options(), [], [], []).definitions,
   }));
-  expect(actual).toHaveLength(4);
+  expect(actual).toHaveLength(3);
   expect(actual[0].definitions).toHaveLength(3);
   expect(actual[2].definitions.map(d => d.name)).toEqual(["set_conversation_context"]);
-  expect(actual[3].definitions.map(d => d.name)).toEqual(["propose_import_metadata"]);
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });
 
@@ -73,6 +68,7 @@ test("ARCH-0: complete tool names and their order are readable without a snapsho
   expect(names).toEqual([
     "set_conversation_context",
     "search_local_notes",
+    "request_photo_access",
     "search_local_photos",
     "read_local_note",
     "search_local_source_segments",
@@ -106,8 +102,6 @@ test("ARCH-3a: active guidance exposes only advertised tools in unchanged order"
   const minimum = createToolCatalog(base(), [], [], []);
   const fullCatalog = createToolCatalog(full(), [], [], []);
   expect(minimum.guidance.length).toBeLessThan(fullCatalog.guidance.length);
-  expect(createToolCatalog({ ...base(), contextOnly: true, importTagsEnabled: true }, [], [], [])
-    .guidance.map(g => g.name)).toEqual(["propose_import_metadata"]);
 });
 
 test("ARCH-3b: guidance literals are attached only to active canonical definitions", () => {

@@ -5,7 +5,6 @@
  * An LLM tool receives only listForTurn, never these approval methods.
  */
 import { memoryText } from "../local-memory/search-index";
-import { noteTagsFromPayload } from "../local-memory/note-tags";
 import { localMemorySessionUnlocked } from "../local-memory/storage";
 import type { MemoryRepository } from "../local-memory/types";
 
@@ -18,7 +17,6 @@ export type InboxTriageRecord = {
   expectedVersion: number;
   title: string;
   excerpt: string;
-  tags: string[];
 };
 export type InboxTriagePage = {
   items: InboxTriageRecord[];
@@ -145,7 +143,6 @@ export function createInboxTriageAccess(
           items.push({
             noteId: note.id, expectedVersion: note.record_version,
             title, excerpt: memoryText(note.payload).slice(0, MAX_INBOX_TRIAGE_EXCERPT),
-            tags: noteTagsFromPayload(note.payload.tags),
           });
           handles.set(note.id, note.record_version);
           if (items.length === desired || scanned >= 100) break;

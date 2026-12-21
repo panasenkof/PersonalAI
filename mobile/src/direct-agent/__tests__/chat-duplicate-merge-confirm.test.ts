@@ -23,10 +23,10 @@ const proposal:VerifiedDuplicateMergeRequest={
   fingerprint:"a".repeat(64),
   noteIds:["n2","n1"],expectedVersions:[7,3],
   keepNoteId:"n2",reason:"Один и тот же источник",
-  attachmentCount:2,sourceTagEntries:4,
+  attachmentCount:2,
   records:[
-    {id:"n2",version:7,title:"Оставить",section:"Проекты",collectionId:"projects",attachmentCount:1,tagCount:2},
-    {id:"n1",version:3,title:"Источник",section:"Заметки",collectionId:"notes",attachmentCount:1,tagCount:2},
+    {id:"n2",version:7,title:"Оставить",section:"Проекты",collectionId:"projects",attachmentCount:1},
+    {id:"n1",version:3,title:"Источник",section:"Заметки",collectionId:"notes",attachmentCount:1},
   ],
 };
 function fixture(){

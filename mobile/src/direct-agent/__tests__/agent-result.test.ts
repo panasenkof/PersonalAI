@@ -25,10 +25,8 @@ test("ARCH-6a: pure answer mapper keeps notice order, proposals and canonical ro
     photoAction: "prepare",
     contextCandidate: { topic: "Новый вопрос", sectionSlug: "notes", reason: "Пользователь сменил тему" },
   }, c, sections, "2026-11-13T11:00:00.000Z");
-  expect(answer.notices).toEqual([
-    "Запись подготовлена, но ещё не сохранена. Подтвердите её в карточке предложения.",
-    "Интернет недоступен",
-  ]);
+  expect(answer.notices).toEqual(["Интернет недоступен"]);
+  expect(answer.row.memoryProposal).toBe(true);
   expect(answer.row).toMatchObject({
     role: "assistant", text: "Тестовый ответ", sources: ["https://example.org"],
     photoAction: "prepare",
@@ -56,9 +54,7 @@ test("ARCH-6a: Stop retains the streamed fragment and does not restore submitted
   const patch = interruptedAssistantPatch({
     conversation: { ...c, busy: true, progress: "" },
     taskState: { turnStatus: "running" } as any,
-    internetPhotoId: false, intentPreserveDraft: false, modelStarted: true,
-    beforeModelError: "Не удалось сохранить историю",
-    prompt: "Запрос", draftFiles: [], signalAborted: true,
+    signalAborted: true,
     latest: "Частичный ответ    ", error: new Error("aborted"),
     newId: () => { const id = "row-" + (calls.length + 1); calls.push(id); return id; },
   });
@@ -69,19 +65,4 @@ test("ARCH-6a: Stop retains the streamed fragment and does not restore submitted
   ]);
   expect(patch.question).toBeUndefined();
   expect(patch.taskState?.turnStatus).toBe("interrupted");
-});
-
-test("ARCH-6a: pre-model failure preserves the draft without claiming an answer", () => {
-  const c = conversation();
-  const patch = interruptedAssistantPatch({
-    conversation: { ...c, busy: true, progress: "" },
-    taskState: { turnStatus: "running" } as any,
-    internetPhotoId: false, intentPreserveDraft: false, modelStarted: false,
-    beforeModelError: "Не удалось сохранить историю",
-    prompt: "Запрос", draftFiles: [], signalAborted: false,
-    latest: "", error: new Error("disk error"), newId: () => "failure-row",
-  });
-  expect(patch.question).toBe("Запрос");
-  expect(patch.attachments).toEqual([]);
-  expect(patch.rows?.at(-1)).toMatchObject({ id: "failure-row", role: "info", error: true, text: "Не удалось сохранить историю" });
 });

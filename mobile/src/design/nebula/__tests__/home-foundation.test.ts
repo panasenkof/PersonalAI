@@ -27,9 +27,9 @@ describe("Nebula Home native B+C screen contracts", () => {
   });
   it("retains selected B+C original in idle, never a generic flat orb or a welcome billboard", () => {
     expect(home).toContain('testID="nebula-home-empty-state"');
-    expect(home).toContain("<NebulaHomeArtwork size={artworkSize} phase={orbPhase} />");
-    expect(liveOrb).toContain("<NebulaSkiaExperiment");
-    expect(liveOrb).toContain("clipToCircle={false}");
+    expect(home).toContain("<NebulaHomeArtwork size={artworkSize} phase={orbPhase} backdrop={t.bg} />");
+    expect(liveOrb).toContain("<NebulaOrb");
+    expect(liveOrb).not.toContain("borderRadius: size / 2");
     expect(home).toContain("<NebulaHomeThemeProvider>");
     expect(orb).toContain('require("./assets/nebula-orb-ref-b.png")');
     expect(home).not.toContain("Чем помочь сегодня?");
@@ -42,21 +42,17 @@ describe("Nebula Home native B+C screen contracts", () => {
     expect(home).toContain("<PromptInput");
     expect(home).toContain("<VoiceInput");
     expect(home).toContain("normalization.toggle(settings)");
-    expect(home).toContain("void store.send(settings)");
+    expect(home).toContain("store.send(settings,approval)");
     expect(home).toContain('accessibilityLabel="Прикрепить файл к сообщению"');
-    // A captured photo remains local until a deliberate action. The memory action calls LLM → on-device photo tool.
-    expect(home).toContain("onCaptureCamera={() => { void captureToDraft(); }}");
-    expect(home).toContain("onPress={onCaptureCamera}");
-    expect(home).toContain("capturePhotoDraft83(controller.signal)");
-    expect(home).toContain("store.searchPhotosWithAgent(settings,selectedPhoto,active.id)");
-    expect(home).toContain("store.send(settings,id)");
-    expect(home).toContain('navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged})');
     // Found media still opens the corresponding memory entry, including after results UI extraction.
     expect(home).toContain('onOpenNote(result.id, original ? result.photoAttachmentId : undefined)');
-    expect(home).toContain('onOpenNote(m.id)');
+    // Every versioned source, including a complete note, keeps its revision.
+    expect(home).toContain('onOpenNote(m.id,undefined,m.version ? {id:m.id,version:m.version');
+    expect(home).toContain('...(m.event ? {event:m.event}:m.range ? {range:m.range');
+    expect(home).toContain('onOpen={(id,version)=>onOpenNote(id,undefined,{id,version})}');
     expect(home).toContain('navigation.navigate("MemoryNote",');
     expect(home).toContain("needsSetup");
-    expect(home).toContain("PROVIDER_PRESETS.slice(0, 4)");
+    expect(home).not.toContain("PROVIDER_PRESETS");
     expect(home).toContain("active?.streamText");
     expect(header).not.toContain("keyboard");
   });

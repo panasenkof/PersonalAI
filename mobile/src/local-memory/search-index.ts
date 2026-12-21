@@ -3,13 +3,16 @@
  * and index words, in the same transaction as the change, so search never
  * shows a stale version. Backups carry the records; the index is rebuilt. */
 import type * as SQLite from "expo-sqlite";
-import { foldText } from "./query";
-import { noteTagsFromPayload } from "./note-tags";
+import { contentHash, foldText } from "./query";
 import { CURRENT_MODEL_TERMS } from "./enrichment-policy";
 import { markEntityVectorsDirty } from "./vector-jobs";
 
 type SQL = Pick<SQLite.SQLiteDatabase, "getAllAsync" | "getFirstAsync" | "runAsync">;
 type Row = Record<string, unknown>;
+// Pre-v20 enrichment flattened suggestions and labels into one inseparable
+// model:auto source. Do not mask user terms or schedule a new provider call.
+export const LEGACY_MIXED_TERMS = `(COALESCE(json_array_length(e.payload_json,'$.model_search.tags'),0)>0
+  OR COALESCE(json_extract(e.payload_json,'$.model_search.tagOverride'),0)=1)`;
 
 export const MEMORY_KINDS = ["fact", "person", "event", "preference", "document", "note"] as const;
 export type MemoryKind = typeof MEMORY_KINDS[number];
@@ -52,22 +55,24 @@ export function chunkText(text: string, limit = CHUNK_LIMIT): string[] {
   return chunks;
 }
 
-/** Change detection only (FNV-1a, 32 bits, plus the length); not a security hash. */
-export function contentHash(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
-  return hash.toString(16).padStart(8, "0") + ":" + text.length.toString(16);
-}
-
 /** «  Маша  Петрова » → «маша петрова»; «ё» counts as «е». */
 export const normalizeAlias = (alias: string): string =>
   foldText(alias.normalize("NFC")).toLowerCase().replace(/\s+/g, " ").trim();
 
 const chunkId = (entityId: string, ord: number) => entityId + ":" + ord;
 
-/** Both user notes and extracted file content participate in retrieval. */
+/** Keep the same UTF-16 projection for search, reading and historical links.
+ * The generated URL suffix identifies a source, never its contents. */
+export function memoryTextParts(payload: Record<string, unknown>) {
+  const fields = [payload.body, payload.extracted_text]
+    .filter((v): v is string => typeof v === "string" && Boolean(v.trim()));
+  const content = fields.join("\n\n");
+  const source = typeof payload.source_url === "string" ? "Источник: " + payload.source_url : "";
+  return { fields, text: source ? (content ? content + "\n\n" + source : source) : content };
+}
+
 export function memoryText(payload: Record<string, unknown>): string {
-  return [payload.body, payload.extracted_text, typeof payload.source_url === "string" ? "Источник: " + payload.source_url : ""].filter((v): v is string => typeof v === "string" && Boolean(v.trim())).join("\n\n");
+  return memoryTextParts(payload).text;
 }
 
 /** Explicit allowlist: never index an arbitrary payload JSON or diagnostic
@@ -80,10 +85,7 @@ export function searchableStructuredText(payload: Record<string, unknown>): stri
       Array.isArray(value) ? value.filter((s): s is string => typeof s === "string") : [];
     return parts.filter(s => s.trim()).slice(0, 20).map(s => s.slice(0, 240));
   });
-  // Same canonical FTS/chunks as every other memory field, scoped by current
-  // entity ACL/status in repository.matches. No tag-specific second index.
-  const tags = noteTagsFromPayload(payload.tags);
-  return [...structured, ...(tags.length ? ["Теги: " + tags.join(" ")] : [])].join("\n");
+  return structured.join("\n");
 }
 
 /** Rebuilds the chunks and search rows of one record. Vectors of chunks whose
@@ -128,7 +130,8 @@ export async function indexEntity(db: SQL, entityId: string, timestamp = new Dat
   const terms = (await db.getAllAsync<Row>(
     `SELECT t.terms FROM memory_index_terms t JOIN memory_entities e ON e.id=t.entity_id
      JOIN memory_collections c ON c.id=e.collection_id
-     WHERE t.entity_id=? AND (t.source NOT LIKE 'model:%' OR ${CURRENT_MODEL_TERMS}) ORDER BY t.source`, [entityId]))
+     WHERE t.entity_id=? AND (t.source NOT LIKE 'model:%' OR (${CURRENT_MODEL_TERMS}
+       AND NOT (t.source='model:auto' AND ${LEGACY_MIXED_TERMS}))) ORDER BY t.source`, [entityId]))
     .map(r => String(r.terms)).join(" ");
   const aliases = (await db.getAllAsync<Row>("SELECT alias FROM memory_aliases WHERE entity_id=? ORDER BY normalized", [entityId]))
     .map(r => String(r.alias)).join("; ");

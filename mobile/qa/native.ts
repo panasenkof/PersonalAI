@@ -24,7 +24,10 @@ export function Modal(props: React.ComponentProps<typeof WebModal>) {
   }, [props.visible]);
   return React.createElement(WebModal, props);
 }
-export const Alert = { alert(_title: string, _message: string, buttons: any[] = []) { buttons.at(-1)?.onPress?.(); } };
+export const Alert = { alert(title: string, message: string, buttons: any[] = []) {
+  if ((window as any).__reviewDocument) (window as any).__pendingAlert={title,message,buttons};
+  else buttons.at(-1)?.onPress?.();
+} };
 export const ToastAndroid = { SHORT: 0, show(message: string) { (window as any).__qa.lastHint = message; } };
 
 // react-native-web's declaration exposes Platform as a type in this QA build.

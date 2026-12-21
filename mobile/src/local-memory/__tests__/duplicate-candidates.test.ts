@@ -39,7 +39,7 @@ test("S9-2a: same text is SHA-256-only locally; model sees metadata, not bodies"
   expect(result.groups).toHaveLength(1);
   expect(result.groups[0]).toMatchObject({
     totalCount:2,complete:true,
-    records:[{id:"n1",version:3,attachmentCount:2,tagCount:1},{id:"n2",version:4}],
+    records:[{id:"n1",version:3,attachmentCount:2},{id:"n2",version:4}],
   });
   expect(JSON.stringify(result)).not.toContain("НОВАЯ   заметка");
   expect(JSON.stringify(result)).not.toContain("новая заметка");

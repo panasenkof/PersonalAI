@@ -289,3 +289,30 @@ test("FTS attachment search continues past 80 candidates without duplicate or hi
       .rejects.toThrow("invalid_source_search_cursor");
   } finally { db.close(); }
 });
+
+test("SEC-01: an ordinary child under Documents loses all model segment access",async()=>{
+  const {db,entity,run}=await fixture();
+  try {
+    const {segments}=await listApprovedSourceSegments(db as never,entity.id,1);
+    db.sqlite.exec("INSERT INTO memory_collections(id,name,slug,sensitivity,created_at) VALUES('private','private','documents','standard','now'); UPDATE memory_collections SET parent_id='private' WHERE slug='notes'");
+    await expect(listApprovedSourceSegments(db as never,entity.id,1)).rejects.toThrow();
+    await expect(readApprovedSourceSegment(db as never,entity.id,1,"a1",run,segments[0].segmentId,0,10)).rejects.toThrow();
+    expect((await searchApprovedSourceSegments(db as never,"информация")).segments).toEqual([]);
+  } finally {db.close();}
+});
+
+test("a segment dependency includes the exact run, attachment, manifest and note revision",async()=>{
+  const {db,repo,entity,run}=await fixture();
+  try {
+    const [s]=(await listApprovedSourceSegments(db as never,entity.id,1)).segments;
+    const segment={attachmentId:"a1",extractionId:run,segmentId:s.segmentId,sourceVersion:s.sourceVersion};
+    const ref={id:entity.id,version:1,segment};
+    expect(await repo.noteSourcesCurrent([ref])).toBe(true);
+    for(const delta of [{attachmentId:"other"},{extractionId:"new"},{segmentId:"s"},{sourceVersion:"f".repeat(64)}]){
+      expect(await repo.noteSourcesCurrent([{...ref,segment:{...segment,...delta}}])).toBe(false);
+    }
+    await db.runAsync("UPDATE memory_attachment_parts SET sha256=? WHERE attachment_id='a1'",["b".repeat(64)]);
+    expect(await repo.noteSourcesCurrent([{id:entity.id,version:1}])).toBe(true);
+    expect(await repo.noteSourcesCurrent([ref])).toBe(false);
+  } finally {db.close();}
+});

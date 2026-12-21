@@ -61,3 +61,31 @@ export function parseMarkdown(source: string, citationsEnabled = false): Block[]
 /** Plain answers keep the original single-text rendering. */
 export const hasMarkdown = (text: string, citationsEnabled = false) => (citationsEnabled &&
   /\[\[S[0-9]{1,4}:[0-9]{1,9}-[0-9]{1,9}\]\]/.test(text)) || /(\*\*|__|`|\[[^\]\n]+\]\(https?:|^\s*(#{1,6}\s|[-*+•]\s|\d{1,3}[.)]\s|>|```)|(?<![\w*])\*(?!\s)[^*\n]+?\*(?![\w*]))/m.test(text);
+
+/** Shared table boundaries for display and follow-up. Leave
+ * ragged, oversized and fenced tables as text. */
+export function tableParts(source:string) {
+  const parts:(string|string[][])[]=[];
+  const lines=source.replace(/\r\n?/g,"\n").split("\n");
+  const cells=(s:string)=>s.trim().replace(/^\|/,"").replace(/(?<!\\)\|$/,"")
+    .split(/(?<!\\)\|/).map(v=>v.trim().replace(/\\\|/g,"|"));
+  let from=0,fenced=false;
+  for(let i=0;i+2<lines.length;i++){
+    if(/^\s*\x60{3}/.test(lines[i])){fenced=!fenced;continue;}
+    if(fenced || !lines[i].includes("|") || !/^[ |:\t-]+$/.test(lines[i+1]))continue;
+    const header=cells(lines[i]),rule=cells(lines[i+1]);
+    if(header.length<2 || header.length>12 || header.length!==rule.length ||
+       !rule.every(v=>/^:?-{3,}:?$/.test(v)))continue;
+    let end=i+2;
+    while(end<lines.length && lines[end].includes("|") && !/^\s*\x60{3}/.test(lines[end]))end++;
+    if(end===i+2 || (end-i-1)*header.length>360)continue;
+    const rows=[header,...lines.slice(i+2,end).map(cells)];
+    if(rows.some(row=>row.length!==header.length))continue;
+    if(i>from)parts.push(lines.slice(from,i).join("\n"));
+    parts.push(rows);
+    from=end;
+    i=end-1;
+  }
+  if(parts.length && from<lines.length)parts.push(lines.slice(from).join("\n"));
+  return parts;
+}

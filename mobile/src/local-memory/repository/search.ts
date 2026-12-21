@@ -9,8 +9,7 @@ import { withUnlockedTransaction } from "../transaction";
 import { findCurrentRelativeConversationPaths } from "../relation-evidence";
 import { type ImageVectorHit, attachmentImageMatches } from "../attachment-vectors";
 import { CURRENT_MODEL_TERMS } from "../enrichment-policy";
-import { parseNoteTagsInput } from "../note-tags";
-import { ftsPhrase, searchSteps, requiredSearchEvidence } from "../query";
+import { ftsPhrase, searchSteps, requiredSearchEvidence, searchIdentifiers, evidenceOffset, type MemorySearchStep } from "../query";
 import { fuseRanks } from "../vectors";
 import { entityFrom } from "./entities";
 import { vectorMatches } from "./vectors";
@@ -19,57 +18,27 @@ import { TEXT, type SQL, type Row } from "./shared";
 
 // bm25 column weights: entity_id, chunk_id, title, body, terms, aliases.
 const RANK = "bm25(memory_search_fts, 0, 0, 4, 1, 2, 4)";
-  /** Read-only facet inventory from the SAME encrypted notes table.
-   * No tag table/index, LLM classification or payload mutation. Paginated and
-   * restricted to the current collection + status (same scope as searchNotes).
-   * The caller can also type an exact tag not yet present on the first page.
-   */
-export async function listNoteTags(db:SQL, filters: { collectionId?: string; status?: "active" | "archived" | "trashed" } = {}, limit = 50, offset = 0): Promise<string[]> {
-    const status = filters.status ?? "active";
-    if (!["active", "archived", "trashed"].includes(status)) throw new Error("invalid_record_status");
-    const n = Math.min(100, Math.max(1, Math.trunc(limit)));
-    const start = Math.max(0, Math.trunc(offset));
-    const rows = await db.getAllAsync<{tag: string}>(
-      `SELECT DISTINCT j.value AS tag FROM memory_entities e
-       JOIN json_each(e.payload_json,'$.tags') j
-       WHERE e.domain='notes' AND e.record_status=?
-         AND json_type(e.payload_json,'$.tags')='array'
-         AND json_array_length(e.payload_json,'$.tags') BETWEEN 1 AND 12
-         AND j.type='text' ${filters.collectionId ? "AND e.collection_id=?" : ""}
-       ORDER BY tag LIMIT ? OFFSET ?`,
-      [status, ...(filters.collectionId ? [filters.collectionId] : []), n, start],
-    );
-    return rows.map(row => row.tag).filter(tag => {
-      try { return parseNoteTagsInput(tag).length === 1 && parseNoteTagsInput(tag)[0] === tag; }
-      catch { return false; }
-    });
-  }
 
   /** `prefix` matches words that start with the query (a word stem without its
    * ending), so «машин» finds «машина», «машину» and «машиной». Results with a
    * query are ranked by relevance (bm25 over title, text, index words and
    * names), then by date. */
-export async function searchNotes(db:SQL, query: string, limit = 50, offset = 0, filters: { collectionId?: string; status?: "active" | "archived" | "trashed"; prefix?: boolean; tag?: string } = {}): Promise<EntityRecord[]> {
+export async function searchNotes(db:SQL, query: string, limit = 50, offset = 0, filters: { collectionId?: string; status?: "active" | "archived" | "trashed"; prefix?: boolean } = {}): Promise<EntityRecord[]> {
     const count = Math.min(100, Math.max(1, Math.trunc(limit)));
     const start = Math.max(0, Math.trunc(offset));
     const term = query.trim();
     const status = filters.status || "active";
     if (status !== "active" && status !== "archived" && status !== "trashed") throw new Error("invalid_record_status");
-    // Reject multiple/malformed tags; never treat a full-text hit as proof of
-    // membership. Exact tag equality is checked against canonical payload.
-    const selectedTags = filters.tag === undefined ? [] : parseNoteTagsInput(filters.tag);
-    if (filters.tag !== undefined && selectedTags.length !== 1)
-      throw new Error("invalid_note_tag_filter");
     const rows = await matches(db,term, filters.prefix ?? false, {
       status, collectionIds: filters.collectionId ? [filters.collectionId] : undefined,
-      tag: selectedTags[0], limit: count, offset: start,
+      limit: count, offset: start,
     });
     return rows.map(r => entityFrom(r));
   }
 
   /** One FTS search grouped by record: the best chunk of each record. */
-export async function matches(db:SQL, term: string, prefix: boolean | { prefix: boolean; column?: "terms" }, options: {
-    status: "active" | "archived" | "trashed"; collectionIds?: string[]; sensitivities?: string[]; tag?: string; limit: number; offset: number;
+export async function matches(db:SQL, term: string, prefix: boolean | Pick<MemorySearchStep,"prefix"|"column">, options: {
+    status: "active" | "archived" | "trashed"; collectionIds?: string[]; sensitivities?: string[]; limit: number; offset: number;
   }): Promise<Row[]> {
     const filters = ["e.domain='notes'", "e.record_status=?"];
     const params: SQLite.SQLiteBindValue[] = [options.status];
@@ -80,24 +49,35 @@ export async function matches(db:SQL, term: string, prefix: boolean | { prefix: 
     if (options.sensitivities) {
       filters.push(`e.sensitivity IN (${options.sensitivities.map(() => "?").join(",")})`); params.push(...options.sensitivities);
     }
-    if (options.tag) {
-      filters.push("json_type(e.payload_json,'$.tags')='array'");
-      filters.push("json_array_length(e.payload_json,'$.tags') BETWEEN 1 AND 12");
-      filters.push("EXISTS (SELECT 1 FROM json_each(e.payload_json,'$.tags') j WHERE j.type='text' AND j.value=?)");
-      params.push(options.tag);
-    }
     if (!term) return db.getAllAsync<Row>(
       `SELECT e.*, NULL AS match_chunk FROM memory_entities e WHERE ${filters.join(" AND ")}
        ORDER BY e.updated_at DESC, e.id LIMIT ? OFFSET ?`, [...params, options.limit, options.offset]);
+    // unicode61 splits at hyphens. Check the original token BEFORE
+    // counting towards the limit. Several hits can belong to the same note.
+    const exact=typeof prefix!=="boolean" && prefix.column==="source" && searchIdentifiers(term).length>0;
     // FTS5 ranking functions cannot run in a flattened subquery, hence MATERIALIZED.
-    return db.getAllAsync<Row>(
-      `WITH hits AS MATERIALIZED (
+    const expression=typeof prefix==="boolean" ? ftsPhrase(term,prefix) : ftsPhrase(term,prefix.prefix,prefix.column);
+    const sql=`WITH hits AS MATERIALIZED (
          SELECT entity_id, chunk_id, ${RANK} AS score FROM memory_search_fts WHERE memory_search_fts MATCH ?
        ), best AS (SELECT entity_id, chunk_id, min(score) AS score FROM hits GROUP BY entity_id)
-       SELECT e.*, best.chunk_id AS match_chunk FROM best JOIN memory_entities e ON e.id=best.entity_id
+       SELECT e.*, b.chunk_id AS match_chunk ${exact?",c.text AS matched_text":""}
+       FROM ${exact?"hits":"best"} b JOIN memory_entities e ON e.id=b.entity_id
+       ${exact?"JOIN memory_chunks c ON c.id=b.chunk_id":""}
        WHERE ${filters.join(" AND ")}
-       ORDER BY best.score, e.updated_at DESC, e.id LIMIT ? OFFSET ?`,
-      [typeof prefix === "boolean" ? ftsPhrase(term, prefix) : ftsPhrase(term, prefix.prefix, prefix.column), ...params, options.limit, options.offset]);
+       ORDER BY b.score, e.updated_at DESC, e.id ${exact?",b.chunk_id":""} LIMIT ? OFFSET ?`;
+    const page=(offset:number)=>db.getAllAsync<Row>(sql,[expression,...params,options.limit,offset]);
+    if (!exact) return page(options.offset);
+    const found=new Map<string,Row>();
+    for(let offset=options.offset;found.size<options.limit;offset+=options.limit) {
+      const rows=await page(offset);
+      for(const row of rows) {
+        const id=String(row.id);
+        if (!found.has(id) && evidenceOffset(String(row.title)+" "+String(row.matched_text),[term])>=0) found.set(id,row);
+        if(found.size===options.limit) break;
+      }
+      if(rows.length<options.limit) break;
+    }
+    return [...found.values()];
   }
 
   /** Active records linked to a person as «about», within the same filters. */
@@ -218,14 +198,23 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
     // after evidence was fused across multiple query terms. Keep recall depth
     // proportional to the requested result set, with a fixed per-step ceiling.
     const lexicalCandidates = Math.min(300,Math.max(32,limit * 3));
+    const identifiers=searchIdentifiers(query);
+    const exactChunks=new Map<string,string>();
+    // Only share equivalent SQL reads inside this invocation. Replay every
+    // step in its original order, including its weight and chunk preference.
+    const reads=new Map<string,Row[]>();
     for (const step of searchSteps(query)) {
-      const rows = await matches(db,step.term, { prefix: step.prefix, column: step.column }, {
+      const key=ftsPhrase(step.term.replace(/[А-ЯA-Z]/g,c=>c.toLowerCase()),step.prefix,step.column);
+      const rows = reads.get(key) ?? await matches(db,step.term,step, {
         status: "active", collectionIds: options.collectionIds, sensitivities: options.sensitivities,
         limit: lexicalCandidates, offset: 0,
       });
+      reads.set(key,rows);
       for (const row of rows) {
         const id = String(row.id);
         const found = scored.get(id) || { row, score: 0, order: scored.size, chunk: null, weight: 0 };
+        if(step.column==="source" && identifiers.includes(step.term) && !exactChunks.has(id))
+          exactChunks.set(id,String(row.match_chunk));
         found.score += step.weight;
         // The chunk of the most specific search that found the record.
         if (step.weight > found.weight && row.match_chunk) { found.chunk = String(row.match_chunk); found.weight = step.weight; }
@@ -294,16 +283,21 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
       }
     }
     const required = requiredSearchEvidence(query);
-    if (required.length) {
+    if (required.length || identifiers.length) {
       const verified: typeof top = [];
       // Do not infer a negative statement or an exact year from a positive
       // keyword/embedding hit. The original encrypted FTS is the evidence.
       for (const candidate of top) {
+        if(identifiers.length) {
+          const chunk=exactChunks.get(String(candidate.row.id));
+          if(!chunk) continue;
+          candidate.chunk=chunk;
+        }
         let complete = true;
         for (const phrase of required) {
           const witness = await db.getFirstAsync<Row>(
             "SELECT 1 AS ok FROM memory_search_fts WHERE memory_search_fts MATCH ? AND entity_id=? LIMIT 1",
-            [ftsPhrase(phrase), String(candidate.row.id)],
+            [ftsPhrase(phrase,false,"source"), String(candidate.row.id)],
           );
           if (!witness) { complete = false; break; }
         }

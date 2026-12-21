@@ -17,6 +17,7 @@ uniform float uSize;
 uniform float uEnergy;
 uniform float uOffline;
 uniform float uHomeCanvas;
+uniform float3 uBackdrop;
 // Semantic-state filament inputs come from phaseFilament.ts. The filament
 // follows the same organic deformation as the sphere, NOT a circular border.
 uniform float uLineR;
@@ -102,17 +103,10 @@ half4 main(float2 xy) {
                (1.0 - mask) * .13;
   float3 bg = mix(float3(.021, .026, .074), float3(.030, .079, .157),
                   clamp(xy.y / uSize, 0.0, 1.0));
-  // Home can opt into edge-matched Nebula dark canvas (#0E1024).
-  // Its gentle central glow vanishes into the surrounding Home background;
-  // lab retains the reference's original background.
+  // The host chooses the actual surface. Equal sizes can sit on different
+  // panels. The lab retains the reference's original background.
   float homeGlow = exp(-12.0 * radial * radial);
-  // Home surfaces differ: the 44dp header orb sits on #191C39, while
-  // the large central orb sits on #0E1024. A fully opaque, edge-matched
-  // surface prevents the near-black source bitmap (or broken GPU alpha
-  // blending) from showing up as a square on some Vivo Android GPUs.
-  float isHeader = 1.0 - step(96.0, uSize);
-  float3 homeBase = mix(float3(.05490, .06275, .14118),
-                        float3(.09804, .10980, .22353), isHeader);
+  float3 homeBase = uBackdrop;
   float3 homeBg = homeBase + homeGlow * float3(.017, .010, .028);
   bg = mix(bg, homeBg, clamp(uHomeCanvas, 0.0, 1.0));
   bg += halo * float3(.33, .23, .78);

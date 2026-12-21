@@ -4,10 +4,23 @@ import { ModelRequestError } from "../net";
 /** Delivers `chunks` as growing responseText, like React Native's XHR. */
 function fakeXhr(chunks: string[], status = 200) {
   return () => {
+    let nextChunk: ReturnType<typeof setTimeout>;
     const x: any = { status: 0, responseText: "", headers: {} as Record<string, string>, open: jest.fn(),
-      setRequestHeader(k: string, v: string) { x.headers[k] = v; }, abort() { x.onabort?.(); },
-      send(body: string) { x.body = body; let i = 0; const step = () => { x.status = status;
-        if (i < chunks.length) { x.responseText += chunks[i++]; x.onprogress?.(); setTimeout(step, 0); } else x.onload?.(); }; setTimeout(step, 0); } };
+      setRequestHeader(k: string, v: string) { x.headers[k] = v; },
+      abort() { clearTimeout(nextChunk); x.onabort?.(); },
+      send(body: string) {
+        x.body = body;
+        let i = 0;
+        const step = () => {
+          x.status = status;
+          if (i === chunks.length) return x.onload?.();
+          x.responseText += chunks[i++];
+          // A progress callback can itself cancel the next delivery.
+          nextChunk = setTimeout(step, 0);
+          x.onprogress?.();
+        };
+        nextChunk = setTimeout(step, 0);
+      } };
     return x;
   };
 }

@@ -9,8 +9,8 @@ import { NebulaAction } from "../design/nebula/components";
  * bytes or cache URIs here, and reselect opens the same Android file picker.
  * Success already lives in the normal, encrypted chat draft attachments.
  */
-export function ChatAttachmentIssues({issues, onReselect, onDismiss, disabled=false}: {
-  issues: ChatFileFailure[]; onReselect:()=>void; onDismiss:(index:number)=>void; disabled?:boolean;
+export function ChatAttachmentIssues({issues, onImportFile, onVoiceSetup, onReselect, onDismiss, disabled=false}: {
+  issues: ChatFileFailure[]; onVoiceSetup?:()=>void; onImportFile?:()=>void; onReselect:()=>void; onDismiss:(index:number)=>void; disabled?:boolean;
 }) {
   const t=useTheme();
   if(!issues.length)return null;
@@ -31,6 +31,10 @@ export function ChatAttachmentIssues({issues, onReselect, onDismiss, disabled=fa
         <Text numberOfLines={3} accessibilityRole="alert"
           style={{color:t.muted,fontSize:13,lineHeight:19}}>{issue.reason}</Text>
         <View style={{flexDirection:"row",flexWrap:"wrap",gap:nebulaSpacing.xl}}>
+          {onImportFile && issue.reason.includes("текстового слоя") ?
+            <NebulaAction icon="file-plus" label="Импортировать отдельно" disabled={disabled} onPress={onImportFile}/> : null}
+          {onVoiceSetup && issue.reason.includes("Whisper") ?
+            <NebulaAction icon="mic" label="Настроить Whisper" disabled={disabled} onPress={onVoiceSetup}/> : null}
           <NebulaAction icon="refresh-cw" label="Выбрать заново" size="compact"
             accessibilityLabel={"Выбрать заново "+issue.name}
             disabled={disabled} onPress={onReselect} />

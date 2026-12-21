@@ -10,9 +10,9 @@ const example:DuplicateCandidatesPage={
     fingerprint:"sha256-value",sourceUrl:"https://example.org/info",
     totalCount:2,complete:true,records:[
       {id:"source-note-1",version:3,title:"Первая",section:"Проекты",
-        collectionId:"projects",attachmentCount:2,tagCount:3},
+        collectionId:"projects",attachmentCount:2},
       {id:"source-note-2",version:5,title:"Вторая",section:"Проекты",
-        collectionId:"projects",attachmentCount:0,tagCount:1},
+        collectionId:"projects",attachmentCount:0},
     ],
   }],
 };

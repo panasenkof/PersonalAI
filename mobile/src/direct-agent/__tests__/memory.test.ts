@@ -23,6 +23,7 @@ function fake() {
         title: "Архив", payload: { body: "Нельзя отправлять" } },
     ].map(entity => ({ entity, chunk: "", score: 1 }))),
     entity: jest.fn().mockResolvedValue(null),
+    observations: jest.fn().mockResolvedValue([]),
     createEntity: jest.fn().mockResolvedValue({ id: "new-note" }),
     entitiesByAlias: jest.fn().mockResolvedValue([]),
     linkEntities: jest.fn().mockResolvedValue({ id: "relation-1" }),
@@ -34,15 +35,29 @@ function fake() {
 test("memory is available without a separate permission flag", async () => {
   const repo = fake();
   await expect(searchApprovedNotes("guest", "кухня", repo as unknown as MemoryRepository))
-    .resolves.toEqual([{ id: "ok", title: "Любимое", body: "Паста", section: "Заметки" }]);
+    .resolves.toEqual([{ id: "ok", title: "Любимое", body: "Паста" }]);
   expect(repo.listCollections).toHaveBeenCalled();
 });
 
 test("only standard active notes can leave the device", async () => {
   const repo = fake();
   const found = await searchApprovedNotes("guest", "паста", repo as unknown as MemoryRepository);
-  expect(found).toEqual([{ id: "ok", title: "Любимое", body: "Паста", section: "Заметки" }]);
+  expect(found).toEqual([{ id: "ok", title: "Любимое", body: "Паста" }]);
   expect(repo.searchMemory).toHaveBeenCalledWith("паста", { collectionIds: ["standard"], sensitivities: ["standard", "inherit"], limit: 12 });
+});
+
+test("search carries the note's own creation and revision times and rejects impossible dates",async()=>{
+  const repo=fake();
+  const [hit]=await repo.searchMemory();
+  const created_at="2026-02-01T09:00:00.000Z",updated_at="2026-02-02T09:00:00.000Z";
+  repo.searchMemory.mockResolvedValue([updated_at,"2026-02-30T09:00:00.000Z","2026-01-31T09:00:00.000Z"]
+    .map((time,i)=>({...hit,entity:{...hit.entity,id:String(i),created_at,updated_at:time}})));
+  const [valid,invalid,earlier]=await searchApprovedNotes("guest","паста",repo as unknown as MemoryRepository);
+  expect(valid).toMatchObject({noteCreatedAt:created_at,versionRecordedAt:updated_at});
+  for(const snippet of [invalid,earlier]){
+    expect(snippet.noteCreatedAt).toBe(created_at);
+    expect(snippet.versionRecordedAt).toBeUndefined();
+  }
 });
 
 test("short queries never bulk-export the database", async () => {
@@ -79,12 +94,12 @@ test("a proposal goes into its section; missing built-in sections are created on
   expect(repo.createEntity).toHaveBeenCalledWith(expect.objectContaining({ collection_id: "people", sensitivity: "standard" }));
 });
 
-test("documents stay personal and an unknown section falls back to notes", async () => {
+test("documents stay personal and missing legacy destinations stay private", async () => {
   const repo = fake();
   await saveApprovedNote("guest", { title: "Полис", body: "ОСАГО до мая", section: "documents" }, repo as unknown as MemoryRepository);
   expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "documents", sensitivity: "sensitive" }));
   await saveApprovedNote("guest", { title: "Идея", body: "Текст", section: "nonsense" as any }, repo as unknown as MemoryRepository);
-  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "standard" }));
+  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "standard", sensitivity:"sensitive" }));
 });
 
 test("a long record sends the chunk that matched, not its beginning", async () => {
@@ -94,10 +109,10 @@ test("a long record sends the chunk that matched, not its beginning", async () =
     title: "Дневник", payload: { body: long + "Ключи у соседа." } }, chunk: "Ключи у соседа.", score: 3 }] as never);
   expect(await searchApprovedNotes("guest", "где ключи", repo as unknown as MemoryRepository))
     .toEqual([{ id: "long", title: "Дневник", body: "Ключи у соседа.", excerptOnly: true, excerptStartChar: long.length,
-      totalChars: (long + "Ключи у соседа.").length, section: "Заметки" }]);
+      totalChars: (long + "Ключи у соседа.").length }]);
 });
 
-test("a proposal goes to the user's own section, or creates the section the user asked for on save", async () => {
+test("old drafts retain known IDs but may not create unseen destinations", async () => {
   const repo = fake();
   repo.listCollections.mockResolvedValue([
     { id: "standard", slug: "notes", name: "Заметки", sensitivity: "standard" },
@@ -105,12 +120,11 @@ test("a proposal goes to the user's own section, or creates the section the user
   ]);
   await saveApprovedNote("guest", { title: "Борщ", body: "Свёкла", section: "section-1" }, repo as unknown as MemoryRepository);
   expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "recipes" }));
-  // A section that was proposed as new but already exists by name is reused.
-  await saveApprovedNote("guest", { title: "Щи", body: "Капуста", newSection: "рецепты" }, repo as unknown as MemoryRepository);
-  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ collection_id: "recipes" }));
-  await saveApprovedNote("guest", { title: "Цепь", body: "Сменить", newSection: "Гараж" }, repo as unknown as MemoryRepository);
-  expect(repo.createCollection).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Гараж", sensitivity: "standard" }));
-  expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Цепь" }));
+  for (const newSection of ["рецепты","Гараж"]) {
+    await saveApprovedNote("guest", { title: "Щи", body: "Капуста", newSection },repo as unknown as MemoryRepository);
+    expect(repo.createCollection).not.toHaveBeenCalledWith(expect.objectContaining({name:newSection}));
+    expect(repo.createEntity).toHaveBeenLastCalledWith(expect.objectContaining({collection_id:"standard",sensitivity:"sensitive"}));
+  }
 });
 
 test("listing sections for the model never writes to memory", async () => {
@@ -134,7 +148,7 @@ test("a saved recipe longer than 900 characters is returned in full, including i
     chunk: "Красная рыба под шубой.", score: 3 }] as never);
   expect(recipe.length).toBeGreaterThan(900);
   const found = await searchApprovedNotes("guest", "рыба под шубой", repo as unknown as MemoryRepository);
-  expect(found).toEqual([{ id: "recipe", title: "Красная рыба под шубой", body: recipe, section: "Заметки" }]);
+  expect(found).toEqual([{ id: "recipe", title: "Красная рыба под шубой", body: recipe }]);
   expect(found[0].body).toContain("Заправка: майонез");
 });
 
@@ -225,7 +239,7 @@ test.each([
   expect(repo.linkEntities).not.toHaveBeenCalled();
 });
 
-test("ambiguous identity never creates the user-requested custom section",async()=>{
+test("restored draft with an unreviewed destination cannot link to public people",async()=>{
   const repo=fake();
   repo.entitiesByAlias.mockResolvedValue([
     {id:"person-a",collection_id:"standard",sensitivity:"standard",record_status:"active"},
@@ -234,7 +248,8 @@ test("ambiguous identity never creates the user-requested custom section",async(
   await expect(saveApprovedNote("guest",{
     title:"Разговор",body:"Обсудили маршрут",person:"Мария",
     newSection:"Новый проект без источников",
-  },repo as unknown as MemoryRepository)).rejects.toThrow("Личность неоднозначна");
+  },repo as unknown as MemoryRepository)).rejects.toThrow("нужен отдельный доступ");
+  expect(repo.entitiesByAlias).not.toHaveBeenCalled();
   expect(repo.createCollection).not.toHaveBeenCalledWith(
     expect.objectContaining({name:"Новый проект без источников"}));
   expect(repo.createEntity).not.toHaveBeenCalled();
@@ -275,7 +290,7 @@ test("person in a sensitive section requires explicit resolution; no half-saved 
   await expect(saveApprovedNote("guest",{
     title:"Медицинский документ",body:"Обсуждение обследования",
     section:"documents",person:"Врач",
-  },repo as unknown as MemoryRepository)).rejects.toThrow("закрытом разделе");
+  },repo as unknown as MemoryRepository)).rejects.toThrow("нужен отдельный доступ");
   expect(repo.createEntity).not.toHaveBeenCalled();
   expect(repo.entitiesByAlias).not.toHaveBeenCalled();
   expect(repo.linkEntities).not.toHaveBeenCalled();
@@ -354,4 +369,87 @@ test("a 51k note stays excerpted in prefetch but is readable fully with verified
   expect(parts).toBeGreaterThan(5);
   expect(read).toBe(body);
   expect(offset).toBe(body.length);
+});
+
+function mixedRecord(body:string,title="Запись"){
+  const repo=fake();
+  const entity={id:"mix",collection_id:"standard",record_status:"active",sensitivity:"standard",
+    record_version:5,domain:"notes",title,payload:{body}};
+  repo.searchMemory.mockResolvedValue([{entity,chunk:body,score:1}] as never);
+  repo.entity.mockResolvedValue(entity);
+  return repo as unknown as MemoryRepository;
+}
+
+test.each(["Телефон +7 000 000-00-00.","Mob. +49 (30) 624-18-01.","Почта desk@example.test."])(
+  "GAP-1: an unrelated contact never enters the search excerpt, label or ranged read (%s)",async contact=>{
+    const useful="Склад. 17.05.2024 переехал на север.";
+    const body=useful+" "+contact;
+    const repo=mixedRecord(body,"Карточка "+contact);
+    const hits=await searchApprovedNotes("guest","Склад",repo);
+    expect(hits).toEqual([{id:"mix",title:"Запись",version:5,body:useful,
+      excerptOnly:true,excerptStartChar:0,totalChars:body.length}]);
+    const read=await readApprovedNote("guest","mix",5,0,500,repo);
+    expect(read).toMatchObject({title:"Запись",content:useful,hasMore:true,nextOffset:useful.length,
+      evidence:{startChar:0,endChar:useful.length,coverage:"excerpt"}});
+    expect(JSON.stringify(read)).not.toContain(contact);
+    for(const offset of [useful.length,body.length-3])
+      await expect(readApprovedNote("guest","mix",5,offset,2,repo)).rejects.toThrow("memory_read_not_available");
+  });
+
+test("GAP-1: select the exact safe suffix, retain coordinates and reject an inseparable sentence",async()=>{
+  const prefix="Контакт +44 20 1234 5678. ";
+  const useful="Запасной ключ в кладовой.";
+  const repo=mixedRecord(prefix+useful);
+  expect(await searchApprovedNotes("guest","ключ",repo)).toMatchObject([{body:useful,excerptStartChar:prefix.length}]);
+  const mixed=mixedRecord("Ключ взять у мастера +44 20 1234 5678.");
+  expect(await searchApprovedNotes("guest","ключ",mixed)).toEqual([]);
+  await expect(readApprovedNote("guest","mix",5,prefix.length,300,repo)).resolves.toMatchObject({
+    content:useful,evidence:{startChar:prefix.length,coverage:"excerpt"}});
+});
+
+test("GAP-1: an assistant-supplied phone query cannot expand what the owner requested",async()=>{
+  const body="Мастер. Телефон +7 987 654-32-10.";
+  const repo=mixedRecord(body);
+  const hits=await searchApprovedNotes("guest","номер телефона мастера",repo,undefined,"Что сделал мастер?");
+  expect(JSON.stringify(hits)).not.toContain("987");
+  expect(JSON.stringify(await searchApprovedNotes("guest","не указывай телефон мастера",repo))).not.toContain("987");
+  expect(await searchApprovedNotes("guest","Какой номер телефона мастера?",repo)).toMatchObject([{body}]);
+  const order="Заявка 79001234567. На 14.07.2026 оплачено 1500 ₽ и 25 €.";
+  expect(await searchApprovedNotes("guest","номер заявки",mixedRecord(order))).toMatchObject([{body:order}]);
+});
+
+test.each(["Какой телефон на фотографии склада?", "На какой склад передали телефон?", "Куда переехал склад без номера телефона?"])(
+  "GAP-1: talking about a device does not ask for someone's contact (%s)",async owner=>{
+    const useful="Склад теперь на севере.";
+    const body=useful+" Телефон +7 900 000 00 00.";
+    const repo=mixedRecord(body);
+    expect(await searchApprovedNotes("guest","склад",repo,undefined,owner)).toMatchObject([{body:useful}]);
+  });
+
+test("GAP-1: punctuation inside a second phone number cannot uncover its tail by offset",async()=>{
+  const text="Склад на севере. Телефон +49 12345678. Контакт +41 123. 45 67.";
+  const repo=mixedRecord(text);
+  await expect(readApprovedNote("guest","mix",5,text.indexOf("45 67"),5,repo)).rejects.toThrow("memory_read_not_available");
+});
+
+test("GAP-1: keep the exact matched observation without a neighbouring contact or a parent substitute",async()=>{
+  const repo=mixedRecord("Учёт работ.");
+  const marker="+380 99 555 55 55",part="Проверены замки.";
+  const before="Телефон "+marker+". ";
+  const hit=(await repo.searchMemory("работы",{}))[0];
+  (repo.searchMemory as jest.Mock).mockResolvedValue([{...hit,chunk:part}]);
+  (repo.observations as jest.Mock).mockResolvedValue([{entity_id:"mix",id:"obs",sensitivity:"inherit",
+    record_version:3,payload:{text:before+part}}]);
+  const hits=await searchApprovedNotes("guest","замки",repo);
+  expect(hits[0]).toMatchObject({eventText:part,event:{id:"obs",version:3,startChar:before.length,endChar:before.length+part.length}});
+  expect(JSON.stringify(hits)).not.toContain(marker);
+});
+
+test("GAP-1: asking for a forgotten contact differs from asking to omit it",async()=>{
+  const body="Техник. Телефон +420 777 123 456.";
+  const repo=mixedRecord(body);
+  const lookup=(owner:string)=>searchApprovedNotes("guest","техник",repo,undefined,owner);
+  expect(await lookup("Я не помню номер телефона техника. Подскажи.")).toMatchObject([{body}]);
+  expect(JSON.stringify(await lookup("Я не помню имя техника, но не указывай номер телефона."))).not.toContain("777");
+  expect(JSON.stringify(await lookup("Техник. Номер телефона не нужен."))).not.toContain("777");
 });

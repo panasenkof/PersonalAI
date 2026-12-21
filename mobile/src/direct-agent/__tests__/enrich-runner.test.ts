@@ -2,9 +2,10 @@ import { scheduleIndexTerms, resetIndexTermsRunner, getEnrichState, setIndexTerm
 import { enrichPending } from "../enrich";
 import { localMemoryRepository } from "../../local-memory/repository";
 
+let mockGrant = true;
 let mockUnlocked = true;
 const mockListeners = new Set<(unlocked: boolean) => void>();
-jest.mock("expo-secure-store", () => ({ getItemAsync: async () => "on", setItemAsync: async () => {} }));
+jest.mock("expo-secure-store", () => ({ getItemAsync: async (key:string) => key.endsWith(".terms") ? mockGrant ? JSON.stringify(["a",null,null,"test-model","test-model"]) : null : "on", setItemAsync: async () => {} }));
 jest.mock("../../local-memory/storage", () => ({
   localMemorySessionUnlocked: () => mockUnlocked,
   onLocalMemorySessionChange: (listener: (value: boolean) => void) => { mockListeners.add(listener); return () => mockListeners.delete(listener); },
@@ -18,7 +19,7 @@ jest.mock("../settings", () => ({
   loadDirectConnections: async () => ({ activeId: "a", connections: [{ id: "a", name: "test", model: "test-model" }] }),
 }));
 
-beforeEach(() => { jest.useFakeTimers(); resetIndexTermsRunner(); jest.clearAllMocks(); mockUnlocked = true; mockListeners.clear(); });
+beforeEach(() => { jest.useFakeTimers(); resetIndexTermsRunner(); jest.clearAllMocks(); mockUnlocked = true; mockGrant = true; mockListeners.clear(); });
 afterEach(() => { resetIndexTermsRunner(); jest.useRealTimers(); });
 
 test.each(["lock", "disable", "profile"])("%s cancels the old pass and does not reopen its database for status", async reason => {
@@ -45,4 +46,12 @@ test.each(["lock", "disable", "profile"])("%s cancels the old pass and does not 
     expect(newRepo.indexTermsStatus).toHaveBeenCalledTimes(1);
   }
   expect(getEnrichState().running).toBe(false);
+});
+
+test("an enabled portable preference without local recipient consent never reads queued notes",async()=>{
+  mockGrant=false;
+  scheduleIndexTerms("new",0);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(localMemoryRepository).not.toHaveBeenCalled();
+  expect(enrichPending).not.toHaveBeenCalled();
 });

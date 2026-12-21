@@ -2,7 +2,7 @@ import { beginTask, parseTaskState, updateTaskInterpretation, mergeTaskReceipts,
 import { createToolCatalog } from "../tool-catalog";
 import { webAllowed } from "../dialogue";
 import { defaultDirectPreferences } from "../settings";
-const options = () => ({ settings: { ...defaultDirectPreferences, apiKey: "test", webSearchKey: "", allowWeb: true }, prompt: "Продолжай", history: [], lookup: jest.fn(async () => []), propose: jest.fn(() => "draft-1") });
+const options = () => ({ confirmWeb: async () => true, settings: { ...defaultDirectPreferences, apiKey: "test", webSearchKey: "", allowWeb: true }, prompt: "Продолжай", history: [], lookup: jest.fn(async () => []), propose: jest.fn(() => "draft-1") });
 test("selection and network denial survive trimmed history and restoration", () => {
   const state = { ...updateTaskInterpretation(beginTask(undefined, "Ужин"), { goal: "Выбрать ужин", selection: "Форель", openQuestions: ["Порции?"] }), webPreference: "deny" as const };
   const restored = beginTask(parseTaskState(JSON.parse(JSON.stringify(state))), "На двоих");

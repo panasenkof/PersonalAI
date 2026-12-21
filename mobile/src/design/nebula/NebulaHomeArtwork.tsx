@@ -1,6 +1,7 @@
 import React from "react";
 import { Image, View } from "react-native";
-import type { NebulaPhase } from "./motion";
+import type { ArtworkProps } from "./homeVisuals";
+import { posterFade } from "./tokens";
 
 /**
  * Web/browser-QA fallback. Metro loads .native.tsx on Android/iOS instead.
@@ -9,14 +10,16 @@ import type { NebulaPhase } from "./motion";
  */
 const orb = require("./assets/nebula-orb-ref-b.png");
 
-export function NebulaHomeArtwork({ size = 288, phase: _phase = "idle" }: {
-  size?: number; phase?: NebulaPhase;
-}) {
+const mask = `radial-gradient(circle closest-side, black ${posterFade.start * 100}%, transparent ${posterFade.end * 100}%)`;
+
+export function NebulaHomeArtwork({ size = 288, backdrop }: ArtworkProps) {
+  // Only the web adapter uses CSS. Keep the parent opaque behind the masked image.
+  const imageStyle = { width: size, height: size, maskImage: mask, WebkitMaskImage: mask };
   return <View pointerEvents="none" accessibilityElementsHidden
     importantForAccessibility="no-hide-descendants"
     testID="nebula-home-approved-art"
-    style={{ width: size, height: size, justifyContent: "center", alignItems: "center" }}>
+    style={{ width: size, height: size, flexShrink: 0, backgroundColor: backdrop }}>
     <Image source={orb} accessibilityIgnoresInvertColors resizeMode="contain"
-      style={{ width: size, height: size }} />
+      style={imageStyle} />
   </View>;
 }

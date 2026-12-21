@@ -1,6 +1,6 @@
 /** Pure parts of semantic search (п. 13): vectors of chunks, stored as
  * float32 BLOBs in `memory_vectors`, compared by cosine similarity. */
-import { contentHash } from "./search-index";
+import { contentHash } from "./query";
 
 /** paraphrase-multilingual-MiniLM-L12-v2: 384 dimensions, unit length. */
 export const VECTOR_MODEL = "paraphrase-multilingual-minilm-l12-v2";

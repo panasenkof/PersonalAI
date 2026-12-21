@@ -1,4 +1,5 @@
 ﻿import { AppendNoteAttachments } from "../media/AppendNoteAttachments";
+import { Hint } from "../setup/Hint";
 import { useNavigation, usePreventRemove, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -13,7 +14,6 @@ import { NebulaConfirmSheet } from "../components/NebulaConfirmSheet";
 import { MarkdownText } from "../components/Markdown";
 import { NoteAiEditor } from "../components/NoteAiEditor";
 import { mayEditNoteText, type NoteDraft } from "../direct-agent/edit-note";
-import { prepareAssistantReplyNote } from "../direct-agent/chat-response-note";
 import { useDirectChat } from "../direct-agent/ChatContext";
 import { MemoryCover } from "../media/MemoryCover";
 import { VoiceInput } from "../components/VoiceInput";
@@ -23,6 +23,7 @@ import { MemoryConflictError } from "../local-memory/types";
 import { noteHistoryLabel } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord, RevisionRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
+import { noteSourcePassage } from "./noteSourcePassage";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { collectionTree, ensureSections } from "../local-memory/sections";
 import { MEMORY_KINDS, defaultKind } from "../local-memory/search-index";
@@ -38,13 +39,13 @@ import { File } from "expo-file-system";
 import { attachmentsForEntity, materializeAttachment, savedOriginalRevision, applyRecognitionCandidate } from "../media/attachments";
 import type { Attachment } from "../media/attachments";
 import type { ExtractionSegmentInput } from "../local-memory/extractions";
-import { getRussianOcrStatus } from "../media/russian-ocr";
-import { getWhisperStatus } from "../media/whisper";
 import { mediaKind } from "../media/kinds";
-import { extractMedia, officialAudioProvider } from "../media/extract";
-import type { ImageExtractionMode } from "../media/extract";
+import { extractMedia, officialAudioProvider, readSavedMedia, savedReadingMode } from "../media/extract";
+import type { PdfPageCoverage } from "../media/pdf-pages";
 import { maySendOriginalToProvider } from "../media/recognitionPolicy";
 import { mediaConnections } from "../media/preferences";
+import { pendingAttachmentText } from "../media/saved-text";
+import { attachmentSourceIndex } from "../media/batch-recognition";
 import { AttachmentView } from "../media/AttachmentView";
 import { attachmentPreviewKind } from "../media/attachmentPresentation";
 import { VerifiedRelativeConversations } from "./VerifiedRelativeConversations";
@@ -56,7 +57,6 @@ import { NoteEditorSection } from "../design/nebula/NoteEditorSection";
 import { NoteReadPreview } from "../design/nebula/NoteReadPreview";
 import { SourceProvenanceCard } from "../design/nebula/SourceProvenanceCard";
 import { describeSourceProvenance } from "../media/source-provenance";
-import { parseNoteTagsInput, noteTagsDraft, noteTagsFromPayload } from "../local-memory/note-tags";
 import { canRecheckTelegramText, recheckTelegramText, telegramRecheckMessage } from "../media/telegram-recheck";
 import { linkImportErrorMessage } from "../media/link-import";
 import { NebulaAction } from "../design/nebula/components";
@@ -84,7 +84,8 @@ export function MemoryNoteScreen() {
     start: () => void;
   }>(null);
   const [repeatMessage, setRepeatMessage] = useState<string | null>(null);
-  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]); setConfirmKind(null); } }); return () => { off(); extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckSequence.current++; }; }, []);
+  const sourceLock = useRef(0);
+  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { sourceLock.current++; extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]); setConfirmKind(null); } }); return () => { off(); extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckSequence.current++; }; }, []);
   const repository = useRef<SqliteMemoryRepository | null>(null); const alive = useRef(true); const pending = useRef(false);
   const loadSequence = useRef(0);
   const [editing, setEditing] = useState(!route.params?.entityId || route.params?.edit === true);
@@ -96,16 +97,40 @@ export function MemoryNoteScreen() {
   const [beforeAi, setBeforeAi] = useState<(NoteDraft & { extracted?: string }) | null>(null);
   const closeAi = useCallback(() => setAiField(null), []);
   const [selected, setSelected] = useState<EntityRecord | null>(null);
+  const manual = !route.params?.chatReply && !route.params?.fromChat;
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
   const [collectionId, setCollectionId] = useState(route.params?.collectionId);
   const [title, setTitle] = useState(""); const [body, setBody] = useState("");
-  const [tagDraft, setTagDraft] = useState("");
   const [extractedText, setExtractedText] = useState("");
+  const [readingTask,setReadingTask] = useState<ReturnType<typeof pendingAttachmentText>>();
+  const reading = Boolean(readingTask && selected && readingTask.profile===profile &&
+    readingTask.id===selected.id && readingTask.version===selected.record_version);
+  // A read never blocks navigation. Only refresh the original revision, and
+  // preserve a draft edited while the device was still reading its files.
+  useEffect(()=>{
+    if (!reading || !selected || !readingTask) return;
+    let subscribed=true;
+    void readingTask.done.then(updated=>{
+      if (!subscribed || !alive.current || activeProfile.current!==profile) return;
+      setReadingTask(undefined);
+      if (!updated || updated.id!==selected.id || !localMemorySessionUnlocked()) return;
+      setExtractedText(old=>old===String(selected.payload.extracted_text||"")
+        ? String(updated.payload.extracted_text||"") : old);
+      setSelected(updated);
+      setLinkedSource(undefined);
+    });
+    return ()=>{subscribed=false;};
+  },[reading,readingTask,selected,profile]);
+  function attachmentsSaved(updated:EntityRecord) {
+    if (!profile || !alive.current || activeProfile.current!==profile) return;
+    setReadingTask(pendingAttachmentText(profile,updated.id));
+    setSelected(updated); setBeforeAi(null); scheduleIndexTerms(profile); scheduleVectors(profile);
+  }
   // Temporary candidate only: no new persisted version/table or duplicate original.
   const [candidate, setCandidate] = useState<{
     text: string; attachment: Attachment; sourceVersion: string;
     recordVersion: number; producerId: string; producerRevision: string;
-    segments?: ExtractionSegmentInput[];
+    segments?: ExtractionSegmentInput[]; pdfCoverage?: PdfPageCoverage;
   } | null>(null);
   const [repeatFiles, setRepeatFiles] = useState<Attachment[]>([]);
   const [allowAgent, setAllowAgent] = useState(false);
@@ -122,10 +147,11 @@ export function MemoryNoteScreen() {
   const [metadataOpen, setMetadataOpen] = useState(false); const [fileContentOpen, setFileContentOpen] = useState(false);
 const [termsOpen, setTermsOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [linkedSource,setLinkedSource]=useState<string>();
   const [history, setHistory] = useState<RevisionRecord[]>([]); const [events, setEvents] = useState<ObservationRecord[]>([]);
   const [relations, setRelations] = useState<RelationRecord[]>([]); const [related, setRelated] = useState<EntityRecord[]>([]);
   const [eventText, setEventText] = useState(""); const [linkOpen, setLinkOpen] = useState(false); const [linkSearch, setLinkSearch] = useState("");
-  const baseline = useRef({ title: "", body: "", collectionId: route.params?.collectionId, kind: "note" as MemoryKind, names: "", terms: "", tags: "" });
+  const baseline = useRef({ title: "", body: "", collectionId: route.params?.collectionId, kind: "note" as MemoryKind, names: "", terms: "" });
   const kindTouched = useRef(false);
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
@@ -134,7 +160,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   }, []);
   const dirty = allowAgent || extractedText !== String(selected?.payload.extracted_text || "") || title !== baseline.current.title || body !== baseline.current.body || collectionId !== baseline.current.collectionId ||
     kind !== baseline.current.kind || splitNames(names).join(",") !== splitNames(baseline.current.names).join(",") ||
-    terms.trim() !== baseline.current.terms.trim() || tagDraft !== baseline.current.tags;
+    terms.trim() !== baseline.current.terms.trim();
   usePreventRemove(!leaving && (busy || dirty || voiceActive || attachmentDraft), ({ data }) => {
     if (busy || voiceActive) { setError("Дождитесь завершения сохранения или диктовки."); return; }
     setConfirmKind("leave");
@@ -142,23 +168,25 @@ const [termsOpen, setTermsOpen] = useState(false);
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
     const sequence = ++loadSequence.current;
+    const openedAtLock=sourceLock.current;
+    setSelected(null); setLinkedSource(undefined);
     const stillCurrent = () => alive.current && loadSequence.current === sequence && activeProfile.current === profile;
     alive.current = true; sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); setLoading(true); setAiField(null); setError(""); setMetadataOpen(false); setFileContentOpen(false); setTermsOpen(false); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]);
     void (async () => {
       if (!profile) throw new Error("profile_missing");
       const db = await localMemoryRepository(profile);
       const sections = await ensureSections(db);
+      const task = route.params?.entityId ? pendingAttachmentText(profile,route.params.entityId) : undefined;
       const note = route.params?.entityId ? await db.entity(route.params.entityId) : null;
       if (route.params?.entityId && !note) throw new Error("Запись не найдена.");
       if (route.params?.chatReply && route.params?.entityId) throw new Error("Нельзя одновременно открыть существующую запись и ответ ИИ.");
       // Resolve from the encrypted store AFTER opening the user profile.
       // Never copy the private response body into navigation parameters.
       const fromChat = route.params?.chatReply
-        ? prepareAssistantReplyNote(chatStore.getSnapshot().conversations, route.params.chatReply)
+        ? await chatStore.prepareReplyNote(route.params.chatReply)
         : null;
       if (!stillCurrent()) return;
-      sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
-      repository.current = db; setCollections(sections); setSelected(note); setExtractedText(String(note?.payload.extracted_text || "")); setAllowAgent(false);
+      const link=route.params?.eventSource;
       const initialTitle = note?.title || fromChat?.title || "";
       const initialBody = note ? String(note.payload.body || "") : fromChat?.body || "";
       const initialCollection = note?.collection_id || route.params?.collectionId ||
@@ -167,16 +195,28 @@ const [termsOpen, setTermsOpen] = useState(false);
       const initialNames = note ? (await db.aliases(note.id)).join(", ") : "";
       const indexTerms = note ? await db.indexTerms(note.id) : [];
       const initialTerms = (indexTerms.find(x => x.source === "user")?.terms || []).join(", ");
-      const initialTags = noteTagsDraft(note?.payload.tags);
       if (!stillCurrent()) return;
-      baseline.current = { title: initialTitle, body: initialBody, collectionId: initialCollection, kind: initialKind, names: initialNames, terms: initialTerms, tags: initialTags };
+      // Publish neither the parent nor its actions while a source is being
+      // resolved. Check both versions and the folder path after all awaits.
+      if (link) {
+        const excerpt=await noteSourcePassage(profile,db,note,link);
+        if (!stillCurrent()) return;
+        if (sourceLock.current!==openedAtLock || !localMemorySessionUnlocked())
+          throw new Error(link.event ? "Событие изменилось или больше недоступно." :
+            link.range ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
+        setLinkedSource(excerpt);
+      }
+      sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
+      setReadingTask(note && task?.version===note.record_version ? task : undefined);
+      repository.current = db; setCollections(sections); setSelected(note); setExtractedText(String(note?.payload.extracted_text || "")); setAllowAgent(false);
+      baseline.current = { title: initialTitle, body: initialBody, collectionId: initialCollection, kind: initialKind, names: initialNames, terms: initialTerms };
       setTerms(initialTerms); setModelTerms(indexTerms.filter(x => x.source.startsWith("model:")).flatMap(x => x.terms));
       kindTouched.current = false;
-      setTitle(initialTitle); setBody(initialBody); setTagDraft(initialTags); setCollectionId(initialCollection); setKind(initialKind); namesForSave.current = initialNames; setNames(initialNames);
+      setTitle(initialTitle); setBody(initialBody); setCollectionId(initialCollection); setKind(initialKind); namesForSave.current = initialNames; setNames(initialNames);
     })().catch(e => { if (stillCurrent()) setError(memoryErrorMessage(e)); }).finally(() => { if (stillCurrent()) setLoading(false); });
     return () => { loadSequence.current++; sourceCheckController.current?.abort(); sourceCheckSequence.current++; alive.current = false; repository.current = null; };
   }, [profile, chatStore, route.params?.entityId, route.params?.collectionId,
-    route.params?.chatReply?.conversationId, route.params?.chatReply?.rowId, retry]);
+    route.params?.chatReply?.conversationId, route.params?.chatReply?.rowId, route.params?.eventSource, retry]);
   // A recheck result belongs only to the exact saved record/version. Editing
   // or opening a different note invalidates the outstanding request and label.
   useEffect(() => {
@@ -196,6 +236,9 @@ const [termsOpen, setTermsOpen] = useState(false);
   const save = () => run(async db => {
     if (voiceActive) throw new Error("Завершите диктовку перед сохранением.");
     if (!title.trim() && !body.trim()) throw new Error("Введите заголовок или текст записи.");
+    const lock=sourceLock.current,sequence=loadSequence.current;
+    const active=()=>alive.current && activeProfile.current===profile && repository.current===db &&
+      sequence===loadSequence.current && sourceLock.current===lock && localMemorySessionUnlocked();
     let collection = collectionId;
     if (!collection) {
       const all = await db.listCollections();
@@ -211,37 +254,38 @@ const [termsOpen, setTermsOpen] = useState(false);
     // Re-check source identity and current profile before writing a source-backed
     // copy. The existing SQLCipher writer is the only note write path.
     const fromChat = route.params?.chatReply && !selected
-      ? prepareAssistantReplyNote(chatStore.getSnapshot().conversations, route.params.chatReply)
+      ? await chatStore.prepareReplyNote(route.params.chatReply)
       : null;
     if (route.params?.chatReply && !selected &&
       (activeProfile.current !== profile || sourceAtOpen.current?.profile !== profile ||
        !fromChat || sourceAtOpen.current?.body !== fromChat.body))
       throw new Error("Исходный ответ или профиль изменился. Откройте ответ из диалога заново.");
-    const tags = parseNoteTagsInput(tagDraft);
     const finalTitle = title.trim() || body.trim().split("\n")[0].slice(0, 80);
-    const payload: Record<string,unknown> = { ...selected?.payload, type: "note", title: finalTitle, tags,
+    const base=baseline.current;
+    const extractedChanged=extractedText!==String(selected?.payload.extracted_text||"");
+    const payload:Record<string,unknown>=selected ? {
+      ...selected.payload,
+      ...(title!==base.title?{title:finalTitle}:{}),
+      ...(body!==base.body?{body}:{}),
+      ...(extractedChanged?{extracted_text:extractedText}:{}),
+    } : { type: "note", title: finalTitle,
       // H-SAVE1a preserves Markdown and its trailing newlines exactly;
       // ordinary hand-written notes retain the established trim behavior.
       body: fromChat ? body : body.trim(), extracted_text: extractedText.trim(),
       ...(fromChat ? { chat_origin: { ...fromChat.provenance, label: fromChat.provenance.kind === "dialogue_summary" ? "Итог диалога" : "Ответ ИИ",
         savedAt: new Date().toISOString() } } : {}) };
-    const base = baseline.current;
-    if (selected && tagDraft !== base.tags) {
-      // A user's tag edit (including clearing every tag) overrides automatic
-      // suggestions. Never quietly restore tags the user deliberately removed.
-      const old=selected.payload.model_search;
-      payload.model_search={...(old && typeof old==="object" && !Array.isArray(old) ? old : {}),
-        tags:[],tagOverride:true};
-    }
     const cardFields = { kind, aliases: splitNames(namesForSave.current), userTerms: splitNames(terms) };
     if (selected) {
-      const textChanged = allowAgent || extractedText !== String(selected.payload.extracted_text || "") || title !== base.title || body !== base.body || collectionId !== base.collectionId;
-      const metadataChanged = kind !== base.kind || cardFields.aliases.join(",") !== splitNames(base.names).join(",") || terms.trim() !== base.terms.trim() || tagDraft !== base.tags;
+      const textChanged = allowAgent || extractedChanged || title !== base.title || body !== base.body || collectionId !== base.collectionId;
+      const metadataChanged = kind !== base.kind || cardFields.aliases.join(",") !== splitNames(base.names).join(",") || terms.trim() !== base.terms.trim();
       if (textChanged || metadataChanged) {
         // One durable entity revision, aliases and user-owned terms. Failure rolls back all.
         await db.reviseEntity(selected.id, selected.record_version, payload,
           allowAgent ? "Разрешён доступ агенту" : beforeAi ? "Подтверждённая правка ИИ" : "Редактирование записи",
-          collection, allowAgent, undefined, cardFields);
+          collection, allowAgent, undefined, metadataChanged?cardFields:undefined,
+          {active,source:route.params?.eventSource ??
+            (route.params?.fromChat?{id:selected.id,version:selected.record_version}:undefined)});
+        if(!active())return;
       }
     } else {
       await db.createEntity({ collection_id: collection, domain: "notes", title: finalTitle, payload, kind,
@@ -256,12 +300,12 @@ const [termsOpen, setTermsOpen] = useState(false);
     void attachmentsForEntity(profile, noteId).then(files => {
       if (!alive.current || activeProfile.current !== profile || !localMemorySessionUnlocked()) return;
       const image = files.find(file => attachmentPreviewKind(file) === "image");
-      if (image) navigation.push("MemoryNote", { entityId: noteId, photoAttachmentId: image.id });
+      if (image) navigation.push("MemoryNote", { entityId: noteId, photoAttachmentId: image.id, fromChat: !manual });
       else setError("Оригинал фотографии не найден.");
     }).catch(e => { if (alive.current && activeProfile.current === profile) setError(memoryErrorMessage(e)); });
   };
   const rerunAttachment = (attachment: Attachment) => {
-    if (!selected || !profile || activeProfile.current !== profile || busy || dirty || selected.record_status !== "active") return;
+    if (!selected || !profile || activeProfile.current !== profile || busy || reading || dirty || selected.record_status !== "active") return;
     // The second original wins even if an earlier preferences read resolves later.
     const request = ++repeatRequest.current;
     repeatApproval.current = null; setRepeatMessage(null);
@@ -269,36 +313,28 @@ const [termsOpen, setTermsOpen] = useState(false);
     let kind: ReturnType<typeof mediaKind>;
     try { kind = mediaKind({uri:"file:///original",name:attachment.name,mimeType:attachment.mime}); }
     catch { setError("Распознавание этого формата недоступно."); return; }
-    const localOcr = getRussianOcrStatus().ready;
     const remoteAllowed = maySendOriginalToProvider(note.sensitivity,
       collections.find(c => c.id === note.collection_id)?.sensitivity);
-    const mode: ImageExtractionMode = (kind === "document" || kind === "image") && localOcr ? "offline-ocr" :
-      kind === "image" ? "document-text" : "describe";
-    void mediaConnections(profile).then(settings => {
-      if (!alive.current || activeProfile.current !== profile || request !== repeatRequest.current) return;
-      const localSpeech = settings.fileAsrMode === "device" && getWhisperStatus().state === "ready";
-      if (!remoteAllowed && (kind === "video" || (kind === "image" && !localOcr) ||
-          (kind === "audio" && !localSpeech))) {
-        setError("Закрытая запись: требуется локальная модель OCR или Whisper. Оригинал не отправлен внешнему сервису."); return;
+    void savedReadingMode(profile,kind).then(async mode => {
+      const currentRequest=()=>alive.current && activeProfile.current===profile &&
+        request===repeatRequest.current && localMemorySessionUnlocked();
+      if (!currentRequest()) return;
+      if (!mode && !remoteAllowed) {
+        setError("Для закрытой записи нужно чтение на телефоне. Проверьте настройки распознавания."); return;
       }
-      if (kind === "audio" && settings.fileAsrMode === "device" && !localSpeech) {
-        setError("Локальный Whisper не установлен. Выберите онлайн или скачайте модель."); return;
-      }
-      if (kind === "audio" && settings.fileAsrMode === "online" && !officialAudioProvider(settings.speech)) {
+      const settings = mode ? null : await mediaConnections(profile);
+      if (!currentRequest()) return;
+      if (settings && kind==="audio" && !officialAudioProvider(settings.speech)) {
         setError("Это подключение не поддерживает онлайн-распознавание файлов. Выберите официальный OpenAI."); return;
       }
-      const destination = kind === "audio" ? localSpeech ? "Локальный Whisper" :
-        settings.fileAsrMode === "device" ? "Локальный Whisper" : "внешний сервис речи" :
-        (kind === "image" || kind === "document") && localOcr ? "локальное русское OCR" :
-        kind === "document" || kind === "text" ? "локальный текстовый разбор" : "внешняя модель";
-      const remote = destination.startsWith("внешн");
-      const provider = kind === "audio" ? settings.speech : settings.vision;
-      const name = remote ? "Провайдер: " + provider.provider + ", модель: " +
-        String(kind === "audio" ? provider.transcriptionModel || "gpt-transcribe" : provider.model) :
-        "Выполняется на телефоне";
-      const message = "Файл: " + attachment.name + "\nОбработка: " + destination + "\n" + name +
-        (remote ? "\nФайл будет передан указанному провайдеру только после подтверждения." :
-          "\nОригинал не будет отправлен провайдеру.") +
+      const destination = mode==="speech" ? (kind==="video" ? "Распознаю только речь из видео." : "Распознаю речь.") :
+        "Попробую прочитать текст.";
+      const provider = kind==="audio" ? settings?.speech : settings?.vision;
+      const message = attachment.name+"\n"+(provider && settings ?
+        "После подтверждения файл будет передан провайдеру "+provider.provider+" ("+
+          String(kind==="audio" ? settings.speech.transcriptionModel || "gpt-transcribe" : provider.model)+")."+
+          (kind==="video" ? " Будут обработаны кадры и звук." : "") :
+        destination+" Файл останется на телефоне.")+
         "\nПрежний текст не изменится до вашего подтверждения.";
       repeatApproval.current = {
         profileId: profile, noteId: note.id, recordVersion: note.record_version,
@@ -313,8 +349,8 @@ const [termsOpen, setTermsOpen] = useState(false);
           extraction.current = aborter;
           let uri = "";
           try {
-            uri = await materializeAttachment(profile,attachment,aborter.signal);
             const sourceVersion = await savedOriginalRevision(profile,attachment);
+            uri = await materializeAttachment(profile,attachment,aborter.signal);
             const beforeUpload = await db.entity(note.id);
             const permissions = await db.listCollections();
             const allowedNow = maySendOriginalToProvider(beforeUpload?.sensitivity,
@@ -322,25 +358,24 @@ const [termsOpen, setTermsOpen] = useState(false);
             if (!beforeUpload || beforeUpload.record_version !== note.record_version ||
                 beforeUpload.record_status !== "active" || beforeUpload.collection_id !== note.collection_id ||
                 (remoteAllowed && !allowedNow)) throw new MemoryConflictError("stale_memory_version");
-            if (kind === "audio" && localSpeech && getWhisperStatus().state !== "ready") {
-              throw new Error("Локальный Whisper больше не готов. Повторите действие после проверки модели.");
+            const file={uri,name:attachment.name,mimeType:attachment.mime};
+            // Recheck local availability at use. No provider fallback if it changed.
+            let text:string, producerId:string, segments:ExtractionSegmentInput[]|undefined, pdfCoverage:PdfPageCoverage|undefined;
+            if (settings) {
+              if (!remoteAllowed || !allowedNow) throw new MemoryConflictError("stale_memory_version");
+              text=await extractMedia(file,settings.vision,true,aborter.signal,undefined,
+                {...settings.speech,fileAsrMode:settings.fileAsrMode},received=>{segments=received;},
+                undefined,kind==="image" ? "document-text" : "describe");
+              producerId=kind==="audio" ? "openai:"+String(settings.speech.transcriptionModel || "gpt-transcribe") :
+                String(settings.vision.model || settings.vision.provider);
+            } else {
+              const local=await readSavedMedia(profile,file,aborter.signal);
+              ({text,segments,pdfCoverage}=local);
+              producerId=local.asrProducerId || (local.imageMode==="offline-ocr" ? "android-tesseract-5-rus" : "local-document-text");
             }
-            // Local paths never receive automatic cloud fallback on a race.
-            const approveUpload = remote && remoteAllowed && allowedNow;
-            const segments: ExtractionSegmentInput[] = [];
-            const recognition = await extractMedia({uri,name:attachment.name,mimeType:attachment.mime},
-              settings.vision,approveUpload,aborter.signal,undefined,{...settings.speech,fileAsrMode:settings.fileAsrMode},
-              received => { segments.splice(0,segments.length,...received); },undefined,mode);
-            if (aborter.signal.aborted || !alive.current || activeProfile.current !== profile) return;
-            const providerId = destination === "Локальный Whisper" ? "local-whisper" :
-              destination === "локальное русское OCR" ? "android-tesseract-5-rus" :
-              destination === "локальный текстовый разбор" ? "local-document-text" :
-              kind === "audio" ? "openai:" + String(settings.speech.transcriptionModel || "gpt-transcribe") :
-              String(settings.vision.model || settings.vision.provider);
-            setCandidate({
-              text:recognition,attachment,sourceVersion,recordVersion:note.record_version,
-              producerId:providerId,producerRevision:"user-repeat-v1",
-              ...(segments.length ? {segments} : {}),
+            if (!aborter.signal.aborted && currentRequest()) setCandidate({
+              text,attachment,sourceVersion,recordVersion:note.record_version,
+              producerId,producerRevision:"user-repeat-v1",segments,pdfCoverage,
             });
           } finally {
             if (extraction.current === aborter) extraction.current = null;
@@ -359,7 +394,7 @@ const [termsOpen, setTermsOpen] = useState(false);
       note:selected,attachment:candidate.attachment,
       expectedSourceVersion:candidate.sourceVersion,text:candidate.text,
       producerId:candidate.producerId,producerRevision:candidate.producerRevision,
-      segments:candidate.segments,
+      segments:candidate.segments,pdfCoverage:candidate.pdfCoverage,
     });
     if (alive.current) {
       setSelected(updated); setExtractedText(String(updated.payload.extracted_text || "")); setCandidate(null);
@@ -454,7 +489,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? headerHeight : 0}>
     <ScrollView testID="note-editor-scroll" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: Math.max(insets.bottom, 24) + nebulaSpacing.xl, gap: nebulaSpacing.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
-        <Text accessibilityRole="header" style={{ flex: 1, color: t.text, ...(editing ? nebulaTypography.heading : nebulaTypography.label), fontWeight: "600" }}>{editing ? selected ? "Редактирование" : "Новая запись" : collections.find(c => c.id === collectionId)?.name || "Заметка"}</Text>
+        <Text accessibilityRole="header" style={{ flex: 1, color: t.text, ...(editing ? nebulaTypography.heading : nebulaTypography.label), fontWeight: "600" }}>{editing ? selected ? "Редактирование" : "Новая запись" : manual ? collections.find(c => c.id === collectionId)?.name || "Заметка" : "Источник"}</Text>
         {selected && !editing && selected.record_status !== "trashed" ? <Pressable testID="note-edit-action" accessibilityRole="button" accessibilityLabel="Редактировать запись" disabled={busy} onPress={() => setEditing(true)}
           style={{ minHeight: nebulaTouch.minimum, minWidth: nebulaTouch.minimum, alignItems: "center", justifyContent: "center", borderRadius: nebulaRadii.field, backgroundColor: t.soft }}>
           <Feather name="edit-3" size={21} color={t.secondary} />
@@ -487,17 +522,19 @@ const [termsOpen, setTermsOpen] = useState(false);
 
       {!loading && repository.current ? <>
         {!editing ? <>
-          {selected && profile && route.params?.photoAttachmentId ? <AttachmentView key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} onRecognize={!editing && !busy && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
+          {selected && route.params?.fromChat && <Hint id="source"/>}
+          {selected && (route.params?.eventSource?.range || route.params?.eventSource?.event) ? <Text selectable style={{color:t.text}}>
+            {route.params.eventSource.range
+              ? selected.record_version===route.params.eventSource.version && linkedSource ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."
+              : selected.record_version===route.params.eventSource.version && linkedSource ? "Событие из ответа ИИ · "+linkedSource : "Событие изменилось или больше недоступно."}
+          </Text> : null}
+          {selected && profile && route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading} key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} onRecognize={!editing && !busy && !reading && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
           {profile && selected && !route.params?.verifiedOriginal && !route.params?.photoAttachmentId && memoryNoteHasPhoto(selected) ? <Pressable
             testID="note-photo-open" accessibilityRole="button" accessibilityLabel="Открыть оригинал фотографии"
             disabled={busy} onPress={openPhotoOriginal} style={{ borderRadius: nebulaRadii.card, overflow: "hidden" }}>
             <MemoryCover profile={profile} entityId={selected.id} height={210} label={readingTitle} />
           </Pressable> : null}
           <Text accessibilityRole="header" selectable style={{ color: t.text, fontSize: 23, lineHeight: 31, fontWeight: "700" }}>{readingTitle || "Без названия"}</Text>
-          {selected && noteTagsFromPayload(selected.payload.tags).length ?
-            <Text accessibilityLabel="Теги заметки" style={{color:t.secondary,fontSize:12}}>
-              {noteTagsDraft(selected.payload.tags)}
-            </Text> : null}
           {body && body.trim() !== readingTitle ? <NoteReadPreview
             testID="note-read-body" text={body} fullTitle="Полный текст заметки"
             actionLabel="Читать полностью" maxLines={6} /> : null}
@@ -509,11 +546,11 @@ const [termsOpen, setTermsOpen] = useState(false);
             collections.some(c=>c.id===selected.collection_id&&c.sensitivity==="standard") ?
             <MemoryTemporalTimeline key={profile + ":" + selected.id + ":" + selected.record_version}
               profile={profile} subjectId={selected.id} collectionId={selected.collection_id}/> : null}
-          {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} collapsedByDefault={!route.params?.verifiedOriginal && memoryNoteHasPhoto(selected)} onRecognize={!editing && !busy && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
+          {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading} key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} collapsedByDefault={!route.params?.verifiedOriginal && memoryNoteHasPhoto(selected)} onRecognize={!editing && !busy && !reading && selected.record_status === "active" ? rerunAttachment : undefined} /> : null}
           {selected && profile && ["active", "archived"].includes(selected.record_status) ? <AppendNoteAttachments
-            key={profile + selected.id} profile={profile} note={selected} disabled={working || dirty || voiceActive}
+            key={profile + selected.id} profile={profile} note={selected} reading={reading} disabled={working || dirty || voiceActive}
             onBusyChange={setAttachmentBusy} onDraftChange={setAttachmentDraft}
-            onSaved={updated => { setSelected(updated); setBeforeAi(null); scheduleIndexTerms(profile); scheduleVectors(profile); }} /> : null}
+            onSaved={attachmentsSaved} /> : null}
           {extractedText && extractedText.trim() !== body.trim() ? <NoteReadPreview
             testID="note-extracted-summary" text={extractedText}
             heading="Текст из файла" fullTitle="Полный распознанный текст"
@@ -535,10 +572,10 @@ const [termsOpen, setTermsOpen] = useState(false);
           <MemoryCover profile={profile} entityId={selected.id} height={132} label={readingTitle} />
         </Pressable> : null}
         {selected && profile && ["active", "archived"].includes(selected.record_status) ? <AppendNoteAttachments
-          key={profile + selected.id} profile={profile} note={selected} disabled={working || dirty || voiceActive}
+          key={profile + selected.id} profile={profile} note={selected} reading={reading} disabled={working || dirty || voiceActive}
           onBusyChange={setAttachmentBusy} onDraftChange={setAttachmentDraft}
-          onSaved={updated => { setSelected(updated); setBeforeAi(null); scheduleIndexTerms(profile); scheduleVectors(profile); }} /> : null}
-        <TextInput testID="note-body-input" accessibilityLabel="Текст заметки" multiline value={body} onChangeText={value => { setBeforeAi(null); setBody(value); }} editable={!busy && !voiceActive} placeholder="Что нужно запомнить?" placeholderTextColor={t.muted} style={{ ...field, minHeight: 200, textAlignVertical: "top", lineHeight: 23 }} />
+          onSaved={attachmentsSaved} /> : null}
+        <TextInput testID="note-body-input" accessibilityLabel="Текст заметки" multiline value={body} onChangeText={value => { setBeforeAi(null); setBody(value); }} editable={!busy} placeholder="Что нужно запомнить?" placeholderTextColor={t.muted} style={{ ...field, minHeight: 200, textAlignVertical: "top", lineHeight: 23 }} />
         {!body && extractedText ? <NebulaAction icon="file-text" label="Вставить распознанный текст" size="compact"
           onPress={() => setBody(extractedText)} /> : null}
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: nebulaSpacing.sm }}>
@@ -556,12 +593,14 @@ const [termsOpen, setTermsOpen] = useState(false);
           </Pressable>
         </View>
 
-        <Pressable accessibilityRole="button" accessibilityLabel="Выбрать раздел записи" onPress={() => setSectionOpen(true)}
+        {manual ? <Pressable accessibilityRole="button" accessibilityLabel="Выбрать раздел записи" onPress={() => setSectionOpen(true)}
           style={{ ...button, backgroundColor: t.soft, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
           <Feather name="folder" size={18} color={t.secondary} />
           <Text numberOfLines={2} style={{ flex: 1, color: t.secondary, ...nebulaTypography.body }}>Раздел: {collections.find(c => c.id === collectionId)?.name || "Заметки"}</Text>
           <Feather name="chevron-down" size={20} color={t.secondary} />
-        </Pressable>
+        </Pressable> : route.params?.chatReply ? <Text style={{color:t.muted}}>
+          Если доступ разрешён, текст записи может получить выбранная модель.
+        </Text> : null}
         {beforeAi ? <NebulaAction icon="rotate-ccw" label="Отменить правку ИИ" size="compact"
           accessibilityLabel="Вернуть текст до правки ИИ"
           onPress={() => { if (beforeAi.extracted !== undefined) setExtractedText(beforeAi.extracted); else { setTitle(beforeAi.title); setBody(beforeAi.body); } setBeforeAi(null); }} /> : null}
@@ -574,10 +613,6 @@ const [termsOpen, setTermsOpen] = useState(false);
             style={{ minHeight: nebulaTouch.minimum, paddingHorizontal: nebulaSpacing.sm, justifyContent: "center", borderRadius: nebulaRadii.chip, borderWidth: 1, borderColor: chosen ? t.accent : t.line, backgroundColor: chosen ? t.soft : t.panel }}>
             <Text style={{ color: chosen ? t.secondary : t.text, fontSize: 13 }}>{KIND_NAMES[k]}</Text></Pressable>; })}
         </View>
-        <TextInput accessibilityLabel="Теги заметки" value={tagDraft} onChangeText={setTagDraft}
-          editable={!busy} maxLength={440} placeholder="Необязательно: #авто #рецепты"
-          placeholderTextColor={t.muted} style={field}/>
-        <Text style={{color:t.muted,fontSize:12}}>До 12 тегов, через пробел или запятую. Доступность в поиске соответствует правам на заметку.</Text>
         <TextInput accessibilityLabel="Другие имена и прозвища" value={names} onChangeText={next => { namesForSave.current = next; setNames(next); }} editable={!busy} maxLength={600}
           placeholder={kind === "person" ? "Другие имена через запятую: Маша, Мария Петровна" : "Другие названия через запятую (по желанию)"} placeholderTextColor={t.muted} style={field} />
         <Text style={{ color: t.muted, fontSize: 12 }}>Необязательно. По этим именам запись тоже находится в поиске.</Text>
@@ -595,7 +630,7 @@ const [termsOpen, setTermsOpen] = useState(false);
             editable={!busy} value={extractedText} onChangeText={value => {setBeforeAi(null); setExtractedText(value);}} maxLength={60_000}
             style={{ ...field, height: 184, maxHeight: 220, textAlignVertical: "top" }} />
           {extractedText.trim() ? <NebulaAction icon="zap" label="Улучшить текст файла с ИИ" size="compact" disabled={busy} onPress={() => setAiField("extracted")} /> : null}
-          <Pressable disabled={busy || dirty || selected.record_status !== "active"} accessibilityRole="button"
+          <Pressable disabled={busy || reading || dirty || selected.record_status !== "active"} accessibilityRole="button"
             accessibilityLabel="Распознать сохранённый файл заново"
             style={{...button,borderWidth:1,borderColor:t.secondary,backgroundColor:t.panel}}
             onPress={() => {
@@ -613,12 +648,15 @@ const [termsOpen, setTermsOpen] = useState(false);
           {dirty ? <Text style={{color:t.muted}}>Сначала сохраните несохранённые изменения, чтобы не потерять ручные правки.</Text> : null}
           {repeatFiles.length > 1 ? <View style={{gap:nebulaSpacing.xs}}>
             <Text style={{color:t.muted}}>Выберите конкретный оригинал:</Text>
-            {repeatFiles.map(file => <Pressable key={file.id} accessibilityRole="button"
-              accessibilityLabel={"Распознать заново " + file.name}
+            {repeatFiles.map(file => {
+              const index=attachmentSourceIndex(selected.payload,file);
+              const label=index<0 ? file.name : "Файл "+(index+1)+" · "+file.name;
+              return <Pressable key={file.id} accessibilityRole="button"
+              accessibilityLabel={"Распознать заново " + label}
               onPress={() => rerunAttachment(file)}
               style={{...button,backgroundColor:t.soft}}>
-              <Text numberOfLines={2} style={{color:t.secondary}}>{file.name}</Text>
-            </Pressable>)}
+              <Text numberOfLines={2} style={{color:t.secondary}}>{label}</Text>
+            </Pressable>;})}
             <NebulaAction icon="x" label="Отмена выбора" size="compact" onPress={()=>setRepeatFiles([])} />
           </View> : null}
         </NoteEditorSection> : null}
@@ -628,8 +666,8 @@ const [termsOpen, setTermsOpen] = useState(false);
             disabled={busy} onPress={() => setConfirmKind("agent")} />
         </> : null}
         {sourceDescription ? <SourceProvenanceCard source={sourceDescription} onOpenError={()=>setError("Не удалось открыть источник.")}/> : null}
-        {Array.isArray(selected?.payload.merged_sources) ? <View><Text style={{ color: t.muted }}>Исходные записи, их даты и связи сохранены:</Text>{(selected.payload.merged_sources as { id: string; title: string }[]).filter(n => n.id !== selected.id).map(n => <Pressable key={n.id} style={button} onPress={() => navigation.push("MemoryNote", { entityId: n.id })}><Text style={{ color: t.secondary }}>{n.title || "Исходная запись"}</Text></Pressable>)}</View> : null}
-        {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} collapsedByDefault={!route.params?.verifiedOriginal && memoryNoteHasPhoto(selected)} /> : null}
+        {Array.isArray(selected?.payload.merged_sources) ? <View><Text style={{ color: t.muted }}>Исходные записи, их даты и связи сохранены:</Text>{(selected.payload.merged_sources as { id: string; title: string }[]).filter(n => n.id !== selected.id).map(n => <Pressable key={n.id} style={button} onPress={() => navigation.push("MemoryNote", { entityId: n.id, fromChat: !manual })}><Text style={{ color: t.secondary }}>{n.title || "Исходная запись"}</Text></Pressable>)}</View> : null}
+        {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading} key={selected.record_version + ":" + (route.params?.verifiedOriginal?.attachmentId || route.params?.photoAttachmentId || "")} profile={profile} entityId={selected.id} verifiedOriginal={route.params?.verifiedOriginal} photoAttachmentId={route.params?.photoAttachmentId} collapsedByDefault={!route.params?.verifiedOriginal && memoryNoteHasPhoto(selected)} /> : null}
         {selected ? <>
           {selected.record_status === "trashed" ? <Text style={{ color: t.muted }}>Запись в корзине. Восстановите её на странице памяти, чтобы агент снова мог её находить.</Text> : null}
           <Pressable accessibilityRole="button" accessibilityLabel="История, события и связи" accessibilityState={{ expanded: details }} onPress={() => details ? setDetails(false) : void loadDetails()} style={{ ...button, backgroundColor: t.soft }}><Text style={{ color: t.text }}>История, события и связи {details ? "⌃" : "⌄"}</Text></Pressable>
@@ -709,9 +747,9 @@ const [termsOpen, setTermsOpen] = useState(false);
       {hasRecognizedText ? <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(false); setEditing(true); setFileContentOpen(true); }}><Text style={{ color: t.text }}>Распознанный текст и оригиналы</Text></Pressable> : null}
       </> : <Text style={{ color: t.muted }}>Восстановите запись из корзины, чтобы редактировать её.</Text>}
     </BottomSheet>
-    <BottomSheet visible={sectionOpen} title="Раздел записи" onClose={() => setSectionOpen(false)}>
+    {manual ? <BottomSheet visible={sectionOpen} title="Раздел записи" onClose={() => setSectionOpen(false)}>
       {collections.length ? collectionTree(collections).map(({collection:c,path}) => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={"Поместить в раздел " + path} accessibilityState={{ selected: c.id === collectionId }} style={button} onPress={() => { setCollectionId(c.id); setSectionOpen(false); if (!selected && !kindTouched.current) setKind(defaultKind(c.slug)); }}><Text style={{ color: c.id === collectionId ? t.secondary : t.text }}>{path}</Text></Pressable>) : <Text style={{ color: t.muted }}>Первая запись будет в разделе «Заметки». Другие разделы можно создать на странице памяти.</Text>}
-    </BottomSheet>
+    </BottomSheet> : null}
     <BottomSheet visible={linkOpen} title="Связать записи" onClose={() => { setLinkOpen(false); void loadDetails(); }}>
       <TextInput accessibilityLabel="Найти связанную запись" value={linkSearch} onChangeText={setLinkSearch} placeholder="Поиск" placeholderTextColor={t.muted} style={field} />
       {related.filter(e => e.id !== selected?.id && !relations.some(r => r.source_entity_id === e.id || r.target_entity_id === e.id)).map(e => <Pressable key={e.id} accessibilityRole="button" style={button} onPress={() => void run(async db => {
@@ -727,7 +765,8 @@ const [termsOpen, setTermsOpen] = useState(false);
       onCancel={() => { repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); }}
       onConfirm={() => {
         const approved = repeatApproval.current;
-        repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null);
+        // Consume the one-shot approval without invalidating the read it starts.
+        repeatApproval.current = null; setRepeatMessage(null);
         if (!approved) return;
         if (!recognitionApprovalMatches({
           approved, activeProfile: activeProfile.current, selected, busy, dirty,
@@ -742,7 +781,7 @@ const [termsOpen, setTermsOpen] = useState(false);
       title={confirmKind === "leave" ? "Изменения не сохранены" : "Разрешить доступ агенту?"}
       message={confirmKind === "leave"
         ? "Изменения в записи не сохранятся. Продолжить редактирование или выйти без сохранения?"
-        : "После сохранения запись перейдёт в обычные «Заметки». Текст и распознанное содержимое смогут передаваться модели при поиске. Оригинал автоматически не отправляется."}
+        : "После сохранения доступ к записи изменится. Текст и распознанное содержимое смогут передаваться модели при поиске. Оригинал автоматически не отправляется."}
       confirmLabel={confirmKind === "leave" ? "Выйти без сохранения" : "Разрешить"}
       cancelLabel={confirmKind === "leave" ? "Продолжить редактирование" : "Отмена"}
       danger={confirmKind === "leave"} disabled={busy}
@@ -753,4 +792,3 @@ const [termsOpen, setTermsOpen] = useState(false);
       }} />
   </KeyboardAvoidingView>;
 }
-

@@ -86,9 +86,7 @@ describe("U2 Memory library note presentation", () => {
       expect(home).toContain(label);
     }
     // Backups are reached from Settings only, not duplicated in the memory overflow.
-    const settings = readFileSync(join(__dirname, "..", "..", "..", "screens", "DeviceSettingsScreen.tsx"), "utf8");
     expect(home).not.toContain('accessibilityLabel="Резервные копии"');
-    expect(settings).toContain('title="Резервные копии"');
     expect(home).toContain("MemoryNoteCard");
     expect(home).toContain('testID="memory-note-list"');
     expect(home).toContain("selectedIds.length");

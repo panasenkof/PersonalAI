@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "../local-memory/sections";
 /**
  * #83.2 — bounded, explicit, app-unlocked photo-index pass.
  *
@@ -33,7 +34,7 @@ export type PhotoIndexPageResult = {
 };
 
 const PHOTO_INDEX_SCOPE83 = `e.record_status='active' AND e.domain='notes'
-          AND e.sensitivity IN ('standard','inherit') AND c.sensitivity='standard'
+          AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
           AND a.mime IN ('image/jpeg','image/png','image/webp')`;
 const ID = /^[a-zA-Z0-9-]{1,128}$/;
 let pageRunning = false;
@@ -158,7 +159,7 @@ export async function indexPhotoPage83(
 }
 
 /** Bounded metadata-only readiness. A larger library keeps coverage unknown. */
-export async function photoSearchReadiness83(profile: string, signal?: AbortSignal): Promise<
+export async function photoSearchReadiness83(profile: string, signal?: AbortSignal, forRetry=false): Promise<
   "model_missing" | "empty" | "unprepared" | "partial" | "ready" | "unknown"
 > {
   guard(signal);
@@ -173,16 +174,17 @@ export async function photoSearchReadiness83(profile: string, signal?: AbortSign
        JOIN memory_collections c ON c.id=e.collection_id
        LEFT JOIN memory_attachment_vectors v ON v.attachment_id=a.id AND v.model=?
        WHERE ${PHOTO_INDEX_SCOPE83}
-       ORDER BY a.id LIMIT 5`, [model.modelSpace]);
+       ORDER BY ${forRetry ? "(v.source_version IS NOT NULL) DESC, " : ""}a.id LIMIT 5`, [model.modelSpace]);
     if (!rows.length) return "empty" as const;
     // No inference, bytes, counts or full-library scan for a readiness message.
-    if (rows.length > 4) return "unknown" as const;
+    if (rows.length > 4 && !forRetry) return "unknown" as const;
     let current = 0;
     for (const row of rows) {
       guard(signal);
       if (row.indexedVersion && row.indexedVersion === await fingerprintExtractionSource(db, row.attachmentId)) current++;
     }
     if (!current) return "unprepared" as const;
+    if(rows.length>4)return "partial" as const;
     return current === rows.length ? "ready" as const : "partial" as const;
   });
   guard(signal);

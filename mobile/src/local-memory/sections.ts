@@ -6,7 +6,7 @@ import type { CollectionRecord, MemoryRepository, MemorySensitivity } from "./ty
 export type SectionSlug = "about" | "people" | "projects" | "preferences" | "dates" | "documents" | "notes";
 export type SectionDefinition = {
   slug: SectionSlug; name: string; icon: string;
-  /** What belongs here, shown in the memory screen and given to the model. */
+  /** What belongs here, shown in manual memory management. */
   hint: string;
   sensitivity: MemorySensitivity;
 };
@@ -28,11 +28,39 @@ export const SECTIONS: SectionDefinition[] = [
     hint: "Всё остальное: идеи, рецепты, мысли" },
 ];
 export const SECTION_SLUGS = SECTIONS.map(s => s.slug);
-/** Sections the assistant may propose notes for: never the personal documents section. */
-export const PROPOSABLE_SECTIONS: SectionSlug[] = SECTIONS.filter(s => s.sensitivity === "standard").map(s => s.slug);
 export const isSectionSlug = (value: unknown): value is SectionSlug =>
   typeof value === "string" && (SECTION_SLUGS as string[]).includes(value);
 export const sectionBySlug = (slug: string) => SECTIONS.find(s => s.slug === slug);
+
+// Only app-owned constants enter this SQL. The same reserved sections and
+// rootward reachability apply in standardCollectionIds and before SQL paging.
+const privateRoots=["documents","inbox"];
+const ordinary="c.sensitivity='standard' AND coalesce(c.slug,'') NOT IN ('"+privateRoots.join("','")+"')";
+export const STANDARD_COLLECTIONS_SQL = "(WITH RECURSIVE safe(id) AS (" +
+  "SELECT c.id FROM memory_collections c WHERE c.parent_id IS NULL AND "+ordinary+
+  " UNION SELECT c.id FROM memory_collections c JOIN safe s ON c.parent_id=s.id WHERE "+ordinary+
+  ") SELECT id FROM safe)";
+
+/** Legacy profiles may still carry ordinary records under protected folders.
+ * Check the current ancestry for both lookup and direct reads. */
+export function standardCollectionIds(collections: CollectionRecord[]): Set<string> {
+  const byId = new Map(collections.map(c => [c.id, c]));
+  const allowed = new Set<string>();
+  for (const collection of collections) {
+    const seen = new Set<string>();
+    let current: CollectionRecord | undefined = collection;
+    while (current && !seen.has(current.id) && current.sensitivity === "standard" &&
+           !privateRoots.includes(current.slug)) {
+      seen.add(current.id);
+      if (!current.parent_id || allowed.has(current.id)) {
+        for (const id of seen) allowed.add(id);
+        break;
+      }
+      current = byId.get(current.parent_id);
+    }
+  }
+  return allowed;
+}
 
 /** Collections in display order: built-in sections first, then the user's own. */
 export function orderCollections(collections: CollectionRecord[]): CollectionRecord[] {
@@ -51,10 +79,6 @@ export async function ensureSections(db: Pick<MemoryRepository, "listCollections
   }
   return orderCollections(created.length === missing.length ? [...existing, ...created] : await db.listCollections());
 }
-
-/** One line per section for the model's instructions. */
-export const sectionGuide = (): string =>
-  SECTIONS.filter(s => s.sensitivity === "standard").map(s => `${s.slug} — ${s.name}: ${s.hint}`).join("; ");
 
 /** Paths disambiguate equal leaf names; iteration supports arbitrary nesting depth. */
 export function collectionPath(collection: Pick<CollectionRecord,"id"|"name"|"parent_id">, collections: CollectionRecord[]): string {

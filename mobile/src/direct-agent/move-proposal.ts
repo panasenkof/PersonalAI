@@ -1,3 +1,4 @@
+import { standardCollectionIds } from "../local-memory/sections";
 /** 9T2: read-only, ACL/version-checked preview and one confirmed move.
  * This is an adapter over the SAME SQLCipher notes writer and its undo journal,
  * never a parallel memory store, index or LLM-driven write.
@@ -8,7 +9,6 @@ import { SqliteMemoryRepository } from "../local-memory/repository";
 import type { MemoryRepository } from "../local-memory/types";
 import { MemoryConflictError } from "../local-memory/types";
 import { changeNotes, undoNotes, type ChatMoveGuard } from "../local-memory/note-actions";
-import { memoryDisplayTitle } from "../design/nebula/memoryNotePresentation";
 
 export type ChatMoveProposal = {
   noteId:string; expectedVersion:number; title:string;
@@ -66,14 +66,15 @@ export async function inspectMove(
     throw new Error("move_note_not_available");
   const from=collections.find(c=>c.id===entity.collection_id);
   const to=collections.find(c=>c.slug===request.targetSectionSlug);
-  if(!from||!to||from.sensitivity!=="standard"||to.sensitivity!=="standard"||
+  const allowed=standardCollectionIds(collections);
+  if(!from||!to||!allowed.has(from.id)||!allowed.has(to.id)||
      ["documents","document"].includes(to.slug)||from.id===to.id)
     throw new Error("move_target_not_available");
   if(entity.record_version!==request.expectedVersion)
     throw new MemoryConflictError("stale_memory_version");
   const preview:ChatMoveProposal={
     noteId:entity.id,expectedVersion:entity.record_version,
-    title:memoryDisplayTitle(entity).slice(0,160)||"Без названия",
+    title:(entity.title?.trim() || "Без названия").slice(0,160),
     fromCollectionId:from.id,fromName:from.name.slice(0,160),
     toCollectionId:to.id,toName:to.name.slice(0,160),
     reason:normal(request.reason),attachmentCount,

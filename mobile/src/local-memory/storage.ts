@@ -5,7 +5,7 @@ import * as FileSystem from "expo-file-system/legacy";
 
 import { waitForUnlockedTransaction, withUnlockedTransaction } from "./transaction";
 import { withBiometricPrompt } from "./authentication";
-import { MEMORY_KINDS, reindexAll } from "./search-index";
+import { MEMORY_KINDS, indexEntity, LEGACY_MIXED_TERMS, reindexAll } from "./search-index";
 
 // Guest uses the historical database name so PR #15 notes are preserved.
 const GUEST_DB_NAME = "pia-personal-memory-v1.db";
@@ -42,7 +42,7 @@ export function onLocalMemorySessionChange(listener: (unlocked: boolean) => void
 }
 export const localMemorySessionUnlocked = () => applicationSessionUnlocked;
 const requireApplicationSession = () => { if (!applicationSessionUnlocked) throw new Error("application_locked"); };
-export const LOCAL_MEMORY_SCHEMA_VERSION = 19;
+export const LOCAL_MEMORY_SCHEMA_VERSION = 20;
 const KIND_CHECK = `CHECK(kind IN (${MEMORY_KINDS.map(k => `'${k}'`).join(",")}))`;
 
 /** All memory (including full-text indexes, revisions, and WAL) is in SQLCipher. */
@@ -444,6 +444,15 @@ export async function localMemoryIdentity(profileId: string): Promise<{
     isGuest,
   };
 }
+export async function pristineGuestStorage(profile:string){
+  const id=await localMemoryIdentity(profile);
+  if(!id.isGuest || !SQLite.defaultDatabaseDirectory)return false;
+  const markers=await Promise.all([id.keyName,id.keyName+".initialized",id.legacyKeyName+".initialized",LEGACY_GUEST_KEY]
+    .map(k=>SecureStore.getItemAsync(k)));
+  const dir=SQLite.defaultDatabaseDirectory;
+  const file=await FileSystem.getInfoAsync((dir.startsWith("file://")?"":"file://")+dir+"/"+id.databaseName);
+  return markers.every(v=>v===null) && !file.exists;
+}
 const VALID_KEY = /^[0-9a-f]{64}$/;
 const BIOMETRIC_OPTIONS = {
   requireAuthentication: true,
@@ -670,6 +679,13 @@ async function initialize(profileId: string): Promise<SQLite.SQLiteDatabase> {
               FROM memory_extraction_segments s
              WHERE NOT EXISTS (SELECT 1 FROM memory_extraction_fts f WHERE f.segment_id=s.id)`);
         }
+        // v20 retires the tag projection. Older upgrades already rebuild all
+        // fragments above. Preserve the encrypted payload and revision journal.
+        if (version >= 6 && version < 20) {
+          const affected = await tx.getAllAsync<{id:string}>(`SELECT e.id FROM memory_entities e
+            WHERE json_valid(e.payload_json) AND (json_array_length(e.payload_json,'$.tags')>0 OR ${LEGACY_MIXED_TERMS})`);
+          for (const row of affected) await indexEntity(tx,row.id);
+        }
         await tx.execAsync(`PRAGMA user_version = ${LOCAL_MEMORY_SCHEMA_VERSION}`);
       });
     }
@@ -732,4 +748,10 @@ export async function closeLocalMemory(): Promise<void> {
       await previous.closeAsync();
     }
   });
+}
+
+/** Cheap projection only. The import transaction repeats the authoritative check. */
+export async function emptyForRestore(profile:string):Promise<boolean>{
+  return withLocalMemoryDatabase(profile,async db=>
+    (await db.getFirstAsync<{n:number}>("SELECT count(*) AS n FROM memory_collections"))?.n===0);
 }

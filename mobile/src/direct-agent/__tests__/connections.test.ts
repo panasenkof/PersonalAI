@@ -1,5 +1,5 @@
 import * as SecureStore from "expo-secure-store";
-import { loadDirectConnections, loadDirectSettings, newDirectConnection, saveDirectConnections } from "../settings";
+import { loadHistoryRecipients, saveHistoryGrant, historyGrantActive, loadDirectConnections, loadDirectSettings, newDirectConnection, saveDirectConnections } from "../settings";
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(), WHEN_UNLOCKED_THIS_DEVICE_ONLY: "device" }));
 jest.mock("expo-crypto", () => ({ randomUUID: jest.fn(() => "generation-" + Math.random().toString(36).slice(2)) }));
 const vault = new Map<string, string>();
@@ -10,15 +10,23 @@ beforeEach(() => {
   (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async k => { vault.delete(k); });
 });
 test("switching active connection and reloading preserves all credentials, endpoints and models", async () => {
-  const a = { ...newDirectConnection("openai", "one"), name: "Cloud", apiKey: "key-a", model: "gpt-4.1" };
+  const a = { ...newDirectConnection("openai", "one"), name: "Cloud", allowHistory:true, apiKey: "key-a", model: "gpt-4.1" };
   const b = { ...newDirectConnection("anthropic", "two"), name: "Gateway", baseUrl: "https://my.example/v1", apiKey: "key-b", model: "vendor/claude" };
-  await saveDirectConnections("guest", { activeId: "one", connections: [a, b] });
+  await saveDirectConnections("guest", { activeId: "one", connections: [a, b] }, "owner");
   let saved = await loadDirectConnections("guest");
   expect(saved.connections).toEqual(expect.arrayContaining([expect.objectContaining(a), expect.objectContaining(b)]));
-  await saveDirectConnections("guest", { ...saved, activeId: "two" });
+  expect(await historyGrantActive("guest",a)).toBe(true);
+  for (const patch of [{model:"other"},{apiKey:"other"},{baseUrl:"https://other.example"},{id:"two"}])
+    expect(await historyGrantActive("guest",{...a,...patch})).toBe(false);
+  await saveDirectConnections("guest", { ...saved, activeId: "two" }, "owner");
+  expect(await historyGrantActive("guest",a)).toBe(false);
+  expect(await historyGrantActive("guest",b)).toBe(false);
   expect(await loadDirectSettings("guest")).toMatchObject(b);
   saved = await loadDirectConnections("guest");
   expect(saved.connections.find(c => c.id === "one")).toMatchObject(a);
+  await saveDirectConnections("guest", JSON.parse(JSON.stringify({...saved,activeId:"one"})));
+  expect((await loadDirectSettings("guest")).allowHistory).toBeUndefined();
+  expect(await historyGrantActive("guest",a)).toBe(false);
   expect((await loadDirectSettings("other-profile")).apiKey).toBe("");
 });
 test("an interrupted save leaves the whole previous configuration active", async () => {
@@ -79,4 +87,49 @@ describe("one key per search service", () => {
     await expect(saveDirectConnections("guest", { activeId: "n", connections: [c] })).rejects.toThrow("Укажите адрес API в подключении «Новое подключение»");
     await expect(saveDirectConnections("guest", { activeId: "n", connections: [{ ...c, baseUrl: "https://openrouter.ai/api/v1" }] })).rejects.toThrow("Укажите модель");
   });
+});
+
+test("history only changes one stored grant even with broken unrelated search and stale editors",async()=>{
+  const a={...newDirectConnection("openai","a"),apiKey:"private-key-a",allowHistory:true};
+  const b={...newDirectConnection("anthropic","b"),apiKey:"private-key-b",allowHistory:true};
+  await saveDirectConnections("guest",{activeId:a.id,connections:[a,b]},"owner");
+  const stale=await loadDirectConnections("guest");
+  const first=[...vault.keys()].find(k=>k.endsWith(".a"))!;
+  vault.set(first,JSON.stringify({...JSON.parse(vault.get(first)!),allowWeb:true,searchProvider:"yandex"}));
+  const view=await loadHistoryRecipients("guest");
+  expect(JSON.stringify(view)).not.toMatch(/private-key|searchKeys|apiKey/);
+  const next=await saveHistoryGrant("guest",view,b.id,false,()=>true);
+  expect(next.activeId).toBe("a");
+  expect(next.recipients.map(c=>c.allowed)).toEqual([true,false]);
+  const saved=await loadDirectConnections("guest");
+  expect(saved.connections[0]).toMatchObject({apiKey:a.apiKey,allowHistory:true,allowWeb:true,searchProvider:"yandex"});
+  expect(saved.connections[1].apiKey).toBe(b.apiKey);
+  await expect(saveDirectConnections("guest",stale,"owner")).rejects.toThrow("изменились");
+  await expect(saveHistoryGrant("guest",view,b.id,true,()=>true)).rejects.toThrow("изменились");
+  await expect(saveHistoryGrant("guest",next,b.id,true,()=>false)).rejects.toThrow("изменились");
+  await expect(saveHistoryGrant("other",next,b.id,true,()=>true)).rejects.toThrow("изменились");
+  expect(await loadHistoryRecipients("guest")).toEqual(next);
+});
+
+test.each([{model:"gpt-4.1"},{apiKey:"rotated"},{baseUrl:"https://another.example/v1"}])("a changed recipient refuses a stale grant %p",async patch=>{
+  const a={...newDirectConnection("openai","a"),apiKey:"old"};
+  await saveDirectConnections("guest",{activeId:"a",connections:[a]},"owner");
+  const before=await loadHistoryRecipients("guest");
+  await saveDirectConnections("guest",{activeId:"a",connections:[{...a,...patch}]},"owner");
+  await expect(saveHistoryGrant("guest",before,"a",true,()=>true)).rejects.toThrow("изменились");
+  expect((await loadDirectSettings("guest")).allowHistory).toBeUndefined();
+});
+
+test("a pending revocation blocks new transfers, a failed write preserves the actual manifest and permits retry",async()=>{
+  const a={...newDirectConnection("openai","a"),apiKey:"k",allowHistory:true};
+  await saveDirectConnections("guest",{activeId:"a",connections:[a]},"owner");
+  const view=await loadHistoryRecipients("guest");
+  (SecureStore.setItemAsync as jest.Mock).mockRejectedValueOnce(new Error("storage unavailable"));
+  const revoke=saveHistoryGrant("guest",view,a.id,false,()=>true);
+  const blocked=historyGrantActive("guest",a);
+  await expect(revoke).rejects.toThrow("storage unavailable");
+  await expect(blocked).resolves.toBe(false);
+  expect(await loadHistoryRecipients("guest")).toEqual(view);
+  await saveHistoryGrant("guest",view,a.id,false,()=>true);
+  expect(await historyGrantActive("guest",a)).toBe(false);
 });

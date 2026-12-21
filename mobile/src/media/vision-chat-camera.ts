@@ -44,7 +44,7 @@ export async function stageChatImageForNote83(attachment:ChatAttachment):Promise
   }catch(e){discardCameraPhotoDraft83(target.uri);throw e;}
 }
 /** Source and resized copies are always cleaned; a note action can explicitly
- * retain its original in a bounded temporary folder until MemoryImport copies it. */
+ * retain its original until the reviewed draft is saved or released. */
 async function capturePhoto83(signal?:AbortSignal,forSearch=false,preserveOriginal=false):
   Promise<{attachment:ChatAttachment;originalUri?:string}|null>{
   guard(signal);

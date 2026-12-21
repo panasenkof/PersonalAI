@@ -1,3 +1,6 @@
+import { isolatedAnalysis } from "./dialogue";
+import { visibleMessageText } from "./dialogue";
+import { isRecordedInstant } from "../local-memory/temporal-claims";
 import type { SavedConversation } from "./conversations";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import { splitDocumentText, type DocumentPart } from "../media/document-chunks";
@@ -13,8 +16,8 @@ export type DialogueSummaryPlan = {
 };
 
 /** Plan only. No database write, file read or LLM call until consent. The
- * source includes exactly the visible text of selected user/assistant turns;
- * original attachment bytes and prior generated summaries are NOT included. */
+ * Only reusable utterances can go into a new request. Exclude old grants,
+ * derived history, private triage results, generated summaries and files. */
 export function planDialogueSummary(
   conversation: SavedConversation, scope: DialogueSummaryScope,
   model: string, provider: string,
@@ -22,13 +25,15 @@ export function planDialogueSummary(
   if (!conversation?.id || !["all", "last10"].includes(scope) || !model || !provider)
     throw new Error("Не выбран диалог, диапазон или модель.");
   const all = conversation.rows.filter(row =>
-    (row.role === "user" || row.role === "assistant") && !row.dialogueSummary && Boolean(row.text.trim()));
+    (row.role === "user" || row.role === "assistant") && !row.dialogueSummary && !row.historySources &&
+    !row.noteSources && !row.memory?.some(m=>!m.photo) && !row.inboxTriageResult && Boolean(row.text.trim()));
   const selected = scope === "last10" ? all.slice(-10) : all;
   if (!selected.length) throw new Error("В диалоге пока нет текстовых сообщений для итогового конспекта.");
   const source = selected.map((row, i) =>
     "[Сообщение " + (i + 1) + " из " + selected.length + "; " +
-    (row.role === "user" ? "пользователь" : "ассистент") + "; id=" + row.id + "]\n" +
-    row.text + (row.text.includes(TRUNCATED_NOTE) ? "\n[Ответ был обрезан моделью; не считать полным.]" : "")
+    (row.role === "user" ? "пользователь" : "ассистент") +
+    (isRecordedInstant(row.sentAt ?? "") ? ", отправлено "+row.sentAt : "") + "; id=" + row.id + "]\n" +
+    visibleMessageText(row) + (row.text.includes(TRUNCATED_NOTE) ? "\n[Ответ был обрезан моделью; не считать полным.]" : "")
   ).join("\n\n");
   if (source.length > 240_000)
     throw new Error("Выбранный диапазон длиннее 240 000 символов. Выберите последние 10 сообщений: текст не будет обрезан.");
@@ -44,7 +49,7 @@ export function planDialogueSummary(
     // Exact in-memory comparison between approval and execution (not persisted
     // or put in navigation). Profile/lock are separately guarded by ChatStore.
     approvalKey: JSON.stringify([conversation.id,scope,model,provider,all.length,
-      selected.map(row => [row.id,row.role,row.text])]),
+      selected.map(row => [row.id,row.role,row.text,row.sentAt])]),
   };
 }
 function check(signal?: AbortSignal) {
@@ -70,14 +75,7 @@ export async function runDialogueSummary(
     throw new Error("Для полного конспекта нужно " + plan.calls +
       " обращений к ИИ, а разрешено " + budget + ". Ничего не отправлено.");
   check(options.signal);
-  const isolated: DirectAgentOptions = {
-    ...options, settings: {...options.settings, allowWeb:false},
-    attachments:[], history:[], previousSources:[], pendingNotes:[], sections:[],
-    skipLocalMemory:true, rewrite:false, lookup:async()=>[], propose:()=>undefined,
-    read:undefined,searchSources:undefined,listSources:undefined,readSource:undefined,
-    list:undefined,count:undefined,notify:undefined,onTaskState:undefined,
-    onText:undefined,maxRequests:1,
-  };
+  const isolated=isolatedAnalysis(options);
   let body = "";
   let requests = 0;
   const single = plan.calls === 1;

@@ -8,6 +8,17 @@ appId: com.persai.app
     id: ".*:id/(lockPassword|pinEntry|passwordEntry|pin_entry|password_entry)"
 - inputText: "2468"
 - pressKey: Enter
+# A fresh install must show the introduction. On restart only the composer is valid.
+- extendedWaitUntil:
+    visible: "${AFTER_UNLOCK}"
+    timeout: 30000
+- runFlow:
+    when:
+      visible: "Пропустить"
+    commands:
+      - assertVisible: "Пример с документом"
+      - takeScreenshot: first-launch
+      - tapOn: "Пропустить"
 - extendedWaitUntil:
     visible: "Сообщение ассистенту"
     timeout: 30000

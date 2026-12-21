@@ -1,6 +1,7 @@
 import { historyWithoutLargeDocuments, planDocumentSynthesis, runDocumentSynthesis } from "../document-synthesis";
 import { chatContent, type ChatAttachment } from "../chat-attachments";
 import { defaultDirectPreferences } from "../settings";
+import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
 
 const text=(id:string,data:string):ChatAttachment=>({id,name:id+".txt",kind:"text",mime:"text/plain",data,size:data.length*3});
@@ -38,6 +39,7 @@ test("H-DOC1b2: all parts are analyzed via same provider with explicit final syn
   expect(statuses).toHaveLength(5);
   expect(calls.every(c=>c.settings.model===settings.model&&c.settings.allowWeb===false)).toBe(true);
   expect(calls.every(c=>c.attachments?.length===0 && c.skipLocalMemory===true && c.maxRequests===1 && c.contextClassificationEnabled===false)).toBe(true);
+  expect(createToolCatalog(calls[0],[],[],[]).definitions).toEqual([]);
   expect(calls[4].prompt).toContain("first.txt");
   expect(calls[4].prompt).toContain("second.txt");
   expect(calls[4].prompt).toContain("Сделай вывод по обоим файлам");

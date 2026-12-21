@@ -100,7 +100,7 @@ test.each([false, true])("upgrading an installed v1 database (chats=%s) opens a 
   expect(await repo.revisions("entity", "note")).toHaveLength(1);
   expect(await repo.listCollections()).toMatchObject([{ id: "recipes", name: "Рецепты" }]);
   expect(mockVault.get(identity.keyName)).toBe("6".repeat(64));
-  expect(mockConnections[0].sqlite.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 19 });
+  expect(mockConnections[0].sqlite.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 20 });
   await closeLocalMemory();
   const reopened = conversationRepository("guest");
   expect((await reopened.load()).find(c => c.question === "Можно ввести сообщение")).toBeTruthy();
@@ -150,7 +150,7 @@ test("upgrading v2 to v3 types the records, splits long text into chunks and sea
   await installationV2();
   const repo = await localMemoryRepository("guest");
   const db = mockConnections[0].sqlite;
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 19 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 20 });
   expect(await repo.entity("masha")).toMatchObject({ kind: "person", title: "Маша", record_version: 1 });
   expect(await repo.entity("dacha")).toMatchObject({ kind: "note" });
   expect(db.prepare("SELECT count(*) AS n FROM memory_chunks WHERE entity_id='dacha'").get().n).toBeGreaterThan(1);
@@ -195,7 +195,7 @@ test("v4 attachments upgrade keeps every byte and allows merging two originals",
   expect(Array.from(db.prepare("SELECT bytes FROM memory_attachment_parts").get().bytes)).toEqual([1,2,3]);
   db.prepare("INSERT INTO memory_attachments VALUES (?,?,?,?,?,?)").run("b", "n", "b.png", "image/png", 3, "now");
   expect(db.prepare("SELECT count(*) AS n FROM memory_attachments").get().n).toBe(2);
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   const repo = await localMemoryRepository("guest");
   expect((await repo.searchMemory("гарантия"))[0].entity.id).toBe("n");
@@ -250,7 +250,7 @@ test("v6 to v8 adds isolated hygiene and derived job tables without changing ori
   mockVault.set(identity.keyName + ".initialized", "yes");
   const repo = await localMemoryRepository("guest");
   const db = mockConnections[0].sqlite;
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(db.prepare("SELECT count(*) AS n FROM memory_cleanup_preferences").get().n).toBe(0);
   expect((await repo.entity("e"))?.payload.body).toBe("Не терять");
   expect(mockVault.get(identity.keyName)).toBe("6".repeat(64));
@@ -280,7 +280,7 @@ test("installed v7 SQLCipher migrates to v8 without touching notes, index rows o
   mockVault.set(identity.keyName + ".initialized", "yes");
   const repo = await localMemoryRepository("guest");
   const db = mockConnections[0].sqlite;
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect((await repo.entity("e"))?.payload.body).toBe("Сохранённый разговор");
   expect(db.prepare("SELECT count(*) AS n FROM memory_chunks").get().n).toBe(1);
   expect(db.prepare("SELECT count(*) AS n FROM memory_search_fts").get().n).toBe(1);
@@ -313,7 +313,7 @@ test("real installed v8 database adds v9 evidence without touching ciphertext ke
   mockVault.set(identity.keyName+".initialized","yes");
   const repo=await localMemoryRepository("guest");
   const db=mockConnections[0].sqlite;
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect((await repo.entity("e"))?.payload.body).toBe("Мой текст");
   expect(Array.from(db.prepare("SELECT bytes FROM memory_attachment_parts").get().bytes)).toEqual([1,2,3]);
   expect(db.prepare("SELECT count(*) AS n FROM memory_extractions").get().n).toBe(0);
@@ -348,7 +348,7 @@ test("real installed v9 extraction evidence upgrades to v10 FTS without changing
   mockVault.set(identity.keyName,"6".repeat(64));
   mockVault.set(identity.keyName+".initialized","yes");
   const db=(await localMemoryRepository("guest"),mockConnections[0].sqlite);
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(db.prepare("SELECT count(*) AS n FROM memory_extraction_segments").get().n).toBe(1);
   expect(db.prepare("SELECT segment_id FROM memory_extraction_fts WHERE memory_extraction_fts MATCH ?").get('"фестиваль"').segment_id).toBe("s");
   expect(Array.from(db.prepare("SELECT bytes FROM memory_attachment_parts").get().bytes)).toEqual([1,2,3]);
@@ -380,7 +380,7 @@ test("v10 to v11 stores candidate, evidence, and non-applying state review trans
   await openLocalMemory("guest");
   const db = mockConnections[0].sqlite;
   const bridge = mockConnections[0];
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   const make = (entityId: string, value: string, kind: "state" | "event" = "state"): import("../temporal-claims").TemporalClaimCandidate => ({
     recordedAt: "2026-10-27T12:00:00.000Z", subjectId: "person-1",
     predicate: "employment", context: "primary", value, kind,
@@ -437,7 +437,7 @@ test("v10 temporal schema disk-full failure rolls back and preserves every old b
   check.close();
   mockTemporalMigrationFailure = false;
   await openLocalMemory("guest");
-  expect(mockConnections.at(-1).sqlite.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(mockConnections.at(-1).sqlite.prepare("PRAGMA user_version").get().user_version).toBe(20);
 });
 
 
@@ -1219,7 +1219,7 @@ test("v11→v12 retains the canonical relation and adds independent user proof w
   mockVault.set(identity.keyName+".initialized","yes");
   await openLocalMemory("guest");
   const db=mockConnections[0].sqlite;
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(db.prepare("SELECT COUNT(*) AS n FROM memory_relations").get().n).toBe(1);
   expect(db.prepare("SELECT COUNT(*) AS n FROM memory_relation_evidence").get().n).toBe(0);
   // No legacy edge is silently reclassified as a proven relation.
@@ -1268,7 +1268,7 @@ test("installed v12 upgrades to v13 preserving old relation witnesses with CAS r
   mockVault.set(identity.keyName+".initialized","yes");
   await openLocalMemory("guest");
   const upgraded=mockConnections[0].sqlite;
-  expect(upgraded.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(upgraded.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(upgraded.prepare("SELECT state,decision_version FROM memory_relation_evidence WHERE id='ev'").get())
     .toMatchObject({state:"confirmed",decision_version:1});
   expect(upgraded.prepare("SELECT count(*) AS n FROM memory_review_actions").get().n).toBe(0);
@@ -1292,7 +1292,7 @@ test("v13 to v14 keeps existing review decisions and only adds pending-candidate
   mockVault.set(identity.keyName+".initialized","yes");
   await openLocalMemory("guest");
   const upgraded=mockConnections[0].sqlite;
-  expect(upgraded.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(upgraded.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(upgraded.prepare("SELECT id FROM memory_entities WHERE id='p'").get()).toMatchObject({id:"p"});
   expect(upgraded.prepare("SELECT count(*) AS n FROM memory_review_proposals").get().n).toBe(0);
   expect(upgraded.prepare("SELECT count(*) AS n FROM memory_review_actions").get().n).toBe(0);
@@ -1351,7 +1351,7 @@ test("installed v14 journal retract+undo migrates to v15 without changing eviden
   mockVault.set(identity.keyName+".initialized","yes");
   await openLocalMemory("guest");
   const sqlite=mockConnections[0].sqlite;
-  expect(sqlite.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(sqlite.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(sqlite.prepare("SELECT id,undoes_id,review_proposal_id FROM memory_review_actions ORDER BY id").all())
     .toEqual([{id:"act-1",undoes_id:null,review_proposal_id:null},
               {id:"act-2",undoes_id:"act-1",review_proposal_id:null}]);
@@ -1398,7 +1398,7 @@ test("installed v15 action journal receives v16 witness version without losing o
   mockVault.set(identity.keyName+".initialized","yes");
   await openLocalMemory("guest");
   const db=mockConnections[0].sqlite;
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(db.prepare("SELECT action,witness_decision_version FROM memory_review_actions WHERE id='defer'").get())
     .toMatchObject({action:"defer",witness_decision_version:null});
   expect(db.prepare("SELECT action,witness_decision_version FROM memory_review_actions WHERE id='accept'").get())
@@ -1422,7 +1422,7 @@ test("v16 to v17 adds the nullable one-slot profile identity without changing ex
   const next=await localMemoryRepository("guest");
   expect(await next.profileSelfIdentity()).toEqual({personId:self.id,bindingVersion:1});
   expect((await next.entity(self.id))?.record_version).toBe(1);
-  expect(mockConnections.at(-1).sqlite.prepare("PRAGMA user_version").get()).toMatchObject({user_version:19});
+  expect(mockConnections.at(-1).sqlite.prepare("PRAGMA user_version").get()).toMatchObject({user_version:20});
 });
 
 
@@ -1453,7 +1453,7 @@ test("v17 to v18 adds disposable photo vectors without changing encrypted origin
   disk.close();
   await openLocalMemory("guest");
   const db=mockConnections.at(-1).sqlite;
-  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(db.prepare("PRAGMA user_version").get().user_version).toBe(20);
   expect(db.prepare("SELECT payload_json FROM memory_entities WHERE id=?").get(note.id))
     .toMatchObject({payload_json:JSON.stringify({body:"Не стирать это описание"})});
   expect(Array.from(db.prepare("SELECT bytes FROM memory_attachment_parts WHERE attachment_id='a-v17'").get().bytes))
@@ -1486,4 +1486,34 @@ test("an installed v18 database upgrades collections to roots without touching n
   expect((db as any).sqlite.prepare("SELECT parent_id FROM memory_collections WHERE id='ai'").get().parent_id).toBeNull();
   expect((db as any).sqlite.prepare("SELECT payload_json FROM memory_entities WHERE id='note'").get().payload_json)
     .toBe('{"body":"Оригинал"}');
+});
+
+test("v19 mixed labels retire atomically without changing the note, hashtag text or owner terms",async()=>{
+  const {SCHEMA_SQL}=require("../storage");
+  const identity=await localMemoryIdentity("guest");
+  const file=path.join(mockDirectory,identity.databaseName);
+  const old=new DatabaseSync(file);
+  const raw=JSON.stringify({body:"На даче #цветы",tags:["дача","сезон"],model_search:{tags:["сезон"]}});
+  old.exec(SCHEMA_SQL);
+  old.exec(`PRAGMA user_version=19;
+    INSERT INTO memory_collections(id,name,slug,sensitivity,created_at) VALUES ('n','Дом','notes','standard','2026');
+    INSERT INTO memory_search_fts(entity_id,chunk_id,title,body,terms,aliases)
+      VALUES ('a','a:0','','На даче #цветы Теги: дача сезон','сезон','');`);
+  old.prepare("INSERT INTO memory_entities(id,collection_id,domain,payload_json,created_at,updated_at,record_version) VALUES ('a','n','notes',?,'2026','2026',3)").run(raw);
+  old.exec(`INSERT INTO memory_index_terms(entity_id,terms,source,created_at,source_record_version,source_collection_name)
+    VALUES ('a','сад','user','2026',3,'Дом'),('a','сезон','model:auto','2026',3,'Дом')`);
+  old.close();
+  mockVault.set(identity.keyName,"6".repeat(64));
+  mockVault.set(identity.keyName+".initialized","yes");
+  mockIndexFailure=true;
+  await expect(openLocalMemory("guest")).rejects.toThrow();
+  const rolled=new DatabaseSync(file);
+  expect(rolled.prepare("PRAGMA user_version").get().user_version).toBe(19);
+  expect(rolled.prepare("SELECT terms FROM memory_search_fts").get().terms).toBe("сезон");
+  rolled.close();
+  mockIndexFailure=false;
+  const repo=await localMemoryRepository("guest");
+  expect(await repo.searchNotes("сезон")).toEqual([]);
+  for(const q of ["сад","цветы"])expect((await repo.searchNotes(q)).map(x=>x.id)).toEqual(["a"]);
+  expect(await repo.entity("a")).toMatchObject({record_version:3,payload:JSON.parse(raw)});
 });

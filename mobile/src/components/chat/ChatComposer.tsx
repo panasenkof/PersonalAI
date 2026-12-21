@@ -7,7 +7,6 @@ import type { NebulaVoicePhase } from "../../design/nebula/homePhase";
 import type { useTheme } from "../../theme";
 import { ChatAttachmentIssues } from "../../media/ChatAttachmentIssues";
 import { ChatAttachmentList } from "../../media/ChatAttachmentList";
-import { PhotoContextActions } from "../../media/PhotoContextActions";
 import { PromptInput } from "../PromptInput";
 import { VoiceInput } from "../VoiceInput";
 import { IconAction } from "../IconAction";
@@ -17,15 +16,13 @@ import { NebulaAction } from "../../design/nebula/components";
  * owned by HomeScreen and pass through the same callbacks as before ARCH-6b. */
 export function ChatComposer({
   t, pickingAttachment, audioPreparing, draftImageSupport, failedFiles,
-  ready, busy, dictating, cameraBusy, attachments, selectedPhoto,
-  question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
+  ready, busy, dictating, cameraBusy, attachments,
+  example,question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
-  onCancelAttachmentPreparation, onPickAttachment, onDismissFailure,
-  onSelectImage, onRemoveAttachment, onCancelSelectedPhoto,
-  onFindSelectedOnline, onSearchSelectedPhoto, onSaveSelectedPhotoNote,
-  onPreviewSelectedPhoto, onQuestionChange, onClearQuestion,
-  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceBegin,
-  onDictatingChange, onVoicePhaseChange, onToggleNormalization, onSendOrStop,
+  folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
+  onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
+  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
+  onVoicePhaseChange, onToggleNormalization, onSendOrStop,
 }: {
   t: ReturnType<typeof useTheme>;
   pickingAttachment: boolean;
@@ -37,8 +34,7 @@ export function ChatComposer({
   dictating: boolean;
   cameraBusy: boolean;
   attachments?: ChatAttachment[];
-  selectedPhoto?: ChatAttachment;
-  question: string;
+  example?:boolean;question: string;
   activeId?: string;
   voiceReset: number;
   showWhisperImprove: boolean;
@@ -47,24 +43,22 @@ export function ChatComposer({
   normalizationAlternate: boolean;
   canSend: boolean;
   settings: DirectAgentSettings | null;
+  onDismissPhotoReply?: () => void;
   onCancelAttachmentPreparation: () => void;
+  folderFor?:(id:string)=>string|undefined;
   onPickAttachment: () => void;
+  onImportFile?: () => void;
   onDismissFailure: (index: number) => void;
-  onSelectImage: (id: string) => void;
+  onPreview: (id: string) => void;
   onRemoveAttachment: (id: string) => void;
-  onCancelSelectedPhoto: () => void;
-  onFindSelectedOnline: () => void;
-  onSearchSelectedPhoto: () => void;
-  onSaveSelectedPhotoNote: () => void;
-  onPreviewSelectedPhoto: () => void;
   onQuestionChange: (value: string) => void;
   onClearQuestion: () => void;
   onFocusChange: (focused: boolean) => void;
   onCaptureCamera: () => void;
   onVoiceChange: (value: string) => void;
   onVoiceError: (message: string) => void;
+  onVoiceSetup: () => void;
   onVoiceBegin: () => void;
-  onDictatingChange: (active: boolean) => void;
   onVoicePhaseChange: (phase: NebulaVoicePhase) => void;
   onToggleNormalization: () => void;
   onSendOrStop: () => void;
@@ -76,37 +70,33 @@ export function ChatComposer({
         <NebulaAction icon="x" label="Отмена" accessibilityLabel="Отменить распознавание аудио"
           onPress={onCancelAttachmentPreparation} />
       </View> : null}
-      {draftImageSupport === "unsupported" ? <Text accessibilityRole="alert"
-        style={{color:t.accent,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
-        Выбранная модель не принимает фотографии. Фото останется в черновике: выберите другую модель или уберите вложение.
-      </Text> : draftImageSupport === "unverified" ? <Text
-        style={{color:t.muted,fontSize:12,lineHeight:18,paddingHorizontal:6}}>
-        Поддержка фото моделью «{settings?.model}» не подтверждена. Если она не принимает изображения, выберите другую модель. Текстовые вложения продолжат работать.
+      {onDismissPhotoReply ? <NebulaAction icon="x" size="compact"
+        label="Убрать фото из уточнения" onPress={onDismissPhotoReply} /> : null}
+      {draftImageSupport !== "no-images" ? <Text accessibilityLiveRegion="polite"
+        style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
+        {draftImageSupport === "unsupported" ? "Модель не принимает фото. Доступен поиск на телефоне."
+          : "Фото останутся на телефоне, пока вы не разрешите передачу модели."}
       </Text> : null}
       {failedFiles.length ? <ChatAttachmentIssues issues={failedFiles}
-        disabled={!ready || busy || pickingAttachment || dictating}
-        onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
+        disabled={!ready || busy || cameraBusy || pickingAttachment || dictating}
+        onImportFile={onImportFile} onVoiceSetup={onVoiceSetup} onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
       {attachments?.length ? <>
-        <ChatAttachmentList files={attachments} disabled={busy || cameraBusy || pickingAttachment}
-          selectedImageId={selectedPhoto?.id} onSelectImage={onSelectImage}
+        <ChatAttachmentList folderFor={folderFor} files={attachments} disabled={busy || cameraBusy || pickingAttachment}
+          onPreview={onPreview}
           onRemove={onRemoveAttachment}/>
-        {selectedPhoto ? <PhotoContextActions disabled={busy || cameraBusy || pickingAttachment}
-          onCancel={onCancelSelectedPhoto}
-          actions={[
-            {id:"internet",label:"В интернете",run:onFindSelectedOnline},
-            {id:"memory",label:"В моей памяти",run:onSearchSelectedPhoto},
-            {id:"note",label:"Сохранить заметку",run:onSaveSelectedPhotoNote},
-            {id:"preview",label:"Посмотреть",run:onPreviewSelectedPhoto},
-          ]} /> : null}
+        {!busy && canSend && settings && !question.trim() && attachments.some(file=>file.kind==="text") ?
+          <Text accessibilityLiveRegion="polite" style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
+            Подпись необязательна. По кнопке «Отправить» текст файлов получит модель «{settings.model}».
+          </Text> : null}
       </> : null}
-      <PromptInput value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
+      <PromptInput example={example} value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
       <View testID="composer-actions" style={{ zIndex: 1, flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный Whisper. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || pickingAttachment || dictating} onPress={onPickAttachment} />
+        <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный Whisper. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || cameraBusy || pickingAttachment || dictating} onPress={onPickAttachment} />
 <IconAction compact icon="camera" label={cameraBusy?"Съёмка…":"Камера"} accessibilityLabel="Сделать снимок"
-          hint="Камера откроется сразу. После съёмки можно спросить ИИ, найти в интернете или памяти, сохранить заметку."
+          hint="Снимок добавится к сообщению. Нажмите на него для просмотра. Отправьте с подписью или без неё."
           hintAbove disabled={!ready || cameraBusy || busy || pickingAttachment || dictating}
           onPress={onCaptureCamera} />
-        <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy} onError={onVoiceError} showLabel={false} onBegin={onVoiceBegin} onActiveChange={onDictatingChange} onPhaseChange={onVoicePhaseChange} />
+        <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy || pickingAttachment || cameraBusy} onError={onVoiceError} onSetupRequired={onVoiceSetup} onBegin={onVoiceBegin} onPhaseChange={onVoicePhaseChange} />
         {showWhisperImprove ? <IconAction compact icon={normalizationBusy ? "x" : normalizationNormalized ? "rotate-ccw" : "edit-3"}
           label={normalizationBusy ? "Отмена" : normalizationNormalized ? "Исходный" : "Улучшить"}
           accessibilityLabel={normalizationBusy ? "Отменить улучшение текста" : normalizationNormalized ? "Вернуть исходный текст" : "Улучшить текст"}
@@ -117,7 +107,7 @@ export function ChatComposer({
         <View style={{ flex: 1, minWidth: 0 }} />
         <IconAction compact explainOnTap={false} icon={busy ? "square" : "arrow-up"} label={busy ? "Стоп" : "Отправить"} accessibilityLabel={busy ? "Остановить запрос" : "Отправить запрос"}
           hint={busy ? "Остановить ответ ИИ в этом диалоге." : "Сообщение обрабатывает выбранная LLM, которая при необходимости вызывает локальные инструменты памяти, фото или сохранённых статей."} hintAbove emphasized={!busy}
-          disabled={!busy && (pickingAttachment || !canSend || (!question.trim() && !attachments?.length))} onPress={onSendOrStop} />
+          disabled={!busy && (!canSend || (!question.trim() && !attachments?.length))} onPress={onSendOrStop} />
       </View>
     </View>;
 }

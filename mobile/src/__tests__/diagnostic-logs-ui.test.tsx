@@ -2,7 +2,6 @@ import React from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { DiagnosticLogsScreen } from "../screens/DiagnosticLogsScreen";
 import { deleteDiagnosticFiles, getDiagnosticSettings, listDiagnosticFiles } from "../direct-agent/diagnostics";
-import { getNebulaVisualMode } from "../design/nebula/visualPreference";
 import { recentAndroidCrashes, shareAndroidCrashReport } from "../direct-agent/android-crash-diagnostics";
 
 let mockProfile = "guest";
@@ -34,9 +33,6 @@ jest.mock("../direct-agent/android-crash-diagnostics", () => ({
   recentAndroidCrashes: jest.fn(() => []),
   shareAndroidCrashReport: jest.fn(async () => {}),
 }));
-jest.mock("../design/nebula/visualPreference", () => ({
-  getNebulaVisualMode: jest.fn(), setNebulaVisualMode: jest.fn(),
-}));
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -46,7 +42,6 @@ beforeEach(() => {
     { name: "diagnostic-2.jsonl", size: 2048 },
   ];
   (getDiagnosticSettings as jest.Mock).mockResolvedValue({ enabled: false, includeContent: false });
-  (getNebulaVisualMode as jest.Mock).mockResolvedValue("live");
   (recentAndroidCrashes as jest.Mock).mockReturnValue([]);
   (listDiagnosticFiles as jest.Mock).mockImplementation(async () => mockFiles);
   (deleteDiagnosticFiles as jest.Mock).mockImplementation(async () => { mockFiles = []; });

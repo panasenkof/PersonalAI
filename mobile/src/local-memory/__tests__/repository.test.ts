@@ -260,7 +260,8 @@ test("memory finds other Russian word forms and ranks the best match first", asy
   expect(wordStem("сестры")).toBe("сестр");
   const found = await searchApprovedNotes("guest", "Где машина сестры?", repo);
   expect(found.map((n: any) => n.title)).toEqual(["Машина", "Аня"]);
-  expect(found[0].section).toBe("Люди");
+  expect(found[0]).not.toHaveProperty("section");
+  expect((await repo.entity(found[0].id))?.collection_id).toBe(people.id);
   expect(found.some((n: any) => n.title === "ОСАГО")).toBe(false);
   expect(await searchApprovedNotes("guest", "Что с самолётом?", repo)).toEqual([]);
 });
@@ -1926,7 +1927,7 @@ test("MSG-6.C8: imported Share replay, original owners, provenance, tags and sea
   expect((await db.getFirstAsync<any>("SELECT entity_id FROM memory_attachments WHERE id=?",
     ["original-123"]))?.entity_id).toBe(main.id);
   expect((await repo.searchNotes("InvoiceOriginal2026")).map(x=>x.id)).toContain(main.id);
-  expect((await repo.searchNotes("",50,0,{tag:"рецепты"})).map(x=>x.id)).toContain(main.id);
+  expect((await repo.searchNotes("Оригинал")).map(x=>x.id)).toContain(main.id);
   await repo.undoNotes(token);
   const restored=(await repo.entity(shared.id))!;
   expect(restored.record_status).toBe("active");
@@ -2132,4 +2133,37 @@ test("new sections reject duplicate sibling labels but permit equal names in sep
   const other=await repo.createCollection({name:"Обучение",slug:"section-work-learning",
     parentId:b.id});
   expect(other.parent_id).toBe(b.id);
+});
+
+test("literal identifiers survive lexical cutoffs and vector fusion, hints cannot witness facts",async()=>{
+  const repo=new SqliteMemoryRepository(new FakeSqlite() as never);
+  const c=await repo.createCollection({name:"Склад",slug:"notes",sensitivity:"standard"});
+  const add=(body:string)=>repo.createEntity({collection_id:c.id,domain:"notes",title:"Осмотр",payload:{body}});
+  const target=await add("Материал. ".repeat(1700)+"Партия ЖР-0042, диаметр 31 мм.");
+  const other=await add("Партия ЖР-0042-Б, диаметр 27 мм.");
+  const sample=await add("Партия ЖР-042, диаметр 19 мм.");
+  for(let i=0;i<42;i++)await add("Диаметр ЖР-0042-"+i);
+  await repo.setIndexTerms(other.id,["ЖР-0042","2030","не","поступила"],"model:manual");
+  const vec=Float32Array.of(1,0);
+  const chunks=await repo.pendingVectorChunks("test",200);
+  await repo.saveVectors("test",chunks.map(row=>({...row,vector:vec})));
+  const find=async(q:string)=>repo.searchMemory(q,{limit:5,vector:{model:"test",values:vec}});
+  const hits=await find("Какой диаметр у ЖР-0042?");
+  expect(hits.map(h=>h.entity.id)).toEqual([target.id]);
+  expect(hits[0].chunk).toContain("31 мм");
+  expect(await find("Диаметр ЖР-0043")).toEqual([]);
+  expect(await find("Какая партия не поступила в 2030?")).toEqual([]);
+  expect((await find("Сравни ЖР-042 и ЖР-0042")).map(h=>h.entity.id).sort()).toEqual([target.id,sample.id].sort());
+});
+
+test("equivalent FTS steps reuse one query, retain both weights and never cache across calls",async()=>{
+  const db=new FakeSqlite(),repo=new SqliteMemoryRepository(db as never);
+  const c=await repo.createCollection({name:"Сад",slug:"garden",sensitivity:"standard"});
+  const note=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Участок",payload:{body:"Клён"}});
+  const reads=jest.spyOn(db,"getAllAsync");
+  const search=()=>repo.searchMemory("Клён",{collectionIds:[c.id]});
+  expect(await search()).toMatchObject([{entity:{id:note.id},score:6,chunk:"Клён"}]);
+  expect(reads.mock.calls.filter(([sql])=>sql.includes("MATCH ?"))).toHaveLength(1);
+  await repo.setEntityStatus(note.id,note.record_version,"archived");
+  expect(await search()).toEqual([]);
 });
