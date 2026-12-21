@@ -19,23 +19,32 @@ jest.mock('../../components/NoteAiEditor', () => ({
 const mockBack = jest.fn();
 const mockDispatch = jest.fn();
 let mockParams: any = undefined;
+const mockOriginal=jest.fn(),mockFinishImport=jest.fn();
+const mockChat={originalForImport:mockOriginal,finishOriginalImport:mockFinishImport};
+jest.mock("../../direct-agent/ChatContext",()=>({useOptionalChatStore:()=>mockChat}));
 jest.mock("../preferences", () => ({ loadMediaPreferences: async () => ({ visionId: "", speechId: "" }) }));
 jest.mock('../link-import', () => ({
   importLink: jest.fn(),
   publicImportUrl: jest.requireActual('../link-import').publicImportUrl,
   linkImportErrorMessage: (error: Error) => error.message,
 }));
+let mockSetup:string|null=null;
+jest.mock("expo-secure-store",()=>({
+  getItemAsync:async(k:string)=>k==="persai.setup.v1.guest"?mockSetup:null,
+  setItemAsync:async(k:string,v:string)=>{if(k==="persai.setup.v1.guest")mockSetup=v;}
+}));
 let mockUnlocked=true;
 const mockSessionListeners=new Set<(unlocked:boolean)=>void>();
-jest.mock("../../local-memory/storage", () => ({ onLocalMemorySessionChange: (fn:any) => {mockSessionListeners.add(fn);return ()=>mockSessionListeners.delete(fn);},localMemorySessionUnlocked:()=>mockUnlocked }));
+jest.mock("../../local-memory/storage", () => ({ onLocalMemorySessionChange: (fn:any) => {mockSessionListeners.add(fn);return ()=>mockSessionListeners.delete(fn);},emptyForRestore:async()=>true,localMemorySessionUnlocked:()=>mockUnlocked }));
 jest.mock('../../direct-agent/agent-preferences',()=>({loadModelCallLimit:jest.fn(async()=>4)}));
 jest.mock('../import-llm-classifier',()=>({
   classifyImportCollectionWithAgent:jest.fn(async()=>null),
   classificationExcerpt:(body:string,text:string)=>({substantive:(body+' '+text).trim().length>=8}),
 }));
-jest.mock('../../local-memory/repository', () => ({ localMemoryRepository: async () => ({}) }));
-jest.mock('../../local-memory/sections', () => ({ ensureSections: jest.fn(async () => [{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]) }));
-jest.mock('@react-navigation/native', () => ({ useNavigation: () => ({ goBack: mockBack, dispatch: mockDispatch }), useRoute: () => ({ params: mockParams }), usePreventRemove: jest.fn() }));
+const mockListCollections=jest.fn();
+jest.mock('../../local-memory/repository', () => ({ localMemoryRepository: async () => ({listCollections:mockListCollections}) }));
+jest.mock('../../local-memory/sections', () => ({ ...jest.requireActual('../../local-memory/sections'),ensureSections: jest.fn(async () => [{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]) }));
+jest.mock('@react-navigation/native', () => ({ useNavigation: () => ({ goBack: mockBack, dispatch: mockDispatch,isFocused:()=>true }), useRoute: () => ({ params: mockParams }), usePreventRemove: jest.fn() }));
 jest.mock('@react-navigation/elements', () => ({ useHeaderHeight: () => 56 }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
 jest.mock('../../profile/ProfileContext', () => ({ useProfile: () => 'guest' }));
@@ -52,14 +61,9 @@ jest.mock('../joint-recognition', () => ({ analyzeFilesTogether: jest.fn() }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///cache/photo.png', name: 'photo.png', mimeType: 'image/png' }] })) }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), requestCameraPermissionsAsync: jest.fn(), launchCameraAsync: jest.fn() }));
 jest.mock('expo-file-system/legacy', () => ({ copyAsync: jest.fn(async () => {}), cacheDirectory: 'file:///cache/', deleteAsync: jest.fn(async () => {}) }));
-beforeEach(() => { jest.clearAllMocks(); mockParams = undefined; mockUnlocked=true; mockSessionListeners.clear();
-  jest.spyOn(Alert,"alert").mockImplementation((title,_message,buttons:any)=> {
-    if(title==="Автоматические теги и раздел") {
-      const skip=buttons?.find((item:any)=>item.text==="Сохранить без ИИ");
-      skip?.onPress?.();
-    }
-  });
-  (ensureSections as jest.Mock).mockResolvedValue([{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]);
+beforeEach(() => { jest.clearAllMocks(); mockParams = undefined; mockUnlocked=true;mockSetup=null; mockSessionListeners.clear();
+  jest.spyOn(Alert,"alert").mockImplementation(()=>{});
+  mockListCollections.mockResolvedValue([{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]);
 });
 afterEach(()=>{jest.restoreAllMocks();});
 test('picker lets user save original without transcript, provider or network; user text stays separate', async () => {
@@ -85,16 +89,21 @@ test('failed save keeps original and typed text for retry', async () => {
   await waitFor(() => expect(mockBack).toHaveBeenCalled());
 });
 
-test('shared text opens an unsaved draft with a section selector and saves only on confirmation', async () => {
+test('shared text opens an unsaved draft without classification and saves only on confirmation', async () => {
+  mockListCollections.mockResolvedValueOnce([]);
+  mockSetup=JSON.stringify({intro:"new",beforeWrite:true});
   mockParams = { incoming: [{ shareType: 'text', value: 'Семейный рецепт' }, { shareType: 'url', value: 'https://example.org/recipe' }] };
   const screen = render(<MemoryImportScreen />);
   await waitFor(() => expect(screen.getByLabelText('Сведения из файла').props.value).toBe('Семейный рецепт'));
   expect(saveMediaNote).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByLabelText('Выбрать коллекцию'));
-  fireEvent.press(screen.getByLabelText('Коллекция: Заметки'));
+  expect(screen.queryByLabelText(/коллекци|раздел|теги/i)).toBeNull();
   fireEvent.changeText(screen.getByLabelText('Сведения из файла'), 'Рецепт с моей подписью');
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
-  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', collectionId: 'notes', file: undefined }), expect.anything()));
+  const proceed=await screen.findByLabelText("Продолжить без восстановления");
+  expect(saveMediaNote).not.toHaveBeenCalled();
+  expect(ensureSections).not.toHaveBeenCalled();
+  fireEvent.press(proceed);
+  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', collectionId: undefined, indexEnrichmentOptOut: true, file: undefined }), expect.anything()));
   await waitFor(() => expect(screen.getByLabelText('Сведения из файла').props.value).toBe('https://example.org/recipe'));
   expect(mockBack).not.toHaveBeenCalled();
 });
@@ -478,7 +487,7 @@ test('compact import hides optional controls and prevents saving a discarded ori
 
 
 const mockIncomingDelete=jest.fn();
-jest.mock('expo-file-system',()=>({Paths:{cache:'file:///cache'},Directory:class {uri:string;constructor(...p:string[]){this.uri=p.join('/');}create(){}},File:class {uri:string;exists=true;size=100;constructor(p:any,n?:string){this.uri=typeof p==='string'?p:p.uri+'/'+n;}get name(){return this.uri.split('/').pop();}delete(){mockIncomingDelete(this.uri);}}}));
+jest.mock('expo-file-system',()=>({Paths:{cache:'file:///cache'},Directory:class {uri:string;constructor(...p:string[]){this.uri=p.join('/');}create(){}},File:class {uri:string;exists=true;size=100;md5="digest";constructor(p:any,n?:string){this.uri=typeof p==='string'?p:p.uri+'/'+n;}get name(){return this.uri.split('/').pop();}delete(){mockIncomingDelete(this.uri);}}}));
 test('incoming memory preview removes partial copy on failure and never saves it',async()=>{
   const fs=require('expo-file-system/legacy');fs.copyAsync.mockRejectedValueOnce(new Error('copy failed'));
   mockParams={incoming:[{shareType:'image',value:'content://gallery/photo.jpg',mimeType:'image/jpeg'}]};
@@ -601,13 +610,13 @@ test('step 8 E personal photo remains local-only with no provider call',async()=
 
 
 test('step 8 E protected collection blocks external OCR even when record is standard',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValueOnce([{id:'secure',name:'Личные документы',slug:'notes',sensitivity:'sensitive'}]);
+  mockListCollections.mockResolvedValueOnce([{id:'secure',name:'Личные документы',slug:'notes',sensitivity:'sensitive'}]);
   const ui=render(<MemoryImportScreen/>);
   fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
   await waitFor(()=>expect(ui.getByText('photo.png')).toBeTruthy());
   if(!ui.queryByLabelText('Прочитать текст фотографии через ИИ'))fireEvent.press(ui.getByLabelText('Распознавание'));
   fireEvent.press(ui.getByLabelText('Прочитать текст фотографии через ИИ'));
-  await waitFor(()=>expect(ui.getByText(/Выбранная коллекция закрыта для агента/)).toBeTruthy());
+  await waitFor(()=>expect(ui.getByText(/Текст останется на телефоне/)).toBeTruthy());
   expect(ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled ?? ui.getByLabelText('Извлечь сведения из файла').props.disabled).toBe(true);
   expect(extractMedia).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
@@ -692,6 +701,11 @@ test('online audio original is never uploaded before an exact one-time Nebula co
   await waitFor(() => expect(ui.getByText('voice.mp3')).toBeTruthy());
   if (!ui.queryByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'))
     fireEvent.press(ui.getByLabelText('Распознавание'));
+  fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
+  expect(ui.getByText("Настроить Whisper")).toBeTruthy();
+  expect(ui.queryByText("Передать файл провайдеру и разобрать")).toBeNull();
+  expect(ui.queryByLabelText("Извлечь сведения из файла")).toBeNull();
+  expect(extractMedia).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'));
   await waitFor(() => expect(ui.getByLabelText('Извлечь сведения из файла').props.disabled ?? ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled).toBeFalsy());
   fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
@@ -812,20 +826,17 @@ test('MSG-2.A: failed second album copy rolls back the whole staged preview', as
 test('MSG-6.A: Android Share defaults to Inbox without creating it before confirmation', async () => {
   mockParams={incoming:[{shareType:'text',value:'Письмо из Telegram'}]};
   const ui=render(<MemoryImportScreen/>);
-  await waitFor(()=>expect(ui.getByText(/Коллекция: Входящие · Изменить/)).toBeTruthy());
-  expect(ui.queryByText(/Коллекция: Заметки · Изменить/)).toBeNull();
+  await waitFor(()=>expect(ui.getByLabelText("Сведения из файла").props.value).toBe("Письмо из Telegram"));
+  expect(ui.queryByText(/Коллекция|Входящие/)).toBeNull();
   expect(saveMediaNote).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Выбрать коллекцию'));
-  expect(ui.getByLabelText('Коллекция: Входящие')).toBeTruthy();
-  fireEvent.press(ui.getByLabelText('Коллекция: Входящие'));
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
     body:'Письмо из Telegram',collectionId:undefined,receipt:JSON.stringify(mockParams.incoming[0]),
   }),expect.anything()));
 });
 
-test('MSG-6.A: existing renamed Inbox remains one default choice and user can explicitly select Notes',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
+test('MSG-6.A: existing renamed Inbox remains private without prompting the user',async()=>{
+  mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'inbox-db',name:'Полученное',slug:'inbox',sensitivity:'sensitive'},
   ]);
@@ -834,14 +845,12 @@ test('MSG-6.A: existing renamed Inbox remains one default choice and user can ex
     {shareType:'image',value:'content://telegram/b.jpg',mimeType:'image/jpeg'},
   ]};
   const ui=render(<MemoryImportScreen/>);
-  await waitFor(()=>expect(ui.getByText(/Коллекция: Полученное · Изменить/)).toBeTruthy());
+  await waitFor(()=>expect(ui.getByLabelText("Сведения из файла")).toBeTruthy());
   expect(ui.getByText('Новая заметка · альбом')).toBeTruthy();
-  fireEvent.press(ui.getByLabelText('Выбрать коллекцию'));
-  expect(ui.getAllByLabelText('Коллекция: Полученное')).toHaveLength(1);
-  fireEvent.press(ui.getByLabelText('Коллекция: Заметки'));
+  expect(ui.queryByText(/Полученное/)).toBeNull();
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    collectionId:'notes',files:expect.arrayContaining([expect.objectContaining({name:'a.jpg'})]),
+    collectionId:undefined,files:expect.arrayContaining([expect.objectContaining({name:'a.jpg'})]),
   }),expect.anything()));
 });
 
@@ -853,10 +862,8 @@ test('MSG-6.B: exact Share replay shows truthful existing status and does not ru
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
   try {
     const ui=render(<MemoryImportScreen/>);
-    await waitFor(()=>expect(ui.getByText(/Коллекция: Входящие/)).toBeTruthy());
+    await waitFor(()=>expect(ui.getByLabelText("Сведения из файла").props.value).toBe(mockParams.incoming[0].value));
     fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
-    const consent=(alert as jest.Mock).mock.calls.find((entry:any)=>entry[0]==="Автоматические теги и раздел");
-    if(consent) await act(async()=>{consent[2][0].onPress();});
     await waitFor(()=>expect(alert).toHaveBeenCalledWith('Материал уже в памяти',
       expect.stringContaining('повторная отправка'),expect.any(Array)));
     expect(require('../../direct-agent/enrich-runner').scheduleIndexTerms).not.toHaveBeenCalled();
@@ -881,10 +888,8 @@ test.each([
   });
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
   const ui=render(<MemoryImportScreen/>);
-  await waitFor(()=>expect(ui.getByText(/Коллекция: Входящие/)).toBeTruthy());
+  await waitFor(()=>expect(ui.getByLabelText("Сведения из файла").props.value).toBe(mockParams.incoming[0].value));
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
-  const consent=(alert as jest.Mock).mock.calls.find((entry:any)=>entry[0]==="Автоматические теги и раздел");
-  if(consent) await act(async()=>{consent[2][0].onPress();});
   await waitFor(()=>expect(ui.getByText(new RegExp(word))).toBeTruthy());
   alert.mockRestore();
   expect(mockBack).not.toHaveBeenCalled();
@@ -893,26 +898,34 @@ test.each([
 });
 
 
+async function manualImport(body:string) {
+  mockParams={manual:true};
+  const ui=render(<MemoryImportScreen/>);
+  fireEvent.press(ui.getByLabelText("Выбрать файл для памяти"));
+  await waitFor(()=>expect(ui.getByLabelText("Сведения из файла")).toBeTruthy());
+  fireEvent.changeText(ui.getByLabelText("Сведения из файла"), body);
+  return ui;
+}
+
 test('MSG-6.C2: LLM chooses an existing collection only after per-import approval; user still saves',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
+  mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'recipes',name:'Рецепты',slug:'recipes',sensitivity:'standard'},
     {id:'inbox',name:'Получено',slug:'inbox',sensitivity:'sensitive'},
   ]);
   (classifyImportCollectionWithAgent as jest.Mock).mockResolvedValueOnce({
     collectionId:'recipes',sectionSlug:'recipes',sectionName:'Рецепты',
-    topic:'Лазанья',reason:'Подпись о рецепте',tags:['лазанья','рецепты'],excerptTruncated:false,
+    topic:'Лазанья',reason:'Подпись о рецепте',excerptTruncated:false,
   });
-  mockParams={incoming:[{shareType:'text',value:'Лазанья на ужин #рецепты'}]};
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
   try {
-    const ui=render(<MemoryImportScreen/>);
+    const ui=await manualImport('Лазанья на ужин #рецепты');
     await waitFor(()=>expect(ui.getByLabelText('Определить раздел с ИИ')).toBeTruthy());
-    expect(ui.getByText(/Коллекция: Получено/)).toBeTruthy();
+    expect(ui.getByText(/Коллекция: Заметки/)).toBeTruthy();
     expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
     expect(saveMediaNote).not.toHaveBeenCalled();
     fireEvent.press(ui.getByLabelText('Определить раздел с ИИ'));
-    expect(alert).toHaveBeenCalledWith('Разрешить ИИ подобрать раздел и теги?',
+    expect(alert).toHaveBeenCalledWith('Разрешить ИИ подобрать раздел?',
       expect.stringContaining('до 2 платных обращений'),expect.any(Array));
     const choices=(alert as jest.Mock).mock.calls[0][2];
     expect(choices.map((x:any)=>x.text)).toEqual(['Отмена','Разрешить один подбор']);
@@ -920,7 +933,7 @@ test('MSG-6.C2: LLM chooses an existing collection only after per-import approva
     await act(async()=>{choices[1].onPress();});
     await waitFor(()=>expect(classifyImportCollectionWithAgent).toHaveBeenCalledWith(expect.objectContaining({
       body:'Лазанья на ужин #рецепты',sensitivity:'standard',explicitConsent:true,modelCallLimit:4,
-      title:'Лазанья на ужин #рецепты',
+      title:expect.any(String),
     })));
     expect(ui.getByText(/Коллекция: Рецепты/)).toBeTruthy();
     expect(ui.getByLabelText('Предложенный ИИ раздел')).toBeTruthy();
@@ -935,7 +948,7 @@ test('MSG-6.C2: LLM chooses an existing collection only after per-import approva
 test('MSG-6.C2: no automatic provider request for hashtags or link-only material',async()=>{
   mockParams={incoming:[{shareType:'text',value:'Моя публикация #рецепты'}]};
   const ui=render(<MemoryImportScreen/>);
-  await waitFor(()=>expect(ui.getByText(/Коллекция: Входящие/)).toBeTruthy());
+  await waitFor(()=>expect(ui.getByLabelText("Сведения из файла").props.value).toBe(mockParams.incoming[0].value));
   expect(ui.queryByLabelText('Выбрать предложенный раздел «Рецепты»')).toBeNull();
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
@@ -945,13 +958,12 @@ test('MSG-6.C2: no automatic provider request for hashtags or link-only material
 });
 
 test('MSG-6.C2: private record or selected protected section forbids LLM classification',async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
+  mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'family',name:'Семья',slug:'family',sensitivity:'sensitive'},
     {id:'inbox',name:'Входящие',slug:'inbox',sensitivity:'sensitive'},
   ]);
-  mockParams={incoming:[{shareType:'text',value:'Это заметка о поездке с семьёй'}]};
-  const ui=render(<MemoryImportScreen/>);
+  const ui=await manualImport('Это заметка о поездке с семьёй');
   await waitFor(()=>expect(ui.getByLabelText('Определить раздел с ИИ')).toBeTruthy());
   fireEvent.press(ui.getByLabelText('Личные — только на телефоне'));
   expect(ui.getByLabelText('Определить раздел с ИИ').props.accessibilityState.disabled).toBe(false);
@@ -963,17 +975,16 @@ test('MSG-6.C2: private record or selected protected section forbids LLM classif
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
 });
 
-test('MSG-6.C2: failed/ambiguous model request leaves draft and Inbox unchanged',async()=>{
+test('MSG-6.C2: failed/ambiguous model request leaves manual draft and destination unchanged',async()=>{
   (classifyImportCollectionWithAgent as jest.Mock).mockResolvedValueOnce(null)
     .mockRejectedValueOnce(new Error('нет ответа модели'));
-  mockParams={incoming:[{shareType:'text',value:'Проверка условий поездки'}]};
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
   try {
-    const ui=render(<MemoryImportScreen/>);
+    const ui=await manualImport('Проверка условий поездки');
     await waitFor(()=>expect(ui.getByLabelText('Определить раздел с ИИ')).toBeTruthy());
     fireEvent.press(ui.getByLabelText('Определить раздел с ИИ'));
     await act(async()=>{(alert as jest.Mock).mock.calls[0][2][1].onPress();});
-    expect(ui.getByText(/Коллекция: Входящие/)).toBeTruthy();
+    expect(ui.getByText(/Коллекция: Заметки/)).toBeTruthy();
     expect(ui.getByText(/не смог уверенно подобрать/)).toBeTruthy();
     fireEvent.press(ui.getByLabelText('Определить раздел с ИИ'));
     await act(async()=>{(alert as jest.Mock).mock.calls[1][2][1].onPress();});
@@ -984,10 +995,9 @@ test('MSG-6.C2: failed/ambiguous model request leaves draft and Inbox unchanged'
 });
 
 test('MSG-6.C2: AppLock prevents even the opt-in classifier network call',async()=>{
-  mockParams={incoming:[{shareType:'text',value:'Рецепт домашней лазаньи'}]};
   const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
   try{
-    const ui=render(<MemoryImportScreen/>);
+    const ui=await manualImport('Рецепт домашней лазаньи');
     await waitFor(()=>expect(ui.getByLabelText('Определить раздел с ИИ')).toBeTruthy());
     mockUnlocked=false;
     fireEvent.press(ui.getByLabelText('Определить раздел с ИИ'));
@@ -1049,66 +1059,37 @@ test("MSG-6.C: a plain Android Share is not misattributed to Telegram/MAX",async
   expect(ui.queryByLabelText("Открыть ссылку на источник в браузере")).toBeNull();
 });
 
-test("MSG-6C6: optional user tags remain separate from caption and are saved only after confirmation",async()=>{
+test("MSG-6C6: manual import saves a caption without a classification form",async()=>{
+  mockParams={manual:true};
   const screen=render(<MemoryImportScreen/>);
   fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(()=>expect(screen.getByLabelText("Добавить теги")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Добавить теги"));
-  expect(screen.getByLabelText("Теги заметки")).toBeTruthy();
+  await waitFor(()=>expect(screen.getByLabelText("Сведения из файла")).toBeTruthy());
+  expect(screen.queryByLabelText(/теги/i)).toBeNull();
   fireEvent.changeText(screen.getByLabelText("Сведения из файла"),"Мой текст");
-  fireEvent.changeText(screen.getByLabelText("Теги заметки"),"#Авто, #РЕЦЕПТЫ");
   expect(saveMediaNote).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText("Сохранить сведения в память"));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith("guest",
-    expect.objectContaining({body:"Мой текст",tags:["авто","рецепты"]}),expect.anything()));
+    expect.objectContaining({body:"Мой текст"}),expect.anything()));
 });
 
-test("MSG-6C6: invalid tag refuses save without overwriting original caption",async()=>{
-  const screen=render(<MemoryImportScreen/>);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(()=>expect(screen.getByLabelText("Добавить теги")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Добавить теги"));
-  expect(screen.getByLabelText("Теги заметки")).toBeTruthy();
-  fireEvent.changeText(screen.getByLabelText("Сведения из файла"),"Мой комментарий");
-  fireEvent.changeText(screen.getByLabelText("Теги заметки"),"#bad/name");
-  fireEvent.press(screen.getByLabelText("Сохранить сведения в память"));
-  await waitFor(()=>expect(screen.getByText(/Тег: до 32/)).toBeTruthy());
-  expect(saveMediaNote).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("Сведения из файла").props.value).toBe("Мой комментарий");
-});
 
-test("IMPORT-AUTO: Save offers one informed LLM consent, then persists tags and section atomically",async()=>{
-  (ensureSections as jest.Mock).mockResolvedValue([
-    {id:"inbox",slug:"inbox",name:"Входящие",sensitivity:"sensitive"},
-    {id:"recipes",slug:"recipes",name:"Рецепты",sensitivity:"standard"},
-  ]);
-  (classifyImportCollectionWithAgent as jest.Mock).mockResolvedValueOnce({
-    collectionId:"recipes",sectionSlug:"recipes",sectionName:"Рецепты",
-    topic:"Рецепт лазаньи",reason:"Текст про приготовление",
-    tags:["лазанья","рецепты"],excerptTruncated:false,
-  });
-  mockParams={incoming:[{shareType:"text",value:"Приготовим лазанью на ужин с томатами"}]};
-  const alert=jest.spyOn(Alert,"alert").mockImplementation(()=>{});
+test("X014: ordinary import saves once without a classification request or extra consent",async()=>{
   const ui=render(<MemoryImportScreen/>);
-  await waitFor(()=>expect(ui.getByText(/Коллекция: Входящие/)).toBeTruthy());
+  fireEvent.press(ui.getByLabelText("Выбрать файл для памяти"));
+  await waitFor(()=>expect(ui.getByLabelText("Сведения из файла")).toBeTruthy());
+  fireEvent.changeText(ui.getByLabelText("Сведения из файла"),"Приготовим лазанью на ужин с томатами");
+  expect(ui.queryByLabelText(/коллекци|раздел|теги/i)).toBeNull();
   fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
-  expect(alert).toHaveBeenCalledWith("Автоматические теги и раздел",
-    expect.stringContaining("Оригиналы"),expect.any(Array));
+  await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledTimes(1));
+  expect(saveMediaNote).toHaveBeenCalledWith("guest",expect.objectContaining({
+    collectionId:"notes",indexEnrichmentOptOut:true,body:"Приготовим лазанью на ужин с томатами",
+  }),expect.anything());
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
-  expect(saveMediaNote).not.toHaveBeenCalled();
-  const approve=(alert as jest.Mock).mock.calls[0][2][1];
-  await act(async()=>{approve.onPress();});
-  await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith("guest",expect.objectContaining({
-    tags:["лазанья","рецепты"],collectionId:"recipes",body:"Приготовим лазанью на ужин с томатами",
-  }),expect.anything()));
-  expect(classifyImportCollectionWithAgent).toHaveBeenCalledTimes(1);
-  expect(classifyImportCollectionWithAgent).toHaveBeenCalledWith(expect.objectContaining({
-    explicitConsent:true,sensitivity:"standard",body:"Приготовим лазанью на ужин с томатами",
-  }));
-  alert.mockRestore();
+  expect(Alert.alert).not.toHaveBeenCalledWith("Автоматические теги и раздел",expect.anything(),expect.anything());
 });
 
 test("IMPORT-AUTO: an unrecognized photo remains savable; AI action explains missing text",async()=>{
+  mockParams={manual:true};
   const ui=render(<MemoryImportScreen/>);
   fireEvent.press(ui.getByLabelText("Выбрать файл для памяти"));
   await waitFor(()=>expect(ui.getByLabelText("Определить раздел с ИИ")).toBeTruthy());
@@ -1118,5 +1099,49 @@ test("IMPORT-AUTO: an unrecognized photo remains savable; AI action explains mis
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith("guest",
-    expect.objectContaining({tags:[]}),expect.anything()));
+    expect.not.objectContaining({tags:expect.anything()}),expect.anything()));
+});
+
+test.each([true,false])("review chat document with its original only if unchanged %s",async same=>{
+  mockParams={chatDraftId:"d"};
+  const draft={id:"d",body:"Проверить дату",title:"Срок проекта"};
+  const file={name:"План.pdf",uri:"content://files/117",mimeType:"application/pdf",size:100,md5:same?"digest":"other"};
+  mockOriginal.mockReturnValue({chatId:"c",draft,files:[file]});
+  (saveMediaNote as jest.Mock).mockResolvedValue("confirmed");
+  const ui=render(<MemoryImportScreen/>);
+  if(!same){
+    await waitFor(()=>expect(mockIncomingDelete).toHaveBeenCalled());
+    expect(ui.queryByText(file.name)).toBeNull();
+    expect(saveMediaNote).not.toHaveBeenCalled();
+    expect(mockFinishImport).not.toHaveBeenCalled();
+    return;
+  }
+  await waitFor(()=>expect(ui.getByText(file.name)).toBeTruthy());
+  expect(ui.getByLabelText("Сведения из файла").props.value).toBe(draft.body);
+  expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled();
+  expect(saveMediaNote).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
+  await waitFor(()=>expect(mockFinishImport).toHaveBeenCalledWith("c",draft,"confirmed",draft.title));
+  expect(saveMediaNote).toHaveBeenCalledWith("guest",expect.objectContaining({
+    title:draft.title,body:draft.body,file:expect.objectContaining({name:file.name}),
+  }),expect.anything());
+});
+
+test.each([true,false])("a local PDF remains readable without Whisper, audio first %s",async first=>{
+  const assets=[{uri:"file:///cache/lecture.mp3",name:"lecture.mp3",mimeType:"audio/mpeg"},
+    {uri:"file:///cache/outline.pdf",name:"outline.pdf",mimeType:"application/pdf"}];
+  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:first?assets:assets.reverse()});
+  (extractMedia as jest.Mock).mockResolvedValueOnce("Конспект занятия");
+  const ui=render(<MemoryImportScreen/>);
+  fireEvent.press(ui.getByLabelText("Выбрать файл для памяти"));
+  await waitFor(()=>expect(ui.getByText(/outline.pdf/)).toBeTruthy());
+  if(!ui.queryByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"))
+    fireEvent.press(ui.getByLabelText("Распознавание"));
+  fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
+  fireEvent.press(ui.getByLabelText("Извлечь сведения из файла"));
+  await waitFor(()=>expect(ui.getByText(/Пропущено. Установите Whisper/)).toBeTruthy());
+  expect(ui.getByLabelText("Распознанное содержимое файла").props.value).toContain("Конспект занятия");
+  expect(extractMedia).toHaveBeenCalledTimes(1);
+  expect((extractMedia as jest.Mock).mock.calls[0][0].name).toBe("outline.pdf");
+  expect(saveMediaNote).not.toHaveBeenCalled();
 });

@@ -89,7 +89,7 @@ test("ARCH-4b: unified confirm/undo preserves move receipt, immutable history an
   expect(find(store, "m1")?.moveProposal).toBeUndefined();
   expect(find(store, "m1")?.moveReceipt).toEqual(moveReceipt);
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toContain("Доступна отмена");
-  await store.undoConfirmedMove("m1");
+  await store.undoProposal("m1");
   expect(undoMove).toHaveBeenCalledWith("guest", moveReceipt);
   expect(find(store, "m1")?.moveReceipt?.undone).toBe(true);
   await store.undoProposal("m1");
@@ -102,7 +102,7 @@ test("ARCH-4b: unified confirm/undo preserves move receipt, immutable history an
 
 test("ARCH-4b: section confirmation uses the same handler, clears pinned deleted context", async () => {
   const { store, records } = await setup();
-  await store.confirmSectionProposal("s1");
+  await store.confirmProposal("s1");
   expect(confirmSectionAction).toHaveBeenCalledWith("guest", section);
   expect(find(store, "s1")?.sectionProposal).toBeUndefined();
   expect(find(store, "s1")?.sectionReceipt).toEqual(sectionReceipt);
@@ -121,7 +121,7 @@ test("ARCH-4b: section confirmation uses the same handler, clears pinned deleted
 test("ARCH-4b: dismiss routes both types without writing the actual note or section", async () => {
   const { store, records } = await setup();
   store.dismissProposal("m1");
-  store.cancelSectionProposal("s1");
+  store.dismissProposal("s1");
   await store.checkpoint();
   expect(find(store, "m1")?.moveProposal).toBeUndefined();
   expect(find(store, "s1")?.sectionProposal).toBeUndefined();
@@ -146,7 +146,7 @@ test("ARCH-4b: rejection from the canonical writer leaves pending proposal, repo
 
 test("ARCH-4b: failed undo keeps the receipt actionable and does not fabricate completion", async () => {
   const { store } = await setup();
-  await store.confirmMoveProposal("m1");
+  await store.confirmProposal("m1");
   (undoMove as jest.Mock).mockRejectedValueOnce(new Error("stale_memory_version"));
   await store.undoProposal("m1");
   expect(find(store, "m1")?.moveReceipt?.undone).toBeUndefined();

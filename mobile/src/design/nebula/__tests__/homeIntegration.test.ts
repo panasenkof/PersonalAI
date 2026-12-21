@@ -40,62 +40,55 @@ describe("Native Home integration remains isolated and accessible", () => {
   const header = readFileSync(join(base, "NebulaHomeHeader.tsx"), "utf8");
   const native = readFileSync(join(base, "NebulaHomeArtwork.native.tsx"), "utf8");
   const web = readFileSync(join(base, "NebulaHomeArtwork.tsx"), "utf8");
-  const skia = readFileSync(join(base, "NebulaSkiaExperiment.tsx"), "utf8");
+  const skia = readFileSync(join(base, "NebulaOrb.native.tsx"), "utf8");
   const theme = readFileSync(join(base, "..", "..", "theme.ts"), "utf8");
   const voice = readFileSync(join(base, "..", "..", "components", "VoiceInput.tsx"), "utf8");
-  const tabs = readFileSync(join(base, "..", "..", "navigation.tsx"), "utf8");
+  const navigation = readFileSync(join(base, "..", "..", "navigation.tsx"), "utf8");
 
   it("uses actual Skia native animation, no circular stage or PNG sticker", () => {
-    expect(native).toContain("<NebulaSkiaExperiment");
-    expect(native).toContain("clipToCircle={false}");
-    expect(native).toContain("homeCanvas");
-    expect(native).toContain("useIsFocused()");
+    expect(native).toContain("<NebulaOrb");
+    expect(native).toContain("useContext(ArtworkVisibility)");
+    expect(home).toContain("useIsFocused()");
     expect(native).not.toContain("borderRadius: size / 2");
     expect(web).toContain("REF-ORB-B");
-    expect(skia).toContain("homeCanvas ? 1 : 0");
+    expect(skia).toContain("uHomeCanvas: 1");
   });
   it("preserves chat actions while listening/finishing/streaming feed orb", () => {
     expect(home).toContain("resolveNebulaHomePhase");
     expect(home).toContain("onVoicePhaseChange={setVoicePhase}");
     expect(home).toContain("onPhaseChange={onVoicePhaseChange}");
-    expect(home).toContain('store.send(settings)');
+    expect(home).toContain('store.send(settings,approval)');
     expect(home).toContain('store.stop()');
     expect(home).toContain('store.select(c.id)');
     expect(home).toContain('VoiceInput key=');
     expect(voice).toContain("onPhaseChange?.(phase)");
     expect(voice).toContain("onActiveChange?.(phase !== \"idle\")");
   });
-  it("camera opens directly and shows shared photo actions after capturing", () => {
+  it("camera and picker enter one composer with preview, removal and ordinary Send", () => {
     expect(home).toContain('onCaptureCamera={() => { void captureToDraft(); }}');
     expect(home).toContain("onPress={onCaptureCamera}");
     expect(home).toContain("await capturePhotoDraft83(controller.signal)");
-    const photoActions=readFileSync(join(base, "..", "..", "media", "PhotoContextActions.tsx"), "utf8");
-    expect(home).toContain("<PhotoContextActions");
-    expect(photoActions).toContain('testID="photo-context-actions"');
-    expect(photoActions).toContain('testID="photo-action-cancel"');
-    expect(home).toContain("onCancelSelectedPhoto={discardSelectedPhoto}");
-    expect(home).toContain("onCancel={onCancelSelectedPhoto}");
-    expect(photoActions).toContain('borderRadius:nebulaRadii.card');
-    for(const label of ['В интернете','В моей памяти','Сохранить заметку','Посмотреть']){
-      expect(home).toContain('label:"'+label+'"');
-    }
-    expect(home).toContain("store.searchPhotosWithAgent(settings,selectedPhoto,active.id)");
-    expect(home).toContain("store.send(settings,id)");
-    expect(home).toContain('navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged})');
-    expect(home).not.toContain("cameraPurposeOpen");
+    expect(home).toContain("draft.attachment],draft)");
+    expect(home).toContain("useChatAttachments(store, active?.id, isFocused, setNotice)");
+    expect(home).toContain("onPreview={setPreviewId}");
+    expect(home).toContain("<ChatAttachmentPreview file={preview}");
+    expect(home).toContain("filter(f => f.id !== id)");
+    expect(home).toContain("store.send(settings,approval)");
     const importer = readFileSync(join(base, "..", "..", "screens", "MemoryImportScreen.tsx"), "utf8");
-    expect(importer).toContain("route.params?.initialPhotoUri");
-    expect(importer).toContain("discardCameraPhotoDraft83(uri)");
     expect(importer.split("async function camera()")[1].split("useEffect")[0]).toContain("setKeepOriginal(true)");
   });
-  it("uses a dark theme only on Home and matches the bottom tab palette there", () => {
+  it("keeps the Nebula Home theme and opens settings from the root chat", () => {
     expect(theme).toContain("NebulaHomeThemeProvider");
     expect(home).toContain("<NebulaHomeThemeProvider>");
-    expect(tabs).toContain('route.name === "Home" ? nebulaHomeColors : t');
+    expect(navigation).toContain('<Stack.Screen name="Home" component={HomeScreen}');
+    expect(navigation).toContain('<Stack.Screen name="LocalMemory" component={MemoryHome}');
+    expect(navigation).not.toContain('createBottomTabNavigator');
+    expect(header).toContain('accessibilityLabel="Открыть настройки"');
+    expect(home).toContain('onSettings={() => navigation.navigate("Settings")}');
     expect(home).toContain('testID="nebula-home-empty-state"');
     expect(home).toContain("showOrb={ready}");
     expect(header).toContain('testID="nebula-home-header"');
-    expect(header).toContain("<NebulaHomeArtwork size={44} phase={orbPhase} />");
+    expect(header).toContain("<NebulaHomeArtwork size={44} phase={orbPhase} backdrop={t.panel} />");
     expect(header).toContain("{statusText}");
     expect(header).not.toContain("connectionName");
     expect(header).not.toContain("model: string");

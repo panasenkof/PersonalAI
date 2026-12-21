@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 /** #83.2 Derived *visual* embeddings share the EXISTING SQLCipher memory.
  * This is a storage adapter for the existing repository.searchMemory entrypoint,
  * not a parallel search engine, model runner or a second user-data database.
@@ -75,7 +76,7 @@ export async function attachmentImageMatches(db: SQL, input: ModelSpace & {
     throw new Error("invalid_vision_min_similarity");
   if (input.collectionIds?.length === 0 || input.sensitivities?.length === 0) return [];
   const filters = ["e.domain='notes'", "e.record_status='active'",
-    "e.sensitivity IN ('standard','inherit')", "c.sensitivity='standard'",
+    "e.sensitivity IN ('standard','inherit')", "e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "a.mime IN ('image/jpeg','image/png','image/webp','image/heic','image/heif')",
     "v.model=?", "v.dim=?", "length(v.vector)=?"];
   const params: SQLite.SQLiteBindValue[] = [input.model,IMAGE_VECTOR_DIM,IMAGE_VECTOR_DIM*4];

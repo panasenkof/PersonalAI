@@ -11,18 +11,18 @@ const file:any={id:"photo",name:"red-bike-standing-near-tree-park-sunset-time-re
 test("sent image is a bounded card without a giant empty Android ScrollView",()=>{
   const screen=render(<ChatAttachmentList files={[file]}/>);
   const scroller=screen.getByLabelText("Вложения сообщения");
-  expect(scroller.props.style).toEqual(expect.objectContaining({height:chatAttachmentRailHeight([file],false,false,testFontScale),flexGrow:0,flexShrink:0}));
+  expect(scroller.props.style).toEqual(expect.objectContaining({height:chatAttachmentRailHeight([file],false,testFontScale),flexGrow:0,flexShrink:0}));
   expect(screen.getByText("Фотография 1")).toBeTruthy();
   expect(screen.queryByText(file.name)).toBeNull();
   expect(screen.getByLabelText("Изображение "+file.name).props.style.height).toBe(110);
 });
 test("draft image actions stay accessible and do not stretch the message",()=>{
-  const onRemove=jest.fn(),onSelectImage=jest.fn();
+  const onRemove=jest.fn(),onPreview=jest.fn();
   const screen=render(<ChatAttachmentList files={[file]} onRemove={onRemove}
-    onSelectImage={onSelectImage} selectedImageId={file.id}/>);
-  expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([file],true,false,testFontScale));
-  fireEvent.press(screen.getByLabelText("Выбрать фото "+file.name));
-  expect(onSelectImage).toHaveBeenCalledWith("photo");
+    onPreview={onPreview}/>);
+  expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([file],true,testFontScale));
+  fireEvent.press(screen.getByLabelText("Открыть "+file.name));
+  expect(onPreview).toHaveBeenCalledWith("photo");
   fireEvent.press(screen.getByLabelText("Убрать вложение "+file.name));
   expect(onRemove).toHaveBeenCalledWith("photo");
 });
@@ -49,7 +49,7 @@ test("draft text attachment has a half-height visual remove button with a large 
   const note:any={id:"text-1",name:"note.txt",kind:"text",mime:"text/plain",data:"hello",size:5};
   const remove=jest.fn();
   const screen=render(<ChatAttachmentList files={[note]} onRemove={remove}/>);
-  expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([note],true,false,testFontScale));
+  expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([note],true,testFontScale));
   const action=screen.getByLabelText("Убрать вложение note.txt");
   const style=typeof action.props.style==="function" ? action.props.style({pressed:false}) : action.props.style;
   expect(style.minHeight).toBe(24);
@@ -60,36 +60,48 @@ test("draft text attachment has a half-height visual remove button with a large 
   expect(remove).toHaveBeenCalledWith("text-1");
 });
 
-test("mixed photo and text attachments reserve room for both contextual buttons", () => {
-  const search=jest.fn(), remove=jest.fn();
+test("a mixed message removes only the chosen attachment", () => {
+  const remove=jest.fn();
   const note:any={id:"text-1",name:"note.txt",kind:"text",mime:"text/plain",data:"hello",size:5};
-  const screen=render(<ChatAttachmentList files={[file,note]} onSearch={search} onRemove={remove}/>);
-  expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([file,note],true,true,testFontScale));
-  fireEvent.press(screen.getByLabelText("Найти похожие в памяти по фото "+file.name));
+  const screen=render(<ChatAttachmentList files={[file,note]} onRemove={remove}/>);
+  expect(screen.getByLabelText("Вложения сообщения").props.style.height).toBe(chatAttachmentRailHeight([file,note],true,testFontScale));
+  expect(screen.queryByText("Найти похожие")).toBeNull();
   fireEvent.press(screen.getByLabelText("Убрать вложение "+note.name));
-  expect(search).toHaveBeenCalledWith(file);
+  expect(remove).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledWith("text-1");
 });
 
-test("large Android font reserves space for both photo buttons without unbounded scroll",()=>{
-  const normal=chatAttachmentRailHeight([file],true,true,1);
-  const large=chatAttachmentRailHeight([file],true,true,1.5);
-  const extraLarge=chatAttachmentRailHeight([file],true,true,2);
-  expect(chatAttachmentRailHeight([file],false,false,1)).toBe(160);
-  expect(chatAttachmentRailHeight([file],true,false,1)).toBe(192);
-  expect(normal).toBe(224);
+test("large Android font reserves space for photo removal without unbounded scroll",()=>{
+  const normal=chatAttachmentRailHeight([file],true,1);
+  const large=chatAttachmentRailHeight([file],true,1.5);
+  const extraLarge=chatAttachmentRailHeight([file],true,2);
+  expect(chatAttachmentRailHeight([file],false,1)).toBe(160);
+  expect(normal).toBe(192);
   expect(large).toBeGreaterThan(normal);
   expect(extraLarge).toBeGreaterThan(large);
   expect(Number.isFinite(extraLarge)).toBe(true);
-  expect(chatAttachmentRailHeight([],true,true,2)).toBe(0);
+  expect(chatAttachmentRailHeight([],true,2)).toBe(0);
 });
 test("PDF transcript and mixed cards reserve the tallest actual content height",()=>{
   const transcript:any={id:"asr",name:"Транскрипт аудио: lecture.mp3",kind:"text",
     mime:"text/plain",data:"Расшифровка",size:12};
-  const textHeight=chatAttachmentRailHeight([transcript],true,false,1);
-  const photoHeight=chatAttachmentRailHeight([file],true,true,1);
-  expect(textHeight).toBe(116);
-  expect(chatAttachmentRailHeight([transcript],true,false,2)).toBeGreaterThan(textHeight);
-  expect(chatAttachmentRailHeight([transcript,file],true,true,1)).toBe(photoHeight);
-  expect(chatAttachmentRailHeight([transcript],true,false,1.5)).toBeGreaterThan(textHeight);
+  const textHeight=chatAttachmentRailHeight([transcript],true,1);
+  const photoHeight=chatAttachmentRailHeight([file],true,1);
+  expect(textHeight).toBe(146); // 48dp preview target, two lines of explanation and removal
+  expect(chatAttachmentRailHeight([transcript],true,2)).toBeGreaterThan(textHeight);
+  expect(chatAttachmentRailHeight([transcript,file],true,1)).toBe(photoHeight);
+  expect(chatAttachmentRailHeight([transcript],true,1.5)).toBeGreaterThan(textHeight);
+});
+test("two same-named files have distinct visible names, content and actions in the same order",()=>{
+  const files=["Первый","Второй"].map((data,i)=>({...file,id:String(i),kind:"text",mime:"text/plain",name:"08.txt",data,size:12}));
+  const open=jest.fn();
+  const ui=render(<ChatAttachmentList files={files} onPreview={open}/>);
+  const content=require("../../direct-agent/chat-attachments").chatContent("",files,"chat");
+  files.forEach((f,i)=>{
+    const label=(i+1)+" · 08.txt";
+    expect(ui.getByText(label)).toBeTruthy();
+    fireEvent.press(ui.getByLabelText("Открыть "+label));
+    expect(open).toHaveBeenLastCalledWith(f.id);
+    expect(content[2*i+1].text).toContain(JSON.stringify({name:label,content:f.data}));
+  });
 });

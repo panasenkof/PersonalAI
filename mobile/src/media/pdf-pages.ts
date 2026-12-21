@@ -68,15 +68,15 @@ export function validateNativePdfPages(value: unknown): PdfTextPages {
 }
 
 /** Plain-language coverage, never treating pages without a text layer as read. */
-export function pdfCoverageMessage(info: PdfPageCoverage): string {
+export function pdfCoverageMessage(info: PdfPageCoverage, source: "text-layer" | "result" = "text-layer"): string {
   if (info.totalPageCount === null)
     return "Текст PDF получен с " + info.extractedPageCount + " стр. Общее число страниц неизвестно — полноту нельзя подтвердить.";
   const prefix = "Текст PDF: " + info.extractedPageCount + " из " + info.totalPageCount + " стр.";
-  if (!info.missingPages.length) return prefix + " На каждой странице найден текстовый слой, но не гарантирована полнота текста.";
+  if (!info.missingPages.length) return prefix + " На каждой странице прочитан текст, но не гарантирована полнота распознавания.";
   const listed = info.missingPages.slice(0, 12).join(", ");
   return prefix + " Без извлечённого текста: стр. " + listed +
     (info.missingPages.length > 12 ? " и ещё " + (info.missingPages.length - 12) : "") +
-    ". Это могут быть сканы; OCR пока не выполнялся.";
+    (source === "text-layer" ? ". Это могут быть сканы. OCR пока не выполнялся." : ". Сверьте эти страницы с оригиналом.");
 }
 
 /** Bound OS errors are translated into fixed UI text. Never display a native

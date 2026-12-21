@@ -62,10 +62,13 @@ export function applyContextCandidate(
   previous: ConversationContext | undefined, candidate: ContextCandidate,
   sections: readonly MemorySection[], at: string,
 ): {context: ConversationContext; change?: ContextChange} | {error:string} {
-  const checked = validateContextCandidate(candidate, sections, previous);
+  // A topic-only update never resolves, renames or grants access via an old pin.
+  const topicOnly = candidate.sectionSlug === null;
+  const checked = validateContextCandidate(candidate, sections, topicOnly ? undefined : previous);
   if ("error" in checked) return {error:checked.error};
   const context: ConversationContext = {
-    topic:candidate.topic,sectionSlug:candidate.sectionSlug,pinned:previous?.pinned || false,
+    topic:candidate.topic,sectionSlug:topicOnly && previous?.pinned ? previous.sectionSlug : candidate.sectionSlug,
+    pinned:previous?.pinned || false,
   };
   if (previous?.topic === context.topic && previous.sectionSlug === context.sectionSlug)
     return {context};
@@ -81,11 +84,5 @@ export function applyContextCandidate(
 
 /** Display only when an actual model proposal was validated and persisted. */
 export function contextChangeLabel(change: ContextChange): string {
-  if (change.previousTopic === null) return "Тема: " + change.topic +
-    " · Раздел: " + (change.sectionName || "не определён");
-  if (change.previousSectionSlug !== change.sectionSlug)
-    return "Раздел изменён: " + (change.previousSectionName || "не определён") +
-      " → " + (change.sectionName || "не определён") +
-      (change.previousTopic !== change.topic ? " · Новая тема: " + change.topic : "");
-  return "Тема изменена: " + change.topic;
+  return (change.previousTopic === null ? "Тема: " : "Тема изменена: ") + change.topic;
 }

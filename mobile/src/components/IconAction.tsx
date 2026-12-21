@@ -1,6 +1,7 @@
 import Feather from "@expo/vector-icons/Feather";
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
+import { contrastRatio } from "../design/nebula/tokens";
 import { useTheme } from "../theme";
 
 type Hint = { owner: string; text: string };
@@ -23,6 +24,8 @@ export function IconAction({ icon, label, accessibilityLabel, hint, onPress, dis
   hint: string; onPress: () => void; disabled?: boolean; emphasized?: boolean; compact?: boolean; hintAbove?: boolean; hintAlign?: "start" | "center" | "end"; explainOnTap?: boolean;
 }) {
   const t = useTheme(); const owner = useId();
+  const foreground = emphasized && !disabled
+    ? (contrastRatio(t.accent, t.bg) > contrastRatio(t.accent, "#FFFFFF") ? t.bg : "#FFFFFF") : t.accent;
   const { width: viewportWidth } = useWindowDimensions();
   const anchor = useRef<View>(null);
   const [hintLeft, setHintLeft] = useState(0);
@@ -53,8 +56,8 @@ export function IconAction({ icon, label, accessibilityLabel, hint, onPress, dis
       onPress={() => { if (explainOnTap && !explainedByTap.has(accessibilityLabel)) { explainedByTap.add(accessibilityLabel); explain(); } onPress(); }}
       style={{ minHeight: 48, minWidth: compact ? 48 : 56, paddingHorizontal: compact ? 0 : 7, gap: 3, alignItems: "center", justifyContent: "center", borderRadius: 15,
         backgroundColor: emphasized && !disabled ? t.accent : "transparent", opacity: disabled ? 0.5 : 1 }}>
-      <Feather name={icon} size={21} color={emphasized && !disabled ? "#fff" : t.accent} />
-      {!compact ? <Text style={{ fontSize: 11, fontWeight: "600", color: emphasized && !disabled ? "#fff" : t.accent }}>{label}</Text> : null}
+      <Feather name={icon} size={21} color={foreground} />
+      {!compact ? <Text style={{ fontSize: 11, fontWeight: "600", color: foreground }}>{label}</Text> : null}
     </Pressable>
     {help ? <View testID="action-hint" pointerEvents="none" style={{ position: "absolute", left: hintLeft, ...(hintAbove ? { bottom: "100%", marginBottom: 6 } : { top: "100%", marginTop: 6 }), width: hintWidth,
       padding: 10, backgroundColor: t.soft, borderWidth: 1, borderColor: t.line, borderRadius: 12, elevation: 8 }}>

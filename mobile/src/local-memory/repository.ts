@@ -1,3 +1,6 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
+import type { NoteSource } from "./types";
+import { fingerprintExtractionSource } from "./extractions";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
 import { readTrashPurgeSnapshot } from "./trash-clear";
 import { MemoryHygieneService } from "./hygiene";
@@ -13,8 +16,8 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, reviseEntity, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
-import { listNoteTags, searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, correctNote, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
+import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteCardFields } from "./repository/entities";
 import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
 import { stageTemporalCandidateWithReview, listTemporalKnowledgeHistory } from "./temporal-store";
@@ -28,7 +31,6 @@ import type { TemporalHistoryQuery, TemporalAtDateQuery } from "./temporal-store
 import type { TemporalInboxQuery } from "./temporal-review-inbox";
 import type { TemporalDecisionRequest, TemporalDecisionExpected } from "./temporal-decisions";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "./search-index";
-import { parseNoteTagsInput, noteTagsFromPayload, checkedNoteTags } from "./note-tags";
 import type { MemoryKind } from "./search-index";
 import { ftsPhrase, requiredSearchEvidence, searchSteps } from "./query";
 import { MIN_SIMILARITY, VECTOR_DIM, cosine, embeddingHash, embeddingText, fromBlob, fuseRanks, isCurrentVectorSpace, toBlob } from "./vectors";
@@ -43,6 +45,84 @@ import { CURRENT_MODEL_TERMS, AUTO_SEARCH_VERSION, enrichable, type EnrichmentSn
 import { now, uid, TEXT, type SQL, type Row } from "./repository/shared";
 export class SqliteMemoryRepository implements MemoryRepository {
   constructor(private readonly db: SQL) {}
+
+  /** One query for ordinary references. Only extraction references need
+   * the additional manifest check, once per original in the same snapshot. */
+  async noteSourcesCurrent(sources:readonly NoteSource[]):Promise<boolean> {
+    if (!sources.length) return false;
+    if(!sources.some(s=>s.segment))return this.referencesCurrent(sources);
+    let current=false;
+    await withUnlockedTransaction(this.db,async ()=>{current=await this.currentInTransaction(sources);});
+    return current;
+  }
+  private async currentInTransaction(sources:readonly NoteSource[]){
+    if(!sources.length || !await this.referencesCurrent(sources))return false;
+    const seen=new Map<string,string>();
+    for(const {segment:s} of sources) {
+      if(!s)continue;
+      const version=seen.get(s.attachmentId) ??
+        await fingerprintExtractionSource(this.db,s.attachmentId).catch(()=>null);
+      if(!version || version!==s.sourceVersion)return false;
+      seen.set(s.attachmentId,version);
+    }
+    return true;
+  }
+  private async referencesCurrent(sources:readonly NoteSource[]) {
+    const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
+      FROM json_each(?) s JOIN memory_entities e ON e.id=json_extract(s.value,'$.id')
+      LEFT JOIN memory_observations o ON o.id=json_extract(s.value,'$.event.id') AND o.entity_id=e.id
+      WHERE e.record_version=json_extract(s.value,'$.version') AND e.record_status='active'
+        AND e.domain='notes' AND e.sensitivity IN ('standard','inherit')
+        AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
+        AND (json_type(s.value,'$.segment') IS NULL OR
+          (json_type(s.value,'$.event') IS NULL AND EXISTS (
+            SELECT 1 FROM memory_extraction_segments g
+              JOIN memory_extractions r ON r.id=g.extraction_id
+              JOIN memory_attachments a ON a.id=r.attachment_id
+            WHERE g.id=json_extract(s.value,'$.segment.segmentId')
+              AND r.id=json_extract(s.value,'$.segment.extractionId')
+              AND a.id=json_extract(s.value,'$.segment.attachmentId') AND a.entity_id=e.id
+              AND r.source_version=json_extract(s.value,'$.segment.sourceVersion')
+              AND r.status IN ('complete','partial'))))
+        AND (json_type(s.value,'$.event') IS NULL OR
+          (o.sensitivity IN ('standard','inherit') AND o.record_version=json_extract(s.value,'$.event.version')))`,
+      [JSON.stringify(sources)]);
+    return valid?.n===sources.length;
+  }
+
+  /** A confirmed draft owns one transaction, including identity lookup, the
+   * optional person/alias/link and both indexes. No nested BEGIN on SQLite. */
+  async commitDraft(
+    key: { id:string; digest:string } | undefined,
+    write: (db:Pick<MemoryRepository,"listCollections"|"entitiesByAlias"|"createEntity"|"setAliases"|"linkEntities">)=>Promise<string>,
+  ):Promise<string> {
+    let result!:string;
+    await withUnlockedTransaction(this.db, async tx=>{
+      const previous=key && await entity(tx,key.id);
+      if (previous && key) {
+        if (previous.source_ref!=="device-approved-agent" || previous.payload.approval_digest!==key.digest ||
+            previous.record_version!==1 || previous.record_status!=="active")
+          throw new MemoryConflictError("stale_memory_version");
+        result=previous.id;
+        return;
+      }
+      let primary=true;
+      result=await write({
+        listCollections:()=>listCollections(tx),
+        entitiesByAlias:(name,kind)=>entitiesByAlias(tx,name,kind),
+        createEntity:item=>{
+          const approval=primary ? key : undefined;
+          primary=false;
+          return insertEntity(tx,approval ? {...item,payload:{...item.payload,approval_digest:approval.digest}} : item,
+            undefined,undefined,approval?.id);
+        },
+        setAliases:(id,names)=>writeAliases(tx,id,names),
+        linkEntities:(from,to,kind)=>linkEntities(tx,from,to,kind,id=>entity(tx,id)),
+      });
+      if (key && result!==key.id) throw new MemoryConflictError("draft_not_committed");
+    });
+    return result;
+  }
 
   /** Explicit typed user workflow. Not exposed as an automatic agent tool. */
   stageTypedTemporalFact(candidate: TemporalClaimCandidate) {
@@ -102,8 +182,15 @@ export class SqliteMemoryRepository implements MemoryRepository {
   createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
     return createEntity(this.db,item,writeAttachment,cardFields);
   }
-  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
-    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields);
+  correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
+    return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
+  }
+  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+    editor?:{active:()=>boolean;source?:NoteSource}): Promise<EntityRecord> {
+    const source=editor?.source;
+    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields,
+      editor && {active:editor.active,current:source?async()=>source.id===id && source.version===expectedVersion &&
+        this.currentInTransaction([source]):undefined});
   }
   setEntityStatus(id: string, expectedVersion: number, status: "active"|"archived"): Promise<EntityRecord> {
     return setEntityStatus(this.db,id,expectedVersion,status);
@@ -220,14 +307,11 @@ export class SqliteMemoryRepository implements MemoryRepository {
     return staleIndexTerms(this.db,source,limit);
   }
 
-  listNoteTags(filters: { collectionId?: string; status?: "active" | "archived" | "trashed" } = {}, limit = 50, offset = 0): Promise<string[]> {
-    return listNoteTags(this.db,filters,limit,offset);
-  }
-  searchNotes(query: string,limit=50,offset=0,filters:{collectionId?:string;status?:"active"|"archived"|"trashed";prefix?:boolean;tag?:string}={}): Promise<EntityRecord[]> {
+  searchNotes(query: string,limit=50,offset=0,filters:{collectionId?:string;status?:"active"|"archived"|"trashed";prefix?:boolean}={}): Promise<EntityRecord[]> {
     return searchNotes(this.db,query,limit,offset,filters);
   }
   private matches(term:string,prefix:boolean|{prefix:boolean;column?:"terms"},options:{
-    status:"active"|"archived"|"trashed";collectionIds?:string[];sensitivities?:string[];tag?:string;limit:number;offset:number;
+    status:"active"|"archived"|"trashed";collectionIds?:string[];sensitivities?:string[];limit:number;offset:number;
   }):Promise<Row[]> { return matches(this.db,term,prefix,options); }
   private linkedFacts(personId:string,options:{collectionIds?:string[];sensitivities?:string[]}):Promise<Row[]> {
     return linkedFacts(this.db,personId,options);

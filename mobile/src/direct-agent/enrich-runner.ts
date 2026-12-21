@@ -5,7 +5,7 @@ import * as SecureStore from "expo-secure-store";
 import { useSyncExternalStore } from "react";
 import { localMemoryRepository } from "../local-memory/repository";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
-import { loadDirectConnections } from "./settings";
+import { loadDirectConnections, termsGrantKey, writeTermsGrant, type DirectConnection } from "./settings";
 import { MODEL_TERMS_SOURCE, canEnrich, enrichPending, indexTermsModel } from "./enrich";
 
 export type EnrichState = {
@@ -13,7 +13,7 @@ export type EnrichState = {
   done: number; pending: number; error: string; model: string;
 };
 const KEY = "pia.memory.index-terms.v1";
-let state: EnrichState = { loaded: false, enabled: true, running: false, done: 0, pending: 0, error: "", model: "" };
+let state: EnrichState = { loaded: false, enabled: false, running: false, done: 0, pending: 0, error: "", model: "" };
 const listeners = new Set<() => void>();
 const publish = (patch: Partial<EnrichState>) => { state = { ...state, ...patch }; listeners.forEach(l => l()); };
 export const getEnrichState = () => state;
@@ -23,10 +23,25 @@ export function useEnrichState(): EnrichState {
 
 let loading: Promise<void> | null = null;
 export const loadIndexTermsPreference = () => loading ??= SecureStore.getItemAsync(KEY)
-  .then(v => publish({ loaded: true, enabled: v !== "off" }))
+  .then(v => publish({ loaded: true, enabled: v === "on" }))
   .catch(() => publish({ loaded: true }));
 
-export async function setIndexTermsEnabled(enabled: boolean, profile?: string): Promise<void> {
+// This local grant is distinct from the portable preference. Never store a key
+// or a hash of one, including for the auxiliary model chosen by the provider.
+function recipient(c:DirectConnection) {
+  return JSON.stringify([c.id,c.provider,c.baseUrl,c.model,indexTermsModel(c).model]);
+}
+export async function termsAccess(profile:string,c:DirectConnection){
+  await loadIndexTermsPreference();
+  return state.enabled && await SecureStore.getItemAsync(termsGrantKey(profile))===recipient(c);
+}
+
+export async function setIndexTermsEnabled(enabled: boolean, profile?: string, target?:DirectConnection): Promise<void> {
+  current?.abort();
+  if(profile){
+    if(enabled && (!target || !canEnrich(target)))throw new Error("Подключение изменилось");
+    await writeTermsGrant(profile,target,enabled && target?recipient(target):null,localMemorySessionUnlocked);
+  }
   await SecureStore.setItemAsync(KEY, enabled ? "on" : "off");
   publish({ enabled, ...(enabled ? {} : { error: "" }) });
   if (enabled && profile) scheduleIndexTerms(profile, 0);
@@ -69,11 +84,21 @@ async function run(profile: string): Promise<void> {
     if (aborter.signal.aborted) return;
     const settings = connections.connections.find(c => c.id === connections.activeId);
     if (!canEnrich(settings)) { publish({ error: "Нет подключения к модели: Настройки → Модели и подключения." }); return; }
+    if(!await termsAccess(profile,settings) || aborter.signal.aborted)return;
+    // The guard runs at every transfer, including a helper retry within a batch.
+    const transport:typeof fetch=async (url,options)=>{
+      const latest=await loadDirectConnections(profile,true);
+      const active=latest.connections.find(c=>c.id===latest.activeId);
+      if(!active || recipient(active)!==recipient(settings) || active.apiKey!==settings.apiKey ||
+          !await termsAccess(profile,active) || !localMemorySessionUnlocked() || aborter.signal.aborted)
+        throw new Error("Доступ к подбору слов изменился");
+      return fetch(url,options);
+    };
     publish({ model: settings.name + " · " + indexTermsModel(settings).model });
     const repo = await localMemoryRepository(profile);
     for (let pass = 0; pass < 50 && !aborter.signal.aborted && state.enabled; pass++) {
       again = false;
-      const result = await enrichPending(repo, settings, { limit: 10, signal: aborter.signal });
+      const result = await enrichPending(repo, settings, { limit: 10, transport, signal: aborter.signal });
       if (aborter.signal.aborted) break;
       publish(await repo.indexTermsStatus(MODEL_TERMS_SOURCE));
       if (result.error) { if (!aborter.signal.aborted) publish({ error: result.error }); break; }
@@ -94,4 +119,4 @@ async function run(profile: string): Promise<void> {
 /** Test hook. */
 export function resetIndexTermsRunner() { current?.abort(); current = null; loading = null; again = false; if (timer) clearTimeout(timer); timer = null;
   currentProfile = null; requestedProfile = null; queuedProfile = null;
-  state = { loaded: false, enabled: true, running: false, done: 0, pending: 0, error: "", model: "" }; }
+  state = { loaded: false, enabled: false, running: false, done: 0, pending: 0, error: "", model: "" }; }

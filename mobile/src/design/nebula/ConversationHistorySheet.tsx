@@ -1,6 +1,6 @@
 import Feather from "@expo/vector-icons/Feather";
 import React, { useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { LiveConversation } from "../../direct-agent/chat-store";
 import { BottomSheet } from "../../components/BottomSheet";
 import { useTheme } from "../../theme";
@@ -12,7 +12,7 @@ const PAGE_SIZE = 30;
 
 /** U1 history surface. The active chat, drafts and running agent stay in ChatStore. */
 export function ConversationHistorySheet({
-  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, onSummary,
+  visible, conversations, activeId, onClose, onSelect, onDelete, onNewChat, newChatEnabled=true, onSummary, onToggleHistory,
 }: {
   visible: boolean;
   conversations: readonly LiveConversation[];
@@ -20,31 +20,23 @@ export function ConversationHistorySheet({
   onClose: () => void;
   onSelect: (conversation: LiveConversation, rowId?: string) => void;
   onDelete: (conversation: LiveConversation) => void;
+  newChatEnabled?: boolean;
   onNewChat: () => void;
+  onToggleHistory?: (conversation: LiveConversation) => void;
   onSummary?: (conversation: LiveConversation) => void;
 }) {
   const t = useTheme();
   const [query, setQuery] = useState("");
-  const [sectionFilter, setSectionFilter] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
   useEffect(() => {
-    if (!visible) { setQuery(""); setSectionFilter(null); setLimit(PAGE_SIZE); }
+    if (!visible) { setQuery(""); setLimit(PAGE_SIZE); }
   }, [visible]);
   // Build once for a given snapshot, rather than concatenate each message
   // for each character typed. Nothing is indexed outside this visible panel.
   const index = useMemo(() => visible ? indexConversationHistory(conversations) : [], [visible, conversations]);
-  const sectionOptions = useMemo(() => {
-    const names = new Map<string,string>();
-    for(const row of index) for(const change of row.conversation.rows.flatMap(r=>r.contextChange?[r.contextChange]:[])) {
-      if(change.sectionSlug && change.sectionName)names.set(change.sectionSlug,change.sectionName);
-    }
-    for(const row of index) if(row.conversation.context?.sectionSlug && !names.has(row.conversation.context.sectionSlug))
-      names.set(row.conversation.context.sectionSlug,row.conversation.context.sectionSlug);
-    return [...names].sort((a,b)=>a[1].localeCompare(b[1],"ru"));
-  },[index]);
-  const results = useMemo(() => searchConversationHistory(index, query, sectionFilter || undefined), [index, query, sectionFilter]);
+  const results = useMemo(() => searchConversationHistory(index, query), [index, query]);
   const shown = results.slice(0, limit);
-  const searching = Boolean(query.trim() || sectionFilter);
+  const searching = Boolean(query.trim());
   const changeQuery = (value: string) => { setQuery(value); setLimit(PAGE_SIZE); };
 
   return <BottomSheet visible={visible} title="Мои диалоги" onClose={onClose}>
@@ -59,16 +51,6 @@ export function ConversationHistorySheet({
         <Feather name="x" size={20} color={t.muted} />
       </Pressable> : null}
     </View>
-    {sectionOptions.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityLabel="Фильтр диалогов по разделу"
-      contentContainerStyle={{gap:6,paddingVertical:4,alignItems:"center"}}>
-      {[[null,"Все"],...sectionOptions] .map(([slug,name])=><Pressable key={slug || "all"} accessibilityRole="button"
-        accessibilityLabel={"Фильтр: "+name} accessibilityState={{selected:sectionFilter===slug}}
-        onPress={()=>{setSectionFilter(slug);setLimit(PAGE_SIZE);}}
-        style={{minHeight:36,paddingHorizontal:12,justifyContent:"center",borderRadius:18,borderWidth:1,
-          borderColor:sectionFilter===slug?t.accent:t.line,backgroundColor:sectionFilter===slug?t.soft:t.panel}}>
-        <Text style={{color:sectionFilter===slug?t.accent:t.text,fontSize:13}}>{name}</Text>
-      </Pressable>)}
-    </ScrollView> : null}
     <Text testID="chat-history-count" accessibilityLiveRegion="polite" style={{ color: t.muted, fontSize: 13 }}>
       {searching ? `Найдено диалогов: ${results.length}` : `Диалогов: ${results.length}`}
     </Text>
@@ -83,10 +65,11 @@ export function ConversationHistorySheet({
     {shown.map(({ conversation: c, preview }) => {
       const selected = c.id === activeId;
       const cannotDelete = c.busy || Boolean(c.savingDraft) || Boolean(c.deleting);
-      const target = searching ? findHistoryMessageMatch(c, query, sectionFilter || undefined) : null;
+      const target = searching ? findHistoryMessageMatch(c, query) : null;
       const date = Date.parse(c.updatedAt);
       const dateText = Number.isFinite(date) ? new Date(date).toLocaleDateString() : "";
-      return <View key={c.id} style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
+      return <View key={c.id}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
         <Pressable testID={`chat-history-item-${c.id}`} accessibilityRole="button"
           accessibilityLabel={"Открыть диалог " + c.title}
           accessibilityHint={target ? "Перейти к найденному сообщению" : undefined}
@@ -118,6 +101,15 @@ export function ConversationHistorySheet({
             borderWidth:1,borderColor:t.secondary,borderRadius:12,backgroundColor:t.panel }}>
           <Feather name="trash-2" size={19} color={t.err} />
         </Pressable>
+        </View>
+        {onToggleHistory ? <Pressable accessibilityRole="checkbox" testID={"chat-history-exclude-"+c.id}
+          accessibilityLabel={"Исключить из ответов в других чатах — "+c.title}
+          aria-checked={Boolean(c.excludeFromHistory)} accessibilityState={{checked:Boolean(c.excludeFromHistory),disabled:cannotDelete}} disabled={cannotDelete}
+          onPress={()=>onToggleHistory(c)}
+          style={{minHeight:nebulaTouch.minimum,flexDirection:"row",alignItems:"center",gap:8,opacity:cannotDelete?0.5:1}}>
+          <Feather name={c.excludeFromHistory ? "check-square" : "square"} size={20} color={t.accent}/>
+          <Text style={{color:t.secondary,flex:1}}>Исключить из ответов в других чатах</Text>
+        </Pressable> : null}
       </View>;
     })}
     {shown.length < results.length ? <View style={{ alignItems: "flex-start" }}>
@@ -127,6 +119,6 @@ export function ConversationHistorySheet({
         onPress={() => setLimit(previous => previous + PAGE_SIZE)} />
     </View> : null}
     <NebulaAction icon="plus" label="Новый диалог"
-      accessibilityLabel="Создать новый диалог" onPress={onNewChat} />
+      accessibilityLabel="Создать новый диалог" disabled={!newChatEnabled} onPress={onNewChat} />
   </BottomSheet>;
 }

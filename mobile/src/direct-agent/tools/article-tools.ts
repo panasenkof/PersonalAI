@@ -1,11 +1,19 @@
+import { preservesSelection } from "../dialogue";
+import { limited } from "./helpers";
 import type { DirectAgentOptions } from "../engine";
 import { savedArticleToolIntent, savedAiArticlePageIntent } from "../article-selection";
 import type { ToolSpec, TurnState } from "./types";
 
 /** The same bounded/cursor-checked article reader, now in one source module. */
 export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec[]{
+  const continuing=options.keepArticleScope || preservesSelection(options.prompt);
+  // Keep the semantic continuation tool for ordinary follow-ups. An explicit
+  // new window cannot be answered by replaying the old cursor.
+  const changedScope=!continuing && /(?:^|\s)(?:за (?:эт|текущ|прошл|последн|предыдущ)|на (?:эт|прошл)|новая тема|сменим тему|вместо этого|с \d)/iu.test(options.prompt);
+  const pages=limited(()=>turn.articleRequests.size>=3,"article_page_budget_exhausted",
+    "Попроси пользователя «Показать ещё». Исходные тема, даты и курсор сохранятся в диалоге.");
   return [
-    ...(options.selectArticles ? [{
+    ...(options.selectArticles && !continuing ? [{...pages,
       definition: { name: "select_local_articles",
         description: "Постранично выбрать СОХРАНЁННЫЕ ссылки на статьи по теме и календарной неделе из разрешённых стандартных заметок. Дата по умолчанию — сохранение; published = только дата, указанная самим сайтом, не независимо проверенная. Результат — МЕТАДАННЫЕ, не прочитанный текст. Для выжимки дочитай read_local_note по id/version. Не путай count с числом прочитанных материалов. Максимум 3 страницы за сообщение.",
         parameters: { type: "object", properties: {
@@ -36,7 +44,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
         Number.isSafeInteger(r.count) && Array.isArray(r.records) && typeof r.hasMore === "boolean"
         ? (r.records as unknown[]).length ? "found" as const : "empty" as const : "failed" as const,
     }] : []),
-    ...(options.selectArticles && options.articleContinuation?.nextCursor ? [{
+    ...(options.selectArticles && !changedScope && options.articleContinuation?.nextCursor ? [{...pages,
       definition: {name:"continue_local_articles",
         description:"Продолжить прежнюю сохранённую подборку статей: ИСХОДНАЯ тема, режим дат и зафиксированное календарное окно из зашифрованного диалога. Не пересчитывать неделю и не начинать с первой страницы. Только метаданные, полный текст дочитывать отдельно.",
         parameters:{type:"object",properties:{},required:[],additionalProperties:false},
@@ -72,46 +80,13 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
             !Number.isSafeInteger(budget)||Number(budget)<100||Number(budget)>2200)
           return {error:"invalid_selected_article_args"};
         const chosen=selected.slice(Number(start),Number(start)+Number(count));
-        const entries:Array<Record<string,unknown>>=[];
-        for(const [localIndex,handle] of chosen.entries()){
-          const selectedIndex=Number(start)+localIndex;
-          if(options.signal?.aborted)throw new Error("aborted");
-          try {
-            const result=await turn.verifiedSelectedArticleRead(handle,0,Number(budget));
-            const evidence=result.evidence;
-            const content=result.content, total=result.totalChars;
-            const status=!content.trim() && !result.hasMore ? "empty_saved_note" :
-              !result.hasMore && /^https?:\/\/\S+$/iu.test(content.trim()) ? "link_only" :
-              result.hasMore ? "partial_saved_note" : "complete_saved_note_text";
-            entries.push({selectedIndex,id:handle.id,version:handle.version,status,
-              title:result.title.slice(0,160),content,
-              totalChars:total,hasMore:result.hasMore,evidence});
-            if(status==="partial_saved_note"||status==="complete_saved_note_text"){
-              turn.used.set(handle.id,{id:handle.id,title:result.title.slice(0,160),via:"assistant"});
-              turn.readNotes.add(handle.id);
-            }
-          }catch(e){
-            if(options.signal?.aborted)throw e;
-            const message=(e as Error)?.message;
-            if(message==="memory_read_not_available" || message==="stale_memory_version" ||
-                message==="memory_read_not_available_or_stale"){
-              turn.articleCoverage.unavailable(handle);
-              turn.used.delete(handle.id); turn.readNotes.delete(handle.id);
-              entries.push({selectedIndex,id:handle.id,version:handle.version,status:"not_available_or_stale"});
-            }else throw e; // AppLock, damaged evidence and cancellation fail closed.
-          }
-        }
+        const batch=await turn.verifiedBatch(chosen,Number(start),Number(budget));
         const nextIndex=Number(start)+chosen.length;
         return {scope:"standard_active_article_selection",contentIncluded:true,
-          selectedCount:selected.length,checked:entries.length,startIndex:Number(start),
+          selectedCount:selected.length,checked:batch.entries.length,startIndex:Number(start),
           hasMore:nextIndex<selected.length,
           ...(nextIndex<selected.length?{nextIndex}:{}),
-          readTextCount:entries.filter(n=>n.status==="partial_saved_note"||
-              n.status==="complete_saved_note_text").length,
-          partialCount:entries.filter(n=>n.status==="partial_saved_note").length,
-          linkOnlyCount:entries.filter(n=>n.status==="link_only").length,
-          unavailableCount:entries.filter(n=>n.status==="not_available_or_stale").length,
-          entries};
+          ...batch};
       },
       verify:(r:Record<string,unknown>)=>r.scope==="standard_active_article_selection" &&
         r.contentIncluded===true && Array.isArray(r.entries) &&
@@ -141,21 +116,16 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
         (turn.usedSelectedArticleTool=true);
         const handle=selected[Number(index)];
         try{
-          const result=await turn.verifiedSelectedArticleRead(handle,Number(offset),Number(budget));
+          const result=await turn.verifiedNoteRead(handle,Number(offset),Number(budget));
           const isSingleFullRead=Number(offset)===0 && !result.hasMore;
-          const status=!result.content.trim() && isSingleFullRead ? "empty_saved_note" :
-            isSingleFullRead && /^https?:\/\/\S+$/iu.test(result.content.trim())
-              ? "link_only" : "saved_note_chunk";
-          if(status==="saved_note_chunk" && result.content.trim()){
-            turn.used.set(handle.id,{id:handle.id,title:result.title.slice(0,160),via:"assistant"});
-            turn.readNotes.add(handle.id);
-          }
+          const status=result.readCoverage==="link_only"||result.readCoverage==="empty_saved_note"
+            ? result.readCoverage : "saved_note_chunk";
           return {scope:"standard_active_article_selection",selectedIndex:Number(index),
             id:handle.id,version:handle.version,title:result.title.slice(0,160),
-            status,contentIncluded:true,content:result.content,
+            status,origin:result.origin,readCoverage:result.readCoverage,contentIncluded:true,content:result.content,
             offset:result.offset,totalChars:result.totalChars,hasMore:result.hasMore,
             ...(result.hasMore?{nextOffset:result.nextOffset}:{}),
-            evidence:result.evidence,sourceCoverage:"verified_chunk_only",
+            ...(result.linkAs?{linkAs:result.linkAs}:{}),evidence:result.evidence,sourceCoverage:"verified_chunk_only",
             savedNoteFullyRead:isSingleFullRead,originalWebPageRead:false};
         }catch(e){
           if(options.signal?.aborted)throw e;
@@ -163,7 +133,7 @@ export function articleTools(options:DirectAgentOptions,turn:TurnState):ToolSpec
           if(message==="memory_read_not_available" || message==="stale_memory_version" ||
               message==="memory_read_not_available_or_stale"){
             turn.articleCoverage.unavailable(handle);
-            turn.used.delete(handle.id); turn.readNotes.delete(handle.id);
+            turn.forgetSource(handle.id);
             return {scope:"standard_active_article_selection",selectedIndex:Number(index),
               status:"not_available_or_stale",contentIncluded:false};
           }

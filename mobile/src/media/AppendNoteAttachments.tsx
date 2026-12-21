@@ -14,10 +14,10 @@ import { NebulaAction } from "../design/nebula/components";
 import { appendNoteAttachments, MAX_ORIGINALS_PER_NOTE } from "./attachments";
 import { readableAttachmentSize } from "./attachmentPresentation";
 import { autoIndexNotePhotos83 } from "./auto-index-note-photos";
-import type { ImportFile } from "./kinds";
+import { mediaKind, type ImportFile } from "./kinds";
 
-export function AppendNoteAttachments({ profile, note, disabled, onBusyChange, onDraftChange, onSaved }: {
-  profile: string; note: EntityRecord; disabled: boolean;
+export function AppendNoteAttachments({ profile, note, disabled, reading, onBusyChange, onDraftChange, onSaved }: {
+  profile: string; note: EntityRecord; disabled: boolean; reading?:boolean;
   onBusyChange: (busy: boolean) => void; onDraftChange: (dirty: boolean) => void; onSaved: (note: EntityRecord) => void;
 }) {
   const t = useTheme();
@@ -48,7 +48,7 @@ export function AppendNoteAttachments({ profile, note, disabled, onBusyChange, o
     return () => { alive.current = false; generation.current++; abort.current?.abort(); cleanup(owned.current); owned.current = []; off(); };
   }, [profile, note.id]);
   async function pick() {
-    if (pending.current || disabled || files.length) return;
+    if (pending.current || disabled || reading || files.length) return;
     const request = generation.current;
     pending.current = true; setStage("picking"); setError(""); setNotice(""); callbacks.current.onBusyChange(true);
     let chosen: ImportFile[] = [];
@@ -64,23 +64,28 @@ export function AppendNoteAttachments({ profile, note, disabled, onBusyChange, o
     finally { pending.current = false; if (alive.current) { setStage("idle"); callbacks.current.onBusyChange(false); } }
   }
   async function save() {
-    if (pending.current || !files.length || disabled) return;
+    if (pending.current || !files.length || disabled || reading) return;
     const request = generation.current;
     pending.current = true; setStage("saving"); setError(""); callbacks.current.onBusyChange(true);
     const controller = new AbortController(); abort.current = controller;
     try {
       const updated = await appendNoteAttachments(profile, note.id, note.record_version, files, controller.signal);
-      // The attachment commit has already succeeded. Inference is independent:
-      // its failure must not claim that saved originals were lost.
-      let indexNotice = "";
-      try {
-        const result = await autoIndexNotePhotos83(profile, note.id, controller.signal);
-        if (result.pending || result.failed) indexNotice = " · Не все фото подготовлены для поиска; повторите в настройках";
-      } catch {
-        indexNotice = " · Индексация не завершена, оригиналы сохранены";
-      }
-      if (alive.current && request === generation.current) {
-        callbacks.current.onSaved(updated); setNotice(`Добавлено файлов: ${files.length}${indexNotice}`); discard();
+      if (!alive.current || request!==generation.current) return;
+      // Subscribe the card before any separate visual work can finish later
+      // than a fast text read. The original and user edits are already durable.
+      callbacks.current.onSaved(updated);
+      const saved = "Добавлено файлов: "+files.length;
+      setNotice(saved);
+      discard();
+      if (files.some(file => mediaKind(file)==="image")) {
+        let detail = "";
+        try {
+          const result = await autoIndexNotePhotos83(profile, note.id, controller.signal);
+          if (result.pending || result.failed) detail = "Не все фото готовы к поиску по изображению. Повторите в настройках.";
+        } catch {
+          detail = "Поиск по изображению пока недоступен, оригиналы сохранены.";
+        }
+        if (detail && alive.current && request===generation.current) setNotice(saved+" · "+detail);
       }
     } catch (e) {
       if (controller.signal.aborted) discard();
@@ -95,7 +100,7 @@ export function AppendNoteAttachments({ profile, note, disabled, onBusyChange, o
   return <View style={{ gap: nebulaSpacing.xs }}>
     <View style={{ alignItems: "flex-start" }}>
       <NebulaAction icon="paperclip" label={stage === "picking" ? "Выбираю файлы…" : "Добавить файлы"}
-        accessibilityLabel="Добавить файлы к заметке" disabled={disabled || stage !== "idle"}
+        accessibilityLabel="Добавить файлы к заметке" disabled={disabled || reading || stage !== "idle"}
         onPress={() => void pick()} />
     </View>
     {disabled && stage === "idle" ? <Text style={{ color: t.muted }}>Сначала сохраните изменения и завершите диктовку.</Text> : null}
@@ -103,7 +108,7 @@ export function AppendNoteAttachments({ profile, note, disabled, onBusyChange, o
     {!files.length && error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text> : null}
     <BottomSheet visible={files.length > 0} title="Добавить вложения" onClose={cancel}>
       <Text style={{ color: t.text }}>В заметку «{note.title || "Без названия"}»</Text>
-      <Text style={{ color: t.muted }}>До 10 файлов и 80 МБ вместе с сохранёнными. Оригиналы останутся на телефоне; распознавание и отправка модели не запускаются.</Text>
+      <Text style={{ color: t.muted }}>До 10 файлов и 80 МБ вместе с сохранёнными. Оригиналы останутся на телефоне. {note.record_status==="active" ? "После сохранения попробуем прочитать их без отправки в интернет." : ""}</Text>
       {files.map((item, index) => <View key={item.uri} style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
         <Text style={{ flex: 1, color: t.text }}>{item.name}{item.size ? ` · ${readableAttachmentSize(item.size)}` : ""}</Text>
         <NebulaAction icon="x" label="Убрать" size="compact" accessibilityLabel={"Убрать из добавления " + item.name}

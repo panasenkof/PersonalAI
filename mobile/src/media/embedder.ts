@@ -156,7 +156,7 @@ async function load(): Promise<TextEmbedder> {
   if (engine) return engine;
   return loading ??= (async () => {
     const saved = await readSaved();
-    if (!saved) throw new Error("Модель поиска по смыслу не скачана: Настройки → Умный поиск по памяти.");
+    if (!saved) throw new Error("Модель поиска по смыслу не скачана: Настройки → Настройки работы с памятью.");
     try {
       await verifiedVectorSpace();
       engine = await executorch().createTextEmbedder(saved.resolved);

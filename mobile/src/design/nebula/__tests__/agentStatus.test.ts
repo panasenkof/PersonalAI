@@ -7,6 +7,7 @@ const idle: NebulaHomeSignals = {
 describe("neutral and factual agent status", () => {
   it("distinguishes idle, loading, voice and errors without showing the model name", () => {
     expect(resolveNebulaStatus(idle)).toBe("Готов");
+    expect(resolveNebulaStatus({...idle, needsSetup:true})).toBe("Без модели");
     expect(resolveNebulaStatus({ ...idle, ready: false })).toBe("Загружаю");
     expect(resolveNebulaStatus({ ...idle, voicePhase: "starting" })).toBe("Включаю микрофон");
     expect(resolveNebulaStatus({ ...idle, voicePhase: "listening" })).toBe("Слушаю");

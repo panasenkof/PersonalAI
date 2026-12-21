@@ -3,7 +3,10 @@ name: PersAI native offline smoke
 ---
 - launchApp:
     clearState: true
-- runFlow: ../unlock.yaml
+- runFlow:
+    file: ../unlock.yaml
+    env:
+      AFTER_UNLOCK: "Пропустить"
 # 1. Real IME, editable composer and reachable actions after clear.
 - tapOn: "Сообщение ассистенту"
 - inputText: "Native draft"
@@ -16,10 +19,20 @@ name: PersAI native offline smoke
 - hideKeyboard
 - takeScreenshot: 01-composer
 # 2. Navigation preserves drafts and the authenticated session.
-- tapOn: "Вкладка Память"
+- tapOn: "Открыть настройки"
+- scrollUntilVisible:
+    element: "Управление памятью"
+    direction: DOWN
+- tapOn: "Управление памятью"
+- extendedWaitUntil:
+    visible: "Продолжить без восстановления"
+    timeout: 15000
+- assertVisible: "Восстановить копию"
+- tapOn: "Продолжить без восстановления"
 - assertVisible: "Добавить в память"
-- tapOn: "Вкладка Настройки"
-- tapOn: "Вкладка Главная"
+- back
+- assertVisible: "Управление памятью"
+- back
 - assertVisible: "After clear"
 # 3. Android modal opens/closes without privacy-cover oscillation.
 - tapOn: "История диалогов"
@@ -28,7 +41,11 @@ name: PersAI native offline smoke
 - tapOn: "Закрыть панель Мои диалоги"
 - assertNotVisible: "Поиск диалогов"
 # 4. Create/edit a real SQLCipher note, without network/model credentials.
-- tapOn: "Вкладка Память"
+- tapOn: "Открыть настройки"
+- scrollUntilVisible:
+    element: "Управление памятью"
+    direction: DOWN
+- tapOn: "Управление памятью"
 - tapOn: "Добавить в память"
 - tapOn: "Текст или голос"
 - tapOn:
@@ -86,11 +103,11 @@ name: PersAI native offline smoke
     id: "note-save-button"
 - takeScreenshot: 04-memory
 # 5. Settings and notes survive a full process restart.
-- tapOn: "Вкладка Настройки"
+- tapOn: "Вернуться в настройки"
 - scrollUntilVisible:
-    element: "Работа ИИ"
-    direction: DOWN
-- tapOn: "Работа ИИ"
+    element: "Лимиты и расходы"
+    direction: UP
+- tapOn: "Лимиты и расходы"
 - scrollUntilVisible:
     element: "Лимит обращений к LLM на сообщение"
     direction: DOWN
@@ -104,16 +121,23 @@ name: PersAI native offline smoke
 - tapOn: "Сохранить лимит обращений к LLM"
 - assertVisible: "Лимит сохранён. Он действует для следующих сообщений."
 - launchApp
-- runFlow: ../unlock.yaml
-- tapOn: "Вкладка Память"
+- runFlow:
+    file: ../unlock.yaml
+    env:
+      AFTER_UNLOCK: "Сообщение ассистенту"
+- tapOn: "Открыть настройки"
+- scrollUntilVisible:
+    element: "Управление памятью"
+    direction: DOWN
+- tapOn: "Управление памятью"
 - tapOn: "Открыть заметку Native smoke note"
 - assertVisible: "Edited offline content"
 - back
-- tapOn: "Вкладка Настройки"
+- tapOn: "Вернуться в настройки"
 - scrollUntilVisible:
-    element: "Работа ИИ"
-    direction: DOWN
-- tapOn: "Работа ИИ"
+    element: "Лимиты и расходы"
+    direction: UP
+- tapOn: "Лимиты и расходы"
 - scrollUntilVisible:
     element: "Лимит обращений к LLM на сообщение"
     direction: DOWN
@@ -121,7 +145,7 @@ name: PersAI native offline smoke
 - takeScreenshot: 05-persistence
 - back
 # 6. Short background round trip reuses the application session.
-- tapOn: "Вкладка Главная"
+- back
 - pressKey: Home
 - launchApp:
     stopApp: false

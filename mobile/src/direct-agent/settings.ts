@@ -23,6 +23,8 @@ export function migrateSearchProvider(value: unknown): { provider: SearchProvide
 }
 const validFolder = (value: unknown) => typeof value === "string" && /^[a-z0-9]{1,50}$/i.test(value.trim()) ? value.trim() : "";
 export type DirectAgentSettings = DirectAgentPreferences & {
+  id?: string;
+  allowHistory?: boolean;
   apiKey: string;
   /** Key of the selected search service (kept in step with `searchKeys`). */
   webSearchKey: string;
@@ -193,7 +195,7 @@ export async function clearWebSearchKey(profile: string): Promise<void> {
 }
 
 export type DirectConnection = DirectAgentSettings & { id: string; name: string };
-export type DirectConnections = { activeId: string; connections: DirectConnection[] };
+export type DirectConnections = { generation?:string|null; activeId: string; connections: DirectConnection[] };
 const CONNECTIONS_PREFIX = "pia.direct.connections.v3.";
 const manifestKey = (profile: string) => CONNECTIONS_PREFIX + keyForProfile(profile);
 const connectionKey = (profile: string, generation: string, id: string) =>
@@ -210,7 +212,7 @@ export function newDirectConnection(provider: DirectProvider, id = Crypto.random
   };
 }
 
-export async function loadDirectConnections(profile: string): Promise<DirectConnections> {
+export async function loadDirectConnections(profile: string, activeOnly=false): Promise<DirectConnections> {
   const raw = await SecureStore.getItemAsync(manifestKey(profile));
   if (!raw) {
     const legacy = await loadLegacySettings(profile);
@@ -219,7 +221,7 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
     const active = connections.find(c => c.provider === legacy.provider)!;
     // The only legacy search key was a Brave key; it is not reused for Tavily.
     Object.assign(active, legacy, { searchProvider: "tavily", webSearchKey: "" });
-    return { activeId: active.id, connections };
+    return { generation:null, activeId: active.id, connections };
   }
   try {
     const index = JSON.parse(raw) as { activeId: string; ids: string[]; generation: string };
@@ -227,7 +229,7 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
         index.ids.some(id => !validId(id)) || new Set(index.ids).size !== index.ids.length ||
         !index.ids.includes(index.activeId)) throw new Error("invalid_connections");
     const connections: DirectConnection[] = [];
-    for (const id of index.ids) {
+    for (const id of activeOnly ? [index.activeId] : index.ids) {
       const stored = await SecureStore.getItemAsync(connectionKey(profile, index.generation, id));
       if (!stored) throw new Error("connection_missing");
       const item = JSON.parse(stored) as DirectConnection & { credentialIdentity?: string };
@@ -241,6 +243,7 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
       connections.push({
         id, name: String(item.name || "Модель").slice(0, 60), provider, baseUrl,
         model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), allowWeb: item.allowWeb === true,
+        ...(item.allowHistory === true && item.credentialIdentity === identityOf({provider,baseUrl}) ? {allowHistory:true} : {}),
         searchProvider: search.provider, searchFolderId: validFolder(item.searchFolderId),
         apiKey: item.credentialIdentity === identityOf({ provider, baseUrl }) ? savedApiKey || "" : "",
         ...(() => {
@@ -252,14 +255,42 @@ export async function loadDirectConnections(profile: string): Promise<DirectConn
     // Placeholders the app created by itself (never given a key, not active, default
     // address) are hidden; the next save removes them.
     const useful = connections.filter(c => !(c.id.startsWith("default-") && !c.apiKey && c.id !== index.activeId && c.baseUrl === defaultBaseUrl(c.provider)));
-    return { activeId: index.activeId, connections: useful };
+    return { generation:index.generation, activeId: index.activeId, connections: useful };
   } catch {
     // Do not silently fall back to another credential/endpoint after corruption.
     throw new Error("Не удалось прочитать подключения. Повторите открытие настроек.");
   }
 }
 
-export async function saveDirectConnections(profile: string, value: DirectConnections): Promise<void> {
+// All writers publish one manifest. Editors carry the generation they opened.
+let writes=Promise.resolve();
+function serializeWrite<T>(write:()=>Promise<T>):Promise<T> {
+  const result=writes.then(write);
+  writes=result.then(()=>{},()=>{});
+  return result;
+}
+const revoking=new Map<string,number>();
+export const termsGrantKey=(profile:string)=>manifestKey(profile)+".terms";
+export async function writeTermsGrant(profile:string,target:DirectConnection|undefined,grant:string|null,current:()=>boolean){
+  await serializeWrite(async()=>{
+    if(!grant){await SecureStore.deleteItemAsync(termsGrantKey(profile));return;}
+    const saved=await loadDirectConnections(profile,true);
+    const c=saved.connections.find(item=>item.id===saved.activeId);
+    if(!target||!c||c.id!==target.id||c.baseUrl!==target.baseUrl||c.provider!==target.provider||
+      c.apiKey!==target.apiKey||c.model!==target.model||!current())throw changed();
+    await SecureStore.setItemAsync(termsGrantKey(profile),grant,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+  });
+}
+const changed=()=>new Error("Настройки изменились. Проверьте подключение и повторите действие.");
+
+/** Restored data is never proof of current permission to send conversation excerpts. */
+export async function saveDirectConnections(profile: string, value: DirectConnections, source?:"owner"): Promise<void> {
+  return serializeWrite(async()=>{
+    await writeConnections(profile,value,source);
+  });
+}
+
+async function writeConnections(profile:string,value:DirectConnections,source?:"owner",current=()=>true) {
   if (value.connections.length < 1 || value.connections.length > 20 ||
       new Set(value.connections.map(c => c.id)).size !== value.connections.length ||
       !value.connections.some(c => c.id === value.activeId)) throw new Error("Выберите активное подключение");
@@ -288,7 +319,8 @@ export async function saveDirectConnections(profile: string, value: DirectConnec
     if (item.allowWeb && searchProvider === "yandex" && !searchFolderId) throw new Error("Введите идентификатор каталога Yandex Cloud (folder ID)");
     if (item.allowWeb && searchProvider === "builtin" && provider !== "openai") throw new Error("Встроенный поиск доступен через OpenAI Responses");
     const { allowMemory: _legacyMemoryFlag, ...current } = item as DirectConnection & { allowMemory?: boolean };
-    return { ...current, name: item.name.trim().slice(0, 60), provider, baseUrl,
+    return { ...current, allowHistory:source==="owner" && item.allowHistory===true ? true : undefined,
+      name: item.name.trim().slice(0, 60), provider, baseUrl,
       model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), searchProvider, searchFolderId,
       apiKey: item.apiKey.trim() ? validateSecret(item.apiKey) : "",
       webSearchKey: "", searchKeys, searchSecret: JSON.stringify(searchKeys),
@@ -296,20 +328,38 @@ export async function saveDirectConnections(profile: string, value: DirectConnec
     };
   });
   const previous = await SecureStore.getItemAsync(manifestKey(profile));
+  if(source==="owner" && value.generation!==undefined &&
+      (previous ? JSON.parse(previous).generation : null)!==value.generation) throw changed();
+    // A portable preference never transfers permission to this device.
+    if(await SecureStore.getItemAsync(termsGrantKey(profile))){
+      const before=source==="owner" ? await loadDirectConnections(profile) : null;
+      const from=before?.connections.find(c=>c.id===before.activeId);
+      const to=value.connections.find(c=>c.id===value.activeId);
+      if(!from || !to || from.id!==to.id || from.apiKey!==to.apiKey || from.provider!==to.provider ||
+          from.baseUrl!==to.baseUrl || from.model!==to.model)await SecureStore.deleteItemAsync(termsGrantKey(profile));
+    }
+  const records=validated.map(({apiKey,webSearchKey,searchKeys,searchSecret,...metadata})=>
+    ({id:metadata.id,metadata:JSON.stringify(metadata),apiKey,searchSecret}));
+  await publishConnections(profile,previous,value.activeId,records,current);
+}
+
+async function publishConnections(profile:string,previous:string|null,activeId:string,
+    records:{id:string;metadata:string;apiKey:string|null;searchSecret:string|null}[],current:()=>boolean) {
   const generation = Crypto.randomUUID();
   const staged: string[] = [];
   let published = false;
   try {
-    for (const connection of validated) {
-      const key = connectionKey(profile, generation, connection.id);
-      const { apiKey, webSearchKey: _active, searchKeys: _keys, searchSecret, ...metadata } = connection;
-      for (const [storageKey, contents] of [[key, JSON.stringify(metadata)], [key + ".api", apiKey], [key + ".search", searchSecret]]) {
+    for (const {id,metadata,apiKey,searchSecret} of records) {
+      const key = connectionKey(profile, generation, id);
+      for (const [storageKey, contents] of [[key,metadata],[key+".api",apiKey],[key+".search",searchSecret]] as const) {
+        if(contents===null) continue;
         staged.push(storageKey);
         await SecureStore.setItemAsync(storageKey, contents, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
       }
     }
+    if(await SecureStore.getItemAsync(manifestKey(profile))!==previous || !current()) throw changed();
     await SecureStore.setItemAsync(manifestKey(profile), JSON.stringify({
-      generation, activeId: value.activeId, ids: validated.map(c => c.id),
+      generation, activeId, ids: records.map(c => c.id),
     }), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
     published = true;
   } finally {
@@ -327,10 +377,70 @@ export async function saveDirectConnections(profile: string, value: DirectConnec
 }
 
 export async function loadDirectSettings(profile: string): Promise<DirectAgentSettings> {
-  const value = await loadDirectConnections(profile);
+  const value = await loadDirectConnections(profile,true);
   const active = value.connections.find(c => c.id === value.activeId);
   if (!active) throw new Error("Выберите подключение в настройках");
   return active;
+}
+
+// Do not pass keys, paths or query strings to the history settings view.
+export async function loadHistoryRecipients(profile:string) {
+  const {connections,activeId,generation}=await loadDirectConnections(profile);
+  return {profile,generation,activeId,recipients:connections
+    .filter(c=>c.apiKey || anonymousLocalAllowed(c) || c.allowHistory)
+    .sort((a,b)=>Number(b.id===activeId)-Number(a.id===activeId))
+    .map(c=>({id:c.id,name:c.name,model:c.model,host:new URL(c.baseUrl).host,allowed:c.allowHistory===true}))};
+}
+export type HistoryRecipients=Awaited<ReturnType<typeof loadHistoryRecipients>>;
+
+export async function saveHistoryGrant(profile:string,view:HistoryRecipients,id:string,allowed:boolean,current:()=>boolean) {
+  const token=manifestKey(profile)+"."+id;
+  if(!allowed)revoking.set(token,(revoking.get(token) || 0)+1);
+  try {
+    return await serializeWrite(async()=>{
+      if(!current() || view.profile!==profile || !view.recipients.some(c=>c.id===id)) throw changed();
+      const saved=await loadDirectConnections(profile);
+      const target=saved.connections.find(c=>c.id===id);
+      if(!current() || !target || saved.generation!==view.generation)throw changed();
+      if(!saved.generation){
+        // A pre-manifest installation has no separate connection records yet.
+        target.allowHistory=allowed;
+        await writeConnections(profile,saved,"owner",current);
+      } else {
+        const previous=await SecureStore.getItemAsync(manifestKey(profile));
+        if(!previous || JSON.parse(previous).generation!==saved.generation) throw changed();
+        // Copy the stored records verbatim except for one permission. Do not
+        // migrate, validate or reconfigure unrelated search services here.
+        const records=[];
+        for(const entry of JSON.parse(previous).ids as string[]){
+          const key=connectionKey(profile,saved.generation,entry);
+          const [raw,apiKey,searchSecret]=await Promise.all(["",".api",".search"].map(s=>SecureStore.getItemAsync(key+s)));
+          if(!raw) throw changed();
+          const metadata=entry===id ? JSON.stringify({...JSON.parse(raw),allowHistory:allowed || undefined}) : raw;
+          records.push({id:entry,metadata,apiKey,searchSecret});
+        }
+        await publishConnections(profile,previous,saved.activeId,records,current);
+      }
+      const result=await loadHistoryRecipients(profile);
+      if(!current() || (result.recipients.find(c=>c.id===id)?.allowed ?? false)!==allowed)throw changed();
+      return result;
+    });
+  } finally {
+    if(!allowed){
+      const remaining=(revoking.get(token) || 1)-1;
+      if(remaining)revoking.set(token,remaining);
+      else revoking.delete(token);
+    }
+  }
+}
+
+/** Compare locally, without logging or persisting a second copy of credentials. */
+export async function historyGrantActive(profile:string, recipient:DirectAgentSettings) {
+  if (recipient.allowHistory!==true || !recipient.id) return false;
+  if(revoking.has(manifestKey(profile)+"."+recipient.id)) return false;
+  const active=await loadDirectSettings(profile);
+  return !revoking.has(manifestKey(profile)+"."+recipient.id) && active.allowHistory===true && active.id===recipient.id && active.provider===recipient.provider &&
+    active.model===recipient.model && active.baseUrl===recipient.baseUrl && active.apiKey===recipient.apiKey;
 }
 
 export type ProviderPreset = {

@@ -30,20 +30,3 @@ export function imageCapability(settings: Pick<DirectAgentSettings,"provider"|"b
   // Users may select arbitrary custom/server/LLM models; unknown is NOT false.
   return "unverified";
 }
-
-/** Historical messages are never removed from SQLCipher. On a known text-only
- * model we omit only the binary image parts from the outbound history and leave
- * a visible marker so neither the model nor the user treats them as reviewed.
- */
-export function historyForImageCapability<T extends {content:string;attachments?:ChatAttachment[]}>(
-  rows: T[], capability: ImageCapability,
-): T[] {
-  if (capability !== "unsupported" && capability !== "unverified") return rows;
-  return rows.map(row => {
-    if (!row.attachments?.some(f => f.kind === "image")) return row;
-    return {...row,
-      content:row.content + "\n[Изображения из этого старого сообщения не переданы: поддержка фото выбранной моделью не подтверждена.]",
-      attachments:row.attachments.filter(f => f.kind === "text"),
-    };
-  });
-}

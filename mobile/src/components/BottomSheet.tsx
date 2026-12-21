@@ -1,16 +1,18 @@
 import Feather from "@expo/vector-icons/Feather";
 import React, { useLayoutEffect } from "react";
 import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { registerApplicationModal, useApplicationVisible } from "../security/visibility";
 
 /** Modal panels account for BOTH keyboard resize and system navigation insets.
  * The backdrop and Android Back close the panel, not the underlying screen. */
-export function BottomSheet({ visible, title, onClose, children }: {
+export function BottomSheet({ visible, title, onClose, children, fullScreen }: {
+  fullScreen?:boolean;
   visible: boolean; title: string; onClose: () => void; children: React.ReactNode;
 }) {
   const appVisible = useApplicationVisible();
+  const t=useTheme();
   useLayoutEffect(() => {
     if (visible && appVisible) return registerApplicationModal();
   }, [visible, appVisible]);
@@ -21,7 +23,9 @@ export function BottomSheet({ visible, title, onClose, children }: {
   if (!appVisible || !visible) return null;
   return <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent={false} onRequestClose={close}>
     <SafeAreaProvider>
-      <SheetContent title={title} close={close}>{children}</SheetContent>
+      {fullScreen ? <SafeAreaView accessibilityViewIsModal accessibilityLabel={title} style={{flex:1,backgroundColor:t.bg}}>
+        {children}
+      </SafeAreaView> : <SheetContent title={title} close={close}>{children}</SheetContent>}
     </SafeAreaProvider>
   </Modal>;
 }
@@ -36,7 +40,7 @@ function SheetContent({ title, close, children }: { title: string; close: () => 
       <View accessibilityViewIsModal style={{ maxHeight: "85%", backgroundColor: t.panel, borderTopLeftRadius: 26, borderTopRightRadius: 26, paddingTop: 10, paddingBottom: insets.bottom }}>
         <View style={{ width: 40, height: 4, borderRadius: 2, alignSelf: "center", backgroundColor: t.line, marginBottom: 6 }} />
         <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 20, gap: 12 }}>
-          <Text style={{ flex: 1, color: t.text, fontSize: 22, fontWeight: "800" }}>{title}</Text>
+          <Text accessibilityRole="header" style={{ flex: 1, color: t.text, fontSize: 22, fontWeight: "800" }}>{title}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={"Закрыть панель " + title} style={{ minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center" }} onPress={close}>
             <Feather name="x" size={22} color={t.muted} />
           </Pressable>

@@ -1,4 +1,5 @@
-import type { ChatAttachment } from "./chat-attachments";
+import { isolatedAnalysis } from "./dialogue";
+import { attachmentLabel, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import { splitDocumentText } from "../media/document-chunks";
 import { TRUNCATED_NOTE } from "./limits";
@@ -29,9 +30,9 @@ export function planDocumentSynthesis(
   if(files.some(f=>f.kind!=="text"))throw new Error(
     "Большие документы и фотографии пока обрабатывайте отдельными сообщениями: фото не будет пропущено незаметно.");
   const parts:DocumentSynthesisPart[]=[];
-  for(const file of texts){
+  for(const [position,file] of texts.entries()){
     const chunks=splitDocumentText(file.data,DOCUMENT_SYNTHESIS_CHARS_PER_CALL);
-    chunks.forEach(p=>parts.push({file:file.name,index:p.index+1,count:chunks.length,
+    chunks.forEach(p=>parts.push({file:attachmentLabel(texts,position),index:p.index+1,count:chunks.length,
       startChar:p.startChar,endChar:p.endChar,text:p.text}));
   }
   // An explicit, modest source size is checked by the wire validator.
@@ -81,13 +82,7 @@ export async function runDocumentSynthesis(
   let requests=0;
   // Use the same configured provider/key and API as regular chat, but do not
   // fetch personal notes / web or propose facts as if file text was a memory.
-  const isolated:DirectAgentOptions={
-    ...options,settings:{...options.settings,allowWeb:false},attachments:[],history:[],
-    pendingNotes:[],previousSources:[],skipLocalMemory:true,rewrite:false,
-    lookup:async()=>[],propose:()=>undefined,searchSources:undefined,
-    read:undefined,readSource:undefined,listSources:undefined,list:undefined,count:undefined,
-    onText:undefined,maxRequests:1,contextClassificationEnabled:false,
-  };
+  const isolated=isolatedAnalysis(options);
   for(let i=0;i<plan.parts.length;i++){
     check(options.signal);
     const p=plan.parts[i];

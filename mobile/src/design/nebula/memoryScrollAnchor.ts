@@ -9,11 +9,9 @@ export type MemoryScrollAnchor = {
 
 export function memoryScrollScope(
   profile: string, collectionId: string | undefined,
-  status: "active" | "archived" | "trashed", term: string, tag?: string,
+  status: "active" | "archived" | "trashed", term: string,
 ): string {
-  // The exact-tag filter changes the SQL results just as a query/section
-  // does: a saved scroll anchor cannot spill into another tag's result set.
-  return JSON.stringify([profile, collectionId ?? null, status, term, tag ?? null]);
+  return JSON.stringify([profile, collectionId ?? null, status, term]);
 }
 
 /** Restore the same entity if present; otherwise use the nearest surviving item.

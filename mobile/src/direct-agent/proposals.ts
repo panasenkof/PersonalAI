@@ -2,8 +2,9 @@
  * actions. These handlers DO NOT write storage themselves: they reuse the
  * canonical SQLCipher move/section writers with their existing ACL/CAS guards.
  *
- * ChatRow fields and parseConversation's persisted format are unchanged.
+ * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
+import {applyCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
 import type { ChatRow } from "./conversations";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
 import { confirmInboxTriage, undoInboxTriage, type InboxTriageReceipt } from "./inbox-triage-actions";
@@ -12,7 +13,7 @@ import { confirmSectionAction, type ChatSectionProposal, type ChatSectionReceipt
 import { confirmDuplicateMerge, undoDuplicateMerge, type DuplicateMergeReceipt } from "./duplicate-merge-actions";
 import type { VerifiedDuplicateMergeRequest } from "./duplicate-merge-gate";
 
-export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes";
+export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note";
 export type ProposalCardView = {
   heading: string;
   lines: string[];
@@ -21,6 +22,7 @@ export type ProposalCardView = {
   confirmIcon: string;
   danger: boolean;
   openNoteId?: string;
+  workingLabel?: string;
 };
 export type ReceiptView = { text: string; undoable: boolean; undone: boolean };
 
@@ -30,8 +32,8 @@ export interface ProposalHandler<P, R> {
   receiptFromRow(row: ChatRow): R | undefined;
   present(proposal: P): ProposalCardView;
   presentReceipt(receipt: R): ReceiptView;
-  confirm(profile: string, proposal: P, selectedIds?: readonly string[]): Promise<R>;
-  undo?(profile: string, receipt: R): Promise<R>;
+  confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean): Promise<R>;
+  undo?(profile: string, receipt: R, active?:()=>boolean): Promise<R>;
   withReceipt(row: ChatRow, receipt: R): ChatRow;
   withoutProposal(row: ChatRow): ChatRow;
   /** The existing exact chat notice/error messages are owned by the handler. */
@@ -40,7 +42,6 @@ export interface ProposalHandler<P, R> {
   confirmErrorSuffix: string;
   undoNotice?(receipt: R): string;
   undoErrorSuffix?: string;
-  refreshSectionsAfterConfirm?: boolean;
   clearedContextSection?(receipt: R): string | undefined;
 }
 
@@ -126,7 +127,6 @@ export const sectionHandler: ProposalHandler<ChatSectionProposal, ChatSectionRec
     : receipt.verified ? "Пустой раздел «" + receipt.name + "» удалён." : "Удаление записано, но проверка результата не удалась.",
   dismissNotice: "Изменение раздела отменено. Память не изменена.",
   confirmErrorSuffix: " Действие не подтверждено. Проверьте разделы; при изменении содержимого предложите операцию заново.",
-  refreshSectionsAfterConfirm: true,
   clearedContextSection: receipt => receipt.kind === "delete" ? receipt.slug : undefined,
   withReceipt: (row, receipt) => {
     const { sectionProposal: _discard, ...rest } = row;
@@ -149,7 +149,7 @@ export const inboxTriageHandler: ProposalHandler<InboxTriageProposal,InboxTriage
     heading:"Разобрать «Входящие» — выберите записи",
     lines:proposal.items.map(item=>
       (item.displayTitle||"Заметка")+" → "+(item.targetSectionName||item.targetSectionSlug)),
-    note:"После переноса выбранные записи станут доступны помощнику. Существующие теги сохранятся. Изменение можно отменить.",
+    note:"После переноса выбранные записи станут доступны помощнику. Изменение можно отменить.",
     confirmLabel:"Применить выбранные",
     confirmIcon:"check",danger:false,
   }),
@@ -158,7 +158,7 @@ export const inboxTriageHandler: ProposalHandler<InboxTriageProposal,InboxTriage
       : "Разбор «Входящих» завершён") +
       "\nПеренесено: "+receipt.applied.length+
       (receipt.skipped.length ? "\nПропущено из-за изменившейся версии: "+receipt.skipped.length : "")+
-      (receipt.undone ? "\nРазделы, теги и уровни доступа восстановлены." : ""),
+      (receipt.undone ? "\nРазделы и уровни доступа восстановлены." : ""),
     undoable:receipt.applied.length>0&&!receipt.undone,
     undone:receipt.undone===true,
   }),
@@ -170,7 +170,7 @@ export const inboxTriageHandler: ProposalHandler<InboxTriageProposal,InboxTriage
   dismissNotice:"Предложение разбора отклонено. Записи не изменены.",
   confirmErrorSuffix:" Изменения не подтверждены: проверьте версии, права доступа и разделы.",
   undoNotice:receipt=>"Разбор отменён: "+receipt.applied.length+
-    " записей возвращены во «Входящие», восстановлены теги и доступ.",
+    " записей возвращены во «Входящие», восстановлен доступ.",
   undoErrorSuffix:" Отмена не выполнена; проверьте версии записей.",
   withReceipt:(row,receipt)=>{
     const {inboxTriageProposal:_proposal,...rest}=row;
@@ -196,11 +196,10 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
       lines:[
         "Сохранится: "+keep.title+" ("+keep.section+")",
         ...sources.map(item=>"Объединить с: "+item.title+" ("+item.section+")"),
-        "Вложений в группе: "+proposal.attachmentCount+
-        "; исходных тегов: "+proposal.sourceTagEntries,
+        "Вложений в группе: "+proposal.attachmentCount,
         "Основание: "+proposal.reason,
       ],
-      note:"Исходные записи можно вернуть отменой. Перед переносом будут снова проверены версии, уровни доступа, связи и лимит 12 уникальных тегов.",
+      note:"Исходные записи можно вернуть отменой. Перед переносом будут снова проверены версии, уровни доступа и связи.",
       confirmLabel:"Объединить "+proposal.noteIds.length+" записи",
       confirmIcon:"git-merge",danger:false,
     };
@@ -217,7 +216,7 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
   confirmNotice:receipt=>"Объединено "+receipt.mergedCount+
     " записей. Исходники и вложения можно вернуть отменой.",
   dismissNotice:"Объединение дублей отклонено. Записи не изменены.",
-  confirmErrorSuffix:" Объединение не выполнено: проверьте версии, теги, доступ и связанные сведения.",
+  confirmErrorSuffix:" Объединение не выполнено: проверьте версии, доступ и связанные сведения.",
   undoNotice:receipt=>"Объединение отменено, восстановлено "+receipt.noteIds.length+" записей.",
   undoErrorSuffix:" Отмена не выполнена, проверьте версии и вложения.",
   withReceipt:(row,receipt)=>{
@@ -230,27 +229,64 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
   },
 };
 
-/** One ordered registry. A malformed historic row that has both proposals
- * renders at most one card, matching the pre-refactor UI's section-first order.
- */
+const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
+  kind:"correct_note",
+  fromRow:row=>row.role==="assistant"?row.correctionProposal:undefined,
+  receiptFromRow:row=>row.role==="assistant"?row.correctionReceipt:undefined,
+  present:({title,change:c,transition})=>({
+    heading:transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
+    lines:[title,"Было — "+c.left+"«"+c.original+"»"+c.right,
+      "Станет — "+c.left+"«"+c.replacement+"»"+c.right],
+    note:transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
+      "Изменится только этот фрагмент, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
+    confirmLabel:transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
+  }),
+  presentReceipt:r=>({text:r.undone?"Правка отменена":"Фрагмент исправлен",
+    undoable:!r.undone,undone:Boolean(r.undone)}),
+  confirm:(profile,p,_selected,active)=>applyCorrection(profile,p,active),
+  undo:applyCorrection,
+  confirmNotice:()=>"Фрагмент заметки исправлен. Доступна отмена.",
+  dismissNotice:"Правка отклонена. Заметка не изменена.",
+  undoNotice:()=>"Правка отменена. Прежний текст восстановлен.",
+  confirmErrorSuffix:" Проверьте запись и её историю перед новой правкой.",
+  undoErrorSuffix:" Проверьте доступ и последнюю версию записи.",
+  withReceipt:({correctionProposal:_private,...row},receipt)=>({...row,correctionReceipt:receipt}),
+  withoutProposal:({correctionProposal:_private,...row})=>row,
+};
+
+// Registry order is presentation order only. A live proposal/receipt object
+// is the identity of the rendered button. It is never accepted from the model.
 export const proposalHandlers: ProposalHandler<any, any>[] = [
-  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler,
+  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler,
 ];
 
-export function rowProposal(row: ChatRow):
-  { handler: ProposalHandler<any, any>; proposal: unknown } | undefined {
-  for (const handler of proposalHandlers) {
-    const proposal = handler.fromRow(row);
-    if (proposal !== undefined) return { handler, proposal };
-  }
-  return undefined;
+export function rowProposals(row:ChatRow) {
+  return proposalHandlers.flatMap(handler=>{
+    const proposal=handler.fromRow(row);
+    return proposal ? [{handler,proposal}] : [];
+  });
 }
 
-export function rowReceipt(row: ChatRow):
-  { handler: ProposalHandler<any, any>; receipt: unknown } | undefined {
-  for (const handler of proposalHandlers) {
-    const receipt = handler.receiptFromRow(row);
-    if (receipt !== undefined) return { handler, receipt };
-  }
-  return undefined;
+export function rowReceipts(row:ChatRow) {
+  return proposalHandlers.flatMap(handler=>{
+    const receipt=handler.receiptFromRow(row);
+    return receipt ? [{handler,receipt}] : [];
+  });
+}
+
+/** Older single-card callers can omit the target only when unambiguous. */
+export function rowProposal(row:ChatRow, target?:object) {
+  const actions=rowProposals(row);
+  return target ? actions.find(a=>a.proposal===target)
+    : !row.inboxApproval && !row.correctionProposal && actions.length===1 ? actions[0] : undefined;
+}
+
+export function rowReceipt(row:ChatRow, target?:object) {
+  const receipts=rowReceipts(row);
+  return target ? receipts.find(a=>a.receipt===target)
+    : !row.correctionReceipt && receipts.length===1 ? receipts[0] : undefined;
+}
+
+export function targetsInbox(row:ChatRow, target?:object) {
+  return Boolean(row.inboxApproval && (target ? target===row.inboxApproval : !rowProposals(row).length));
 }

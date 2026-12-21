@@ -10,9 +10,9 @@ const page:DuplicateCandidatesPage={
   groups:[{fingerprint,totalCount:2,complete:true,sourceUrl:"https://example.org",
     records:[
       {id:"n1",version:2,title:"Первая",section:"Проекты",collectionId:"projects",
-        attachmentCount:1,tagCount:2},
+        attachmentCount:1},
       {id:"n2",version:3,title:"Вторая",section:"Проекты",collectionId:"projects",
-        attachmentCount:0,tagCount:3},
+        attachmentCount:0},
     ]}],
 };
 const options=(reader?:DirectAgentOptions["findDuplicates"]):DirectAgentOptions=>({
@@ -38,7 +38,7 @@ test("S9-2b: only exact discovered group stages one no-write preview",async()=>{
     .toHaveProperty("outcome","found");
   expect(await c.run("propose_merge_notes",request)).toMatchObject({
     status:"awaiting_user_confirmation",saved:false,requiresUserTap:true,
-    keepNoteId:"n2",noteCount:2,attachments:1,sourceTagEntries:5,
+    keepNoteId:"n2",noteCount:2,attachments:1,
   });
   expect(c.finish().duplicateMergeProposal).toMatchObject({
     keepNoteId:"n2",noteIds:["n2","n1"],expectedVersions:[3,2],fingerprint,

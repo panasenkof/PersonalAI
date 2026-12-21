@@ -51,6 +51,7 @@ test("9B: read selected article IDs only, with bounded pages, verified evidence 
   expect(second).toMatchObject({outcome:"read",selectedCount:8,checked:2,hasMore:false});
   expect(read).toHaveBeenCalledTimes(8);
   expect(read).toHaveBeenNthCalledWith(8,"note-7",2,0,1000);
+  catalog.finalReply("Прочитаны фрагменты. [[M1]][[M2]]");
   expect(catalog.memory().map(m=>m.id)).not.toContain("note-1");
   expect(catalog.memory().map(m=>m.id)).not.toContain("note-2");
   expect(catalog.memory().map(m=>m.id)).toContain("note-3");

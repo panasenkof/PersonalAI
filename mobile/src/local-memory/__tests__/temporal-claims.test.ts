@@ -126,3 +126,36 @@ test("historical valid time differs from record time; malformed record time reje
   expect(() => validateTemporalClaim(claim({ recordedAt: "2026-02-30T12:00:00.000Z" })))
     .toThrow("temporal_recorded_at_invalid");
 });
+
+test("GAP-1: distinguish intersecting states, coarse dates and unverified boundaries",()=>{
+  const {temporalWindowFit}=require("../temporal-claims");
+  const window=(patch:Partial<TemporalClaimCandidate>)=>temporalWindowFit(claim(patch),"2025-01-01","2025-12-31");
+  expect(window({ended:date("2025-01-01"),endConfirmed:true})).toBe("potentially_applicable");
+  expect(window({ended:date("2024-12-31"),endConfirmed:true})).toBe("outside_date");
+  expect(window({occurredOrStarted:date("2026-01-01")})).toBe("outside_date");
+  expect(window({kind:"event",occurredOrStarted:date("2024-12-31")})).toBe("outside_date");
+  const broad={...date("2025"),precision:"year" as const};
+  expect(window({kind:"event",occurredOrStarted:broad})).toBe("potentially_applicable");
+  expect(temporalWindowFit(claim({kind:"event",occurredOrStarted:broad}),"2025-03-01","2025-04-30"))
+    .toBe("boundary_uncertain");
+  const approx={...date("на рубеже лет"),precision:"approximate" as const,normalized:null};
+  expect(window({kind:"event",occurredOrStarted:approx})).toBe("boundary_uncertain");
+  expect(window({kind:"event",occurredOrStarted:null})).toBe("boundary_uncertain");
+  expect(window({kind:"event",occurredOrStarted:date("2025-02-01"),modality:"planned"})).toBe("outside_date");
+  expect(()=>temporalWindowFit(claim(),"2025-03-01","2025-02-28")).toThrow("temporal_query_date_invalid");
+});
+
+test("GAP-1: dates from an address, an identifier, a clipped edge or a missing year are not evidence",()=>{
+  const {calendarMentions}=require("../temporal-claims");
+  const content="05.02.2025 Q2025-01-03 04.03 https://example.test/2025-04-04/ 2025-04-05 2025-05-06";
+  const pos=content.indexOf("2025-04-05");
+  const result=calendarMentions({content,offset:50,hasMore:true,
+    origin:{textRanges:[{startChar:50+pos,endChar:50+content.length}]}},"2025-04-01","2025-04-06");
+  expect(result).toEqual({scope:"date_mentions_only",mentions:[{
+    day:"2025-04-05",startChar:50+pos,endChar:50+pos+10,inWindow:true}],invalid:false,limited:true});
+  expect(calendarMentions({content:"2026-03-04",offset:0,hasMore:false,origin:{kind:"link_only"}},
+     "2026-03-01","2026-03-10").mentions).toEqual([]);
+  const many=calendarMentions({content:"2025-01-01. ".repeat(20),offset:0,hasMore:false},"2025-01-01","2025-02-01");
+  expect(many.limited).toBe(true);
+  expect(many.mentions).toHaveLength(12);
+});

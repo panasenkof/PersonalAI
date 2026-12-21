@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { withUnlockedTransaction } from './transaction';
@@ -5,7 +6,7 @@ import { localMemorySessionUnlocked } from './storage';
 import { indexEntity, memoryText } from './search-index';
 import { MemoryConflictError } from './types';
 import { BULK_PURGE_NEEDS_REVIEW_SQL } from './bulk-purge-eligibility';
-import { noteTagsFromPayload, checkedNoteTags, MAX_NOTE_TAGS } from './note-tags';
+import { noteTagsFromPayload, MAX_NOTE_TAGS } from './note-tags';
 
 type SQL = Pick<SQLiteDatabase, 'getFirstAsync' | 'getAllAsync' | 'runAsync' | 'execAsync'>;
 type Row = Record<string, any>;
@@ -125,7 +126,7 @@ export async function changeNotes(db: SQL, action: NoteAction, selection: NoteSe
     if(moveGuard){
       const note=rows[0];
       const sections=await tx.getAllAsync<Row>(
-        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?)",
+        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?) AND id IN "+STANDARD_COLLECTIONS_SQL,
         [moveGuard.fromCollectionId,moveGuard.toCollectionId]);
       if(note.id!==moveGuard.noteId || note.domain!=="notes" ||
          note.record_status!=="active" ||
@@ -237,7 +238,7 @@ export async function changeNotes(db: SQL, action: NoteAction, selection: NoteSe
  */
 export type InboxTriageWriteRow = {
   noteId: string; expectedVersion: number;
-  targetSectionSlug: string; tags: string[];
+  targetSectionSlug: string;
 };
 export type InboxTriageWriteReceipt = {
   batch: string; applied: string[]; skipped: string[];
@@ -254,9 +255,8 @@ export async function applyInboxTriageNotes(
         !Number.isSafeInteger(row.expectedVersion) || row.expectedVersion < 1 ||
         typeof row.targetSectionSlug !== 'string' ||
         !/^[a-z][a-z0-9_-]{0,63}$/.test(row.targetSectionSlug) ||
-        !Array.isArray(row.tags) || row.tags.length > 5)
+        'tags' in row)
       throw new MemoryConflictError('invalid_inbox_triage_item');
-    checkedNoteTags(row.tags);
   }
   if (!localMemorySessionUnlocked())
     throw new MemoryConflictError('application_locked');
@@ -304,18 +304,9 @@ export async function applyInboxTriageNotes(
          before.collection_id!==inbox.id ||
          !['inherit','standard','sensitive'].includes(before.sensitivity))
         throw new MemoryConflictError('inbox_note_acl_changed');
-      const payload=JSON.parse(before.payload_json);
-      const newTags=checkedNoteTags(selectedRow.tags);
-      // Preserve the user's existing tags unless they exceed the canonical
-      // tag budget. Never silently discard manually assigned labels.
-      const merged=[...new Set([...noteTagsFromPayload(payload.tags),...newTags])].sort();
-      if(merged.length>MAX_NOTE_TAGS)
-        throw new MemoryConflictError('inbox_triage_too_many_tags');
-      if(merged.length)payload.tags=merged;
-      else delete payload.tags;
       ready.push({before,after:{...before,
         collection_id:destinations.get(selectedRow.noteId),
-        sensitivity:'standard',payload_json:JSON.stringify(payload),
+        sensitivity:'standard',
       }});
     }
     const participants=ready.map(entry=>entry.before.id);
@@ -353,7 +344,7 @@ export async function undoNotes(db: SQL, batch: string, moveGuard?: ChatMoveGuar
       const before=JSON.parse(revisions[0].before_json);
       const after=JSON.parse(revisions[0].after_json);
       const sections=await tx.getAllAsync<Row>(
-        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?)",
+        "SELECT id,sensitivity FROM memory_collections WHERE id IN (?,?) AND id IN "+STANDARD_COLLECTIONS_SQL,
         [moveGuard.fromCollectionId,moveGuard.toCollectionId]);
       if(before.id!==moveGuard.noteId || after.id!==moveGuard.noteId ||
          before.collection_id!==moveGuard.fromCollectionId ||

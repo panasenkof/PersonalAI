@@ -54,7 +54,7 @@ describe("Nebula Home keyboard and visual viewport", () => {
   it("closes Gboard on Send while viewport policy owns all scrolling", () => {
     const home = readFileSync(join(__dirname, "..", "..", "..", "screens", "HomeScreen.tsx"), "utf8");
     expect(home).toContain("Keyboard?.dismiss?.()");
-    expect(home).toContain("store.send(settings)");
+    expect(home).toContain("store.send(settings,approval)");
     expect(home).not.toContain("scrollToEnd(");
     expect(home).not.toContain("streamReadAnchored");
   });
@@ -70,7 +70,7 @@ describe("Nebula Home keyboard and visual viewport", () => {
     const composer = readFileSync(join(root, "components", "PromptInput.tsx"), "utf8");
     expect(home).toContain('Keyboard.addListener("keyboardDidShow"');
     expect(home).toContain('Keyboard.addListener("keyboardDidHide"');
-    expect(home).toContain("onFocusChange={setComposerFocused}");
+    // Composer focus, blur and artwork visibility are exercised by verify-mobile-ui.cjs.
     expect(home).toContain("onLayout={event =>");
     expect(home).toContain("nebulaEmptyOrbSize(artLayout)");
     expect(home).toContain("showOrb={ready}");
@@ -81,7 +81,7 @@ describe("Nebula Home keyboard and visual viewport", () => {
     expect(home).toContain('behavior={Platform.OS === "ios" ? "padding" : "height"}');
     expect(home).toContain("onContentSizeChange={viewport.onContent}");
     expect(home).toContain("artworkSize > 0 ? <NebulaHomeArtwork");
-    expect(home).toContain("store.send(settings)");
+    expect(home).toContain("store.send(settings,approval)");
     expect(home).toContain("store.stop()");
     expect(home).toContain("store.select(c.id)");
     expect(composer).toContain("onFocus={() => onFocusChange?.(true)}");

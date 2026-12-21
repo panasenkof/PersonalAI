@@ -1,3 +1,4 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 /**
  * Temporal review inbox: local, evidence-backed, bounded and standard-scope.
  *
@@ -75,7 +76,7 @@ export async function listTemporalReviewInbox(
   const where = [
     "p.status IN ('pending','deferred')",
     "src_pre.collection_id=? AND src_post.collection_id=?",
-    "col_pre.sensitivity='standard' AND col_post.sensitivity='standard'",
+    "src_pre.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "src_pre.sensitivity IN ('standard','inherit')",
     "src_post.sensitivity IN ('standard','inherit')",
     "src_pre.record_status='active' AND src_post.record_status='active'",
@@ -101,8 +102,6 @@ export async function listTemporalReviewInbox(
     "JOIN memory_temporal_claims post ON post.id=p.incoming_claim_id " +
     "JOIN memory_entities src_pre ON src_pre.id=pre.entity_id " +
     "JOIN memory_entities src_post ON src_post.id=post.entity_id " +
-    "JOIN memory_collections col_pre ON col_pre.id=src_pre.collection_id " +
-    "JOIN memory_collections col_post ON col_post.id=src_post.collection_id " +
     "WHERE " + where.join(" AND ") +
     " ORDER BY p.created_at DESC,p.id DESC LIMIT ?",
     params,

@@ -11,12 +11,10 @@ const phases: NebulaPhase[] = [
 describe("Nebula neon contour and split motion clocks (22.10.2026)", () => {
   it("runs orb at approved 5× and filament independently at 1×", () => {
     expect(NEBULA_ORB_SPEED.working).toBe(5);
-    expect(NEBULA_ORB_SPEED.compare).toBe(1);
     expect(NEBULA_FILAMENT_SPEED).toBe(1);
     for (const phase of phases) {
-      expect(getNebulaMotionParameters(phase, 5).lineSpeed).toBe(1);
-      expect(getNebulaMotionParameters(phase, 1).lineSpeed).toBe(1);
-      expect(getNebulaMotionParameters(phase, 5).thinking).toBe(phase === "thinking" ? 1 : 0);
+      expect(getNebulaMotionParameters(phase).lineSpeed).toBe(1);
+      expect(getNebulaMotionParameters(phase).thinking).toBe(phase === "thinking" ? 1 : 0);
     }
   });
   it("does not draw a filament in the idle phase", () => {
@@ -26,10 +24,10 @@ describe("Nebula neon contour and split motion clocks (22.10.2026)", () => {
   });
   it("assigns exact approved color and brightness to six non-idle phases", () => {
     const expected: Partial<Record<NebulaPhase, [string, number]>> = {
-      listening: ["#3DE7DB", .55],
-      transcribing: ["#529CFF", .45],
-      thinking: ["#BE6DFF", .70],
-      responding: ["#39D1FF", .60],
+      listening: ["#55DDFF", 1.12],
+      transcribing: ["#D099FF", 1.12],
+      thinking: ["#49F5AB", 1.12],
+      responding: ["#FFCE63", 1.04],
       offline: ["#7288A9", .25],
       error: ["#FF6195", .75],
     };
@@ -75,21 +73,15 @@ describe("Nebula neon contour and split motion clocks (22.10.2026)", () => {
     for (const name of ["membraneA", "membraneB", "membraneC", "membraneD", "membraneE"])
       expect(NEBULA_HYBRID_SKSL).toContain(name);
   });
-  it("separates B+C clock and filament clock, preserving energy/brightness", () => {
-    const component = readFileSync(join(__dirname, "..", "NebulaSkiaExperiment.tsx"), "utf8");
-    const lab = readFileSync(join(__dirname, "..", "NebulaSkiaLabScreen.tsx"), "utf8");
+  it("separates B+C clock and filament clock, using the approved working speed", () => {
+    const component = readFileSync(join(__dirname, "..", "NebulaOrb.native.tsx"), "utf8");
     expect(component).toContain("clock.value * 0.001 * orbSpeed");
     expect(component).toContain("clock.value * 0.001 * lineSpeed");
     expect(component).toContain("uThinking: thinking");
+    expect(getNebulaMotionParameters("thinking").orbSpeed).toBe(5);
     expect(component).toContain("const energy = NEBULA_ENERGY[phase];");
-    expect(component).toContain('previewSpeed?: NebulaOrbSpeed;');
     expect(component).toContain('function StaticSkiaOrb(');
     expect(component).toContain('...getFilamentUniforms(phase, false)');
-    expect(lab).toContain("NEBULA_ORB_SPEED.working");
-    expect(lab).toContain("NEBULA_ORB_SPEED.compare");
-    expect(lab).toContain("Сфера ×1 — сравнить");
-    expect(lab).toContain("Нить ×");
-    expect(lab).not.toContain("Проверка движения ×5");
   });
   it("boosts thinking deformation and pulse without making the filament faster", () => {
     expect(NEBULA_THINKING_TUNING.contourAmplitudeMultiplier).toBeCloseTo(1.2);

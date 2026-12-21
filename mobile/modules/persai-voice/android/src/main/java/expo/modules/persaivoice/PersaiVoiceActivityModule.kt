@@ -65,13 +65,16 @@ class PersaiVoiceActivityModule : Module() {
         payload.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
           ?.firstOrNull { !it.isNullOrBlank() }
           ?.trim()
-          ?.take(MAX_TRANSCRIPT_CHARS)
           .orEmpty()
       } catch (e: Exception) {
         promise.reject("E_VOICE_RESULT", "Could not read speech recognition result", e)
         return@OnActivityResult
       }
 
+      if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+        promise.resolve(mapOf("status" to "too_long"))
+        return@OnActivityResult
+      }
       promise.resolve(mapOf(
         "status" to if (transcript.isNotEmpty()) "recognized" else "empty",
         "transcript" to transcript

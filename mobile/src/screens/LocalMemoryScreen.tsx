@@ -3,6 +3,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Crypto from "expo-crypto";
+import {Hint} from "../setup/Hint";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, FlatList, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { memoryScrollReloadCount, memoryScrollRowIndex, memoryScrollScope, type MemoryScrollAnchor } from "../design/nebula/memoryScrollAnchor";
@@ -20,7 +21,6 @@ import { nebulaSpacing, nebulaRadii, nebulaTouch } from "../design/nebula/tokens
 import { MemoryCover, purgeLegacyCoverCache } from "../media/MemoryCover";
 import { memoryDisplayTitle, memoryNoteHasPhoto, memoryNoteType } from "../design/nebula/memoryNotePresentation";
 import { MemoryNoteCard, MEMORY_GRID_MEDIA_HEIGHT } from "../design/nebula/MemoryNoteCard";
-import { MemoryTypeIcon } from "../design/nebula/MemoryTypeIcon";
 import { NebulaAction } from "../design/nebula/components";
 import { loadMemoryLibraryView, saveMemoryLibraryView } from "../design/nebula/memoryViewPreference";
 
@@ -28,7 +28,6 @@ import { mergeText, noteUndoLabel, type NoteAction } from "../local-memory/note-
 import { scheduleVectors } from "../media/vector-runner";
 import type { MemoryReviewBatchPreview, MemoryReviewAction, MemoryReviewGuard, MemoryHygieneSuggestions, MemoryHygieneSuggestedGroup } from "../local-memory/hygiene";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
-import { MemoryTagFacet } from "../design/nebula/MemoryTagFacet";
 
 export function LocalMemoryScreen() {
   const t = useTheme(); const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
@@ -43,6 +42,7 @@ export function LocalMemoryScreen() {
   const [actionsOpen, setActionsOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<"trash" | "purge" | null>(null);
   const [contextNote, setContextNote] = useState<EntityRecord | null>(null);
+  const [searchHelp,showHelp]=useState(false);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [trashCount, setTrashCount] = useState(0);
   const [trashPreview, setTrashPreview] = useState<TrashPurgeSnapshot | null>(null);
@@ -56,7 +56,6 @@ export function LocalMemoryScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [collectionMenu, setCollectionMenu] = useState(false);
   const [reparentId, setReparentId] = useState<string | null>(null);
-  const [collectionCards, setCollectionCards] = useState<CollectionRecord[]>([]);
   const [visibleIds, setVisibleIds] = useState<Set<string>>(new Set());
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 10 }).current;
   const listRef = useRef<FlatList<EntityRecord>>(null);
@@ -88,11 +87,10 @@ export function LocalMemoryScreen() {
   const hygieneGeneration = useRef(0);
   const [undo, setUndo] = useState("");
   const [search, setSearch] = useState(""); const [term, setTerm] = useState("");
-  const [tagFilter, setTagFilter] = useState<string | undefined>();
   // Async deletion checks the CURRENT UI scope, never a stale closure captured
   // when the user first tapped the confirmation button.
-  const trashScope = useRef({ status, search, term, selecting, collectionId, tagFilter });
-  trashScope.current = { status, search, term, selecting, collectionId, tagFilter };
+  const trashScope = useRef({ status, search, term, selecting, collectionId });
+  trashScope.current = { status, search, term, selecting, collectionId };
   const [notes, setNotes] = useState<EntityRecord[]>([]); const [more, setMore] = useState(false);
   const selectedNotes = contextNote ? [contextNote] : selectedIds.map(id => notes.find(n => n.id === id)).filter((note): note is EntityRecord => Boolean(note));
   const reviewNotes = suggestedReviewNotes ?? selectedNotes;
@@ -101,7 +99,7 @@ export function LocalMemoryScreen() {
   const [error, setError] = useState(""); const [retry, setRetry] = useState(0);
   const [sectionOpen, setSectionOpen] = useState(false); const [sectionName, setSectionName] = useState("");
   const repository = useRef<SqliteMemoryRepository | null>(null); const generation = useRef(0);
-  const scope = memoryScrollScope(profile, collectionId, status, term, tagFilter);
+  const scope = memoryScrollScope(profile, collectionId, status, term);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   loadedCount.current = notes.length;
@@ -153,12 +151,12 @@ export function LocalMemoryScreen() {
   useEffect(() => {
     // Invalidate a reviewed destructive action immediately when the user
     // starts searching/selecting, not 250 ms later when term is debounced.
-    if (search || selecting || tagFilter) {
+    if (search || selecting) {
       trashEpoch.current++;
       setTrashPreview(null); setTrashConfirm(false);
     }
-  }, [search, selecting, tagFilter]);
-  useEffect(() => { listAnchors.current.clear(); pendingAnchor.current = null; purgeHasCompleted.current = false; setBusy(false); setCollectionId(undefined); setSearch(""); setStatus("active"); setTagFilter(undefined); setCollections([]); setNotes([]); setCollectionCards([]); setSelectedIds([]); setSelecting(false); setCounts({}); setVisibleIds(new Set()); }, [profile]);
+  }, [search, selecting]);
+  useEffect(() => { listAnchors.current.clear(); pendingAnchor.current = null; purgeHasCompleted.current = false; setBusy(false); setCollectionId(undefined); setSearch(""); setStatus("active"); setCollections([]); setNotes([]); setSelectedIds([]); setSelecting(false); setCounts({}); setVisibleIds(new Set()); }, [profile]);
   useEffect(() => {
     // A first visit still defaults to a two-column library where space permits.
     // An asynchronous preference read may not override an immediate user tap.
@@ -201,25 +199,22 @@ export function LocalMemoryScreen() {
       while (page.length < target) {
         if (request !== generation.current) return;
         const size = Math.min(100, target - page.length);
-        const batch = await db.searchNotes(term, size, page.length, { collectionId, status, ...(tagFilter ? {tag:tagFilter} : {}) });
+        const batch = await db.searchNotes(term, size, page.length, { collectionId, status });
         page.push(...batch);
         if (batch.length < size) break;
       }
       if (request !== generation.current) return;
       setTrashCount(deletedTotal);
       setCounts(totals); repository.current = db; void db.lastNoteOperation().then(value => { if (request === generation.current) setUndo(purgeHasCompleted.current ? "" : value); }).catch(() => {}); setCollections(sections); setNotes(page); setMore(page.length === target);
-      const shownSections = sections.filter(c => (c.parent_id ?? null) === (collectionId ?? null));
-      if (!term && status === "active") setCollectionCards(shownSections);
-
     }).catch(e => { if (request === generation.current) { repository.current = null; setError(memoryErrorMessage(e)); } })
       .finally(() => { if (request === generation.current) setLoading(false); });
     return () => { generation.current++; repository.current = null; };
-  }, [profile, term, collectionId, status, tagFilter, retry]));
+  }, [profile, term, collectionId, status, retry]));
   useEffect(() => onLocalMemorySessionChange(unlocked => {
     if (!unlocked) {
       // Discard private navigation identities on lock, in addition to the
       // current global purge snapshot.
-      listAnchors.current.clear(); pendingAnchor.current = null; setTagFilter(undefined);
+      listAnchors.current.clear(); pendingAnchor.current = null;
       if (restoreTimer.current) clearTimeout(restoreTimer.current);
       restoreTimer.current = null;
       trashEpoch.current++;
@@ -378,8 +373,8 @@ export function LocalMemoryScreen() {
       if (profile) scheduleVectors(profile);
     } catch (e) { setError(memoryErrorMessage(e)); } finally { setBusy(false); }
   }
-  useEffect(() => { trashEpoch.current++; setTrashPreview(null); setTrashConfirm(false); setTrashMessage(""); setTrashProgress(0); setSelectedIds([]); setSelecting(false); setActionsOpen(false); setConfirmation(null); setNotes([]); setContextNote(null); setMoveOpen(false); setMergeOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); hygieneGeneration.current++; setHygieneReviewOpen(false); setHygieneSuggestionsOpen(false); setHygieneSuggestions(null); setSuggestedReviewNotes(null); setHygieneExcluded([]); setHygienePreview(null); setHygieneConfirm(false); setHygienePolicyItem(null); setHygieneAction("archive"); }, [profile, collectionId, term, status, tagFilter]);
-  function openAll() { setStatus("active"); setCollectionId(undefined); setSearch(""); setTerm(""); setTagFilter(undefined); setSelectedIds([]); setSelecting(false); }
+  useEffect(() => { trashEpoch.current++; setTrashPreview(null); setTrashConfirm(false); setTrashMessage(""); setTrashProgress(0); setSelectedIds([]); setSelecting(false); setActionsOpen(false); setConfirmation(null); setNotes([]); setContextNote(null); setMoveOpen(false); setMergeOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); hygieneGeneration.current++; setHygieneReviewOpen(false); setHygieneSuggestionsOpen(false); setHygieneSuggestions(null); setSuggestedReviewNotes(null); setHygieneExcluded([]); setHygienePreview(null); setHygieneConfirm(false); setHygienePolicyItem(null); setHygieneAction("archive"); }, [profile, collectionId, term, status]);
+  function openAll() { setStatus("active"); setCollectionId(undefined); setSearch(""); setTerm(""); setSelectedIds([]); setSelecting(false); }
   function openStatus(value: typeof status) { openAll(); setStatus(value); }
   const isInSubtree = (id: string, ancestorId: string): boolean => {
     const byId = new Map(collections.map(c=>[c.id,c]));
@@ -410,7 +405,7 @@ export function LocalMemoryScreen() {
     if (status !== "active") { openAll(); return; }
     const parentId = collections.find(c => c.id === collectionId)?.parent_id;
     setCollectionId(parentId ?? undefined);
-    setSearch(""); setTerm(""); setTagFilter(undefined);
+    setSearch(""); setTerm("");
   }
   const cancelSelection = useCallback(() => {
     setSelectedIds([]); setSelecting(false); setActionsOpen(false); setConfirmation(null); setContextNote(null);
@@ -428,19 +423,15 @@ export function LocalMemoryScreen() {
         if (!busy) setSearch("");
         return true;
       }
-      if (tagFilter) {
-        if (!busy) setTagFilter(undefined);
-        return true;
-      }
       if (status !== "active" || collectionId) {
         if (!busy) openParent();
         return true;
       }
-      return false;
+      return busy;
     });
     return () => sub.remove();
   }, [selecting, busy, actionsOpen, moveOpen, mergeOpen, hygieneReviewOpen,
-    hygieneSuggestionsOpen, addOpen, menuOpen, collectionMenu, reparentId, sectionOpen, trashPreview, search, tagFilter, status, collectionId, cancelSelection]));
+    hygieneSuggestionsOpen, addOpen, menuOpen, collectionMenu, reparentId, sectionOpen, trashPreview, search, status, collectionId, cancelSelection]));
   function toggleSelection(id: string) {
     if (busy || loading) return;
     if (!selectedIds.includes(id) && selectedIds.length >= 100) { setError("За один раз можно выбрать до 100 записей."); return; }
@@ -458,7 +449,7 @@ export function LocalMemoryScreen() {
   }
   async function inspectWholeTrash() {
     if (!repository.current || busy || trashRunning.current || loading ||
-        status !== "trashed" || selecting || search || term || collectionId || tagFilter || !localMemorySessionUnlocked()) return;
+        status !== "trashed" || selecting || search || term || collectionId || !localMemorySessionUnlocked()) return;
     const epoch = ++trashEpoch.current, request = generation.current;
     const currentProfile = profile, db = repository.current;
     setBusy(true); setError(""); setTrashMessage(""); setTrashConfirm(false); setTrashPreview(null);
@@ -483,14 +474,14 @@ export function LocalMemoryScreen() {
   async function emptyWholeTrash() {
     const snapshot = trashPreview, db = repository.current;
     if (!snapshot?.items.length || !db || !trashConfirm || busy || trashRunning.current ||
-        status !== "trashed" || selecting || search || term || collectionId || tagFilter || !localMemorySessionUnlocked()) return;
+        status !== "trashed" || selecting || search || term || collectionId || !localMemorySessionUnlocked()) return;
     trashRunning.current = true;
     const epoch = trashEpoch.current, request = generation.current, currentProfile = profile;
     const allowed = () => {
       const scope = trashScope.current;
       return epoch === trashEpoch.current && request === generation.current &&
         viewProfile.current === currentProfile && scope.status === "trashed" &&
-        !scope.search && !scope.term && !scope.selecting && !scope.collectionId && !scope.tagFilter &&
+        !scope.search && !scope.term && !scope.selecting && !scope.collectionId &&
         localMemorySessionUnlocked();
     };
     setBusy(true); setError(""); setTrashProgress(0);
@@ -532,7 +523,7 @@ export function LocalMemoryScreen() {
     if (!repository.current || busy) return;
     const request = generation.current; setBusy(true);
     try {
-      const page = await repository.current.searchNotes(term, 50, notes.length, { collectionId, status, ...(tagFilter ? {tag:tagFilter} : {}) });
+      const page = await repository.current.searchNotes(term, 50, notes.length, { collectionId, status });
       if (request === generation.current) { setNotes(prev => [...prev, ...page]); setMore(page.length === 50); }
     } catch (e) { if (request === generation.current) setError(memoryErrorMessage(e)); }
     finally { setBusy(false); }
@@ -552,16 +543,20 @@ export function LocalMemoryScreen() {
   }
   const button = { minHeight: 48, justifyContent: "center" as const, alignItems: "center" as const, borderRadius: 16, paddingHorizontal: 16 };
   const actionButton = { ...button, alignItems: "flex-start" as const, borderBottomWidth: 1, borderBottomColor: t.line };
-  return <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top }}>
+  return <View style={{ flex: 1, backgroundColor: t.bg, paddingTop: insets.top,
+    paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }}>
     {selecting ? <View testID="memory-selection-toolbar" style={{ paddingHorizontal: 16, backgroundColor: t.panel, borderBottomWidth: 1, borderBottomColor: t.line, flexDirection: "row", alignItems: "center", flexWrap: "wrap", minHeight: 56, gap: 4 }}>
       <NebulaAction icon="x" label="Отмена" size="compact" accessibilityLabel="Отменить выбор записей" onPress={cancelSelection} disabled={busy} />
       <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: t.text }}>Выбрано: {selectedIds.length}</Text>
       <NebulaAction icon="more-horizontal" label="Действия" accessibilityLabel="Действия с выбранными записями" variant="primary" onPress={() => setActionsOpen(true)} disabled={busy || !selectedIds.length} />
     </View> : <View testID="memory-normal-toolbar" style={{ paddingHorizontal: 16, minHeight: 56, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs }}>
-          {status !== "active" || collectionId ? <Pressable accessibilityRole="button" accessibilityLabel={status !== "active" || !collections.find(c => c.id === collectionId)?.parent_id ? "Ко всем записям" : "На уровень выше"} disabled={busy} onPress={openParent}
+          <Pressable accessibilityRole="button"
+            accessibilityLabel={status === "active" && !collectionId ? "Вернуться в настройки" :
+              status !== "active" || !collections.find(c => c.id === collectionId)?.parent_id ? "Ко всем записям" : "На уровень выше"}
+            disabled={busy} onPress={status !== "active" || collectionId ? openParent : () => navigation.goBack()}
             style={{ ...button, paddingHorizontal: nebulaSpacing.sm, minWidth: nebulaTouch.minimum }}>
             <Feather name="arrow-left" size={22} color={t.secondary} />
-          </Pressable> : null}
+          </Pressable>
           <Text accessibilityRole="header" numberOfLines={2} style={{ flex: 1, color: t.text, fontSize: 26, fontWeight: "800" }}>
             {status === "archived" ? "Архив" : status === "trashed" ? "Корзина" :
               collectionId ? collections.find(c => c.id === collectionId)?.name || "Раздел" : "Память"}
@@ -611,45 +606,11 @@ export function LocalMemoryScreen() {
             <Feather name="x" size={20} color={t.muted} />
           </Pressable> : null}
         </View>
-        <MemoryTagFacet key={profile+":"+(collectionId??"all")+":"+status}
-          repository={repository.current} profile={profile} collectionId={collectionId}
-          status={status} tag={tagFilter} disabled={selecting || busy || loading}
-          onTagChange={setTagFilter} onError={setError} />
-        {status === "active" && !term && !collectionId && !selecting ? <View testID="memory-quick-sections"
-          style={{ flexDirection: "row", flexWrap: "wrap", gap: nebulaSpacing.xl }}>
-          <NebulaAction testID="memory-open-archive" icon="archive" label="Архив" size="compact"
-            accessibilityLabel="Открыть архив" disabled={busy || loading} onPress={() => openStatus("archived")} />
-          <NebulaAction testID="memory-open-trash" icon="trash-2" label="Корзина" size="compact"
-            accessibilityLabel="Открыть корзину" disabled={busy || loading} onPress={() => openStatus("trashed")} />
-        </View> : null}
-        {!term && status === "active" ? <>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: t.text, fontSize: 18, fontWeight: "700" }}>{collectionId ? "Подразделы" : "Разделы памяти"}</Text>
-            <NebulaAction icon="grid" label="Разделы" size="compact" accessibilityLabel="Все разделы" disabled={selecting} onPress={() => setCollectionMenu(true)} />
-          </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: nebulaSpacing.sm }}>
-            {collectionCards.map(c => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={"Раздел " + collectionPath(c, collections)}
-              disabled={selecting} accessibilityState={{ disabled: selecting }} onPress={() => setCollectionId(c.id)}
-              style={{ width: Math.min(width - 48, 176 * Math.min(fontScale, 1.3)),
-                minHeight: nebulaTouch.minimum + nebulaSpacing.md, padding: nebulaSpacing.sm,
-                flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm,
-                borderRadius: nebulaRadii.field, backgroundColor: t.panel, borderWidth: 1, borderColor: t.line }}>
-              <View style={{ width: 40, height: 40, flexShrink: 0, borderRadius: nebulaRadii.chip,
-                backgroundColor: t.soft, justifyContent: "center", alignItems: "center" }}>
-                <MemoryTypeIcon size={28} name={c.slug === "people" ? "person" : c.slug === "preferences" ? "preference" : c.slug === "events" ? "event" : "folder"} />
-              </View>
-              <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text numberOfLines={2} style={{ color: t.text, fontWeight: "700", fontSize: 15 }}>{c.name}</Text>
-                <Text numberOfLines={1} style={{ color: t.muted, fontSize: 13 }}>Записей: {counts[c.id] ?? 0}</Text>
-              </View>
-            </Pressable>)}
-          </ScrollView>
-        </> : null}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <Text testID={status === "trashed" ? "trash-total-counter" : undefined}
             style={{ flex: 1, minWidth: 80,
               color: t.text, fontSize: 18, fontWeight: "700" }}>
-            {term || tagFilter ? "Результаты фильтра" : status === "archived" ? "Записи в архиве" :
+            {term ? "Результаты фильтра" : status === "archived" ? "Записи в архиве" :
               status === "trashed" ? trashPurgeCountLabel(trashCount) : collectionId ? "Записи раздела" : "Недавнее"}
           </Text>
           {status === "active" && width >= 350 && fontScale < 1.4 ?
@@ -657,7 +618,7 @@ export function LocalMemoryScreen() {
               accessibilityLabel={grid ? "Показать списком" : "Показать плитками"}
               disabled={selecting} onPress={switchMemoryView} /> : null}
         </View>
-        {status === "trashed" && !term && !search && !selecting && !collectionId && !tagFilter &&
+        {status === "trashed" && !term && !search && !selecting && !collectionId &&
           trashCount > 0 && !loading ? <View style={{ alignItems: "flex-start", paddingVertical: 4 }}>
           <NebulaAction testID="memory-empty-trash" icon="trash-2" label="Очистить"
             variant="danger" size="compact" accessibilityLabel="Очистить всю корзину"
@@ -694,9 +655,11 @@ export function LocalMemoryScreen() {
     {loading ? <ActivityIndicator accessibilityLabel="Загрузка записей" /> : null}
 </View>} data={notes} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       contentContainerStyle={{ paddingHorizontal: nebulaSpacing.md, paddingBottom: nebulaSpacing.xl, gap: nebulaSpacing.sm, flexGrow: 1 }}
-      ListEmptyComponent={!loading && !error ? <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 }}><Feather name={term || tagFilter ? "search" : "book-open"} size={40} color={t.secondary} />
-        <Text style={{ color: t.text, fontSize: 20, fontWeight: "700", textAlign: "center" }}>{term || tagFilter ? "Ничего не найдено" : status === "archived" ? "Архив пуст" : status === "trashed" ? "Корзина пуста" : "Начните с важного"}</Text>
-        <Text style={{ color: t.muted, textAlign: "center", lineHeight: 21 }}>{term || tagFilter ? (tagFilter ? "Проверьте тег или снимите фильтр." : "Попробуйте другой поисковый запрос.") : status === "trashed" ? "Здесь будут удалённые заметки, пока вы их не восстановите." : status === "archived" ? "Здесь хранятся записи, которые вы отправили в архив. Их можно вернуть в обычную память." : "Создайте запись или добавьте сведения из файла."}</Text>
+      ListEmptyComponent={!loading && !error ? <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 }}><Feather name={term ? "search" : "book-open"} size={40} color={t.secondary} />
+        <Text style={{ color: t.text, fontSize: 20, fontWeight: "700", textAlign: "center" }}>{term ? "Ничего не найдено" : status === "archived" ? "Архив пуст" : status === "trashed" ? "Корзина пуста" : "Начните с важного"}</Text>
+        <Text style={{ color: t.muted, textAlign: "center", lineHeight: 21 }}>{term ? "Попробуйте другой поисковый запрос." : status === "trashed" ? "Здесь будут удалённые заметки, пока вы их не восстановите." : status === "archived" ? "Здесь хранятся записи, которые вы отправили в архив. Их можно вернуть в обычную память." : "Создайте запись или добавьте сведения из файла."}</Text>
+        {!!term && status==="active" && !searchHelp && <NebulaAction label="Помощь с поиском" onPress={()=>showHelp(true)}/>}
+        {term && searchHelp && <SearchHelp/>}
         {!term && status !== "active" ? <NebulaAction icon="arrow-left" label="Вернуться в память" onPress={openAll} /> : null}
       </View> : null}
       renderItem={({ item }) => <View style={{ flex: 1, maxWidth: columns === 2 ? "50%" : "100%" }}><MemoryNoteCard note={item} grid={columns === 2}
@@ -954,7 +917,7 @@ export function LocalMemoryScreen() {
         accessibilityLabel={label} accessibilityHint={hint} onPress={() => {
           setAddOpen(false);
           if (source === "text") navigation.navigate("MemoryNote", { collectionId });
-          else navigation.navigate("MemoryImport", { source, collectionId });
+          else navigation.navigate("MemoryImport", { source, collectionId, manual: true });
         }} style={({pressed}) => ({flexDirection:"row", alignItems:"center", gap:14,
           padding:12, minHeight:56, borderRadius:16, backgroundColor:pressed ? t.line : t.soft})}>
         <Feather name={icon} size={21} color={t.secondary}/>
@@ -963,7 +926,12 @@ export function LocalMemoryScreen() {
       </Pressable>)}
     </BottomSheet>
     <BottomSheet visible={menuOpen && status === "active"} title="Инструменты памяти" onClose={() => setMenuOpen(false)}>
-      <Text style={{ color: t.muted }}>Ревизия</Text>
+      <NebulaAction icon="folder" label="Разделы" accessibilityLabel="Все разделы" disabled={loading}
+        onPress={() => { setMenuOpen(false); setCollectionMenu(true); }} />
+      <NebulaAction icon="archive" label="Архив" accessibilityLabel="Открыть архив" disabled={loading}
+        onPress={() => { setMenuOpen(false); openStatus("archived"); }} />
+      <NebulaAction icon="trash-2" label="Корзина" accessibilityLabel="Открыть корзину" disabled={loading}
+        onPress={() => { setMenuOpen(false); openStatus("trashed"); }} />
       <Pressable accessibilityRole="button" accessibilityLabel="Найти группы для проверки памяти"
         disabled={busy} style={{ ...button, alignItems: "flex-start" }}
         onPress={() => {setMenuOpen(false);void openHygieneSuggestions();}}>
@@ -981,6 +949,7 @@ export function LocalMemoryScreen() {
           style={{...actionButton,flex:1,paddingLeft:Math.min(depth,4)*12+12}}
           onPress={() => { openAll(); setCollectionId(c.id); setCollectionMenu(false); }}>
           <Text style={{color:t.text}}>{depth ? "↳ " : ""}{c.name}</Text>
+          <Text style={{color:t.muted,fontSize:13}}>Записей: {counts[c.id] ?? 0}</Text>
           {depth > 0 ? <Text numberOfLines={1} style={{color:t.muted,fontSize:12}}>{path}</Text> : null}
         </Pressable>
         <NebulaAction icon="move" size="compact" label="Переместить"
@@ -1037,7 +1006,7 @@ export function LocalMemoryScreen() {
         label={mergeItemsExpanded ? "Свернуть список записей" : "Показать все выбранные записи · " + selectedNotes.length}
         onPress={() => setMergeItemsExpanded(value => !value)} /> : null}
       <Text style={{ color: t.muted, lineHeight: 20 }}>
-        Основная сохранит название и получит тексты и вложения остальных, их теги и ссылки.
+        Основная сохранит название и получит тексты и вложения остальных и их ссылки.
         Отмена вернёт оригиналы и ссылки исходным записям, если они не изменились.
         При связанных фактах или наблюдениях объединение отклоняется.
         Противоречия не исправляются автоматически.
@@ -1071,3 +1040,28 @@ export function LocalMemoryScreen() {
 
 
 
+
+function SearchHelp(){
+  const n=useNavigation<NativeStackNavigationProp<RootStackParams>>();
+  const t=useTheme();
+  const profile=useProfile();
+  const [offer,set]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    void (async()=>{
+      const {loadDirectConnections}=await import("../direct-agent/settings");
+      const {canEnrich,MODEL_TERMS_SOURCE}=await import("../direct-agent/enrich");
+      const {termsAccess}=await import("../direct-agent/enrich-runner");
+      const saved=await loadDirectConnections(profile,true);
+      const c=saved.connections.find(item=>item.id===saved.activeId);
+      if(!c||!canEnrich(c)||await termsAccess(profile,c))return;
+      const count=await (await localMemoryRepository(profile)).indexTermsStatus(MODEL_TERMS_SOURCE);
+      if(active && count.pending>0)set(true);
+    })().catch(()=>{});
+    return ()=>{active=false;};
+  },[profile]);
+  return <View style={{gap:8}}>
+    <Text style={{color:t.muted}}>Попробуйте одно ключевое слово или настройте поиск по смыслу.</Text>
+    {offer && <Hint id="terms" action={()=>n.push("SettingsDetail",{topic:"smart-search",step:"terms",single:true})}/>}
+  </View>;
+}

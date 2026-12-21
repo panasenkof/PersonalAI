@@ -1,7 +1,11 @@
 import { runPhotoProbe83 } from "../photo-native-probe";
 import { localMemorySessionUnlocked } from "../../local-memory/storage";
 
-jest.mock("react-native", () => ({ Platform: { OS: "android" } }));
+// Expo also uses the registry when it initializes the global fetch adapter.
+jest.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  TurboModuleRegistry: jest.requireActual("react-native").TurboModuleRegistry,
+}));
 jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: jest.fn() }));
 // Keep Expo's own requireNativeModule for its test runtime/fetch polyfill.
 jest.mock("expo-modules-core", () => ({

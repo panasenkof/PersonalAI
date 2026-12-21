@@ -16,7 +16,7 @@ function harness(extra: Partial<DirectAgentOptions> = {}) {
   const request = jest.fn(() => approval);
   const read = jest.fn(async ():Promise<InboxTriagePage>=>({
     items:[{noteId:"private-id",expectedVersion:4,title:"Запись",
-      excerpt:privateText,tags:["личное"]}],
+      excerpt:privateText,}],
   }));
   const opts:DirectAgentOptions = {
     settings,prompt:"Разбери «Входящие»",history:[],
@@ -40,6 +40,7 @@ test("S9-1b: LLM can only request consent, not read Inbox before a user tap", as
     contentRead:false,saved:false,requiresUserTap:true,limit:2});
   expect(request).toHaveBeenCalledTimes(1);
   expect(catalog.finish().inboxApproval).toBe(approval);
+  expect(catalog.forRequest(2).definitions.map(t=>t.name)).not.toContain("request_inbox_triage_access");
   expect(await catalog.run("request_inbox_triage_access",{limit:2}))
     .toHaveProperty("error","inbox_approval_already_requested_this_turn");
   expect(request).toHaveBeenCalledTimes(1);
@@ -61,7 +62,7 @@ test("S9-1b: approved turn contains ONLY the private reader, no web/workspace/wr
   const request=jest.fn(()=>approval);
   const read=jest.fn(async ():Promise<InboxTriagePage>=>({
     items:[{noteId:"private-id",expectedVersion:4,title:"Запись",
-      excerpt:privateText,tags:["личное"]}],
+      excerpt:privateText,}],
   }));
   const {catalog,opts}=harness({requestInboxTriageApproval:request,listInboxForTriage:read});
   expect(catalog.definitions.map(d=>d.name)).toEqual(["list_inbox_for_triage"]);

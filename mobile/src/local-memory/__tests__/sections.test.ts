@@ -1,4 +1,4 @@
-import { PROPOSABLE_SECTIONS, SECTIONS, ensureSections, orderCollections, sectionGuide } from "../sections";
+import { SECTIONS, ensureSections, orderCollections } from "../sections";
 
 function repo(initial: any[] = []) {
   const collections = [...initial];
@@ -29,10 +29,7 @@ test("existing sections and the user's own are kept untouched and ordered after 
   expect(db.createCollection).not.toHaveBeenCalledWith(expect.objectContaining({ slug: "notes" }));
 });
 
-test("the assistant can propose every section except personal documents", () => {
-  expect(PROPOSABLE_SECTIONS).toEqual(["about", "people", "projects", "preferences", "dates", "notes"]);
-  expect(sectionGuide()).toContain("people — Люди");
-  expect(sectionGuide()).not.toContain("documents");
+test("built-in collections precede custom ones", () => {
   expect(orderCollections([{ slug: "x", created_at: "1" } as any, { slug: "about", created_at: "2" } as any]).map(c => c.slug)).toEqual(["about", "x"]);
 });
 
@@ -56,19 +53,13 @@ test("nested paths have no configured depth limit and preserve sibling identitie
   expect(validCollectionParents([{id:"a",parent_id:"a"}])).toBe(false);
 });
 
-test("model resolves identical subsection names only by path or stable slug", () => {
-  const {findSection,factProposal}=require("../../direct-agent/fact-tool");
-  const sections=[
-    {slug:"one",name:"Обучение",path:"ИИ / Обучение"},
-    {slug:"two",name:"Обучение",path:"Работа / Обучение"},
-  ];
-  expect(findSection("ИИ / Обучение",sections)?.slug).toBe("one");
-  expect(findSection("two",sections)?.slug).toBe("two");
-  expect(findSection("Обучение",sections)).toBeUndefined();
-  expect(()=>factProposal({title:"Тест",body:"Содержимое",section:"Обучение"},sections))
-    .toThrow("ambiguous_section_path");
+test("a model name, path or slug cannot select or create a destination", () => {
+  const {factProposal}=require("../../direct-agent/fact-tool");
+  for (const section of ["Обучение", "ИИ / Обучение", "section-42", "documents"]) {
+    expect(factProposal({title:"Тест",body:"Содержимое",section,newSection:section,tags:["авто"]}))
+      .toEqual({title:"Тест",body:"Содержимое"});
+  }
 });
-
 
 test("v19 imported collection parents must not downgrade sensitivity",()=>{
   const {validCollectionParents}=require("../sections");
@@ -76,4 +67,15 @@ test("v19 imported collection parents must not downgrade sensitivity",()=>{
     {id:"sensitive",parent_id:null,sensitivity:"sensitive"},
     {id:"public",parent_id:"sensitive",sensitivity:"standard"},
   ])).toBe(false);
+});
+
+test("legacy ordinary children never authorize a missing, cyclic or protected path",()=>{
+  const {standardCollectionIds}=require("../sections");
+  const section=(id:string,parent_id?:string,sensitivity="standard")=>({id,slug:id,sensitivity,parent_id});
+  const ids=standardCollectionIds([
+    section("child","notes"),section("notes"),section("documents"),section("inbox"),
+    section("secret",undefined,"secret"),section("a","b"),section("b","a"),
+    section("nested","documents"),section("nested-2","secret"),section("unknown","missing"),
+  ]);
+  expect(ids).toEqual(new Set(["notes","child"]));
 });

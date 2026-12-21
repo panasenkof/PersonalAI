@@ -17,11 +17,11 @@ const page = {
   nextCursor: { beforeCreatedAt: "2026-09-01T12:00:00.000Z", beforeId: "note-1" },
   unknownPublicationCount: 4,
 };
-function harness(enabled = true) {
+function harness(enabled = true, verifyHistory?:()=>Promise<void>) {
   const selectArticles = jest.fn().mockResolvedValue(page);
   const opts = { settings, prompt: "Обобщи мои статьи об ИИ за неделю",
     history: [], lookup: jest.fn().mockResolvedValue([]),
-    propose: jest.fn(), ...(enabled ? {selectArticles} : {}) };
+    propose: jest.fn(), verifyHistory, ...(enabled ? {selectArticles} : {}) };
   return { selectArticles, catalog: createToolCatalog(opts, [], [], []) };
 }
 
@@ -69,8 +69,12 @@ test("9T1: bounded pages, repeated cursor and failed ACL reader are fail-closed"
   expect(await catalog.run("select_local_articles",request))
     .toMatchObject({error:"article_page_already_requested"});
   const cursor=(id:string)=>({...request,beforeCreatedAt:"2026-09-01T12:00:00.000Z",beforeId:id});
+  // Three real pages must advance. Replayed pages are tested separately below.
+  for(const id of ["note-2","note-3"])selectArticles.mockResolvedValueOnce({...page,
+    records:[{...page.records[0],id}],nextCursor:{...page.nextCursor,beforeId:id}});
   expect(await catalog.run("select_local_articles",cursor("note-1"))).toMatchObject({outcome:"found"});
   expect(await catalog.run("select_local_articles",cursor("note-2"))).toMatchObject({outcome:"found"});
+  expect(catalog.forRequest(1).definitions.map(t=>t.name)).not.toContain("select_local_articles");
   expect(await catalog.run("select_local_articles",cursor("note-3")))
     .toMatchObject({error:"article_page_budget_exhausted"});
   expect(selectArticles).toHaveBeenCalledTimes(3);
@@ -87,8 +91,8 @@ test("9T1: empty is not invented as a read article", async () => {
   expect(result).toMatchObject({outcome:"empty",count:0,records:[],contentIncluded:false});
 });
 
-test("9T1: an LLM shortlist saves its exact anchored continuation for the existing Show More flow",async()=>{
-  const {catalog}=harness();
+test.each([true,false])("9T1: exact Show More cursor with protected context=%s",async protectedTurn=>{
+  const {catalog}=harness(true,protectedTurn?async()=>{}:undefined);
   const result=await catalog.run("select_local_articles",request);
   expect(result).toMatchObject({outcome:"found",hasMore:true});
   const saved=catalog.finish().articlePage;
@@ -99,7 +103,7 @@ test("9T1: an LLM shortlist saves its exact anchored continuation for the existi
   });
 });
 
-test("9T1: continue_local_articles keeps old topic, date mode and exact week across later model turns",async()=>{
+test.each(["Продолжи ту подборку","Покажи ещё","Ещё, пожалуйста","Следующую страницу"])("9T1: %s keeps old topic, date mode and exact week across later model turns",async prompt=>{
   const previous={
     kind:"saved_topic_links" as const,dateMode:"published" as const,
     topic:"космос",queryTerms:["космос"],
@@ -109,12 +113,21 @@ test("9T1: continue_local_articles keeps old topic, date mode and exact week acr
     nextCursor:{beforeCreatedAt:"2026-11-03T09:00:00.000Z",beforeId:"note-12"},
   };
   const selectArticles=jest.fn().mockResolvedValue(page);
+  for(const [question,continuation,allowed] of [[prompt,undefined,false],["А теперь за эту неделю",previous,true]] as const){
+    const c=createToolCatalog({settings,prompt:question,history:[],lookup:jest.fn(),propose:jest.fn(),
+      articleContinuation:continuation,selectArticles},[],[],[]);
+    expect(c.definitions.some(x=>x.name==="select_local_articles")).toBe(allowed);
+    expect(await c.run("continue_local_articles",{})).toHaveProperty("error");
+  }
   const catalog=createToolCatalog({
-    settings,prompt:"Продолжи ту подборку",history:[],
+    settings,prompt,history:[],
     lookup:jest.fn().mockResolvedValue([]),propose:jest.fn(),
     articleContinuation:previous,selectArticles,
   },[],[],[]);
   expect(catalog.definitions.some(x=>x.name==="continue_local_articles")).toBe(true);
+  expect(catalog.definitions.some(x=>x.name==="select_local_articles")).toBe(false);
+  expect(await catalog.run("select_local_articles",request)).toEqual({error:"tool_not_allowed"});
+  expect(selectArticles).not.toHaveBeenCalled();
   expect(await catalog.run("continue_local_articles",{topic:"другое"}))
     .toMatchObject({error:"invalid_article_tool_arguments"});
   const result=await catalog.run("continue_local_articles",{});
@@ -143,7 +156,7 @@ test("9T1: mixed LLM article themes cannot silently save an incorrect continuati
 test("9B: selected article handles contain only ID/version and deduplicate across model pages",async()=>{
   const {catalog,selectArticles}=harness();
   await catalog.run("select_local_articles",request);
-  selectArticles.mockResolvedValueOnce({...page,records:[
+  selectArticles.mockResolvedValueOnce({...page,hasMore:false,nextCursor:undefined,records:[
     {id:"note-1",version:3,title:"Повтор",section:"ИИ",createdAt:"2026-09-01T12:00:00.000Z"},
     {id:"note-2",version:1,title:"Новая",section:"ИИ",createdAt:"2026-08-30T12:00:00.000Z"},
   ]});
@@ -152,4 +165,79 @@ test("9B: selected article handles contain only ID/version and deduplicate acros
     {id:"note-1",version:3},{id:"note-2",version:1},
   ]);
   expect(JSON.stringify(catalog.finish().articlePage?.selected)).not.toContain("Повтор");
+});
+
+test("a catalogue page proves metadata only, note reads account for gaps by version",async()=>{
+  const handle={id:"travel",version:2};
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[handle],
+    hasMore:false,metadataCoverage:"complete_for_filter",contentIncluded:false});
+  const body="Проезд 120 ₽. Запись об отмене. Чек 41.";
+  const read=async(id:string,revision:number,offset=0,budget=4000)=>({
+    id,revision,title:"Билеты",content:body.slice(offset,offset+budget),offset,totalChars:body.length,
+    evidence:{recordId:id,recordVersion:revision,startChar:offset,endChar:Math.min(body.length,offset+budget),coverage:"excerpt"},
+    nextOffset:offset+budget,hasMore:offset+budget<body.length});
+  const catalog=createToolCatalog({settings,prompt:"Проверь все расходы",history:[],
+    lookup:jest.fn(),propose:jest.fn(),list,read},[],[],[]);
+  const call=(offset:number,budget:number)=>catalog.run("read_local_note",{...handle,offset,budget});
+  const args={query:"Билеты",collectionId:null,limit:10,beforeId:null,beforeUpdatedAt:null};
+  expect(await catalog.run("list_local_notes",args)).toMatchObject({contentIncluded:false,metadataCoverage:"complete_for_filter"});
+  expect(await call(20,40)).toMatchObject({hasMore:false,readCoverage:"partial_saved_note"});
+  expect(await call(0,20)).toMatchObject({readCoverage:"complete_saved_note_text"});
+  expect(await catalog.run("list_local_notes",{...args,query:"Чеки",beforeId:"travel",beforeUpdatedAt:"2026-04-04T00:00:00Z"}))
+    .toMatchObject({error:"invalid_catalog_cursor"});
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+test("GAP-2: no fabricated article cursor, repeated page or stale handle may advance",async()=>{
+  for(const mode of ["fabricated","repeat","changed","other filter"]){
+    const {catalog,selectArticles}=harness();
+    await catalog.run("select_local_articles",request);
+    const cursor={...request,...page.nextCursor};
+    if(mode==="fabricated")cursor.beforeId="note-2";
+    if(mode==="other filter")cursor.topic="машины";
+    if(mode==="changed")selectArticles.mockResolvedValueOnce({...page,records:[{...page.records[0],version:99}]});
+    expect(await catalog.run("select_local_articles",cursor)).toHaveProperty("error");
+    expect(selectArticles).toHaveBeenCalledTimes(mode==="fabricated"||mode==="other filter"?1:2);
+    expect(catalog.finish().articlePage?.selected).toEqual([{id:"note-1",version:3}]);
+  }
+});
+
+test("GAP-2: a second catalogue page cannot silently repeat a row or change its version",async()=>{
+  const cursor={beforeUpdatedAt:"2026-03-01T12:00:00.000Z",beforeId:"a"};
+  const first={scope:"standard_active_notes",records:[{id:"a",version:1}],hasMore:true,
+    nextCursor:cursor,contentIncluded:false};
+  for(const version of [1,2]){
+    const list=jest.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({
+      ...first,hasMore:false,records:[{id:"a",version}],nextCursor:undefined});
+    const catalog=createToolCatalog({settings,prompt:"Покажи список",history:[],lookup:jest.fn(),propose:jest.fn(),list},[],[],[]);
+    expect(await catalog.run("list_local_notes",{})).toHaveProperty("records");
+    expect(await catalog.run("list_local_notes",cursor)).toHaveProperty("error");
+    expect(await catalog.run("list_local_notes",cursor)).toHaveProperty("error");
+    expect(list).toHaveBeenCalledTimes(2);
+  }
+});
+
+test("alternative phrases and review window bind both the visible page and its continuation",async()=>{
+  const cursor={beforeUpdatedAt:"2026-03-01T12:00:00.000Z",beforeId:"a"};
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[{id:"a",version:1}],
+    hasMore:true,nextCursor:cursor,contentIncluded:false});
+  const read=jest.fn(),count=jest.fn();
+  const c=createToolCatalog({settings,prompt:"Сравни события",history:[],lookup:jest.fn(),propose:jest.fn(),
+    read,list,count,verifyNotes:jest.fn()},[],[],[]);
+  const queryTerms=["проект","счёт"],when={periodFrom:"2026-01-01",periodBefore:"2027-01-01"};
+  for(const bad of [{queryTerms:[]},{queryTerms:["ab",null]},{queryTerms:["  "]},{queryTerms:Array(13).fill("abc")},
+    {queryTerms,query:"счёт"},{queryTerms,knownBefore:"2026-01-01"}]){
+    for(const name of ["count_local_notes","list_local_notes"])
+      expect(await c.run(name,bad)).toHaveProperty("error");
+  }
+  for(const bad of [when,{queryTerms,...when,periodBefore:"2026-01-01"},{queryTerms,...when,
+    savedFrom:"2025-01-01",savedBefore:"2026-01-01"}])expect(await c.run("list_local_notes",bad)).toHaveProperty("error");
+  expect(count).not.toHaveBeenCalled();
+  expect(list).not.toHaveBeenCalled();
+  expect(await c.run("list_local_notes",{queryTerms})).toMatchObject({hasMore:true,contentIncluded:false});
+  for(const changed of [{queryTerms,...when},{queryTerms:["акт"]}]){
+    expect(await c.run("list_local_notes",{...cursor,...changed})).toHaveProperty("error","invalid_catalog_cursor");
+  }
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(read).not.toHaveBeenCalled();
 });

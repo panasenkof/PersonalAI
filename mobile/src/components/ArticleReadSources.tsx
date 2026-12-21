@@ -29,7 +29,7 @@ const entryStatus=(e:ChatArticleReadReport["entries"][number])=>{
 /** Read-only historical provenance beneath one answer. Opening uses canonical
  * MemoryNote navigation and rechecks the source's access at that time. */
 export function ArticleReadSources({report,answerText,onOpen}:{
-  report:ChatArticleReadReport;answerText:string;onOpen:(id:string)=>void;
+  report:ChatArticleReadReport;answerText:string;onOpen:(id:string,version:number)=>void;
 }){
   const t=useTheme();
   const [open,setOpen]=useState(false);
@@ -43,7 +43,7 @@ export function ArticleReadSources({report,answerText,onOpen}:{
       style={{minHeight:nebulaTouch.minimum,flexDirection:"row",alignItems:"center",gap:10}}>
       <Feather name="book-open" size={18} color={t.accent}/>
       <View style={{flex:1,gap:3,minWidth:0}}>
-        <Text style={{color:t.text,fontWeight:"600"}}>Источники выжимки</Text>
+        <Text style={{color:t.text,fontWeight:"600"}}>{report.kind==="cited_note_reads"?"Источники ответа":"Источники выжимки"}</Text>
         <Text style={{color:t.muted,fontSize:12}}>{summaryText(report)}</Text>
       </View>
       <Feather name={open?"chevron-up":"chevron-down"} size={20} color={t.secondary}/>
@@ -62,7 +62,7 @@ export function ArticleReadSources({report,answerText,onOpen}:{
       </Text>
       {report.entries.map(e=><Pressable key={e.id} accessibilityRole="link"
         accessibilityLabel={`Открыть исходную запись ${e.selectedIndex+1}: ${e.title||"без названия"}`}
-        onPress={()=>onOpen(e.id)}
+        onPress={()=>onOpen(e.id,e.version)}
         style={{minHeight:nebulaTouch.minimum,justifyContent:"center",
           paddingVertical:7,borderTopWidth:1,borderTopColor:t.line,gap:3}}>
         <Text numberOfLines={2} style={{color:t.accent,fontWeight:"600"}}>

@@ -33,7 +33,7 @@ beforeEach(async () => {
   (launchAndroidVoiceActivity as jest.Mock).mockResolvedValue({ status: "canceled" });
 });
 function Inputs({ onChange = jest.fn(), error = jest.fn() }) {
-  return <><VoiceModelCard defaultOpen /><VoiceInput value="План" onChange={onChange} onError={error} /></>;
+  return <><VoiceModelCard /><VoiceInput value="План" onChange={onChange} onError={error} /></>;
 }
 test("Google settings opens the Android system speech UI directly, then returns to Whisper without changing its model", async () => {
   const v = render(<Inputs />);

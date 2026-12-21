@@ -2,6 +2,7 @@
  * Original SQL/CAS/ACL checks and transaction boundaries; SQLCipher connection
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
+import { STANDARD_COLLECTIONS_SQL } from "../sections";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
 import type { MemoryKind } from "../search-index";
@@ -84,14 +85,23 @@ export async function entities(db: SQL, options: { collection_id?: string; domai
   }
 
 export async function createEntity(db: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
+    let saved!: EntityRecord;
+    await withUnlockedTransaction(db, async tx => {
+      saved = await insertEntity(tx, item, writeAttachment, cardFields);
+    });
+    return saved;
+}
+
+/** Shared insert for owners of an existing SQLCipher transaction. */
+export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields, id = uid()): Promise<EntityRecord> {
     const card = cardFields ? prepareNoteCard(cardFields) : null;
-    const collection = await db.getFirstAsync<Row>(
+    const collection = await tx.getFirstAsync<Row>(
       "SELECT id, slug FROM memory_collections WHERE id = ?", [item.collection_id],
     );
     if (!collection) throw new MemoryAccessError("collection_not_found");
     const kind = card?.kind ?? (item.kind === undefined ? defaultKind(TEXT(collection.slug)) : checkedKind(item.kind));
     const timestamp = now();
-    const id = uid(), payload = clone(item.payload);
+    const payload = clone(item.payload);
     const record: EntityRecord = {
       id, collection_id: item.collection_id, domain: item.domain,
       schema_version: item.schema_version ?? "1", payload,
@@ -101,33 +111,101 @@ export async function createEntity(db: SQL, item: NewEntity, writeAttachment?: (
       valid_from: item.valid_from && Number.isFinite(Date.parse(item.valid_from)) ? item.valid_from : null, valid_until: null,
       created_at: timestamp, updated_at: timestamp, record_version: 1, kind,
     };
-    await withUnlockedTransaction(db, async tx => {
-      await tx.runAsync(
-        `INSERT INTO memory_entities(id, collection_id, domain, schema_version, title, payload_json,
-          record_status, sensitivity, source_kind, source_ref, valid_from, valid_until,
-          created_at, updated_at, record_version, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, record.collection_id, record.domain, record.schema_version, record.title,
-          validPayload(payload), record.record_status, record.sensitivity,
-          record.source_kind, record.source_ref, record.valid_from, null, timestamp, timestamp, 1, kind],
-      );
-      if (writeAttachment) await writeAttachment(tx, id);
-      if (card) await writeNoteCardFields(tx, id, card, timestamp);
-      await indexEntity(tx, id, timestamp);
-    });
+    await tx.runAsync(
+      `INSERT INTO memory_entities(id, collection_id, domain, schema_version, title, payload_json,
+        record_status, sensitivity, source_kind, source_ref, valid_from, valid_until,
+        created_at, updated_at, record_version, kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, record.collection_id, record.domain, record.schema_version, record.title,
+        validPayload(payload), record.record_status, record.sensitivity,
+        record.source_kind, record.source_ref, record.valid_from, null, timestamp, timestamp, 1, kind],
+    );
+    if (writeAttachment) await writeAttachment(tx, id);
+    if (card) await writeNoteCardFields(tx, id, card, timestamp);
+    await indexEntity(tx, id, timestamp);
     return record;
   }
 
-export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
+export type NoteCorrection={id:string;version:number;collectionId:string} & (
+  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string} |
+  {undoRevision:string}
+);
+const correctionReason="Исправлен фрагмент заметки";
+
+async function correctedBody(tx:SQL,before:EntityRecord,request:NoteCorrection):Promise<string>{
+  const body=before.payload.body;
+  if(typeof body!=="string" || before.collection_id!==request.collectionId)
+    throw new MemoryConflictError("stale_memory_version");
+  if("undoRevision" in request){
+    const row=await tx.getFirstAsync<Row>(
+      "SELECT before_json,after_json FROM memory_revisions WHERE id=? AND entity_id=? AND version=? "+
+      "AND record_type='entity' AND actor_kind='user' AND reason=?",
+      [request.undoRevision,before.id,before.record_version,correctionReason]);
+    if(!row)throw new MemoryConflictError("stale_memory_version");
+    const prior=JSON.parse(String(row.before_json)),after=JSON.parse(String(row.after_json));
+    if(prior.id!==before.id || prior.record_version!==before.record_version-1 ||
+       prior.collection_id!==before.collection_id || prior.sensitivity!==before.sensitivity ||
+       prior.record_status!==before.record_status || typeof prior.payload?.body!=="string" ||
+       after.id!==before.id || after.record_version!==before.record_version ||
+       JSON.stringify(after.payload)!==JSON.stringify(before.payload) ||
+       JSON.stringify({...prior.payload,body})!==JSON.stringify(before.payload))
+      throw new MemoryConflictError("stale_memory_version");
+    return prior.payload.body;
+  }
+  const {startChar:start,endChar:end,original,replacement,left,right}=request;
+  if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<0 || end<=start || end>body.length ||
+     typeof replacement!=="string" || !replacement.trim() || replacement===original ||
+     /[\ud800-\udfff]/u.test(replacement) || /[\udc00-\udfff]/.test(body.charAt(start)) ||
+     /[\ud800-\udbff]/.test(body.charAt(end-1)) || body.slice(start,end)!==original ||
+     body.slice(Math.max(0,start-24),start)!==left || body.slice(end,end+24)!==right)
+    throw new MemoryConflictError("invalid_note_passage");
+  return body.slice(0,start)+replacement+body.slice(end);
+}
+
+/** Only a locally reviewed body passage. Never update access, aliases or an extraction. */
+export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
+  const change={...request};
+  const fields="undoRevision" in change?["undoRevision"]:["startChar","endChar","original","replacement","left","right"];
+  const allowed=["id","version","collectionId",...fields];
+  if(!change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
+     Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)))
+    throw new MemoryConflictError("invalid_note_passage");
+  const revisionId=uid();
+  const entity=await commitRevision(db,change.id,change.version,
+    "undoRevision" in change?"Отменено исправление фрагмента":correctionReason,
+    {change,active,current,revisionId});
+  return {...entity,revisionId};
+}
+
+export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+    guard?:{active:()=>boolean;current?:()=>Promise<boolean>}): Promise<EntityRecord> {
+    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,allowAgent,writeAttachment,cardFields,
+      active:guard?.active,current:guard?.current});
+}
+
+async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
+  {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
+  {payload:Record<string,unknown>;collectionId?:string;allowAgent:boolean;active?:()=>boolean;current?:()=>Promise<boolean>;
+    writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>;cardFields?:NoteCardFields}):Promise<EntityRecord>{
+    const {collectionId,allowAgent,writeAttachment,cardFields}="payload" in input?input:
+      {collectionId:undefined,allowAgent:false,writeAttachment:undefined,cardFields:undefined};
     safeReason(reason);
     const card = cardFields ? prepareNoteCard(cardFields) : null;
     if (expectedVersion < 1) throw new Error("invalid_expected_version");
-    const data = validPayload(payload);
+    const review="change" in input?input:undefined;
+    const snapshot="payload" in input?validPayload(input.payload):undefined;
+    const available=()=>{if(input.active && !input.active())throw new MemoryAccessError("correction_cancelled");};
+    const scope=review?" AND domain='notes' AND record_status='active' "+
+      "AND sensitivity IN ('inherit','standard') AND collection_id IN "+STANDARD_COLLECTIONS_SQL:"";
     let updated: EntityRecord | null = null;
     await withUnlockedTransaction(db, async tx => {
-      const row = await tx.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id=?", [id]);
+      available();
+      if(input.current && !await input.current())throw new MemoryConflictError("stale_memory_version");
+      const row = await tx.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id=?"+scope, [id]);
       if (!row) throw new MemoryAccessError("entity_not_found");
       const before = entityFrom(row);
       if (before.record_version !== expectedVersion) throw new MemoryConflictError("stale_memory_version");
+      const data=review?validPayload({...before.payload,body:await correctedBody(tx,before,review.change)}):snapshot!;
+      const payload=JSON.parse(data) as Record<string,unknown>;
       const collection = collectionId || before.collection_id;
       if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_collections WHERE id=?", [collection])) throw new MemoryAccessError("collection_not_found");
       let sensitivity = before.sensitivity;
@@ -144,7 +222,8 @@ export async function reviseEntity(db: SQL, id: string, expectedVersion: number,
         if (target?.sensitivity !== "standard") throw new MemoryAccessError("collection_not_standard");
         sensitivity = "standard";
       }
-      const title = typeof payload.title === "string" ? payload.title : before.title;
+      const title = !review && typeof payload.title === "string" &&
+        (!input.active || before.payload.title!==payload.title) ? payload.title : before.title;
       const kind = card?.kind ?? before.kind;
       const timestamp = now();
       const result = await tx.runAsync(
@@ -153,16 +232,22 @@ export async function reviseEntity(db: SQL, id: string, expectedVersion: number,
         [data, title, kind, collection, sensitivity, timestamp, id, expectedVersion],
       );
       if (result.changes !== 1) throw new MemoryConflictError("stale_memory_version");
-      const after = { ...before, payload: clone(payload), title, kind, collection_id: collection, sensitivity, record_version: expectedVersion + 1, updated_at: timestamp };
+      const after = { ...before, payload, title, kind, collection_id: collection, sensitivity, record_version: expectedVersion + 1, updated_at: timestamp };
       await tx.runAsync(
         `INSERT INTO memory_revisions(id,record_type,entity_id,observation_id,version,
           reason,actor_kind,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [uid(), "entity", id, null, after.record_version, reason.trim(), "user",
+        [review?.revisionId ?? uid(), "entity", id, null, after.record_version, reason.trim(), "user",
           JSON.stringify(before), JSON.stringify(after), timestamp],
       );
       if (writeAttachment) await writeAttachment(tx, id);
       if (card) await writeNoteCardFields(tx, id, card, timestamp);
       await indexEntity(tx, id, timestamp);
+      if(input.active){
+        const stored=await tx.getFirstAsync<Row>("SELECT payload_json,record_version FROM memory_entities WHERE id=?"+scope,[id]);
+        if(stored?.record_version!==after.record_version || stored.payload_json!==data)
+          throw new MemoryConflictError("revision_not_committed");
+        available();
+      }
       updated = after;
     });
     if (!updated) throw new Error("revision_not_committed");
@@ -230,12 +315,16 @@ export async function aliases(db: SQL, entityId: string): Promise<string[]> {
 
   /** Replaces the record's names; up to 20, each up to 80 characters. */
 export async function setAliases(db: SQL, entityId: string, aliases: string[]): Promise<string[]> {
+    let saved!:string[];
+    await withUnlockedTransaction(db, async tx => { saved=await writeAliases(tx,entityId,aliases); });
+    return saved;
+}
+
+export async function writeAliases(tx:SQL,entityId:string,aliases:string[]) {
     const names = prepareAliases(aliases);
-    await withUnlockedTransaction(db, async tx => {
-      if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_entities WHERE id=?", [entityId])) throw new MemoryAccessError("entity_not_found");
-      await replaceAliases(tx, entityId, names);
-      await indexEntity(tx, entityId);
-    });
+    if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_entities WHERE id=?", [entityId])) throw new MemoryAccessError("entity_not_found");
+    await replaceAliases(tx, entityId, names);
+    await indexEntity(tx, entityId);
     return [...names.values()];
   }
 
@@ -255,4 +344,3 @@ export async function entitiesByAlias(db: SQL, name: string, kind?: MemoryKind):
     const named = new Set((await db.getAllAsync<Row>("SELECT entity_id FROM memory_aliases WHERE normalized=?", [normalized])).map(r => String(r.entity_id)));
     return rows.filter(r => named.has(String(r.id)) || normalizeAlias(String(r.title ?? "")) === normalized).slice(0, 20).map(entityFrom);
   }
-
