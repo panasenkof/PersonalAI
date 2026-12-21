@@ -37,8 +37,9 @@ export async function getDiagnosticSettings(profile: string): Promise<Diagnostic
     try {
       const raw = await SecureStore.getItemAsync(await settingKey(profile));
       const saved = raw ? JSON.parse(raw) as Partial<DiagnosticSettings> : {};
-      const value = { enabled: saved.enabled === true, includeContent: saved.includeContent === true };
-      cache.set(profile, value);
+      // A settings change may have completed while SecureStore was reading.
+      const value = { enabled: saved.enabled === true, includeContent: saved.enabled === true && saved.includeContent === true };
+      if (!cache.has(profile)) cache.set(profile, value);
       return value;
     } catch {
       // Fail closed if secure settings storage is inaccessible.
@@ -62,19 +63,34 @@ export async function setDiagnosticSettings(profile: string, value: DiagnosticSe
 export function redactDiagnostic(value: string): string {
   return value
     .replace(/(Bearer\s+)[^\s"',;]+/gi, "$1[REDACTED]")
-    .replace(/((?:api[_-]?key|authorization|password|passwd|token|secret|credential)\s*[:=]\s*["']?)[^"',\s}\]]+/gi, "$1[REDACTED]")
+    .replace(/((?:api[_-]?key|authorization|password|passwd|token|secret|credential)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^"',\s}\]]+)/gi,
+      (_match, prefix, raw) => prefix + (raw.startsWith('"') ? '"[REDACTED]"' : "[REDACTED]"))
     .replace(/\b(?:sk-|sk_projd_|sk-ant-)[a-z0-9_-]{8,}\b/gi, "[REDACTED]")
     .replace(/([?&](?:api_key|key|token|secret|password)=)[^&#\s]+/gi, "$1[REDACTED]");
 }
-function clean(value: unknown, depth = 0): unknown {
-  if (typeof value === "string") return redactDiagnostic(value.slice(0, 6000));
+type Cuts = { chars: number; items: number; fields: number; nested: number };
+function clean(value: unknown, cuts: Cuts, depth = 0): unknown {
+  if (typeof value === "string") {
+    cuts.chars += Math.max(0, value.length - 6000);
+    return redactDiagnostic(value.slice(0, 6000));
+  }
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "boolean" || value === null) return value;
-  if (Array.isArray(value)) return depth > 2 ? "[array]" : value.slice(0, 20).map(v => clean(v, depth + 1));
+  if (Array.isArray(value)) {
+    if (depth > 2) { cuts.nested++; return "[array]"; }
+    cuts.items += Math.max(0, value.length - 20);
+    return value.slice(0, 20).map(v => clean(v, cuts, depth + 1));
+  }
   if (value && typeof value === "object") {
-    if (depth > 2) return "[object]";
-    return Object.fromEntries(Object.entries(value).slice(0, 24).map(([key, item]) =>
-      [key.slice(0, 60), /api.?key|authorization|password|token|secret|credential/i.test(key) ? "[REDACTED]" : clean(item, depth + 1)]));
+    if (depth > 2) { cuts.nested++; return "[object]"; }
+    const entries = Object.entries(value);
+    cuts.fields += Math.max(0, entries.length - 24);
+    return Object.fromEntries(entries.slice(0, 24).map(([key, item]) => {
+      const count = depth === 0 && ["maxOutputTokens", "inputTokens", "outputTokens"].includes(key)
+        && typeof item === "number" && Number.isSafeInteger(item) && item >= 0;
+      const secret = !count && /api.?key|authorization|password|token|secret|credential/i.test(key);
+      return [key.slice(0, 60), secret ? "[REDACTED]" : clean(item, cuts, depth + 1)];
+    }));
   }
   return undefined;
 }
@@ -112,17 +128,37 @@ function enqueue<T>(work: () => Promise<T>): Promise<T> {
   writes = result.then(() => {}, () => {});
   return result;
 }
+function buildEvidence() {
+  try {
+    // Load only for an enabled trace. Never export arbitrary Expo extra fields.
+    const config = (require("expo-constants") as typeof import("expo-constants")).default.expoConfig;
+    const sha = config?.extra?.buildSha;
+    const code = config?.android?.versionCode;
+    return { androidVersionCode: Number.isSafeInteger(code) ? code : null,
+      buildSha: typeof sha === "string" && /^[a-f0-9]{40}$/i.test(sha) ? sha : null };
+  } catch { return {}; }
+}
+
 export function diagnosticTrace(profile: string, conversation: string, turn: string): DiagnosticTrace {
+  let sequence = 0;
   return (event, fields = {}, content) => {
+    if (cache.get(profile)?.enabled === false) return;
+    const time = new Date().toISOString();
+    const seq = ++sequence;
+    const atEvent = getDiagnosticSettings(profile);
     // Never throw into chat flow. All writes are serialized and fail closed.
     void enqueue(async () => {
-      const settings = await getDiagnosticSettings(profile);
-      if (!settings.enabled) return;
+      const settings = await atEvent;
+      if (!settings.enabled || settings !== cache.get(profile)) return;
+      const cuts: Cuts = { chars:0, items:0, fields:0, nested:0 };
       const entry: Record<string, unknown> = {
-        time: new Date().toISOString(), event: event.slice(0, 80), conversation, turn,
-        data: clean(fields),
+        format: 2, time, seq, event: event.slice(0, 80), conversation, turn,
+        ...(event === "turn.start" ? buildEvidence() : {}),
+        contentMode: !settings.includeContent ? "metadata" : content ? "included" : "not_supplied",
+        data: clean(fields, cuts),
       };
-      if (settings.includeContent && content) entry.content = clean(content);
+      if (settings.includeContent && content) entry.content = clean(content, cuts);
+      if (Object.values(cuts).some(n => n > 0)) entry.truncated = cuts;
       await append(profile, entry);
     }).catch(() => {});
   };

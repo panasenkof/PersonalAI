@@ -1,10 +1,13 @@
 import { diagnosticTrace, getDiagnosticSettings, setDiagnosticSettings, listDiagnosticFiles,
   deleteDiagnosticFiles, shareDiagnosticFile, redactDiagnostic, resetDiagnosticsForTests } from "../diagnostics";
 import * as Sharing from "expo-sharing";
+import {DirectChatStore} from "../chat-store";
+import {runDirectAgent} from "../engine";
 
 const mockFileContents = new Map<string, string>();
 const mockSettings = new Map<string, string>();
 jest.mock("expo-crypto", () => ({
+  randomUUID: () => "fixture-" + Math.random().toString(36).slice(2),
   CryptoDigestAlgorithm: { SHA256: "SHA256" },
   digestStringAsync: jest.fn(async (_algorithm: string, profile: string) => profile === "alpha" ? "a".repeat(64) : "b".repeat(64)),
 }));
@@ -16,6 +19,11 @@ jest.mock("expo-sharing", () => ({
   isAvailableAsync: jest.fn(async () => true),
   shareAsync: jest.fn(async () => {}),
 }));
+jest.mock("../../local-memory/storage", () => ({
+  waitForApplicationSession:async()=>{},localMemorySessionUnlocked:()=>true,onLocalMemorySessionChange:()=>()=>{},
+}));
+jest.mock("../agent-preferences",()=>({loadModelCallLimit:async()=>5}));
+jest.mock("../memory",()=>({verifyNoteSources:async()=>{},proposableMemorySections:async()=>[]}));
 jest.mock("expo-file-system", () => {
   class MockDirectory {
     path: string;
@@ -112,4 +120,92 @@ test("disabling stops recording and retains earlier files", async () => {
   const files = await listDiagnosticFiles("alpha");
   expect(mockFileContents.get(path(files[0].name))!.trim().split("\n")).toHaveLength(1);
   expect(await getDiagnosticSettings("alpha")).toMatchObject({ enabled: false, includeContent: false });
+});
+
+jest.mock("expo-constants",()=>({__esModule:true,default:{expoConfig:{
+  android:{versionCode:86801}, extra:{buildSha:"a".repeat(40),other:"DO_NOT_LOG"},
+}}}));
+
+test("ordered trace identifies build, missing content, redaction and truncation", async()=>{
+  await setDiagnosticSettings("alpha",{enabled:true,includeContent:true});
+  const trace=diagnosticTrace("alpha","chat","turn");
+  trace("turn.start",{maxOutputTokens:4000,accessToken:123,outputTokens:"SECRET"},
+    {prompt:'{"api_key":"HIDDEN","password":"one more HIDDEN"} '+ "а".repeat(6000)});
+  trace("agent.tools_available",{names:Array(25).fill("safe")});
+  trace("turn.completed",{answerPolicy:"protected"});
+  const [file]=await listDiagnosticFiles("alpha");
+  const raw=mockFileContents.get(path(file.name))!;
+  const rows=raw.trim().split("\n").map(line=>JSON.parse(line));
+  expect(rows.map(r=>r.seq)).toEqual([1,2,3]);
+  expect(rows[0]).toMatchObject({format:2,androidVersionCode:86801,buildSha:"a".repeat(40),
+    contentMode:"included",data:{maxOutputTokens:4000,accessToken:"[REDACTED]",outputTokens:"[REDACTED]"}});
+  expect(rows[0].truncated.chars).toBeGreaterThan(0);
+  expect(rows[1].truncated.items).toBe(5);
+  expect(rows[2].contentMode).toBe("not_supplied");
+  expect(rows[2].content).toBeUndefined();
+  expect(raw).not.toMatch(/DO_NOT_LOG|HIDDEN|SECRET/);
+});
+
+test("turns interleave independently, metadata never measures suppressed content",async()=>{
+  await setDiagnosticSettings("alpha",{enabled:true,includeContent:false});
+  const a=diagnosticTrace("alpha","chat","one"), b=diagnosticTrace("alpha","chat","two");
+  a("turn.start",{}, {prompt:"secret".repeat(2000)});
+  b("turn.start");
+  a("llm.request_completed",{inputTokens:123,outputTokens:20});
+  const [file]=await listDiagnosticFiles("alpha");
+  const rows=mockFileContents.get(path(file.name))!.trim().split("\n").map(line=>JSON.parse(line));
+  expect(rows.map(r=>[r.turn,r.seq])).toEqual([["one",1],["two",1],["one",2]]);
+  expect(rows[0].truncated).toBeUndefined();
+  expect(rows[0].contentMode).toBe("metadata");
+  expect(rows[0].content).toBeUndefined();
+  expect(rows[2].data).toEqual({inputTokens:123,outputTokens:20});
+});
+
+test("protected follow-up: on-device trace and outbound body agree at all three privacy settings",async()=>{
+  const bodies:string[]=[];
+  for(const [enabled,includeContent] of [[false,false],[true,false],[true,true]]){
+    await setDiagnosticSettings("alpha",{enabled,includeContent});
+    const rows=[{id:"q",role:"user" as const,text:"Первый вопрос"},
+      {id:"a",role:"assistant" as const,text:"HIDDEN_PRIOR",historyCitations:[],
+        historySources:Array.from({length:5},(_,i)=>({role:"user" as const,rowId:"r"+i,
+          conversationId:"other",version:"a".repeat(64)}))}];
+    const repo={load:async()=>[{id:"fixture",title:"",createdAt:"now",updatedAt:"now",
+      drafts:[],question:"Пересчитай без пятой позиции",rows}],save:async()=>{},remove:async()=>{}};
+    const transport=jest.fn(async(_url:unknown,init:any)=>{
+      bodies.push(init.body);
+      return {ok:true,status:200,json:async()=>({usage:{prompt_tokens:1234,completion_tokens:22},
+        choices:[{message:{role:"assistant",content:"HIDDEN_FINAL [[M1]]"},finish_reason:"stop"}]})};
+    });
+    const date="2026-01-02T03:04:05.000Z";
+    const store=new DirectChatStore("alpha",repo,options=>{
+      const controlled={...options,promptSentAt:date,now:new Date(date),
+        transport:transport as unknown as typeof fetch,
+        lookup:async()=>[{id:"n",version:1,title:"HIDDEN_TITLE",body:"HIDDEN_NOTE"}]};
+      return runDirectAgent(controlled);
+    });
+    try {
+      await store.initialize();
+      await store.send({provider:"openai-compatible",apiKey:"HIDDEN_KEY",model:"fixture-model",
+        baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false});
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(bodies.at(-1)).not.toContain("HIDDEN_PRIOR");
+      expect(bodies.at(-1)).toContain("Первый вопрос");
+      expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toBe("HIDDEN_FINAL");
+      const files=await listDiagnosticFiles("alpha");
+      if(!enabled){ expect(files).toHaveLength(0); continue; }
+      const raw=mockFileContents.get(path(files[0].name))!;
+      const entries=raw.trim().split("\n").map(line=>JSON.parse(line));
+      const event=(name:string)=>entries.find(row=>row.event===name);
+      expect(event("turn.history").data).toMatchObject({previousHistoryGuard:true,
+        previousHistorySources:5,previousHistoryLinks:0,preparedRoles:["user"]});
+      expect(event("agent.history").data.validatedRoles).toEqual(["user"]);
+      expect(event("llm.dispatch").data.roles).toEqual(["system","user","user"]);
+      expect(event("llm.request_completed").data).toMatchObject({inputTokens:1234,outputTokens:22});
+      expect(event("turn.completed").data.answerPolicy).toBe("protected");
+      expect(event("turn.completed").content).toBeUndefined();
+      expect(Boolean(event("turn.start").content)).toBe(includeContent);
+      expect(raw).not.toContain("HIDDEN_");
+    }finally{ store.dispose(); await deleteDiagnosticFiles("alpha"); }
+  }
+  expect(new Set(bodies).size).toBe(1);
 });

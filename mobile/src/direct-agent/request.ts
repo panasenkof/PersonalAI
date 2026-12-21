@@ -1,4 +1,5 @@
 import { HistoryAccessError } from "./history-sources";
+import { requestEvidence, usageEvidence } from "./diagnostic-evidence";
 import { chatContent, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions } from "./engine";
 import { postModel, streamingAvailable } from "./stream";
@@ -51,12 +52,24 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     }
     const onText=protectedNotes ? undefined : options.onText;
     checkTransfer();
+    // Transport boundary after reauthorization. This is not a delivery receipt.
+    let streamRequested = false;
+    const dispatch = (stream: boolean) => {
+      streamRequested = stream;
+      options.diagnostic?.("llm.dispatch", {
+        protocol, transport: streaming ? "xhr" : "fetch", stream, protectedNotes,
+        protectedHistory: Boolean(options.verifyHistory), ...requestEvidence(payload),
+      });
+    };
     let result: any;
     let status: number|undefined;
     if (streaming) {
-      const send = (stream: boolean) => postModel(url, headers, payload, {
-        protocol, stream, onText, onPhase: options.phase, signal, xhr: options.streamXhr, timeouts, secrets,
-      });
+      const send = (stream: boolean) => {
+        dispatch(stream);
+        return postModel(url, headers, payload, {
+          protocol, stream, onText, onPhase: options.phase, signal, xhr: options.streamXhr, timeouts, secrets,
+        });
+      };
       try { result = await send(Boolean(onText)); }
       catch (e) {
         // Some compatible servers reject the stream parameter: one retry without it.
@@ -66,6 +79,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
         } else throw e;
       }
     } else {
+      dispatch(false);
       const response = await fetchWithTimeout(options.transport || fetch, url,
         { method: "POST", headers, body: JSON.stringify(payload), signal }, timeouts, secrets);
       status=response.status;
@@ -79,7 +93,7 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
     if(catalog)await options.verifyCatalog!();
     options.diagnostic?.("llm.request_completed", { protocol, host, elapsedMs: Date.now() - started,
-      streaming: streaming && Boolean(onText), ...(!streaming ? {httpStatus:status} : {}) });
+      streaming: streamRequested, ...(!streaming ? {httpStatus:status} : {}), ...usageEvidence(result) });
     return result;
   } catch (e) {
     options.diagnostic?.("llm.request_failed", { protocol, host, elapsedMs: Date.now() - started,

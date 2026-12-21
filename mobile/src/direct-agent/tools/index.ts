@@ -3,7 +3,7 @@ import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, verifiedReply, type ReplyFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly, declinedWrites } from "../dialogue";
-import { diagnosticToolArguments } from "../tool-diagnostics";
+import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
 import type { UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
@@ -287,7 +287,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (outcome==="failed" || result.approved===false) operationFailed=true;
     if ((canonical==="search_web" && (outcome==="found" || outcome==="empty")) ||
         (canonical==="read_web_page" && outcome==="read")) webRead=true;
-    options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome });
+    options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome,
+      ...diagnosticMemoryOperation(canonical, args, result) });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
   function memoryLinks() {

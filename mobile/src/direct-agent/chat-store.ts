@@ -15,6 +15,7 @@ import { runDirectAgent, type WebRequest } from "./engine";
 import { runDocumentSynthesis } from "./document-synthesis";
 import type { DialogueSummaryScope } from "./dialogue-summary";
 import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
+import { historyEvidence } from "./diagnostic-evidence";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
 import { hostOf } from "./net";
@@ -469,6 +470,7 @@ export class DirectChatStore {
     const host = hostOf(settings.baseUrl || "https://api.openai.com/v1");
     trace("turn.start", { provider: settings.provider, model: settings.model, host, promptChars: prompt.length,
       historyTurns: history.length, previousSources: previousSources.length, webEnabled: settings.allowWeb }, { prompt });
+    trace("turn.history", historyEvidence(submitted.rows, history));
     // Repaint at most every 60 ms while tokens arrive.
     const { onText, getLatest, cancel } = agentTextStream(
       aborter.signal, text => this.update(id, { streamText: text }),
@@ -596,7 +598,10 @@ export class DirectChatStore {
       if (!c || this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
       trace("turn.completed", { elapsedMs: Date.now() - startedAt, requests: result.requests,
-        answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0 },
+        answerChars: result.text.length, sources: result.sources.length, memoryRefs: result.memory?.length || 0,
+        answerPolicy: intent?.inboxApprovalRowId ? "inbox" : protectedResult ? "protected" : "opt_in",
+        noteDependencies: result.noteSources?.length ?? 0, historyDependencies: result.historySources?.length ?? 0,
+        proposals: result.proposalIds?.length ?? 0, hasReport: Boolean(result.articleReadReport) },
         intent?.inboxApprovalRowId || protectedResult ? undefined : { answer: result.text, sources: result.sources.join("\n") });
       if(result.correctionProposal)trace("memory.correction_preview",{transition:!!result.correctionProposal.transition});
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
