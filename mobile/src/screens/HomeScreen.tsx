@@ -100,8 +100,8 @@ function NebulaHomeContent() {
   const voicePreference = useVoiceEngine();
   const showWhisperImprove = showDraftImprove(voicePreference.pending ?? voicePreference.preference);
   const [voiceReset, setVoiceReset] = useState(0);
-  const [dictating, setDictating] = useState(false);
   const [voicePhase, setVoicePhase] = useState<NebulaVoicePhase>("idle");
+  const dictating = voicePhase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [listViewportHeight, setListViewportHeight] = useState(0);
@@ -456,8 +456,8 @@ function NebulaHomeContent() {
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}
+      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "voice" }); }}
       onVoiceBegin={() => { normalization.reset(); setNotice(""); }}
-      onDictatingChange={setDictating}
       onVoicePhaseChange={setVoicePhase}
       onToggleNormalization={() => { void normalization.toggle(settings); }}
       onSendOrStop={sendOrStop}
