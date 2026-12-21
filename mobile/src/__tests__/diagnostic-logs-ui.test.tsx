@@ -52,6 +52,11 @@ beforeEach(() => {
 
 const recording = "Записывать диагностику";
 const warning = "Записывать вопросы и ответы?";
+// Android's native Switch exposes "on", iOS exposes "value".
+function recordingEnabled(view: ReturnType<typeof render>) {
+  const { on, value } = view.getByLabelText(recording).props;
+  return on ?? value;
+}
 
 test("full logging needs confirmation on each activation and stops without deleting existing files", async () => {
   const view = render(<DiagnosticLogsScreen />);
@@ -61,13 +66,13 @@ test("full logging needs confirmation on each activation and stops without delet
   expect(view.getByText(/памяти, прошлых чатов и входящих/)).toBeTruthy();
   fireEvent.press(view.getByLabelText("Отмена"));
   expect(setDiagnosticSettings).not.toHaveBeenCalled();
-  expect(toggle().props.value).toBe(false);
+  expect(recordingEnabled(view)).toBe(false);
   fireEvent(toggle(), "valueChange", true);
   fireEvent.press(view.getByLabelText("Включить запись"));
-  await waitFor(() => expect(toggle().props.value).toBe(true));
+  await waitFor(() => expect(recordingEnabled(view)).toBe(true));
   expect(setDiagnosticSettings).toHaveBeenCalledWith("guest", {enabled:true, includeContent:true, answerConsent:true});
   fireEvent(toggle(), "valueChange", false);
-  await waitFor(() => expect(toggle().props.value).toBe(false));
+  await waitFor(() => expect(recordingEnabled(view)).toBe(false));
   expect(setDiagnosticSettings).toHaveBeenLastCalledWith("guest", {enabled:false, includeContent:false});
   expect(deleteDiagnosticFiles).not.toHaveBeenCalled();
   fireEvent(toggle(), "valueChange", true);
@@ -82,7 +87,7 @@ test.each([true,false])("existing diagnostics ask before expanding collection (c
   fireEvent.press(view.getByLabelText("Оставить как было"));
   expect(setDiagnosticSettings).not.toHaveBeenCalled();
   expect(view.getByText(/Действует прежний режим/)).toBeTruthy();
-  expect(view.getByLabelText(recording).props.value).toBe(true);
+  expect(recordingEnabled(view)).toBe(true);
 });
 
 test("pending consent cannot follow a profile change", async () => {
@@ -104,7 +109,7 @@ test("failed consent write leaves the switch off and reports the error", async (
   fireEvent(view.getByLabelText(recording), "valueChange", true);
   fireEvent.press(view.getByLabelText("Включить запись"));
   await waitFor(() => view.getByText(/Операция с журналом не выполнена/));
-  expect(view.getByLabelText(recording).props.value).toBe(false);
+  expect(recordingEnabled(view)).toBe(false);
 });
 
 test("deletion has a contextual Nebula button, file count, safe cancel and separate irreversible action", async () => {
