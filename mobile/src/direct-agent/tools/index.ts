@@ -165,8 +165,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function verifiedText(raw:string):string | undefined {
     citedReport=undefined;
     if(memory.shownReply)raw=memory.shownReply;
-    else if(!options.skipLocalMemory && !options.contextOnly)
-      raw=raw.includes("[[coverage:") ? memory.coverageReply(raw) : memory.checkProse(raw);
+    else if(!options.skipLocalMemory && !options.contextOnly && raw.includes("[[coverage:"))
+      raw=memory.coverageReply(raw);
     const state=facts();
     const malformed=malformedToolText(raw);
     const answer=proseForOwner(raw).trim();
@@ -357,7 +357,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     onText: options.onText && ((text:string)=>{
       if(memory.shownReply)return;
       const prose=withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
-      options.onText?.(unsupportedClaim(prose,facts()) || memory.checkProse(prose)!==prose ? "" : prose);
+      options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},

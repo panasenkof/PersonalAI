@@ -77,8 +77,7 @@ export function articleCitationCounts(text:string,report:ChatArticleReadReport){
 /** Ordinary reads get temporary N labels to prevent collisions with the
  * selected-article numbering. Persist only the references in the final reply,
  * in first appearance order. The existing renderer validates them again. */
-export function bindNoteCitations(answer:string,source?:ChatArticleReadReport,
-  onResolved?:(ref:ResolvedArticleCitation)=>void):
+export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
   {text:string;report?:ChatArticleReadReport} {
   const entries:ChatArticleReadReport["entries"]=[];
   const mixed=answer.includes("[[S");
@@ -88,7 +87,6 @@ export function bindNoteCitations(answer:string,source?:ChatArticleReadReport,
     const ref=resolveArticleCitation(source,pointer);
     if(!row || mixed || !ref || pointer.endChar-pointer.startChar>6000)
       return "〔источник не проверен〕";
-    onResolved?.(ref);
     let selectedIndex=entries.findIndex(e=>e.id===row.id);
     if(selectedIndex<0)selectedIndex=entries.push({...row,selectedIndex:entries.length})-1;
     return "[[S"+(selectedIndex+1)+":"+pointer.startChar+"-"+pointer.endChar+"]]";

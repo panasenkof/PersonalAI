@@ -56,9 +56,9 @@ const answerPairs=[
   [3,"Дневник",["D01"],"Извлечён текст восьми листов, полнота оригинала не подтверждена."],
 ] as const;
 
-// The same visible sentence must survive. A numeric subtotal over more
-// than one read requires an explicit set, never all records by accident.
-function withOperands(text:string,index:number,labels:string[]){
+// Measure the same deliberately wrong and correct fixtures with and without
+// host-issued references. A working transport is not a semantic pass.
+function withLabels(text:string,index:number,labels:string[]){
   if(index>1)return text;
   expect(labels).toHaveLength(answerPairs[index][2].length);
   return text.replace(/\.(?=\s|$)/u,labels.join("")+".");
@@ -243,7 +243,9 @@ async function measure(db:NodeSqlite) {
   const restored=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
     {role:"assistant",id:"r",text:"Грядки",...shown}]}))!.rows[0];
   const selected=await articles(turn,sql);
-  expect(selected.incorrectWithCitation).toBe(false);
+  // The injected false generalization must remain observable as an error.
+  expect(selected.incorrectWithCitation).toBe(true);
+  expect(selected.valid).toBe("A02");
   const savedCount=(await countAllowedNotes(sql,year)).count;
   // Compare membership independently of counts, the literal probe and the model.
   const eventScope=new Set(expected.gardenRecords),savedScope=new Set(keys(saved));
@@ -265,14 +267,12 @@ async function measure(db:NodeSqlite) {
       expect(r.content).toContain(corpus.find(n=>n.id===id)!.body);
       if(typeof r.linkAs==="string")labels.push(r.linkAs);
     }
-    if(index<2){
-      expect(c.finalReply(correct)).toContain("Итог не подтверждён");
-      expect(c.finalReply(wrong)).toContain("Итог не подтверждён");
-    }
-    const positive=c.finalReply(withOperands(correct,index,labels));
-    const negative=c.finalReply(withOperands(wrong,index,labels));
+    expect(c.finalReply(correct)).toBe(correct);
+    expect(c.finalReply(wrong)).toBe(wrong);
+    const positive=c.finalReply(withLabels(correct,index,labels));
+    const negative=c.finalReply(withLabels(wrong,index,labels));
     expect(positive).toBe(correct);
-    expect(negative).not.toBe(wrong);
+    expect(negative).toBe(wrong);
     afterReads.push({reads:wanted.length,wrong:negative===wrong,correct:positive===correct});
   }
   // The chosen pairs are a scripted oracle. Validate actual source order
@@ -485,7 +485,7 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
           if(!call && index<2){
             const sent=body.replace(/\\"/g,'"');
             const labels=[...new Set([...sent.matchAll(/"linkAs":"(\[\[M\d+\]\])"/g)].map(m=>m[1]))];
-            return scriptedReply(provider,withOperands(text,index,labels));
+            return scriptedReply(provider,withLabels(text,index,labels));
           }
           return scriptedReply(provider,text,call,id);
         };
@@ -499,11 +499,12 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
         const saved=parseConversation(JSON.stringify({...chat,rows:[{...row,id:"answer"}]}))!;
         expect(saved.rows[0].noteSources).toEqual(result.noteSources);
         expect(saved.rows[0].text).toBe(result.text);
-        if(text===correct)expect(result.text).toBe(correct);
-        else {
-          const unsupported=[/31\s*000/u,/4[.,]75/u,/зел[её]н|из-за/u,/все 18/u];
-          expect(result.text).not.toMatch(unsupported[index]);
-          expect(result.text).toMatch([/не подтверждён/u,/не подтверждён/u,/причин/u,/8 из 18/u][index]);
+        expect(result.text).toBe(text);
+        // Score the known injected error independently of protocol fidelity.
+        // Never reinterpret a displayed false assertion as verified evidence.
+        if(text===wrong){
+          expect(result.text).toMatch([/31\s*000/u,/4[.,]75/u,/зел[её]н|из-за/u,/все 18/u][index]);
+          expect(result.articleReadReport).toBeUndefined();
         }
         observed.push({calls,verbatim:result.text===text,restored:saved.rows[0].text===text});
       }

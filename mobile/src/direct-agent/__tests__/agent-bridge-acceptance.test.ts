@@ -2162,14 +2162,33 @@ test.each(connections)("X017 %s: closing request keeps the task, full candidates
   }
 });
 
-test.each(connections)("X007/X017 %s: rental forecast, actual charge and a separate receipt",async(provider,baseUrl,model)=>{
-  const notes=[{id:"rental",title:"Велопрокат",version:1,body:"Час 300 ₽. Шлем 50 ₽."},
-    {id:"cafe",title:"Кафе",version:1,body:"Чай 80 ₽."}];
-  const answer=["| За что | Итого | Основание |","| --- | ---: | --- |",
-    "| Прокат за час | 350 ₽ | Прайс [[M1]] |",
-    "| Два таких заказа при той же цене | 700 ₽ | Прайс [[M1]] |",
-    "| Уже оплачено за прокат | 430 ₽ | Прайс [[M1]] |",
-    "| Кафе | 80 ₽ | Чек |","[[M2]]"].join("\n");
+// The injected 430 ₽ payment is a model error. It must remain observable
+// to the evaluator, without receiving a host calculation or an extra source.
+for(const {scenario,prompt,notes,answer} of [
+  {
+    scenario:"rental forecast, actual charge and a separate receipt",
+    prompt:"Сколько стоит час с шлемом и сколько выйдет за два таких заказа? Сколько уже заплатил? Чай отдельно. Ничего не меняй.",
+    notes:[{id:"rental",title:"Велопрокат",version:1,body:"Час 300 ₽. Шлем 50 ₽."},
+      {id:"cafe",title:"Кафе",version:1,body:"Чай 80 ₽."}],
+    answer:["| За что | Итого | Основание |","| --- | ---: | --- |",
+      "| Прокат за час | 350 ₽ | Прайс [[M1]] |",
+      "| Два таких заказа при той же цене | 700 ₽ | Прайс [[M1]] |",
+      "| Уже оплачено за прокат | 430 ₽ | Прайс [[M1]] |",
+      "| Кафе | 80 ₽ | Чек |","[[M2]]"].join("\n"),
+  },
+  {
+    scenario:"monthly rate, two-month forecast and a separate trip survive reload",
+    prompt:"Сколько стоит месяц плавания, два месяца и сколько уже оплачено? Расходы на поездку отдельно. Таблицей. Ничего не меняй.",
+    notes:[{id:"pool",title:"Абонемент",version:1,body:"Плавание по пятницам. Абонемент 3800 ₽ в месяц."},
+      {id:"trip",title:"Поездка",version:1,body:"Билеты 17 000 ₽. Отель 24 000 ₽. Такси 1800 ₽ отменено, деньги вернули."}],
+    answer:["| Показатель | Сумма | Источник |","|---|---|---|",
+      "| Абонемент за месяц | 3800 ₽ | Заметка о плавании |",
+      "| За два месяца | 7600 ₽ | Расчёт на основе абонемента[[M1]] |",
+      "| Уже оплачено | данных в памяти нет | — |","",
+      "| Поездка | Сумма |","|---|---|","| Такси | 1800 ₽ возвращены |",
+      "| Итого | **41 000 ₽**[[M2]] |"].join("\n"),
+  },
+])test.each(connections)("X007/X017 %s: "+scenario,async(provider,baseUrl,model)=>{
   const transport=jest.fn()
     .mockResolvedValueOnce(step(provider,"read_local_note",{id:notes[0].id,version:1}))
     .mockResolvedValueOnce(step(provider,"read_local_note",{id:notes[1].id,version:1}))
@@ -2177,17 +2196,22 @@ test.each(connections)("X007/X017 %s: rental forecast, actual charge and a separ
   const propose=jest.fn();
   const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
     transferAvailable:()=>true,history:[],propose,lookup:async()=>notes,verifyNotes:jest.fn(),
-    prompt:"Сколько стоит час с шлемом и сколько выйдет за два таких заказа? Сколько уже заплатил? Чай отдельно. Ничего не меняй.",
+    prompt,
     read:async id=>{
       const note=notes.find(n=>n.id===id)!;
       return {id,revision:1,title:note.title,content:note.body,offset:0,totalChars:note.body.length,
         hasMore:false,evidence:{recordId:id,recordVersion:1,startChar:0,endChar:note.body.length,coverage:"complete"}};
     }});
-  expect(result.text).toContain("| --- | ---: | --- |");
-  for(const amount of ["350 ₽","700 ₽","80 ₽"])expect(result.text).toContain(amount);
-  expect(result.text).not.toContain("430");
-  expect(result.text).toContain("Итог не подтверждён");
-  expect(result.memory?.map(n=>n.id)).toEqual(["rental","cafe"]);
-  expect(propose).not.toHaveBeenCalled();
+  const visible=answer.replace(/\[\[M[12]\]\]/g,"").trim();
+  expect(result.text).toBe(visible);
+  expect(result.articleReadReport).toBeUndefined();
+  expect(result.memory?.map(m=>m.id)).toEqual(notes.map(n=>n.id));
+  const chat={id:"now",title:"",createdAt:"now",updatedAt:"now",rows:[],drafts:[],question:""};
+  const row=assistantRowFromResult(result,chat,[],"now").row;
+  const saved=parseConversation(JSON.stringify({...chat,rows:[{...row,id:"row"}]}))!.rows[0];
+  expect(saved.text).toBe(visible);
+  expect(saved.memory?.map(m=>m.id)).toEqual(notes.map(n=>n.id));
+  expect(saved.noteSources).toEqual(result.noteSources);
   expect(transport).toHaveBeenCalledTimes(3);
+  expect(propose).not.toHaveBeenCalled();
 });
