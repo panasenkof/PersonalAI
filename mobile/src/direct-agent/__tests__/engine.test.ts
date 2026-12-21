@@ -503,7 +503,8 @@ test("list/count schemas are strict OpenAI functions with nullable optional filt
   const filter=["query","collectionId","queryTerms","includeDescendants","knownBefore","savedFrom","savedBefore",
     "publicationFrom","publicationBefore","unknownPublicationOnly"];
   expect(counts.parameters.required).toEqual(filter);
-  expect(lists.parameters.required).toEqual([...filter,"periodFrom","periodBefore","limit","beforeUpdatedAt","beforeCreatedAt","beforeId"]);
+  expect(lists.parameters.required).toEqual([...filter,"periodFrom","periodBefore","readPage","limit","beforeUpdatedAt","beforeCreatedAt","beforeId"]);
+  expect(lists.parameters.properties.readPage.type).toEqual(["boolean","null"]);
   for(const key of ["periodFrom","periodBefore"])expect(lists.parameters.properties[key].type).toEqual(["string","null"]);
   for(const tool of [counts,lists]){
     expect(tool.parameters.properties.queryTerms).toMatchObject({
