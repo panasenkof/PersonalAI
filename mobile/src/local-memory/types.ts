@@ -19,6 +19,22 @@ export type CollectionRecord = {
   id: string; name: string; slug: string; description: string | null;
   sensitivity: MemorySensitivity; created_at: string; parent_id?: string | null;
 };
+/** Coordinates only. Text is re-read under the current profile on open. */
+export type EventSource = {
+  id:string;version:number;field:"text"|"body";startChar:number;endChar:number;
+};
+export type NoteRange = {startChar:number;endChar:number};
+export type SegmentSource = {attachmentId:string;extractionId:string;segmentId:string;sourceVersion:string};
+/** Retain coordinates only, both on a host response and after chat restore. */
+export function segmentSource(value:unknown):SegmentSource|undefined {
+  if(!value || typeof value!=="object") return;
+  const {attachmentId,extractionId,segmentId,sourceVersion}=value as SegmentSource;
+  if([attachmentId,extractionId,segmentId].every(v=>typeof v==="string" && v.length>0 &&
+      v.length<=128 && !/[\u0000-\u001f]/.test(v)) &&
+      typeof sourceVersion==="string" && /^[0-9a-f]{64}$/.test(sourceVersion))
+    return {attachmentId,extractionId,segmentId,sourceVersion};
+}
+export type NoteSource = {id:string;version:number;event?:EventSource;range?:NoteRange;segment?:SegmentSource};
 export type EntityRecord = {
   id: string; collection_id: string; domain: string; schema_version: string;
   payload: Record<string, unknown>; title: string | null; record_status: RecordStatus;
@@ -140,8 +156,7 @@ export interface MemoryRepository {
   pendingVectorChunks(model: string, limit?: number): Promise<Array<{ chunkId: string; text: string; hash: string }>>;
   saveVectors(model: string, items: Array<{ chunkId: string; vector: Float32Array; hash: string }>): Promise<number>;
   vectorStatus(model: string): Promise<{ done: number; total: number }>;
-  listNoteTags(filters?: { collectionId?: string; status?: "active" | "archived" | "trashed" }, limit?: number, offset?: number): Promise<string[]>;
-  searchNotes(query: string, limit?: number, offset?: number, filters?: { collectionId?: string; status?: "active" | "archived" | "trashed"; prefix?: boolean; tag?: string }): Promise<EntityRecord[]>;
+  searchNotes(query: string, limit?: number, offset?: number, filters?: { collectionId?: string; status?: "active" | "archived" | "trashed"; prefix?: boolean }): Promise<EntityRecord[]>;
 }
 export class MemoryConflictError extends Error {}
 export class MemoryAccessError extends Error {}

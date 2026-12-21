@@ -92,6 +92,7 @@ test("9B: model cannot read/write scratchpad if AppLock revoked or host did not 
     status:"workspace_written",
   });
   unlocked=false;
+  expect(catalog.forRequest(2).definitions.some(t=>t.name.startsWith("workspace_"))).toBe(false);
   expect(await catalog.run("workspace_get",{key:"one"}))
     .toEqual({error:"workspace_locked"});
   expect(await catalog.run("workspace_clear",{}))
@@ -144,9 +145,9 @@ test("9B: failed durable clear retains the prior workspace for safe retry",async
     .toMatchObject({entry:{content:"Intermediate draft"}});
 });
 
-test("9B: explicit isolated photo-to-web turns do not advertise the scratchpad",async()=>{
+test("Synthesis and other operations without memory access do not advertise the scratchpad",async()=>{
   const saveWorkspace=jest.fn(async()=>{});
-  const catalog=createToolCatalog({settings,prompt:"Найди это фото в интернете",
+  const catalog=createToolCatalog({settings,prompt:"Составь итог документа",
     history:[],skipLocalMemory:true,lookup:jest.fn().mockResolvedValue([]),
     propose:jest.fn(),onTaskState:jest.fn(),
     workspaceAvailable:()=>true,saveWorkspace,

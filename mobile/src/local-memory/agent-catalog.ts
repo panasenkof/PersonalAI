@@ -1,10 +1,11 @@
+import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from "expo-crypto";
-import { noteTagsFromPayload } from "./note-tags";
 /** Cloud-visible *metadata* catalogue. The native SQLCipher lease is owned by
  * the caller; standard active notes only. FTS query is an exact phrase, not
  * an unbounded semantic claim about every matching record. */
 import type * as SQLite from "expo-sqlite";
-import { ftsPhrase } from "./query";
+import { contactIn, ftsPhrase } from "./query";
+import { isCalendarDate, isRecordedInstant } from "./temporal-claims";
 
 export type AllowedListOptions = {
   collectionId?: string; query?: string; limit?: number;
@@ -17,6 +18,8 @@ export type AllowedListOptions = {
   queryTerms?: string[];
   /** UTC instants calculated from the DEVICE-local requested calendar window. */
   savedFrom?: string; savedBefore?: string;
+  /** Exclusive knowledge cutoff. Only currently allowed, already existing revisions. */
+  knownBefore?: string;
   /** Publication dates come only from source-claimed HTML meta, never saved_at. */
   publicationFrom?: string; publicationBefore?: string;
   /** Unknown publication date among otherwise matching authorized saved links. */
@@ -26,6 +29,10 @@ export type AllowedListOptions = {
   /** Article selection sorts by when it was saved, not when later edited. */
   sortBySaved?: boolean;
 };
+export type NoteFilter = Pick<AllowedListOptions,"query"|"queryTerms"|"collectionId"|"includeDescendants"|
+  "knownBefore"|"savedFrom"|"savedBefore"|"publicationFrom"|"publicationBefore"|"unknownPublicationOnly"|"linkedOnly"|"sortBySaved">;
+export type NotePageOptions = NoteFilter & Pick<AllowedListOptions,"limit"|"beforeId"|"beforeCreatedAt"|"beforeUpdatedAt">;
+
 type Db = Pick<SQLite.SQLiteDatabase, "getAllAsync" | "getFirstAsync">;
 type Row = { id: string; record_version: number; title: string | null;
   updated_at: string; created_at: string; collection_name: string; duplicate_count?: number; publication_day?: string | null };
@@ -33,7 +40,14 @@ type Filter = { where: string; params: (string | number)[] };
 const MATCH_SQL = "EXISTS (SELECT 1 FROM memory_search_fts WHERE " +
   "memory_search_fts.entity_id=e.id AND memory_search_fts MATCH ?)";
 
-function filters(options: AllowedListOptions, cursor: boolean): Filter {
+/** Shared by the SQL path and the model-facing filter. Alternatives are
+ * literal FTS phrases, never raw MATCH syntax or a semantic completeness claim. */
+export function validPhraseSet(terms:unknown):terms is string[] {
+  return Array.isArray(terms) && terms.length>0 && terms.length<=12 &&
+    terms.every(t=>typeof t==="string" && t.trim().length>=2 && t.length<=100);
+}
+
+function filters(options: AllowedListOptions, cursor: boolean, gaps=false): Filter {
   if (options.collectionId !== undefined &&
       (!/^[a-z0-9-]{1,128}$/i.test(options.collectionId))) throw new Error("invalid_catalog_collection");
   if (options.includeDescendants !== undefined && typeof options.includeDescendants !== "boolean")
@@ -43,23 +57,20 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
   const term = (options.query || "").trim();
   if (term.length > 200) throw new Error("invalid_catalog_query");
   const terms = options.queryTerms;
-  if (terms !== undefined && (!Array.isArray(terms) || !terms.length || terms.length > 12 ||
-      terms.some(t => typeof t !== "string" || t.trim().length < 2 || t.length > 100) || term))
+  if (terms !== undefined && (!validPhraseSet(terms) || term))
     throw new Error("invalid_catalog_query_terms");
-  const iso = (v: string | undefined) => v === undefined || (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v)));
+  const iso=(v:string|undefined)=>v===undefined || isRecordedInstant(v);
   if (!iso(options.savedFrom) || !iso(options.savedBefore) ||
       (options.savedFrom && options.savedBefore && options.savedFrom >= options.savedBefore))
     throw new Error("invalid_catalog_date_window");
-  const dateOnly=(v:string|undefined) => v===undefined || (/^\d{4}-\d{2}-\d{2}$/.test(v) &&
-    Number.isFinite(Date.parse(v+"T00:00:00Z")) &&
-    new Date(v+"T00:00:00Z").toISOString().startsWith(v));
+  const dateOnly=(v:string|undefined)=>v===undefined || isCalendarDate(v);
   if(!dateOnly(options.publicationFrom) || !dateOnly(options.publicationBefore) ||
      (options.publicationFrom !== undefined) !== (options.publicationBefore !== undefined) ||
      (options.publicationFrom && options.publicationBefore && options.publicationFrom>=options.publicationBefore) ||
      ((options.publicationFrom || options.publicationBefore) && (options.savedFrom || options.savedBefore)) ||
-     (options.unknownPublicationOnly && (!options.linkedOnly || options.publicationFrom || options.publicationBefore)))
+     (options.unknownPublicationOnly && (!options.linkedOnly || options.publicationFrom || options.publicationBefore || options.savedFrom || options.savedBefore)))
     throw new Error("invalid_catalog_publication_window");
-  const where = ["e.record_status='active'", "e.domain='notes'", "c.sensitivity='standard'",
+  const where = ["e.record_status='active'", "e.domain='notes'", "e.collection_id IN "+STANDARD_COLLECTIONS_SQL,
     "e.sensitivity IN ('standard','inherit')"];
   const params: (string | number)[] = [];
   if (options.collectionId) {
@@ -73,7 +84,21 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
     }
     params.push(options.collectionId);
   }
-  if (term) { where.push(MATCH_SQL); params.push(ftsPhrase(term)); }
+  if(options.knownBefore!==undefined){
+    const cutoff=options.knownBefore;
+    if(typeof cutoff!=="string" || !isRecordedInstant(cutoff) || options.savedFrom || options.savedBefore ||
+       options.publicationFrom || options.publicationBefore || options.unknownPublicationOnly ||
+       options.linkedOnly || options.queryTerms)throw new Error("invalid_catalog_knowledge_window");
+    const valid=(column:string)=>"COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ',"+column+",'+0 days')="+column+",0)";
+    const created=valid("e.created_at");
+    const usable=valid("e.updated_at")+" AND e.updated_at>=e.created_at AND e.updated_at<?";
+    // A changed source may no longer contain the search phrase. Its earlier
+    // membership cannot be inferred from today's FTS or current title.
+    where.push(gaps ? "(NOT "+created+" OR (e.created_at<? AND NOT ("+usable+")))"
+      : created+" AND e.created_at<? AND "+usable);
+    params.push(cutoff,cutoff);
+  }
+  if (term && !gaps) { where.push(MATCH_SQL); params.push(ftsPhrase(term)); }
   if (terms) {
     where.push(MATCH_SQL);
     params.push(terms.map(t => ftsPhrase(t.trim())).join(" OR "));
@@ -84,7 +109,8 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
   // confirmed HTML import, not independent verification of a publication day.
   const hasClaim="json_type(e.payload_json,'$.source_publication_date')='text' AND " +
     "json_extract(e.payload_json,'$.source_publication_evidence')='html_meta' AND " +
-    "length(json_extract(e.payload_json,'$.source_publication_date'))=10 AND " +
+    "json_extract(e.payload_json,'$.source_publication_date') GLOB '[1-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND " +
+    "date(json_extract(e.payload_json,'$.source_publication_date'),'+0 days')=json_extract(e.payload_json,'$.source_publication_date') AND " +
     "json_extract(e.payload_json,'$.source_publication_attribute') IN ('article:published_time','datePublished')";
   if(options.publicationFrom && options.publicationBefore) {
     where.push(hasClaim);
@@ -121,34 +147,114 @@ function filters(options: AllowedListOptions, cursor: boolean): Filter {
   }
   return { where: where.join(" AND "), params };
 }
-const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id";
-
-/** This count is *exact FTS phrase* and only the permitted scope, never all
- * private or semantically related notes. User-facing metadata says so. */
-export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {}) {
-  const q = filters(options, false);
+export type CatalogHandle = {id:string;version:number};
+async function checkScope(db:Db,options:AllowedListOptions) {
   if (options.collectionId) {
     // A nonexistent/private scope must not be reported as zero. This was the
     // DEF-4a ambiguity observed in the Android chat/UI comparison.
     const section = await db.getFirstAsync<{sensitivity:string}>(
-      "SELECT sensitivity FROM memory_collections WHERE id=?", [options.collectionId]);
+      "SELECT sensitivity FROM memory_collections WHERE id=? AND id IN "+STANDARD_COLLECTIONS_SQL, [options.collectionId]);
     if (!section || section.sensitivity !== "standard")
       throw new Error("catalog_scope_unavailable");
   }
+}
+const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collection_id";
+
+/** Turn-local proof for a whole predicate, independent of the visible page.
+ * Called inside the same unlocked transaction as the count or page. Only the
+ * digest and predicate survive the read, never the tail or a database lease. */
+export function createCatalogGuard() {
+  type Stamp={writes:number;external:number};
+  type Member=Pick<Row,"id"|"record_version"|"created_at"|"updated_at"> & {collection_id:string};
+  const scopes=new Map<string,{options:AllowedListOptions;digest:string;connection:Db;stamp:Stamp;gaps:boolean}>();
+  async function observe(db:Db,options:AllowedListOptions,gaps=false) {
+    const {where,params}=filters(options,false,gaps);
+    const key=JSON.stringify([where,params]);
+    const old=scopes.get(key);
+    // Compare SQLite counters only on the SAME connection. A local write,
+    // a commit on any other connection or a reopen requires a fresh check.
+    const stamp=await db.getFirstAsync<Stamp>(
+      "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version");
+    if(!stamp || !Number.isSafeInteger(stamp.writes) || !Number.isSafeInteger(stamp.external))
+      throw new Error("catalog_changed");
+    if(old && old.connection===db && old.stamp.writes===stamp.writes && old.stamp.external===stamp.external)return;
+    await checkScope(db,options);
+    let digest="",last:string|undefined;
+    for(;;) {
+      const rows:Member[]=await db.getAllAsync<Member>(
+        "SELECT e.id,e.record_version,e.created_at,e.updated_at,e.collection_id "+FROM+" WHERE "+where+
+        (last===undefined?"":" AND e.id>?")+" ORDER BY e.id LIMIT 256",
+        last===undefined?params:[...params,last]);
+      if(rows.length){
+        digest=await FINGERPRINT(digest+JSON.stringify(rows.map(r=>
+          [r.id,r.record_version,r.created_at,r.updated_at,r.collection_id])));
+        if(!digest)throw new Error("catalog_changed");
+      }
+      if(rows.length<256)break;
+      const next:string=rows[rows.length-1].id;
+      if(!next || next===last)throw new Error("catalog_changed");
+      last=next;
+    }
+    if(old && old.digest!==digest)throw new Error("catalog_changed");
+    const frozen=old?.options ?? {...options,queryTerms:options.queryTerms?.slice()};
+    scopes.set(key,{options:frozen,digest,connection:db,stamp,gaps});
+  }
+  return {observe,active:()=>scopes.size>0,async verify(db:Db){
+    for(const entry of scopes.values())await observe(db,entry.options,entry.gaps);
+  }};
+}
+type CatalogGuard=ReturnType<typeof createCatalogGuard>;
+
+async function knowledgeScope(db:Db,options:AllowedListOptions,guard?:CatalogGuard) {
+  await guard?.observe(db,options);
+  if(!options.knownBefore)return;
+  const q=filters(options,false,true);
+  await guard?.observe(db,options,true);
+  const missing=await db.getFirstAsync<{n:number}>("SELECT 1 AS n "+FROM+" WHERE "+q.where+" LIMIT 1",q.params);
+  return {knowledgeBefore:options.knownBefore,historicalGaps:!!missing,
+    historyScope:"currently_allowed_note_revisions_only" as const,
+    // Observations, aliases and generated terms can have changed independently.
+    ...(options.query?{phraseScope:"current_index_only" as const}:{})};
+}
+
+/** This count is *exact FTS phrase* and only the permitted scope, never all
+ * private or semantically related notes. User-facing metadata says so. */
+export async function countAllowedNotes(db: Db, options: Omit<AllowedListOptions, "limit" | "beforeUpdatedAt" | "beforeCreatedAt" | "beforeId"> = {},guard?:CatalogGuard) {
+  const q = filters(options, false);
+  await checkScope(db,options);
+  const knowledge=await knowledgeScope(db,options,guard);
   const row = await db.getFirstAsync<{ n: number }>(
     "SELECT count(*) AS n " + FROM + " WHERE " + q.where, q.params);
   if (!row || !Number.isSafeInteger(row.n) || row.n < 0) throw new Error("invalid_catalog_count");
   return {
-    count: row.n, scope: "standard_active_notes",
+    count: row.n, scope: "standard_active_notes",...knowledge,
     ...(options.collectionId ? {collectionScope: options.includeDescendants ? "subtree" : "direct", collectionId: options.collectionId} : {}),
     matchMode: options.queryTerms ? "one_of_fts_phrases" : options.query ? "exact_fts_phrase" : "all_allowed",
   };
 }
 
-export async function listAllowedNotes(db: Db, options: AllowedListOptions = {}) {
+export async function listAllowedNotes(db: Db, options: AllowedListOptions = {}, previous?: readonly CatalogHandle[],guard?:CatalogGuard) {
   const limit = options.limit ?? 20;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error("invalid_catalog_limit");
   const q = filters(options, true);
+  await checkScope(db,options);
+  const knowledge=await knowledgeScope(db,options,guard);
+  const order=options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC" : " ORDER BY e.updated_at DESC,e.id DESC";
+  // A continuation only proves coverage when the current permitted prefix
+  // is the exact sequence already seen. The caller holds one unlocked snapshot.
+  // Never send the prefix (or a count of unavailable records) to a provider.
+  let verified=!options.beforeId;
+  if(options.beforeId && previous?.length) {
+    const all=filters(options,false);
+    const rows=await db.getAllAsync<Row>(
+      "SELECT e.id,e.record_version,e.created_at,e.updated_at "+FROM+" WHERE "+all.where+order+" LIMIT ?",
+      [...all.params,previous.length]);
+    const last=rows[rows.length-1];
+    if(rows.length!==previous.length || rows.some((r,i)=>r.id!==previous[i].id || r.record_version!==previous[i].version)
+       || last.id!==options.beforeId || (options.sortBySaved ? last.created_at!==options.beforeCreatedAt : last.updated_at!==options.beforeUpdatedAt))
+      throw new Error("catalog_changed");
+    verified=true;
+  }
   // Read-only exact URL candidate count; never treat another note as mergeable or expose its metadata.
   const rows = await db.getAllAsync<Row>(
     "SELECT e.id,e.record_version,e.title,e.created_at,e.updated_at,c.name AS collection_name " +
@@ -156,21 +262,24 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {})
     (options.linkedOnly ? `, (SELECT count(*) FROM memory_entities d
       JOIN memory_collections dc ON dc.id=d.collection_id
       WHERE d.id<>e.id AND d.record_status='active' AND d.domain='notes'
-        AND dc.sensitivity='standard' AND d.sensitivity IN ('standard','inherit')
+        AND d.collection_id IN ${STANDARD_COLLECTIONS_SQL} AND d.sensitivity IN ('standard','inherit')
         AND json_type(d.payload_json,'$.source_url')='text'
         AND json_extract(d.payload_json,'$.source_url')=json_extract(e.payload_json,'$.source_url')
       ) AS duplicate_count ` : "") +
     FROM + " WHERE " + q.where +
-    (options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC LIMIT ?" : " ORDER BY e.updated_at DESC,e.id DESC LIMIT ?"),
+    order+" LIMIT ?",
     [...q.params, limit + 1],
   );
   const visible = rows.slice(0, limit);
   const last = visible[visible.length - 1];
   return {
     records: visible.map(row => ({ id: row.id, version: row.record_version,
-      title: row.title || "", section: row.collection_name, createdAt: row.created_at, updatedAt: row.updated_at,
+      title: contactIn(row.title||"") ? "Запись" : row.title || "",
+      section: contactIn(row.collection_name) ? "Раздел" : row.collection_name, createdAt: row.created_at, updatedAt: row.updated_at,
       ...(options.linkedOnly ? {duplicateCount: row.duplicate_count ?? 0} : {}),
       ...(options.publicationFrom && typeof row.publication_day==="string" ? {publicationDay:row.publication_day} : {}) })),
+    ...knowledge,
+    metadataCoverage: verified && !knowledge?.historicalGaps && rows.length<=limit ? "complete_for_filter" as const : "partial" as const,
     hasMore: rows.length > limit,
     ...(rows.length > limit && last ?
       { nextCursor: options.sortBySaved
@@ -192,7 +301,7 @@ export async function listAllowedNotes(db: Db, options: AllowedListOptions = {})
 export type DuplicateMatchKind = "same_url" | "same_text";
 export type DuplicateCandidate = {
   id: string; version: number; title: string; section: string;
-  collectionId: string; attachmentCount: number; tagCount: number;
+  collectionId: string; attachmentCount: number;
 };
 export type DuplicateCandidateGroup = {
   fingerprint: string;
@@ -210,13 +319,6 @@ export type DuplicateCandidatesPage = {
 };
 export const DUPLICATE_SCAN_LIMIT = 500;
 
-/** All ancestors must be ordinary. Cycles and missing parents have no
- * rootward path and are therefore excluded, including a standard child
- * accidentally nested under a private section. */
-const STANDARD_TREE_SQL = "e.collection_id IN (WITH RECURSIVE safe(id) AS (" +
-  "SELECT id FROM memory_collections WHERE parent_id IS NULL AND sensitivity='standard' " +
-  "UNION SELECT c.id FROM memory_collections c JOIN safe s ON c.parent_id=s.id " +
-  "WHERE c.sensitivity='standard') SELECT id FROM safe)";
 const SOURCE_URL_SQL = "CASE WHEN json_valid(e.payload_json) " +
   "THEN json_extract(e.payload_json,'$.source_url') ELSE NULL END";
 const FINGERPRINT = (value: string) =>
@@ -251,14 +353,14 @@ function checkedDuplicateRow(row: DuplicateSqlRow): DuplicateCandidate | null {
   return {
     id:row.id,version:row.version,title:(row.title || "Без названия").slice(0,160),
     section:row.section.slice(0,80),collectionId:row.collection_id,
-    attachmentCount:row.attachment_count,tagCount:noteTagsFromPayload(payload.tags).length,
+    attachmentCount:row.attachment_count,
   };
 }
 const DUPLICATE_ROW_SQL =
   "SELECT e.id,e.record_version AS version,e.title,c.name AS section,"+
   "e.collection_id,(SELECT COUNT(*) FROM memory_attachments a WHERE a.entity_id=e.id) "+
   "AS attachment_count,e.payload_json " + FROM;
-const DUPLICATE_SCOPE = filters({},false).where + " AND " + STANDARD_TREE_SQL;
+const DUPLICATE_SCOPE = filters({},false).where;
 
 /** Returns only versioned permitted metadata. Same URL uses the already
  * indexed source_url in SQLCipher JSON; same text hashes on-device, never

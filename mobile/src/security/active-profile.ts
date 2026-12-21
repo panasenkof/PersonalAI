@@ -29,11 +29,18 @@ let pending: Promise<string> | null = null;
 
 /** Returns the stable device profile, choosing it once from pre-upgrade state.
  * Server tokens and addresses are deleted only after the choice is persisted. */
-export function savedMemoryProfile(): Promise<string> {
+export function savedMemoryProfile(onCreated?:(profile:string)=>Promise<void>): Promise<string> {
   pending ??= (async () => {
     const stored = await SecureStore.getItemAsync(PROFILE_KEY);
     if (stored && VALID_PROFILE.test(stored)) return stored;
     const profile = await legacyProfile();
+    // Absence of the intro preference alone must never start a tour on upgrade.
+    if(onCreated && stored===null && profile==="guest"){
+      try{
+        const legacy=await Promise.all(LEGACY_SERVER_KEYS.map(k=>SecureStore.getItemAsync(k)));
+        if(legacy.every(v=>v===null))await onCreated(profile);
+      }catch{ /* Ambiguous upgrade: normal entry. */ }
+    }
     await SecureStore.setItemAsync(PROFILE_KEY, profile, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
     for (const key of LEGACY_SERVER_KEYS) {
       try { await SecureStore.deleteItemAsync(key); } catch { /* retried harmlessly on a later start */ }

@@ -1,4 +1,4 @@
-import { buildAgentSystemPrompt, buildSystemPrompt, responsesSystemPrompt, TOOL_GUIDANCE } from "../prompt";
+import { buildSystemPrompt, TOOL_GUIDANCE } from "../prompt";
 import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
 import { DEFAULT_SECTIONS } from "../fact-tool";
@@ -14,14 +14,14 @@ const full = (): DirectAgentOptions => ({
   contextClassificationEnabled: true,
   read: jest.fn(), list: jest.fn(), count: jest.fn(),
   searchSources: jest.fn(), listSources: jest.fn(), readSource: jest.fn(),
-  selectArticles: jest.fn(), searchPhotos: jest.fn(), photoQueryAvailable: true,
+  selectArticles: jest.fn(), searchPhotos: jest.fn(), localPhotoCount: 1, requestPhotoAccess: jest.fn(),
   previewMove: jest.fn(), previewSectionAction: jest.fn(),
   saveWorkspace: jest.fn(), workspaceAvailable: jest.fn(() => true),
 });
 function promptFor(options: DirectAgentOptions): string {
   const catalog = createToolCatalog(options, [], [], []);
   return buildSystemPrompt({
-    sections: options.sections, context: options.context,
+    context: options.context,
     contextEnabled: Boolean(options.contextClassificationEnabled),
     tools: catalog.guidance,
   });
@@ -60,7 +60,6 @@ test("ARCH-3c: full catalog retains actual tool-specific rules and source covera
     "не считай отрывок полным документом",
     "при ограничении вызовов честно называй неполный охват",
   ]) {
-    expect(responsesSystemPrompt(opts.sections)).toContain(phrase);
     expect(prompt).toContain(phrase);
   }
 });
@@ -69,23 +68,23 @@ test("ARCH-3c: context classification respects pinned state", () => {
   const opts = { ...full(),
     context: { topic: "Тест", sectionSlug: "notes", pinned: true } };
   const prompt = promptFor(opts);
-  expect(prompt).toContain("Текущая тема диалога: «Тест»");
-  expect(prompt).toContain("раздел закреплён пользователем");
+  expect(prompt).toContain("Текущая тема диалога");
+  expect(prompt).not.toContain("«Тест»");
+  expect(prompt).not.toContain("раздел закреплён пользователем");
   expect(prompt).toContain("set_conversation_context");
 });
 
 test("ARCH-3c: no leakage of full prompt into restricted import modes", () => {
-  for (const importTagsEnabled of [false, true]) {
-    const options = { ...full(), contextOnly: true, importTagsEnabled };
+  {
+    const options = { ...full(), contextOnly: true };
     const tools = createToolCatalog(options, [], [], []).guidance;
     const prompt = buildSystemPrompt({
-      sections: options.sections, contextEnabled: true, tools,
+      contextEnabled: true, tools,
     });
     expect(prompt).not.toContain("read_selected_local_articles");
     expect(prompt).not.toContain("read_web_page");
     expect(prompt).not.toContain("search_local_photos");
-    if (importTagsEnabled) expect(tools.map(t => t.name)).toEqual(["propose_import_metadata"]);
-    else expect(tools.map(t => t.name)).toEqual(["set_conversation_context"]);
+    expect(tools.map(t => t.name)).toEqual(["set_conversation_context"]);
   }
 });
 
@@ -101,10 +100,10 @@ test("ARCH-3c: native Responses web_search is an explicit capability, not a gues
 test("ARCH-3c: deterministic prompt for identical tool options across protocols", () => {
   const tools = createToolCatalog(full(), [], [], []).guidance;
   const build = () => buildSystemPrompt({
-    sections: DEFAULT_SECTIONS, contextEnabled: true, tools,
+    contextEnabled: true, tools,
   });
   expect(build()).toBe(build());
-  expect(build()).toContain("Для темы и раздела ТЕКУЩЕГО диалога");
+  expect(build()).toContain("Для темы текущего диалога");
 });
 
 
@@ -191,7 +190,7 @@ test("ARCH-3c5: optional tool alternatives preserve the verification rules", () 
 });
 
 test("ARCH-3c5: full shared prompt retains key safety and workflow policies from legacy Responses", () => {
-  const opts = full(), legacy = responsesSystemPrompt(opts.sections);
+  const opts = full();
   const shared = promptFor(opts);
   for (const fragment of [
     "Если выбор неоднозначен, задай короткий уточняющий вопрос",
@@ -203,47 +202,16 @@ test("ARCH-3c5: full shared prompt retains key safety and workflow policies from
     "Сохраняй ссылки на точные диапазоны evidence",
     "не объявляй отсутствие модели/индекса пустым результатом",
     "Держи там прогресс, сравнения и открытые вопросы",
+    "Предлагай сохранить новые устойчивые сведения",
+    "сам найди их через search_local_notes",
+    "сразу подготовь запись для подтверждения",
+    "без вопросов о папках и метках",
     "coverage=excerpt значит источник прочитан частично",
   ]) {
-    expect(legacy).toContain(fragment);
     expect(shared).toContain(fragment);
   }
 });
 
-
-test("A correction is not a request to add a conflicting copy", () => {
-  const prompt = promptFor(full());
-  expect(prompt).not.toContain("Запоминай всё важное");
-  expect(prompt).toContain("Различай «раньше было верно» и «это ошибка»");
-  expect(prompt).toContain("Не создавай вторую запись вместо правки");
-  expect(prompt).toContain("касается всей записи и требует подтверждения");
-  expect(promptFor({ ...full(), contextOnly: true })).not.toContain("В корзину");
-});
-
-test("The allowed section map occurs once across the live prompt and catalog in each mode", () => {
-  const sections = [
-    { slug: "work", path: "Работа / Книги", name: "Книги", own: true },
-    { slug: "home", path: "Дом / Книги", name: "Книги", own: true },
-  ];
-  for (const protocol of ["responses", "compatible"] as const) {
-    for (const mode of [{ contextOnly: false }, { contextOnly: true }, { contextOnly: true, importTagsEnabled: true }]) {
-      const options = { ...full(), ...mode, sections };
-      const catalog = createToolCatalog(options, [], [], []);
-      const system = buildAgentSystemPrompt({ protocol, ...mode, sections, contextEnabled: true, tools: catalog.guidance });
-      const definitions = JSON.stringify(catalog.definitions);
-      for (const section of sections) {
-        expect((system + definitions).split(section.slug + "=")).toHaveLength(2);
-        if (mode.importTagsEnabled) {
-          expect(system).not.toContain(section.name);
-          expect(definitions).toContain(section.slug + "=" + section.path);
-        } else {
-          expect(system).toContain(section.slug + "=«" + section.path + "»");
-          expect(definitions).not.toContain(section.name);
-        }
-      }
-    }
-  }
-});
 
 test("ARCH-3c6: remove one tool at a time without leaking its name into instructions", () => {
   const actual = createToolCatalog(full(), [], [], []).guidance;
@@ -251,7 +219,7 @@ test("ARCH-3c6: remove one tool at a time without leaking its name into instruct
   for (const removed of actual) {
     const allowed = actual.filter(item => item.name !== removed.name);
     const result = buildSystemPrompt({
-      sections: DEFAULT_SECTIONS, contextEnabled: true, tools: allowed,
+      contextEnabled: true, tools: allowed,
     });
     expect(result).not.toContain(removed.name);
     expect(result).toContain("Сам выбирай следующий шаг");
@@ -263,6 +231,8 @@ test("ARCH-3c6: remove one tool at a time without leaking its name into instruct
 test("ARCH-3c: evidence and coverage rules survive when only basic memory search exists", () => {
   const minimal = promptFor(base());
   expect(minimal).toContain("Ссылайся на факты из памяти только по проверяемым evidence.recordId");
+  expect(minimal).toContain("linkAs");
+  expect(minimal).toContain("[[M2]]");
   expect(minimal).toContain("нельзя придумывать страницу PDF или таймкод");
   expect(minimal).toContain("coverage=excerpt значит источник прочитан частично");
   expect(minimal).not.toContain("read_local_source_segment");
@@ -270,7 +240,7 @@ test("ARCH-3c: evidence and coverage rules survive when only basic memory search
   expect(comprehensive.split("coverage=excerpt значит источник прочитан частично").length - 1).toBe(1);
   expect(comprehensive).toContain("locationConfidence=producer_reported");
 
-  const restricted = {...full(), contextOnly: true, importTagsEnabled: true};
+  const restricted = {...full(), contextOnly: true};
   const restrictedPrompt = buildSystemPrompt({
     contextEnabled: false,
     tools: createToolCatalog(restricted, [], [], []).guidance,

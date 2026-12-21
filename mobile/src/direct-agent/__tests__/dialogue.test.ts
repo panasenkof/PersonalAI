@@ -6,7 +6,7 @@ import { DEEPSEEK_FETCH_URL, DEEPSEEK_SEARCH_URL } from "../web-search";
 const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "test", apiKey: "key", webSearchKey: "", allowWeb: true, searchProvider: "deepseek" as const };
 const json = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
 const note = { id: "1", title: "Салат", body: "Ссылка: https://recipe.example/trout" };
-const opts = () => ({ settings, prompt: "Давай с форелью и огурцами", history: [{ role: "assistant" as const, content: "Описание ".repeat(300) + "Хотите рецепт с форелью и огурцами?" }], lookup: jest.fn(async () => [note]), propose: jest.fn() });
+const opts = () => ({ settings, confirmWeb: async () => true, prompt: "Давай с форелью и огурцами", history: [{ role: "assistant" as const, content: "Описание ".repeat(300) + "Хотите рецепт с форелью и огурцами?" }], lookup: jest.fn(async () => [note]), propose: jest.fn() });
 function reply(protocol: string, name?: string, args?: object) {
   if (protocol === "openai") return json({ status: "completed", output: name ? [{ type: "function_call", name, call_id: name, arguments: JSON.stringify(args) }] : [{ type: "message", content: [{ type: "output_text", text: "Рецепт" }] }] });
   if (protocol === "anthropic") return json({ content: name ? [{ type: "tool_use", name, id: name, input: args }] : [{ type: "text", text: "Рецепт" }] });
@@ -30,6 +30,39 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s searches af
   const result = await runDirectAgent({ ...opts(), settings: { ...settings, provider, baseUrl: provider === "openai" ? "https://api.openai.com/v1" : provider === "anthropic" ? "https://api.anthropic.com/v1" : settings.baseUrl, searchKeys: { deepseek: "search-key" } }, transport: transport as unknown as typeof fetch, diagnostic });
   expect(result.sources).toContain("https://recipe.example/new"); expect(result.requests).toBe(3);
   expect(diagnostic).toHaveBeenCalledWith("agent.tools_available", expect.objectContaining({ names: expect.arrayContaining(["search_web", "read_web_page"]) }));
+});
+test("X017: typed cancellation carries no negative finding, a web-only refusal still permits a targeted note search", async () => {
+  const prompt = "Всё не надо покупать";
+  const saved = { id:"pump", title:"Насос", body:"Grundfos за 8450" };
+  const lookup = jest.fn(async (query:string) => query.includes("Grundfos") ? [saved] : []);
+  const quote = { conversationId:"old", rowId:"r", version:"a".repeat(64), role:"user" as const, text:saved.body };
+  const approvedHistory = jest.fn(async (query?:string) => ({
+    rows: query === undefined || query.includes("Grundfos") ? [quote] : [],
+  }));
+  const transport = jest.fn().mockResolvedValueOnce(reply("chat"))
+    .mockResolvedValueOnce(reply("chat", "search_local_notes", {query:"Grundfos"}))
+    .mockResolvedValueOnce(json({choices:[{message:{role:"assistant",content:"Насос за 8450. [[M1]]"}}]}));
+  const confirmWeb = jest.fn();
+  const scenario = { ...opts(), lookup, approvedHistory, transferAvailable:()=>true, transport, confirmWeb,
+    history:[{role:"user" as const, content:"Сколько сейчас стоит Grundfos?"},
+      {role:"assistant" as const, content:"Проверить цену в интернете?"}] };
+  await runDirectAgent({ ...scenario, prompt });
+  expect(lookup).toHaveBeenCalledWith(prompt);
+  expect(confirmWeb).not.toHaveBeenCalled();
+  expect(transport).toHaveBeenCalledTimes(1);
+  const {messages} = JSON.parse(transport.mock.calls[0][1].body);
+  const input = messages.at(-1).content;
+  expect(input).toContain(quote.text);
+  expect(input).toContain(prompt);
+  expect(input).not.toMatch(/Сначала проверена память телефона|без совпадений|При отказе ответь на личную часть/);
+  expect(messages[0].content).toContain("отменил задачу");
+  expect(messages[0].content).toContain("только по итогам поиска самой записи");
+
+  const result = await runDirectAgent({ ...scenario, prompt:"Без интернета, напомни только цену покупки" });
+  expect(lookup).toHaveBeenLastCalledWith("Grundfos");
+  expect(result.memory).toContainEqual(expect.objectContaining({id:saved.id, via:"assistant"}));
+  expect(transport.mock.calls[1][1].body).not.toContain("search_web");
+  expect(confirmWeb).not.toHaveBeenCalled();
 });
 test("the log's recipe can be read from memory without a search", async () => {
   let step = 0;
@@ -97,4 +130,19 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s updates wor
   expect(first.taskState).toMatchObject({ goal: "Ужин на двоих", selection: "Форель", turnStatus: "answered" });
   const second = await runDirectAgent({ ...options, prompt: "Без огурцов", history: [], lookup: async () => [], taskState: first.taskState });
   expect(second.taskState?.selection).toBe("Форель"); expect(step).toBe(3);
+});
+
+test("a single search grant cannot be reused to read a URL or run another search", async () => {
+  const transport = jest.fn(async () => json({results:[{url:"https://example.test/a", title:"A", summary:"Пример"}]}));
+  const confirmWeb = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const tools = createWebTools({...opts(), confirmWeb, transport:transport as unknown as typeof fetch}, [], [note]);
+  await tools.run("search_web", {query:"  расписание    встреч "});
+  const url = "https://recipe.example/trout";
+  expect(await tools.run("read_web_page", {url})).toMatchObject({error:"web_not_approved"});
+  expect(await tools.run("search_web", {query:"любой другой запрос"})).toMatchObject({error:"web_not_approved"});
+  expect(confirmWeb.mock.calls.map(([request]) => request)).toEqual([
+    {kind:"search",provider:"deepseek",value:"расписание встреч"},
+    {kind:"read",provider:"deepseek",value:url},
+  ]);
+  expect(transport).toHaveBeenCalledTimes(1);
 });

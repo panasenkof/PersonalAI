@@ -123,3 +123,10 @@ test("H3b: incoming audio Share is never silently transcribed; local picker acti
   expect(mockCopy).toHaveBeenCalledTimes(1);
   expect(mockDelete).not.toHaveBeenCalledWith(incoming.value);
 });
+test('keep supplied filenames and give opaque Android IDs a local position instead of exposing the ID',()=>{
+  const values=['03.png','1000042476','1000042477.png'].map(name=>({
+    shareType:'image' as const,value:'content://media/images/'+name,mimeType:'image/png',
+  }));
+  expect(inspectSharedMaterial(values).names).toEqual(['03.png','Фото 2','Фото 3.png']);
+  expect(Sharing.getResolvedSharedPayloadsAsync).not.toHaveBeenCalled();
+});

@@ -3,6 +3,8 @@ import {ScrollView, Text, TextInput} from "react-native";
 import {useSafeAreaInsets} from "react-native-safe-area-context";
 import {useProfile} from "../profile/ProfileContext";
 import {useTheme} from "../theme";
+import {tdlibAvailable} from "../telegram/account";
+import {WriteGate} from "../setup/WriteGate";
 import {TelegramBotCard} from "../telegram/TelegramBotCard";
 import {TelegramAccountCard} from "../telegram/TelegramAccountCard";
 import {bundledTelegramApiCredentials} from "../telegram/bundled-api";
@@ -17,6 +19,7 @@ import {
 /** Profile-scoped Telegram settings. Connection status is owned by TDLib, not saved API parameters. */
 export function TelegramSettingsScreen() {
   const profile = useProfile(), theme = useTheme(), insets = useSafeAreaInsets();
+  const beforeWrite=React.useContext(WriteGate);
   const bundledApi = bundledTelegramApiCredentials()!==null;
   const [mode, setMode] = useState<TelegramSyncMode>("manual");
   const [lastSync,setLastSync]=useState<TelegramAutoSyncResult|null>(null);
@@ -85,32 +88,11 @@ export function TelegramSettingsScreen() {
     style={{flex: 1, backgroundColor: theme.bg}}
     contentContainerStyle={{padding: nebulaSpacing.md, gap: nebulaSpacing.xl,
       paddingBottom: insets.bottom + nebulaSpacing.xl}}>
-    <NebulaSection title="Режим синхронизации">
-      <Text style={{color: theme.muted, ...nebulaTypography.label}}>
-        Настраивается отдельно от подключения. По умолчанию — вручную.
-        При запуске — после разблокировки PersAI. Для синхронизации «Избранного»
-        нужен авторизованный аккаунт Telegram, резервный бот работает независимо.
-        При запуске PersAI импортируются новые текстовые сообщения «Избранного»
-        с прошлого раза, не более 100. Файлы импортируются вручную.
+    <NebulaSection title="Как получать сообщения">
+      <Text style={{color:theme.muted,...nebulaTypography.label}}>
+        {tdlibAvailable()?"Подключите личный аккаунт для импорта из «Избранного» или бота для пересланных ему сообщений.":"В этой сборке личный аккаунт недоступен. Используйте бота для пересланных ему сообщений."}
+        {" Можно подключить оба способа независимо, если сборка их поддерживает. Режим синхронизации выбирается отдельно."}
       </Text>
-      {([["manual", "Вручную"], ["on_open", "При каждом запуске PersAI"]] as const).map(([value, label]) =>
-        <NebulaAction key={value} accessibilityLabel={label}
-          label={(mode === value ? "● " : "○ ") + label}
-          disabled={disabled} onPress={() => void choose(value)} />)}
-      {modeError?<Text accessibilityRole="alert" style={{color:theme.err}}>{modeError}</Text>:null}
-      {modeNotice?<Text accessibilityLiveRegion="polite" style={{color:theme.ok}}>{modeNotice}</Text>:null}
-      {lastSync?<Text style={{color:theme.muted,...nebulaTypography.label}}>
-        Последняя синхронизация при запуске: {new Date(lastSync.at).toLocaleString("ru-RU")}
-        {" — сохранено "+lastSync.saved+", уже были "+lastSync.duplicates+
-          ", медиа пропущено "+lastSync.unsupported+"."}
-        {lastSync.unsupported>0?" Сообщений с файлами пропущено: "+lastSync.unsupported+
-          " — импортируйте их вручную кнопкой ниже.":""}
-        {lastSync.gap?" Новых сообщений было больше 100. Более старые импортируйте вручную кнопкой ниже.":""}
-        {lastSync.error==="bot_blocked"
-          ?" Импорт бота остановлен: в очереди неподдерживаемое сообщение. Откройте карточку бота."
-          :lastSync.error?" Не удалось: "+(lastSync.error==="telegram_app_locked"?
-            "приложение заблокировано":lastSync.error==="network"?"ошибка сети":"ошибка Telegram")+".":""}
-      </Text>:null}
     </NebulaSection>
     <NebulaSection title="Аккаунт Telegram">
       {bundledApi ? <Text style={{color:theme.muted,...nebulaTypography.label}}>
@@ -161,5 +143,32 @@ export function TelegramSettingsScreen() {
     {!ready?<Text accessibilityLiveRegion="polite" style={{color:theme.muted}}>
       Загружаю настройки…
     </Text>:null}
+    <NebulaSection title="Режим синхронизации">
+      <Text style={{color: theme.muted, ...nebulaTypography.label}}>
+        Настраивается отдельно от подключения. По умолчанию — вручную.
+        При запуске — после разблокировки PersAI. Для синхронизации «Избранного»
+        нужен авторизованный аккаунт Telegram, резервный бот работает независимо.
+        При запуске PersAI импортируются новые текстовые сообщения «Избранного»
+        с прошлого раза, не более 100. Файлы импортируются вручную.
+      </Text>
+      {([["manual", "Вручную"], ["on_open", "При каждом запуске PersAI"]] as const).map(([value, label]) =>
+        <NebulaAction key={value} accessibilityLabel={label}
+          label={(mode === value ? "● " : "○ ") + label}
+          disabled={disabled} onPress={() => value==="on_open" && mode!==value?beforeWrite(()=>void choose(value)):void choose(value)} />)}
+      {modeError?<Text accessibilityRole="alert" style={{color:theme.err}}>{modeError}</Text>:null}
+      {modeNotice?<Text accessibilityLiveRegion="polite" style={{color:theme.ok}}>{modeNotice}</Text>:null}
+      {lastSync?<Text style={{color:theme.muted,...nebulaTypography.label}}>
+        Последняя синхронизация при запуске: {new Date(lastSync.at).toLocaleString("ru-RU")}
+        {" — сохранено "+lastSync.saved+", уже были "+lastSync.duplicates+
+          ", медиа пропущено "+lastSync.unsupported+"."}
+        {lastSync.unsupported>0?" Сообщений с файлами пропущено: "+lastSync.unsupported+
+          " — импортируйте их вручную кнопкой ниже.":""}
+        {lastSync.gap?" Новых сообщений было больше 100. Более старые импортируйте вручную кнопкой ниже.":""}
+        {lastSync.error==="bot_blocked"
+          ?" Импорт бота остановлен: в очереди неподдерживаемое сообщение. Откройте карточку бота."
+          :lastSync.error?" Не удалось: "+(lastSync.error==="telegram_app_locked"?
+            "приложение заблокировано":lastSync.error==="network"?"ошибка сети":"ошибка Telegram")+".":""}
+      </Text>:null}
+    </NebulaSection>
   </ScrollView>;
 }

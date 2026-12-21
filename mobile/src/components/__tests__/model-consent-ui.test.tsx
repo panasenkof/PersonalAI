@@ -87,7 +87,7 @@ test("vision model delete is confirmed separately and never deletes another mode
 });
 
 test("semantic search download and delete never run from opening or cancelling Nebula", () => {
-  const ui = render(<SmartSearchCard defaultOpen />);
+  const ui = render(<SmartSearchCard />);
   fireEvent.press(ui.getByLabelText("Скачать модель поиска по смыслу"));
   expect(downloadEmbedder).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText("Отмена"));
@@ -97,7 +97,8 @@ test("semantic search download and delete never run from opening or cancelling N
   expect(downloadEmbedder).toHaveBeenCalledTimes(1);
   ui.unmount();
   (useEmbedderStatus as jest.Mock).mockReturnValue({ state: "ready" });
-  const ready = render(<SmartSearchCard defaultOpen />);
+  const ready = render(<SmartSearchCard />);
+  fireEvent.press(ready.getByText("Дополнительно"));
   fireEvent.press(ready.getByLabelText("Удалить модель поиска по смыслу"));
   expect(deleteEmbedder).not.toHaveBeenCalled();
   expect(stopVectors).not.toHaveBeenCalled();

@@ -62,7 +62,7 @@ export async function fingerprintExtractionSource(db: SQL, attachmentId: string)
   return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,
     JSON.stringify([attachment.size,parts.map(p=>[p.ord,p.n,p.sha256])]));
 }
-const validLocation=(loc: SourceLocation): void=>{
+export const validLocation=(loc: SourceLocation): void=>{
   switch(loc?.kind){
     case "unknown": return;
     case "page":

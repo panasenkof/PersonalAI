@@ -77,7 +77,7 @@ export function ShareDestinationScreen(){
     {chatError ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>{chatError}</Text> : null}
     <Pressable accessibilityRole="button" accessibilityLabel="Добавить входящее в память" accessibilityState={{disabled:!available || Boolean(material?.memoryError)}} disabled={!available || Boolean(material?.memoryError)} onPress={toMemory} style={{...button,backgroundColor:t.soft,opacity:available&&!material?.memoryError?1:.5}}>
       <Text style={{color:t.secondary,fontSize:18,fontWeight:'700'}}>В память</Text>
-      <Text style={{color:t.muted}}>Предпросмотр новой заметки и выбор коллекции. Сохранение — отдельной кнопкой.</Text>
+      <Text style={{color:t.muted}}>Проверьте содержимое и доступ. Запись появится после подтверждения.</Text>
     </Pressable>
     {material?.memoryError ? <Text style={{color:t.muted}}>{material.memoryError}</Text> : null}
     {error ? <><Text accessibilityRole="alert" style={{color:t.err}}>{error}</Text><NebulaAction icon="refresh-cw" label="Повторить проверку" size="compact" accessibilityLabel="Повторить проверку входящего" onPress={()=>setAttempt(n=>n+1)}/></> : null}

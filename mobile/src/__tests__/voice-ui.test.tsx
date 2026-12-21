@@ -3,6 +3,7 @@ import { Alert, AppState, Platform, Text } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { ExpoSpeechRecognitionModule as Speech } from "expo-speech-recognition";
 import { VoiceInput } from "../components/VoiceInput";
+import { MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
 import { hasOnlineSpeechConsent } from "../media/voice-engine";
 import { launchAndroidVoiceActivity } from "../media/android-voice-activity";
 
@@ -157,4 +158,89 @@ test("max-length guard does not launch system window or mutate an existing draft
   expect(launchAndroidVoiceActivity).not.toHaveBeenCalled();
   expect(changed).not.toHaveBeenCalled();
   v.unmount();
+});
+
+test("editing during Android recognition invalidates the activity result", async () => {
+  let complete!: (result: any) => void;
+  (launchAndroidVoiceActivity as jest.Mock).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+  const props = { onChange: jest.fn(), onError: jest.fn() };
+  const v = render(<VoiceInput value="940" {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(launchAndroidVoiceActivity).toHaveBeenCalledTimes(1));
+  v.rerender(<VoiceInput value="840" {...props} />);
+  await act(async () => { complete({ status: "recognized", transcript: "рублей" }); });
+  expect(props.onChange).not.toHaveBeenCalled();
+  expect(props.onError).not.toHaveBeenCalled();
+  expect(v.getByLabelText("Голосовой ввод")).toBeTruthy();
+});
+
+test.each([true, false])("editing while consent is being read cancels pending startup (%s)", async allowed => {
+  let complete!: (result: boolean) => void;
+  (hasOnlineSpeechConsent as jest.Mock).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+  const props = { onChange: jest.fn(), onError: jest.fn(), onSetupRequired: jest.fn() };
+  const v = render(<VoiceInput value="" {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  expect(hasOnlineSpeechConsent).toHaveBeenCalledTimes(1);
+  v.rerender(<VoiceInput value="Новый текст" {...props} />);
+  await act(async () => { complete(allowed); });
+  expect(launchAndroidVoiceActivity).not.toHaveBeenCalled();
+  expect(props.onSetupRequired).not.toHaveBeenCalled();
+  expect(props.onError).not.toHaveBeenCalled();
+});
+
+test("dictation uses the chat limit and never silently clips a price", async () => {
+  const props = { onChange: jest.fn(), onError: jest.fn() };
+  const start = "А".repeat(4000);
+  (launchAndroidVoiceActivity as jest.Mock).mockResolvedValue({ status: "recognized", transcript: "840" });
+  const v = render(<VoiceInput value={start} {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(props.onChange).toHaveBeenCalledWith(start + " 840"));
+  v.rerender(<VoiceInput value={"А".repeat(MAX_USER_PROMPT_CHARS - 3)} {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(props.onError).toHaveBeenCalledWith(expect.stringContaining("не поместилась")));
+  expect(props.onChange).toHaveBeenCalledTimes(1);
+});
+
+test("a manual correction wins during system finalization", async () => {
+  Object.defineProperty(Platform, "OS", { value: "ios", configurable: true });
+  (Speech.isRecognitionAvailable as jest.Mock).mockReturnValue(true);
+  (Speech.getPermissionsAsync as jest.Mock).mockResolvedValue({ granted: true });
+  const props = { onChange: jest.fn(), onError: jest.fn() };
+  const v = render(<VoiceInput value="Цена" {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(Speech.start).toHaveBeenCalled());
+  act(() => mockEvents.result({ results: [{ transcript: "940" }], isFinal: false }));
+  v.rerender(<VoiceInput value="Цена 940" {...props} />);
+  expect(Speech.abort).not.toHaveBeenCalled();
+  act(() => mockEvents.speechend({}));
+  v.rerender(<VoiceInput value="Цена 840" {...props} />);
+  expect(Speech.abort).toHaveBeenCalledTimes(1);
+  act(() => mockEvents.result({ results: [{ transcript: "940 рублей" }], isFinal: true }));
+  expect(props.onChange).toHaveBeenCalledTimes(1);
+  expect(props.onChange).toHaveBeenCalledWith("Цена 940");
+  expect(props.onError).not.toHaveBeenCalled();
+});
+
+test("if a final price does not fit, restore the original draft, not the interim digits", async () => {
+  Object.defineProperty(Platform, "OS", { value: "ios", configurable: true });
+  (Speech.isRecognitionAvailable as jest.Mock).mockReturnValue(true);
+  (Speech.getPermissionsAsync as jest.Mock).mockResolvedValue({ granted: true });
+  const props = { onChange: jest.fn(), onError: jest.fn(), maxLength: 7 };
+  const v = render(<VoiceInput value="Цена" {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(Speech.start).toHaveBeenCalled());
+  act(() => mockEvents.result({ results: [{ transcript: "84" }], isFinal: false }));
+  v.rerender(<VoiceInput value="Цена 84" {...props} />);
+  act(() => mockEvents.result({ results: [{ transcript: "840" }], isFinal: true }));
+  expect(props.onChange.mock.calls).toEqual([["Цена 84"], ["Цена"]]);
+  expect(props.onError).toHaveBeenCalledWith(expect.stringContaining("не поместилась"));
+  expect(Speech.abort).toHaveBeenCalledTimes(1);
+});
+
+test("oversized Android activity results preserve the existing text", async () => {
+  (launchAndroidVoiceActivity as jest.Mock).mockResolvedValueOnce({ status: "too_long" });
+  const error = jest.fn(), v = render(<Draft error={error} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining("не поместилась")));
+  expect(v.getByText("План")).toBeTruthy();
 });

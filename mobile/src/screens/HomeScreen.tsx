@@ -1,36 +1,46 @@
+import { MAX_MODEL_CALL_LIMIT, MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
+import {asksForWeb,currentChatOnly} from "../direct-agent/dialogue";
+import { Hint,SetupSuggestion } from "../setup/Hint";
+import { useBeforeWrite } from "../setup/FirstWrite";
+import { openSetup } from "../setup/features";
 import { BottomSheet } from "../components/BottomSheet";
 import Feather from "@expo/vector-icons/Feather";
 import { useChatAttachments } from "../media/useChatAttachments";
-import { capturePhotoDraft83, discardCameraPhotoDraft83, stageChatImageForNote83 } from "../media/vision-chat-camera";
+import { capturePhotoDraft83, discardCameraPhotoDraft83 } from "../media/vision-chat-camera";
+import { hostOf } from "../direct-agent/net";
+import { photoSearchReadiness83 } from "../media/vision-index-pages";
 import { MAX_CHAT_FILES } from "../direct-agent/chat-attachments";
 import { planDocumentSynthesis } from "../direct-agent/document-synthesis";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
 import { imageCapability } from "../direct-agent/attachment-capabilities";
-import type { ChatAttachment } from "../direct-agent/chat-attachments";
+import { ChatAttachmentPreview } from "../media/ChatAttachmentList";
 import { loadPhotoResultCount, DEFAULT_PHOTO_RESULT_COUNT } from "../media/photo-result-preferences";
 import { memoryErrorMessage } from "../local-memory/errors";
-import { onLocalMemorySessionChange } from "../local-memory/storage";
-import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
+import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
+import { useFocusEffect, useIsFocused, useNavigation, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { ActivityIndicator, Alert, FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDirectChat } from "../direct-agent/ChatContext";
-import { anonymousLocalAllowed, loadDirectConnections, searchKeyOf } from "../direct-agent/settings";
-import { searchProviderOf } from "../direct-agent/web-search";
+import { canRetryTurn, hasConversationContent } from "../direct-agent/chat-store";
+import { anonymousLocalAllowed, loadDirectConnections } from "../direct-agent/settings";
 import type { DirectAgentSettings } from "../direct-agent/settings";
 import type { RootStackParams } from "../navigation";
+import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals";
+import { DialogueLight } from "../design/nebula/DialogueLight";
 import { NebulaHomeHeader } from "../design/nebula/NebulaHomeHeader";
 import { ConversationHistorySheet } from "../design/nebula/ConversationHistorySheet";
+import type { ChatDraft, DraftField } from "../direct-agent/conversations";
 import { ChatDraftFooter, ChatEmptyState } from "../components/chat/ChatListExtras";
 import { nebulaEmptyOrbSize } from "../design/nebula/homeArtLayout";
 import { resolveNebulaHomePhase, resolveNebulaStatus, type NebulaVoicePhase } from "../design/nebula/homePhase";
 import type { CellRendererProps } from "react-native";
 import { presentChatRows, type PresentedChatRow } from "../design/nebula/chatPresentation";
 import { nebulaSpacing, nebulaTouch } from "../design/nebula/tokens";
-import { NebulaAction } from "../design/nebula/components";
+import { NebulaAction, NebulaSettingRow } from "../design/nebula/components";
 import { useChatBottomFollow } from "../design/nebula/useChatBottomFollow";
 import { showDraftImprove, useVoiceEngine } from "../media/voice-engine";
 import { ChatRowView } from "../components/chat/ChatRowView";
@@ -49,35 +59,21 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active, sections } = useDirectChat();
+  const { store, ready, error, notice: historyNotice, conversations, active, transferApproval, sourcePreview } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
+  const confirming=useRef<symbol|null>(null);
   const [cameraBusy,setCameraBusy] = useState(false);
-  const [selectedPhotoId,setSelectedPhotoId]=useState<string|null>(null);
-  const [previewPhotoId,setPreviewPhotoId]=useState<string|null>(null);
-  const cameraOriginal=useRef(new Map<string,{conversationId:string;uri:string}>());
-  const releaseCameraOriginal=(id?:string)=>{
-    for(const [key,photo] of cameraOriginal.current){
-      if(id && key!==id)continue;
-      discardCameraPhotoDraft83(photo.uri);
-      cameraOriginal.current.delete(key);
-    }
-  };
+  const [previewId,setPreviewId]=useState<string|null>(null);
   const cameraController = useRef<AbortController|null>(null);
   useEffect(() => {
     const off=onLocalMemorySessionChange(unlocked => {
-      if(!unlocked){cameraController.current?.abort();releaseCameraOriginal();}
+      if(!unlocked){confirming.current=null;cameraController.current?.abort();setPreviewId(null);setAttachmentMenu(false);}
     });
-    return () => {cameraController.current?.abort();releaseCameraOriginal();off();};
+    return () => {cameraController.current?.abort();off();};
   },[profile]);
-  const {picking: pickingAttachment, pick: pickAttachment, audioPreparing, cancel: cancelAttachmentPreparation, failedFiles, dismissFailure} = useChatAttachments(store, active?.id, isFocused, setNotice, setSelectedPhotoId);
-  useEffect(()=>{
-    for(const [id,original] of cameraOriginal.current){
-      if(original.conversationId!==active?.id || !active?.attachments?.some(f=>f.id===id))
-        releaseCameraOriginal(id);
-    }
-  },[active?.id,active?.attachments]);
+  const {picking: pickingAttachment, pick: pickAttachment, audioPreparing, cancel: cancelAttachmentPreparation, failedFiles, dismissFailure} = useChatAttachments(store, active?.id, isFocused, setNotice);
   const [summaryId, setSummaryId] = useState<string | null>(null);
   const [summaryScope, setSummaryScope] = useState<DialogueSummaryScope>("last10");
   const [summaryLimit, setSummaryLimit] = useState<number | null>(null);
@@ -93,15 +89,25 @@ function NebulaHomeContent() {
     setSummaryId(null);
     return onLocalMemorySessionChange(unlocked => { if (!unlocked) setSummaryId(null); });
   }, [profile]);
+  const [editingIds, setEditingIds] = useState<string[]>([]);
+  const [attachmentMenu,setAttachmentMenu]=useState(false);
+  useEffect(()=>setAttachmentMenu(false),[active?.id,profile]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const homeRoute=useRoute<import("@react-navigation/native").RouteProp<RootStackParams,"Home">>();
+  useEffect(()=>{
+    if(homeRoute.params?.history){setHistoryOpen(true);navigation.setParams({history:undefined});}
+  },[homeRoute.params?.history,navigation]);
+  const historyChats=useMemo(()=>historyOpen ? conversations.filter(hasConversationContent) : [],[conversations,historyOpen]);
+  const newChatEnabled=ready && !!active && !active.deleting && hasConversationContent(active);
   const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; rowId: string } | null>(null);
   const voicePreference = useVoiceEngine();
   const showWhisperImprove = showDraftImprove(voicePreference.pending ?? voicePreference.preference);
   const [voiceReset, setVoiceReset] = useState(0);
-  const [dictating, setDictating] = useState(false);
   const [voicePhase, setVoicePhase] = useState<NebulaVoicePhase>("idle");
+  const dictating = voicePhase !== "idle";
   const [composerFocused, setComposerFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [listWidth, setListWidth] = useState(0);
   const [listViewportHeight, setListViewportHeight] = useState(0);
   const rows = useMemo(() => presentChatRows(active?.rows || [], Boolean(active?.busy), active?.streamText),
     [active?.rows, active?.busy, active?.streamText]);
@@ -121,6 +127,9 @@ function NebulaHomeContent() {
     // Browser QA / React Native Web may omit the native Keyboard module.
     // Native Android still reports keyboardDidShow/Hide; focus is the fallback.
     if (!isFocused) {
+      store.flushDraft();
+      store.dismissPrivateOverlays();
+      setAttachmentMenu(false);
       setKeyboardOpen(false);
       setComposerFocused(false);
       return;
@@ -133,7 +142,7 @@ function NebulaHomeContent() {
       setComposerFocused(false);
     });
     return () => { shown.remove(); hidden.remove(); };
-  }, [isFocused]);
+  }, [isFocused, store]);
   const normalization = useDraftNormalization(store, profile, setNotice);
   useFocusEffect(useCallback(() => {
     let alive = true;
@@ -144,25 +153,31 @@ function NebulaHomeContent() {
       const connection = value.connections.find(c => c.id === value.activeId)!;
       setSettings(connection); setNotice("");
     }).catch(() => { if (alive) { setSettings(null); setNotice("Не удалось прочитать подключения. Откройте настройки."); } });
-    // A section created in the memory screen shows up in proposals right away.
-    void store.refreshSections();
     // Changing focus does not own or abort an agent request.
     return () => { alive = false; };
   }, [profile, store]));
-  const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && (settings.apiKey || anonymousLocalAllowed(settings)));
+  const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
+  const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && !needsSetup);
   const draftImageSupport = settings ? imageCapability(settings,active?.attachments || []) : "no-images";
-  const question = active?.question || "";
+  const example=store.exampleText?.();
+  const question = example ?? active?.question ?? "";
+  const photoReply = active?.turnPhotos?.awaitingReply ? active.turnPhotos : undefined;
   const busy = active?.busy || false;
-  const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready };
+  const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
-  const statusText = normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
+  const statusText = transferApproval ? "Жду подтверждения"
+    : normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
   const composerOccluded = keyboardOpen || composerFocused;
   const artLayout = { listHeight: listViewportHeight, windowHeight: height,
     windowWidth: width, composerOccluded };
   const artworkSize = nebulaEmptyOrbSize(artLayout);
-  const selectedPhoto:ChatAttachment|undefined =
-    active?.attachments?.find(f=>f.id===selectedPhotoId && f.kind==="image");
-  const previewPhoto=active?.attachments?.find(f=>f.id===previewPhotoId && f.kind==="image");
+  const preview=active?.attachments?.find(f=>f.id===previewId);
+  const drafts = active?.drafts || [];
+  const editing = drafts.filter(d => editingIds.includes(d.id));
+  const visuals = useHomeVisuals(orbPhase,
+    isFocused && ready && !historyOpen && !attachmentMenu && !summaryId && !preview && !editing.length && !transferApproval,
+    viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
+
   async function captureToDraft() {
     if(cameraController.current || !ready || !active?.id || busy || pickingAttachment || dictating)return;
     const conversationId=active.id;
@@ -183,110 +198,102 @@ function NebulaHomeContent() {
       if(!current || current.busy || current.deleting || (current.attachments?.length || 0)>=MAX_CHAT_FILES){
         discardCameraPhotoDraft83(draft.originalUri);return;
       }
-      try{store.setAttachments(conversationId,[...(current.attachments || []),draft.attachment]);}
+      try{store.setAttachments(conversationId,[...(current.attachments || []),draft.attachment],draft);}
       catch(e){discardCameraPhotoDraft83(draft.originalUri);throw e;}
-      cameraOriginal.current.set(draft.attachment.id,{conversationId,uri:draft.originalUri});
-      setSelectedPhotoId(draft.attachment.id);
       Keyboard.dismiss();
       setComposerFocused(false);
     } catch(e) {
       if(!controller.signal.aborted)Alert.alert("Камера",memoryErrorMessage(e),[{text:"Закрыть"}]);
     } finally {cameraController.current=null;setCameraBusy(false);}
   }
-  function discardSelectedPhoto() {
-    if(!selectedPhoto || busy || cameraBusy || !active?.id)return;
-    const photoId=selectedPhoto.id;
-    const conversationId=active.id;
-    const current=store.getSnapshot().conversations.find(c=>c.id===conversationId);
-    if(!current || current.busy || current.deleting)return;
-    store.setAttachments(conversationId,(current.attachments||[]).filter(file=>file.id!==photoId));
-    releaseCameraOriginal(photoId);
-    setPreviewPhotoId(value=>value===photoId?null:value);
-    setSelectedPhotoId(null);
-  }
-  function searchSelectedPhoto() {
-    if(!selectedPhoto || busy || cameraBusy || !active?.id)return;
-    Keyboard.dismiss();setComposerFocused(false);
-    // One assistant turn; raw photo is passed only to the canonical local tool.
-    if(!settings || !canSend){setNotice("Подключите модель для поиска фотографий через помощника.");return;}
-    void store.searchPhotosWithAgent(settings,selectedPhoto,active.id);
-  }
-  function findSelectedOnline() {
-    if(!selectedPhoto || !active?.id || busy || cameraBusy)return;
-    if(!settings || !(settings.apiKey || anonymousLocalAllowed(settings))) {
-      Alert.alert("Модель не подключена","Для распознавания фотографии требуется модель с поддержкой изображений.",
-        [{text:"Закрыть"},{text:"Настройки",onPress:()=>openConnections()}]);return;
-    }
-    if(!settings.allowWeb){
-      Alert.alert("Интернет-поиск выключен","Включите интернет-поиск у выбранного подключения.",
-        [{text:"Закрыть"},{text:"Настройки",onPress:()=>openConnections()}]);return;
-    }
-    const webProvider=searchProviderOf(settings);
-    const webConfigured=webProvider==="builtin"
-      ? settings.provider==="openai"
-      : Boolean(searchKeyOf(settings,webProvider));
-    if(!webConfigured){
-      Alert.alert("Интернет-поиск не настроен","Выберите и настройте поисковый сервис в параметрах подключения, чтобы получить ссылки на источники.",
-        [{text:"Закрыть"},{text:"Настройки",onPress:()=>openConnections()}]);return;
-    }
-    const id=selectedPhoto.id;
-    const conversationId=active.id;
-    Alert.alert("Поиск в интернете","Фотография будет отправлена выбранной модели. Она определит объект и попробует найти сведения в интернете.",
-      [{text:"Отмена",style:"cancel"},{text:"Найти",onPress:()=>{
-        if(store.getSnapshot().activeId===conversationId)void store.send(settings,id);
-      }}]);
-  }
-  async function saveSelectedPhotoNote() {
-    if(!selectedPhoto || !active?.id || busy || cameraBusy)return;
-    const photo=selectedPhoto;
-    const conversationId=active.id;
-    const matched=cameraOriginal.current.get(photo.id);
-    const original=matched?.conversationId===conversationId ? matched.uri : null;
-    let staged=original;
-    try {
-      if(!staged)staged=await stageChatImageForNote83(photo);
-      if(store.getSnapshot().activeId!==conversationId){discardCameraPhotoDraft83(staged);return;}
-      if(original)cameraOriginal.current.delete(photo.id); // ownership moves to MemoryImport
-      navigation.navigate("MemoryImport",{source:"photo",initialPhotoUri:staged});
-    }catch(e){if(staged)discardCameraPhotoDraft83(staged);setNotice(memoryErrorMessage(e));}
-  }
-  const sendOrStop = () => {
-    if (busy) { store.stop(); return; }
+  const last=active?.rows.at(-1);
+  const recovery=last?.photoAction ? last : undefined;
+  const retryInput=recovery && active?.rows.slice().reverse().find(row=>row.role==="user");
+  const lostPhoto=!!retryInput?.photoCount && (active?.turnPhotos?.rowId!==recovery?.id ||
+    active?.turnPhotos?.files.length!==retryInput.photoCount);
+  const [photoState,setPhotoState]=useState<{id:string;action:"model"|"prepare"|"import"|"retry"}>();
+  useFocusEffect(useCallback(()=>{
+    setPhotoState(undefined);
+    if(!profile || !recovery || lostPhoto)return;
+    const controller=new AbortController();
+    void photoSearchReadiness83(profile,controller.signal,true).then(status=>{
+      if(!controller.signal.aborted)setPhotoState({id:recovery.id,action:
+        status==="model_missing" ? "model" : status==="empty" ? "import" :
+        status==="ready" || status==="partial" ? "retry" : "prepare"});
+    }).catch(()=>{if(!controller.signal.aborted)setPhotoState({id:recovery.id,action:"prepare"});});
+    return ()=>controller.abort();
+  },[profile,recovery,lostPhoto]));
+  useEffect(()=>()=>{confirming.current=null;},[profile,isFocused,active?.id]);
+  const sendOrStop = (retryId?:string) => {
+    if (busy) { if(!retryId)store.stop(); return; }
+    if(confirming.current || !active || !profile || (retryId && dictating))return;
     // Never send a partial draft while a selected file is being decoded/ASR.
-    if (pickingAttachment) return;
+    if (pickingAttachment || cameraBusy || active?.deleting) return;
     if (!settings || !canSend) {setNotice("Подключите модель для работы с чатом.");return;}
     // Only a deliberate Send closes Gboard (not a pause in typing).
     Keyboard?.dismiss?.();
     setComposerFocused(false);
     setVoiceReset(n => n + 1);
     {
+      const original=retryId ? active.rows.slice().reverse().find(row=>row.role==="user") : undefined;
+      if(retryId && (!original || !canRetryTurn(active,retryId)))return;
+      const submit=(approval?:Parameters<typeof store.send>[1])=>{
+        if(retryId)return store.retry(settings,active.id,retryId,approval);
+        if(example!==undefined){
+          if(store.getSnapshot().activeId!==active.id || store.exampleText()!==example)return;
+          store.setQuestion(example);
+        }
+        return store.send(settings,approval);
+      };
       let plan;
-      try {plan=planDocumentSynthesis(active?.attachments||[],settings.model);}
+      try {plan=planDocumentSynthesis((original ? original.attachments : active.attachments)||[],settings.model);}
       catch(e){setNotice((e as Error).message);return;}
-      if(!plan){void store.send(settings);return;}
-      if(!profile || !active?.id){setNotice("Диалог недоступен.");return;}
-      const conversationId=active.id;
+      if(!plan){void submit();return;}
+      if(plan.calls>MAX_MODEL_CALL_LIMIT){
+        setNotice("Для анализа потребуется "+plan.calls+" обращений. Максимум за раз — "+MAX_MODEL_CALL_LIMIT+". Разделите документы.");
+        return;
+      }
       const selectedSettings=settings;
       const approvedPlan=plan;
+      const token=Symbol();
+      confirming.current=token;
+      const close=()=>{if(confirming.current===token)confirming.current=null;};
+      const current=()=>{
+        const snapshot=store.getSnapshot();
+        const reviewed=snapshot.conversations.find(c=>c.id===active.id);
+        return confirming.current===token && localMemorySessionUnlocked() && snapshot.activeId===active.id &&
+          reviewed && !reviewed.busy && !reviewed.deleting && (retryId
+            ? canRetryTurn(reviewed,retryId) && reviewed.rows.includes(original!)
+            : reviewed.question===active.question && reviewed.attachments===active.attachments);
+      };
       void loadModelCallLimit(profile).then(limit=>{
-        if(store.getSnapshot().activeId!==conversationId)return;
-        if(approvedPlan.calls>limit){
-          setNotice("Для анализа всех частей потребуется "+approvedPlan.calls+
-            " обращений к модели; сейчас разрешено "+limit+". Измените лимит в Настройки → Работа ИИ. Файлы остались в черновике.");
-          return;
-        }
-        Alert.alert("Обработка больших документов",
-          "Модель: "+selectedSettings.model+" · "+selectedSettings.provider+".\n"+
+        if(!current()){close();return;}
+        const extra=approvedPlan.calls>limit;
+        Alert.alert(extra ? "Разово увеличить лимит?" : "Обработка больших документов",
+          (extra ? "Обычный лимит — "+limit+". Для этого сообщения нужно "+approvedPlan.calls+". Настройки не изменятся.\n" : "")+
+          "Модель: "+selectedSettings.model+" · "+selectedSettings.provider+" · "+hostOf(selectedSettings.baseUrl)+".\n"+
           "Файлов: "+approvedPlan.files+", символов: "+approvedPlan.textChars.toLocaleString("ru-RU")+".\n"+
           "План: "+approvedPlan.parts.length+" частей + итог, до "+approvedPlan.calls+
           " вызовов ИИ. Текст каждой части отправится выбранному провайдеру через сеть; "+
           "услуга может быть платной, точная стоимость зависит от его тарифов. "+
           "Оригинальные PDF/аудиофайлы не отправляются. Без согласия сеть не используется.",
-          [{text:"Отмена",style:"cancel"},{text:"Разрешить и обработать",onPress:()=>{
-            if(store.getSnapshot().activeId===conversationId)
-              void store.send(selectedSettings,undefined,approvedPlan.approvalKey);
-          }}]);
-      }).catch(()=>setNotice("Не удалось проверить лимит обращений к ИИ; документы не отправлены."));
+          [{text:"Отмена",style:"cancel",onPress:close},{text:extra ? "Увеличить и обработать" : "Разрешить и обработать",onPress:()=>{
+            if(!current()){close();return;}
+            void Promise.all([loadDirectConnections(profile),loadModelCallLimit(profile)]).then(([saved,now])=>{
+              if(confirming.current!==token)return;
+              const recipient=saved.connections.find(c=>c.id===saved.activeId);
+              if(!current() || limit!==now || !recipient || recipient.id!==settings.id ||
+                recipient.provider!==settings.provider || recipient.baseUrl!==settings.baseUrl ||
+                recipient.model!==settings.model || recipient.apiKey!==settings.apiKey){
+                if(recipient)setSettings(recipient);
+                setNotice("Условия изменились. Проверьте подключение, вопрос и файлы ещё раз.");
+                return;
+              }
+              close();
+              void submit(extra ? {approvalKey:approvedPlan.approvalKey,calls:approvedPlan.calls} : approvedPlan.approvalKey);
+            }).catch(()=>{if(current())setNotice("Не удалось проверить подключение. Запрос не отправлен.");}).finally(close);
+          }}],{cancelable:false});
+      }).catch(()=>{close();setNotice("Не удалось проверить лимит обращений к ИИ. Документы не отправлены.");});
     }
   };
   /** H-SAVE1b is opt-in, never an automatic paid background summary. */
@@ -321,25 +328,85 @@ function NebulaHomeContent() {
       navigation.navigate("MemoryNote",{chatReply:locator});
     } catch(e) { setNotice((e as Error).message); }
   };
-  const openConnections = (presetId?: string) => navigation.navigate("ModelConnections", presetId ? { presetId } : undefined);
-  // First run: the active connection has neither a key nor a keyless local address.
-  const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
+  const openConnections = () => openSetup(navigation,"connect");
+  // A short list can show just the bottom of a card. Keep the decision
+  // together with its text in one keyboard-aware sheet in that case.
+  const compactDraft = drafts.length > 0 && listViewportHeight > 0 && listViewportHeight < 210;
+  // A receipt or a neighbouring draft can occupy precisely the old Save
+  // target on the next frame. Ignore a second tap through that transition.
+  const [saveGuard,setSaveGuard]=useState<{chatId:string;draftId:string;previous:Set<string>}>();
+  useEffect(()=>{
+    if(!saveGuard)return;
+    const timeout=setTimeout(()=>setSaveGuard(undefined),500);
+    return ()=>clearTimeout(timeout);
+  },[saveGuard]);
+  const guarding=saveGuard && saveGuard.chatId===active?.id ? saveGuard : undefined;
+  const importing=useRef(false);
+  useEffect(()=>{if(isFocused) importing.current=false;},[isFocused]);
+  const firstWrite=useBeforeWrite();
+  const draftActions = {
+    t, savingDraft: active?.savingDraft || guarding?.draftId, draftError: active?.draftError,
+    photosFor: (id:string) => store.draftPhotos(id),
+    originals: (draft:ChatDraft) => {
+      const source=store.originalCandidates(draft.id);
+      return source?.draft===draft ? source.files.map(({id,name})=>({id,name})) : [];
+    },
+    onImport: (draft?:ChatDraft,originalIds?:string[]) => {
+      if(importing.current)return;
+      if(draft && store.originalForImport(draft.id,originalIds)?.draft!==draft){
+        setNotice("Состав изменился. Проверьте черновик ещё раз.");return;
+      }
+      importing.current=true;
+      setEditingIds([]);
+      navigation.navigate("MemoryImport", draft ? {chatDraftId:draft.id,originalIds} : {source:"file"});
+    },
+    onApprove: (draft: ChatDraft, includePhotos?:boolean) => {
+      if(!active || guarding)return;
+      void firstWrite.guard(()=>{
+      if(store.getSnapshot().activeId!==active.id)return;
+      setSaveGuard({chatId:active.id,draftId:draft.id,previous:new Set(active.rows.map(row=>row.id))});
+      void store.approve(draft,includePhotos);
+      });
+    },
+    onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
+    onDismiss: (draft: ChatDraft) => store.dismiss(draft),
+  };
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.
   // Keep the composer on screen with height avoidance; FlatList follows only finger gestures,
   // so the keyboard relayout must not be interpreted as a user scroll.
   return <KeyboardAvoidingView style={{ flex: 1, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: keyboardOpen ? 0 : insets.bottom, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <StatusBar style={isFocused ? "light" : "auto"} />
+    <ArtworkVisibility.Provider value={visuals}>
     <NebulaHomeHeader statusText={statusText} onHistory={() => setHistoryOpen(true)}
       onSettings={() => navigation.navigate("Settings")}
+      onReview={compactDraft ? () => setEditingIds(drafts.map(d => d.id)) : undefined}
       showOrb={ready} orbPhase={orbPhase}
-      newChatEnabled={ready} onNewChat={() => store.create()} />
+      newChatEnabled={newChatEnabled} onNewChat={() => store.create()} />
+    <BottomSheet visible={attachmentMenu && isFocused && !!active && ready} title="Прикрепить"
+      onClose={()=>setAttachmentMenu(false)}>
+      {([
+        ["photo","Фото","image","JPEG, PNG или WebP"],
+        ["audio","Аудио","headphones","Распознавание на телефоне через Whisper"],
+        ["document","Документ","file-text","PDF с текстовым слоем, текст или JSON"],
+        ["all","Другое","folder","Все поддерживаемые форматы вместе"],
+      ] as const).map(([category,title,icon,summary])=>
+        <NebulaSettingRow key={category} title={title} icon={icon} summary={summary}
+          disabled={busy || dictating || cameraBusy || pickingAttachment}
+          onPress={()=>{
+            setAttachmentMenu(false);
+            if(!cameraController.current) void pickAttachment(category);
+          }}/>)}
+    </BottomSheet>
     {!ready ? <View style={{ padding: 20, gap: 12 }}>{!error ? <ActivityIndicator accessibilityLabel="Загрузка диалогов" /> : null}
       {error ? <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact" onPress={() => void store.initialize()} /> : null}</View> : null}
     <View style={{ flex: 1 }}>
+    {visuals.light ? <DialogueLight width={listWidth} height={listViewportHeight}
+      phase={orbPhase} appearance={visuals.light} /> : null}
     <FlatList key={active?.id || "empty"} ref={viewport.list} data={rows} keyExtractor={item => item.viewKey}
       testID="chat-message-list" style={{ flex: 1 }} removeClippedSubviews={false}
       CellRendererComponent={ChatCell}
       onLayout={event => {
+        setListWidth(Math.round(event.nativeEvent.layout.width));
         const nextHeight = Math.round(event.nativeEvent.layout.height);
         setListViewportHeight(previous => previous === nextHeight ? previous : nextHeight);
         viewport.onViewport(nextHeight);
@@ -353,31 +420,31 @@ function NebulaHomeContent() {
       onMomentumScrollEnd={event => viewport.endDrag(event.nativeEvent)}
       onContentSizeChange={viewport.onContent}
        onScrollToIndexFailed={viewport.onScrollToIndexFailed}
-      contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: active?.rows.length ? nebulaTouch.minimum + nebulaSpacing.xxl : nebulaSpacing.md, gap: nebulaSpacing.sm, flexGrow: 1 }}
+      contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: active?.drafts.length ? nebulaSpacing.xs : nebulaSpacing.md, gap: nebulaSpacing.sm, flexGrow: 1 }}
       ListEmptyComponent={<ChatEmptyState ready={ready} needsSetup={needsSetup} busy={busy}
         orbPhase={orbPhase} artworkSize={artworkSize} t={t} onOpenConnections={openConnections} />}
-      renderItem={({ item }) => <ChatRowView
-        item={item} t={t} profile={profile} photoResultCount={photoResultCount}
+      renderItem={({ item }) => <ChatRowView translucent={visuals.translucent}
+        item={item} t={t}
+        photoRecovery={item.photoAction && item.id===recovery?.id ? lostPhoto ? "missing" :
+          photoState?.id===item.id ? photoState.action : "checking" : undefined} profile={profile} photoResultCount={photoResultCount}
         ready={ready} busy={busy} canSend={canSend} settings={settings}
-        retryPhoto={active?.retryPhoto} movingRowId={active?.movingRowId}
+        movingRowId={active?.movingRowId}
         onSaveReply={saveReplyToNotes}
-        onOpenNote={(noteId, photoAttachmentId) => navigation.navigate("MemoryNote",
-          {entityId:noteId, ...(photoAttachmentId ? {photoAttachmentId} : {})})}
-        onRetryRequest={() => { if (settings) void store.retry(settings); }}
-        onRetryPhoto={() => { if (settings && active?.retryPhoto)
-          void store.searchPhotosWithAgent(settings, active.retryPhoto.image, active.id); }}
+        receiptDisabled={Boolean(guarding && !guarding.previous.has(item.id))}
+        onOpenNote={(noteId, photoAttachmentId,eventSource) => navigation.navigate("MemoryNote",
+          {entityId:noteId, fromChat:true, ...(eventSource?{eventSource}:{}), ...(photoAttachmentId ? {photoAttachmentId} : {})})}
+        onRetryRequest={active && settings && (item.error || item.photoAction) && canRetryTurn(active, item.id)
+          ? () => sendOrStop(item.id) : undefined}
         onPhotoAction={action => action === "import" ? navigation.navigate("MemoryImport", {source:"photo"}) : navigation.navigate("PhotoSearchSettings")}
-        onConfirmProposal={(rowId, selectedInboxIds) => { void store.confirmProposal(rowId, settings || undefined, selectedInboxIds); }}
-        onDismissProposal={rowId => store.dismissProposal(rowId)}
-        onUndoProposal={rowId => { void store.undoProposal(rowId); }}
+        onConfirmProposal={(rowId,target,ids) => { void store.confirmProposal(rowId,settings || undefined,ids,target); }}
+        onDismissProposal={(rowId,target) => store.dismissProposal(rowId,target)}
+        onUndoProposal={(rowId,target) => { void store.undoProposal(rowId,target); }}
         onContinueArticles={rowId => { if (settings) void store.continueArticlesWithAgent(settings,rowId); }}
+        onOpenHistory={source=>{void store.openSource(source);}}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}
       />}
-      ListFooterComponent={<ChatDraftFooter drafts={active?.drafts} sections={sections}
-        savingDraft={active?.savingDraft} t={t}
-        onSetDraftSection={(draft, section) => store.setDraftSection(draft, section)}
-        onApprove={draft => { void store.approve(draft); }}
-        onDismiss={draft => store.dismiss(draft)} />}
+      ListFooterComponent={compactDraft || editing.length ? null :
+        <ChatDraftFooter drafts={drafts} {...draftActions} onEdit={id => setEditingIds([id])} />}
     />
     {viewport.showJumpToLatest ? <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, bottom: nebulaSpacing.sm, zIndex: 4, alignItems: "center" }}>
       <Pressable testID="chat-jump-to-latest" accessibilityRole="button"
@@ -391,66 +458,110 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
+    {sourcePreview ? <BottomSheet visible={isFocused} title="Исходное сообщение" onClose={()=>store.closeSource()}>
+      <Text style={{color:t.muted,fontSize:14}}>
+        {sourcePreview.source.role==="user" ? "Вы" : "Помощник"} · Дата сообщения неизвестна
+      </Text>
+      <Text selectable style={{color:t.text,fontSize:16,lineHeight:23}}>{sourcePreview.text ?? "Проверяю источник…"}</Text>
+    </BottomSheet> : null}
+    {transferApproval ? <BottomSheet visible={isFocused} title={transferApproval.kind === "photos" ? "Показать фото модели?" : "Поиск в интернете"} onClose={() => transferApproval.decide(false)}>
+      {(transferApproval.searchNumber ?? 0)>1 ? <Text style={{color:t.secondary}}>
+        Поисковый запрос №{transferApproval.searchNumber} по этому сообщению. Для новой формулировки нужно отдельное разрешение.
+      </Text> : null}
+      <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
+        {transferApproval.kind === "photos"
+          ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
+          : transferApproval.kind === "builtin"
+          ? "Разрешить OpenAI поиск для этого ответа? Передадим только текст ниже. Сервис сам составит поисковые запросы. Проверьте, нет ли в тексте личных данных."
+          : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
+            " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[transferApproval.provider] + "?"}
+      </Text>
+      <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
+        {transferApproval.value}
+      </Text>
+      <NebulaAction label={transferApproval.kind === "builtin" ? "Разрешить для этого ответа" : "Отправить один раз"}
+        onPress={() => transferApproval.decide(true)} />
+      <NebulaAction label={transferApproval.kind === "photos" ? "Продолжить без фото" : "Продолжить без интернета"} onPress={() => transferApproval.decide(false)} />
+    </BottomSheet> : null}
+    <BottomSheet visible={editing.length > 0} title={editing.length > 1 ? "Проверить записи" : "Изменить запись"} onClose={() => {
+      setEditingIds([]);
+      void store.checkpoint("active").catch(() => {});
+    }}>
+      <ChatDraftFooter drafts={editing} {...draftActions} />
+    </BottomSheet>
     {error || notice || historyNotice ? <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
       <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
         <Text accessibilityRole="alert" style={{ flex:1,color: error || notice ? t.err : t.muted }}>{error || notice || historyNotice}</Text>
         {notice ? <Pressable accessibilityRole="button" accessibilityLabel="Закрыть сообщение об ошибке" onPress={() => setNotice("")}
-          style={{minWidth:44,minHeight:44,justifyContent:"center",alignItems:"center"}}>
+          style={{minWidth:48,minHeight:48,justifyContent:"center",alignItems:"center"}}>
           <Feather name="x" size={18} color={t.secondary}/>
         </Pressable> : null}
       </View>
       {error && ready ? <NebulaAction icon="refresh-cw" label="Повторить сохранение истории"
         onPress={() => void store.checkpoint().catch(() => {})} /> : null}</View> : null}
-    {!canSend && ready && !(needsSetup && !active?.rows.length) ? <View style={{paddingHorizontal:nebulaSpacing.md}}>
+    {needsSetup && ready && active?.rows.length ? <View style={{paddingHorizontal:nebulaSpacing.md}}>
       <NebulaAction icon="settings" label="Настроить подключение модели"
         accessibilityLabel="Добавьте модель в настройках подключений" onPress={() => openConnections()} />
     </View> : null}
+    {isFocused && !busy && !error && !notice && !historyNotice && !transferApproval && !sourcePreview &&
+      !preview && !historyOpen && !attachmentMenu && !firstWrite.sheet && !editing.length && active && !active.draftError && <>
+      {active.setup && last?.id===active.setup.rowId?
+        <SetupSuggestion destination={active.setup.feature} current={()=>{
+          const live=store.getSnapshot();
+          return live.activeId===active.id && live.conversations.find(c=>c.id===active.id)?.rows.at(-1)?.id===last.id;
+        }}/>:
+        active.attachments?.some(f=>f.kind==="image")?<Hint key="photo" id="photo"/>:
+        last?.role==="info" && last.memory?.some(m=>m.via==="assistant")?<Hint key="saved" id="saved" local={needsSetup}/>:
+        recovery && (photoState?.action==="model" || photoState?.action==="prepare")?<Hint key="photos" id="photos"
+          action={()=>navigation.push("SettingsDetail",{topic:"photos"})}/>:
+        last?.role==="assistant" && !last.error && settings && !settings.allowWeb && active.taskState?.webPreference!=="deny" &&
+          active.rows.at(-2)?.role==="user" && !active.rows.at(-2)?.attachments?.length && asksForWeb(active.rows.at(-2)!.text) &&
+          !currentChatOnly(active.rows.at(-2)!.text)?<Hint key="web" id="web" action={()=>navigation.push("ModelConnections",{web:true})}/>:null}
+    </>}
+    {firstWrite.sheet}
     <ChatComposer t={t}
       pickingAttachment={pickingAttachment} audioPreparing={audioPreparing}
       draftImageSupport={draftImageSupport} failedFiles={failedFiles}
       ready={ready} busy={busy} dictating={dictating} cameraBusy={cameraBusy}
-      attachments={active?.attachments} selectedPhoto={selectedPhoto}
-      question={question} activeId={active?.id} voiceReset={voiceReset}
+      attachments={active?.attachments}
+      question={question} example={isFocused && !!example} activeId={active?.id} voiceReset={voiceReset}
       showWhisperImprove={showWhisperImprove} normalizationBusy={normalization.busy}
       normalizationNormalized={Boolean(normalization.normalized)}
       normalizationAlternate={Boolean(normalization.alternate)}
       canSend={canSend} settings={settings}
+      onDismissPhotoReply={active && photoReply
+        ? () => store.dismissPhotoReply(active.id,photoReply.rowId) : undefined}
       onCancelAttachmentPreparation={cancelAttachmentPreparation}
-      onPickAttachment={() => { void pickAttachment(); }}
+      folderFor={id=>store.documentFolder(id)}
+      onImportFile={()=>navigation.navigate("MemoryImport",{source:"file"})}
+      onPickAttachment={() => {
+        if(cameraController.current || busy || dictating || pickingAttachment)return;
+        if((active?.attachments?.length || 0)>=MAX_CHAT_FILES){
+          setNotice("Уже прикреплено 3 файла. Нажмите «Убрать» у ненужного вложения.");return;
+        }
+        Keyboard.dismiss();
+        setAttachmentMenu(true);
+      }}
       onDismissFailure={dismissFailure}
-      onSelectImage={setSelectedPhotoId}
+      onPreview={setPreviewId}
       onRemoveAttachment={id => { try {
-        releaseCameraOriginal(id);
         setNotice("");
         if (active) store.setAttachments(active.id, active.attachments!.filter(f => f.id !== id));
-        if (previewPhotoId === id) setPreviewPhotoId(null);
-        if (selectedPhotoId === id) setSelectedPhotoId(null);
+        if (previewId === id) setPreviewId(null);
       } catch (e) { setNotice((e as Error).message); } }}
-      onCancelSelectedPhoto={discardSelectedPhoto}
-      onFindSelectedOnline={findSelectedOnline}
-      onSearchSelectedPhoto={searchSelectedPhoto}
-      onSaveSelectedPhotoNote={() => { void saveSelectedPhotoNote(); }}
-      onPreviewSelectedPhoto={() => { if (selectedPhoto) setPreviewPhotoId(selectedPhoto.id); }}
       onQuestionChange={value => store.setQuestion(value)}
       onClearQuestion={() => { normalization.reset(); setVoiceReset(n => n + 1); }}
-      onFocusChange={setComposerFocused}
+      onFocusChange={focused => { setComposerFocused(focused); if (!focused) store.flushDraft(); }}
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}
+      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "voice" }); }}
       onVoiceBegin={() => { normalization.reset(); setNotice(""); }}
-      onDictatingChange={setDictating}
       onVoicePhaseChange={setVoicePhase}
       onToggleNormalization={() => { void normalization.toggle(settings); }}
-      onSendOrStop={sendOrStop}
+      onSendOrStop={()=>sendOrStop()}
     />
-    <Modal visible={Boolean(previewPhoto)} transparent animationType="fade" onRequestClose={()=>setPreviewPhotoId(null)}>
-      <View style={{flex:1,backgroundColor:"rgba(0,0,0,0.94)",justifyContent:"center",padding:16,gap:12}}>
-        {previewPhoto ? <Image source={{uri:`data:${previewPhoto.mime};base64,${previewPhoto.data}`}}
-          style={{width:"100%",height:"75%"}} resizeMode="contain" accessibilityLabel="Просмотр фотографии"/> : null}
-        <NebulaAction icon="x" label="Закрыть" size="compact" accessibilityLabel="Закрыть просмотр фото"
-          onPress={()=>setPreviewPhotoId(null)} />
-      </View>
-    </Modal>
+    <ChatAttachmentPreview file={preview} onClose={()=>setPreviewId(null)}/>
     <BottomSheet visible={Boolean(summaryId)} title="Итог диалога" onClose={() => setSummaryId(null)}>
       {summary.plan && summary.plan.totalRows <= 10 ? null :
         <NebulaAction icon="list" size="compact" label={summaryScope === "all" ? "Выбрать последние 10 сообщений" : "Выбрать весь диалог"}
@@ -471,14 +582,14 @@ function NebulaHomeContent() {
         onPress={createSummary} />
       <NebulaAction icon="x" label="Отмена" size="compact" onPress={() => setSummaryId(null)} />
     </BottomSheet>
-    <ConversationHistorySheet visible={historyOpen} conversations={conversations} activeId={active?.id}
+    <ConversationHistorySheet onToggleHistory={c=>void store.toggleHistoryExclusion(c.id)}
+      visible={historyOpen} conversations={historyChats} newChatEnabled={newChatEnabled} activeId={active?.id}
       onClose={() => setHistoryOpen(false)}
       onSelect={(c, rowId) => {
          setHistoryTarget(rowId ? { conversationId: c.id, rowId } : null);
          store.select(c.id);
          setHistoryOpen(false);
        }}
-      onTogglePin={c => store.setContextPinned(!c.context?.pinned, c.id)}
       onSummary={c => {store.select(c.id);setHistoryOpen(false);chooseDialogueSummary(c.id);}}
       onDelete={c => Alert.alert("Удалить диалог?", c.title, [
         { text: "Отмена", style: "cancel" },
@@ -486,6 +597,7 @@ function NebulaHomeContent() {
       ])}
       onNewChat={() => { store.create(); setHistoryOpen(false); }}
     />
+    </ArtworkVisibility.Provider>
   </KeyboardAvoidingView>;
 }
 

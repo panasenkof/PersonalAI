@@ -3,7 +3,7 @@ import type { DuplicateCandidateGroup } from "../../local-memory/agent-catalog";
 const fingerprint="a".repeat(64);
 const candidate=(id:string,version:number)=>({
   id,version,title:"Тест "+id,section:"Проекты",collectionId:"projects",
-  attachmentCount:id==="a"?2:1,tagCount:id==="b"?3:1,
+  attachmentCount:id==="a"?2:1,
 });
 const group:DuplicateCandidateGroup={
   fingerprint,totalCount:3,complete:true,
@@ -17,7 +17,7 @@ test("S9-2b: a complete same-turn group is reordered keep-first and never writte
   const result=verifyDuplicateMergeRequest(request,[group]);
   expect(result).toMatchObject({
     noteIds:["b","a","c"],expectedVersions:[4,2,7],
-    keepNoteId:"b",fingerprint,attachmentCount:4,sourceTagEntries:5,
+    keepNoteId:"b",fingerprint,attachmentCount:4,
   });
   expect(result.records.map(x=>x.id)).toEqual(["b","a","c"]);
 });

@@ -38,15 +38,15 @@ const final=(answer:string)=>({
   ]}),
 });
 
-test("9T1-R2: photo tool is opt-in per host adapter and hidden on internet-only turns",async()=>{
+test("9T1-R2: photo tool requires a host adapter and permission to access memory",async()=>{
   const noAdapter=harness();
   expect(noAdapter.definitions.some(t=>t.name==="search_local_photos")).toBe(false);
   expect(await noAdapter.run("search_local_photos",query()))
     .toEqual({error:"tool_not_allowed"});
   const search=jest.fn().mockResolvedValue({text:"Нашёл",memory:found});
-  const internet=harness(search,{skipLocalMemory:true});
-  expect(internet.definitions.some(t=>t.name==="search_local_photos")).toBe(false);
-  expect(await internet.run("search_local_photos",query()))
+  const isolated=harness(search,{skipLocalMemory:true});
+  expect(isolated.definitions.some(t=>t.name==="search_local_photos")).toBe(false);
+  expect(await isolated.run("search_local_photos",query()))
     .toEqual({error:"tool_not_allowed"});
   expect(search).not.toHaveBeenCalled();
 });
@@ -149,6 +149,7 @@ test("9T1-R2: at most two searches per turn, distinct photos of same note retain
   expect(await catalog.run("search_local_photos",query("дерево во дворе")))
     .toMatchObject({count:2,outcome:"found"});
   expect(catalog.memory().filter(m=>"photo" in m && m.photo)).toEqual(found);
+  expect(catalog.forRequest(2).definitions.map(t=>t.name)).not.toContain("search_local_photos");
   expect(await catalog.run("search_local_photos",query("велосипед рядом")))
     .toEqual({error:"local_photo_turn_budget_exhausted"});
   expect(search).toHaveBeenCalledTimes(2);
@@ -229,7 +230,7 @@ test("9T1-R2: model absence produces an actionable assistant row",async()=>{
 });
 
 
-test("9T1-R2 regression: ordinary memory references retain the previous eight-note limit",async()=>{
+test("9T1-R2: all cited notes survive alongside the independent photo results and after reopening",async()=>{
   const ordinary=Array.from({length:14},(_,i)=>({
     id:"note-"+i,title:"Ordinary note "+i,via:"assistant" as const,
   }));
@@ -239,17 +240,24 @@ test("9T1-R2 regression: ordinary memory references retain the previous eight-no
     searchPhotos:jest.fn().mockResolvedValue({text:"Нашёл",memory:found}),
   };
   const catalog=createToolCatalog(options,[],[],ordinary);
-  expect(catalog.memory()).toHaveLength(8);
+  expect(catalog.memory()).toHaveLength(0);
+  catalog.finalReply("Список "+ordinary.map((_,i)=>"[[M"+(i+1)+"]]").join(" "));
+  expect(catalog.memory()).toEqual(ordinary);
   await catalog.run("search_local_photos",query());
   const refs=catalog.memory();
-  expect(refs).toHaveLength(found.length+8);
+  expect(refs).toHaveLength(found.length+ordinary.length);
   expect(refs.slice(0,found.length)).toEqual(found);
-  expect(refs.filter(r=>!("photo" in r))).toHaveLength(8);
+  expect(refs.filter(r=>!("photo" in r))).toEqual(ordinary);
+  for(const memory of [ordinary,refs]){
+    const restored=parseConversation(JSON.stringify({id:"chat",createdAt:"now",updatedAt:"now",
+      rows:[{id:"a",role:"assistant",text:"Список",memory}]}));
+    expect(restored?.rows[0].memory).toEqual(memory);
+  }
 });
 
 test("9T-R2: one local-photo tool serves selected image and text; image never goes to LLM",async()=>{
   const search=jest.fn().mockResolvedValue({text:"Нашёл",memory:found});
-  const catalog=harness(search,{photoQueryAvailable:true});
+  const catalog=harness(search,{localPhotoCount:1});
   const descriptor=catalog.definitions.find(t=>t.name==="search_local_photos");
   expect(descriptor?.parameters).toMatchObject({
     properties:{mode:{enum:["text","image"]}},

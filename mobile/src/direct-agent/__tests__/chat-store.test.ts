@@ -1,3 +1,4 @@
+import * as corrections from "../note-correction";
 import { DirectChatStore } from "../chat-store";
 import type { ConversationRepository, SavedConversation } from "../conversations";
 import { defaultDirectPreferences } from "../settings";
@@ -7,7 +8,7 @@ import { loadModelCallLimit } from "../agent-preferences";
 import { planDocumentSynthesis } from "../document-synthesis";
 import { planDialogueSummary } from "../dialogue-summary";
 
-jest.mock("../../local-memory/storage", () => ({ waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
+jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => true, waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
 jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(async () => "note") }));
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
 jest.mock("../agent-preferences", () => ({ loadModelCallLimit: jest.fn(async () => 4) }));
@@ -50,7 +51,30 @@ test("an unreadable limit preserves the draft and spends no model call", async (
   store.setQuestion("Вопрос"); await store.send(settings);
   expect(runner).not.toHaveBeenCalled();
   expect(store.getSnapshot().conversations[0].question).toBe("Вопрос");
-  expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toContain("прочитать лимит"); store.dispose();
+  expect(store.getSnapshot().error).toContain("прочитать лимит");
+  expect(store.getSnapshot().conversations[0].rows).toEqual([]);
+  store.dispose();
+});
+
+test("a blank composer is transient across clearing, checkpoints and restored empty chats", async () => {
+  const {repo,records}=repository();
+  const store=new DirectChatStore("guest",repo,jest.fn());
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Текст");
+  await store.checkpoint();
+  expect(records.get(id)?.question).toBe("Текст");
+  const saved=records.get(id)!;
+  store.setQuestion("  ");
+  await store.checkpoint();
+  expect(records.size).toBe(0);
+  store.dispose();
+  records.set(id,{...saved,question:""});
+  records.set("draft",{...saved,id:"draft"});
+  const reopened=new DirectChatStore("guest",repo,jest.fn());
+  await reopened.initialize();
+  expect(reopened.getSnapshot().conversations.map(c=>c.id)).toEqual(["draft"]);
+  reopened.dispose();
 });
 
 test("retrying a failed history load clears its error and enables a new conversation and message input", async () => {
@@ -60,10 +84,22 @@ test("retrying a failed history load clears its error and enables a new conversa
   await store.initialize(); expect(store.getSnapshot().ready).toBe(false);
   expect(store.getSnapshot().error).toContain("открыть историю");
   await store.initialize(); expect(store.getSnapshot()).toMatchObject({ ready: true, error: "" });
-  store.create(); store.setQuestion("Рабочий ввод");
+  const first=store.getSnapshot().activeId!;
+  store.create(); store.create();
+  await store.checkpoint();
+  expect(store.getSnapshot().activeId).toBe(first);
+  expect(repo.save).not.toHaveBeenCalled();
+  expect(repo.remove).not.toHaveBeenCalled();
+  store.setQuestion("Рабочий ввод");
+  store.create();
+  const next=store.getSnapshot().activeId!;
+  expect(next).not.toBe(first);
+  store.select(first);
+  store.create();
   expect(store.getSnapshot().conversations).toHaveLength(2);
-  expect(store.getSnapshot().conversations[0].question).toBe("Рабочий ввод");
-  await store.checkpoint(); store.dispose();
+  await store.checkpoint();
+  expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({id:first,question:"Рабочий ввод"}));
+  store.dispose();
 });
 
 test("a detached screen and another conversation never abort work; full history survives a fresh store", async () => {
@@ -82,7 +118,7 @@ test("a detached screen and another conversation never abort work; full history 
   expect(reopened.getSnapshot().conversations.find(c => c.id === firstId)?.drafts).toHaveLength(1);
   expect(JSON.stringify([...records.values()])).not.toMatch(/secret-key|search-secret/);
   const note = reopened.getSnapshot().conversations.find(c => c.id === firstId)!.drafts[0];
-  await reopened.approve(note); expect(saveApprovedNote).toHaveBeenCalledWith("guest", note);
+  await reopened.approve(note); expect(saveApprovedNote).toHaveBeenCalledWith("guest", note,undefined,{conversationId:firstId,draftId:note.id});
   await reopened.checkpoint(); expect(records.get(firstId)?.drafts).toEqual([]); reopened.dispose();
 });
 test("explicit Stop aborts the transport and stores an interrupted turn without erasing messages", async () => {
@@ -107,27 +143,111 @@ test("Stop keeps the answer fragment that already arrived", async () => {
   expect(current.rows[1].role).toBe("assistant");
   store.dispose();
 });
-test("a failed answer is marked so the chat can offer a retry", async () => {
-  const { repo } = repository();
-  const runner = jest.fn((_options: any) => Promise.reject(new Error("Нет связи с сервером")));
-  const store = new DirectChatStore("guest", repo, runner); await store.initialize();
-  store.setQuestion("Вопрос"); await store.send(settings);
-  const rows = store.getSnapshot().conversations[0].rows;
-  expect(rows.at(-1)).toMatchObject({ role: "info", error: true });
-  store.dispose();
-});
 test("retry re-runs the same question without duplicating the user bubble", async () => {
   const { repo } = repository();
   const runner: jest.Mock = jest.fn((_options: any) => Promise.reject(new Error("Нет связи с сервером")));
   const store = new DirectChatStore("guest", repo, runner); await store.initialize();
   store.setQuestion("Вопрос"); await store.send(settings);
+  for(let i=0;i<2;i++){
+    const chat=store.getSnapshot().conversations[0];
+    const error=chat.rows.at(-1)!;
+    await store.retry(settings,chat.id,error.id);
+    expect(store.getSnapshot().conversations[0].rows.map(r=>r.role)).toEqual(["user","info"]);
+    expect(store.getSnapshot().conversations[0].rows.at(-1)!.id).not.toBe(error.id);
+  }
   runner.mockImplementationOnce(() => Promise.resolve({ text: "Ответ после повтора", sources: [], requests: 1 }));
-  await store.retry(settings);
+  const failed=store.getSnapshot().conversations[0];
+  expect(failed.rows.at(-1)).toMatchObject({role:"info",error:true});
+  await store.retry(settings,failed.id,failed.rows.at(-1)!.id);
   const current = store.getSnapshot().conversations[0];
-  expect(current.rows.filter(r => r.role === "user")).toHaveLength(1);
+  expect(current.rows.map(r=>r.role)).toEqual(["user","assistant"]);
   expect(current.rows.at(-1)).toMatchObject({ role: "assistant", text: "Ответ после повтора" });
   store.dispose();
 });
+test("X016: retry sends only the uncaptioned turn once and leaves the next draft intact", async () => {
+  const {repo,records}=repository();
+  const runner=jest.fn().mockResolvedValue({text:"Пришлите чек",sources:[],requests:1});
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const file={id:"receipt",kind:"text" as const,mime:"text/plain",name:"receipt.txt",data:"Итого 840",size:9};
+  store.setQuestion("Сейчас пришлю чек");
+  await store.send(settings);
+  store.setQuestion("  ");
+  store.setAttachments(id,[file]);
+  runner.mockRejectedValueOnce(new Error("Нет связи"));
+  await store.send(settings);
+  expect(records.get(id)?.rows.at(-1)).toMatchObject({role:"info",error:true});
+  const times=records.get(id)!.rows.slice(0,3).map(row=>row.sentAt);
+  for(const time of times) expect(new Date(time!).toISOString()).toBe(time);
+  store.setQuestion("Другой вопрос");
+  store.setAttachments(id,[{...file,id:"next",data:"Другой документ"}]);
+  const errorId=records.get(id)!.rows.at(-1)!.id;
+  await Promise.all([store.retry(settings,id,errorId),store.retry(settings,id,errorId)]);
+  expect(runner).toHaveBeenCalledTimes(3);
+  const retry=runner.mock.calls[2][0];
+  expect(retry.prompt).toBe("");
+  expect(retry.attachments).toEqual([expect.objectContaining({id:"receipt"})]);
+  expect(retry.history.map((turn:any)=>turn.content)).toEqual(["Сейчас пришлю чек","Пришлите чек"]);
+  expect(retry.history.map((turn:any)=>turn.sentAt)).toEqual(times.slice(0,2));
+  expect(retry.promptSentAt).toBe(times[2]);
+  expect(runner.mock.calls[1][0].promptSentAt).toBe(times[2]);
+  const saved=records.get(id)!;
+  expect(saved.rows.slice(0,3).map(row=>row.sentAt)).toEqual(times);
+  expect(saved.rows.filter(row=>row.role==="user").map(row=>row.text)).toEqual(["Сейчас пришлю чек",""]);
+  expect(saved.question).toBe("Другой вопрос");
+  expect(saved.attachments).toEqual([expect.objectContaining({id:"next"})]);
+  store.dispose();
+});
+
+test("X016: a stale retry cannot submit a newer file or cross conversations",async()=>{
+  const {repo}=repository();
+  const runner=jest.fn().mockRejectedValue(new Error("Нет связи"));
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const first=store.getSnapshot().activeId!;
+  const fail=async(id:string,name:string)=>{
+    store.setAttachments(id,[{id:name,name,kind:"text",mime:"text/plain",data:name,size:name.length}]);
+    await store.send(settings);
+    return store.getSnapshot().conversations.find(c=>c.id===id)!.rows.at(-1)!.id;
+  };
+  const old=await fail(first,"old.txt");
+  const latest=await fail(first,"current.txt");
+  await store.retry(settings,first,old);
+  expect(runner).toHaveBeenCalledTimes(2);
+  store.create();
+  const second=store.getSnapshot().activeId!;
+  const unrelated=await fail(second,"unrelated.txt");
+  await store.retry(settings,first,latest);
+  await store.retry(settings,first,unrelated);
+  expect(runner).toHaveBeenCalledTimes(3);
+  store.select(first);
+  await store.retry(settings,first,latest);
+  expect(runner).toHaveBeenCalledTimes(4);
+  expect(runner.mock.calls[3][0].attachments[0].name).toBe("current.txt");
+  store.dispose();
+});
+
+test("X016: an empty send or a rejected file cannot consume the draft",async()=>{
+  const {repo}=repository();
+  const runner=jest.fn();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("   ");
+  await store.send(settings);
+  const file={id:"a",name:"a.txt",kind:"text" as const,mime:"text/plain",data:"Текст",size:5};
+  store.setQuestion("Моя подпись");
+  store.setAttachments(id,[file]);
+  expect(()=>store.setAttachments(id,[file,{...file,id:"bad",data:"\0"}])).toThrow();
+  expect(()=>store.setAttachments(id,[file,file,file,file])).toThrow(/до 3/);
+  expect(store.getSnapshot().conversations[0]).toMatchObject({
+    question:"Моя подпись",attachments:[{id:"a",data:"Текст"}],rows:[],
+  });
+  expect(runner).not.toHaveBeenCalled();
+  store.dispose();
+});
+
 test("a completed answer remains in memory through expired auth and is saved on unlock", async () => {
   const { repo, records } = repository(); const answer = turn(); const unlocked = deferred<void>();
   const runner = jest.fn((_options: any) => answer.promise); const store = new DirectChatStore("guest", repo, runner); await store.initialize();
@@ -145,13 +265,27 @@ test("failure saving a submitted question spends no model request; history can b
   expect(runner).not.toHaveBeenCalled(); expect(store.getSnapshot().error).toContain("сохранить историю");
   expect(store.getSnapshot().conversations[0].question).toBe("Вопрос");
   expect(JSON.stringify(store.getSnapshot())).not.toContain("disk_full");
-  await store.checkpoint(); expect(records.get(store.getSnapshot().activeId!)?.rows[0].text).toBe("Вопрос"); expect(store.getSnapshot().error).toBe(""); store.dispose();
+  await store.checkpoint();
+  const id=store.getSnapshot().activeId!;
+  expect(records.get(id)).toMatchObject({rows:[],question:"Вопрос",interrupted:false});
+  expect(store.getSnapshot().error).toBe("");
+  runner.mockResolvedValue({text:"Ответ",sources:[],requests:1});
+  await Promise.all([store.send(settings),store.send(settings)]);
+  expect(records.get(id)?.rows.map(x=>x.text)).toEqual(["Вопрос","Ответ"]);
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
 });
 test("cold start keeps the question and offers retry without silently re-spending an interrupted request", async () => {
   const { repo, records } = repository(); records.set("old", { id: "old", title: "Вопрос", createdAt: "2026-10-13", updatedAt: "2026-10-13", rows: [{ id: "u", role: "user", text: "Вопрос" }], drafts: [], question: "", interrupted: true });
   const runner = jest.fn(); const store = new DirectChatStore("guest", repo, runner); await store.initialize();
   expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toContain("закрылось"); expect(runner).not.toHaveBeenCalled();
-  expect(records.get("old")?.interrupted).toBe(false); store.dispose();
+  expect(records.get("old")?.interrupted).toBe(false);
+  const retry=store.getSnapshot().conversations[0].rows.at(-1)!;
+  runner.mockResolvedValue({text:"Ответ",sources:[],requests:1});
+  await store.retry(settings,"old",retry.id);
+  expect(records.get("old")?.rows.filter(x=>x.role==="user").map(x=>x.id)).toEqual(["u"]);
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
 });
 test("profile disposal aborts pending jobs, and repositories do not mix accounts", async () => {
   const a = repository(), b = repository(); const answer = turn(); const runner = jest.fn((_options: any) => answer.promise);
@@ -208,14 +342,68 @@ test("confirmation during a model turn survives late state and stale approval", 
   const draft = store.getSnapshot().conversations[0].drafts[0];
   (saveApprovedNote as jest.Mock).mockRejectedValueOnce(new Error("disk"));
   await store.approve(draft);
+  expect(store.getSnapshot().conversations[0].draftError?.id).toBe(draft.id);
+  expect(store.getSnapshot().error).toBe("");
   expect(store.getSnapshot().conversations[0].taskState?.evidence[0].outcome).toBe("pending_confirmation");
-  await store.approve(draft); await store.approve(draft);
+  await Promise.all([store.approve({...draft, section:'documents'}), store.approve(draft)]);
+  await store.approve(draft);
+  expect(store.getSnapshot().conversations[0].draftError).toBeUndefined();
+  expect(saveApprovedNote).toHaveBeenLastCalledWith('guest',draft,undefined,{conversationId:store.getSnapshot().activeId,draftId:draft.id});
   expect(saveApprovedNote).toHaveBeenCalledTimes(2);
   answer.resolve({ text: "Готово", sources: [], requests: 1, taskState: pending, proposalIds: [draft.id] }); await sending;
   const conversation = store.getSnapshot().conversations[0];
   expect(conversation.taskState?.evidence[0].outcome).toBe("saved");
   expect(conversation.rows.some(r => r.text.includes("ещё не сохранена"))).toBe(false);
   expect(records.get(conversation.id)?.taskState?.evidence[0].outcome).toBe("saved"); store.dispose();
+});
+
+test("editing a proposal changes only its text and one approval links the actual record", async () => {
+  const { repo, records } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    const id = opts.propose({ title: "Заголовок", body: "Первый текст", section: "documents", kind: "note" });
+    return { text: "Проверьте текст.", proposalIds: [id], sources: [], requests: 1 };
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  store.setQuestion("Запомни"); await store.send(settings);
+  const c = store.getSnapshot().conversations[0], original = c.drafts[0];
+  store.editDraft(original.id, "title", "Исправлено");
+  store.editDraft(original.id, "body", "Новый текст");
+  await store.checkpoint("active");
+  expect(records.get(c.id)?.drafts[0]).toMatchObject({body:"Новый текст", section:"documents"});
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  await store.approve(original);
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  const reviewed=store.getSnapshot().conversations[0].drafts[0];
+  await Promise.all([store.approve(reviewed), store.approve(reviewed)]);
+  await store.checkpoint();
+  expect(saveApprovedNote).toHaveBeenCalledTimes(1);
+  expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, title:"Исправлено", body:"Новый текст" },undefined,{conversationId:c.id,draftId:original.id});
+  expect(records.get(c.id)?.rows.at(-1)).toMatchObject({role:"info", memory:[{id:"note", title:"Исправлено"}]});
+  expect(records.get(c.id)?.drafts).toEqual([]);
+  expect(records.get(c.id)?.taskState?.evidence).toContainEqual(
+    expect.objectContaining({subject:original.id,outcome:"saved",excerpt:""}));
+  expect(JSON.stringify(records.get(c.id)?.taskState)).not.toMatch(/Исправлено|Новый текст/);
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
+});
+
+test("discarding local edits never sends them with a follow-up or stores a note", async () => {
+  const { repo } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    if (opts.prompt === "Ещё") return { text: "Ответ", sources: [], requests: 1 };
+    const id = opts.propose({title:"План",body:"Текст"});
+    return {text:"Запомнить?",proposalIds:[id],sources:[],requests:1};
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize(); store.setQuestion("Запомни"); await store.send(settings);
+  const original = store.getSnapshot().conversations[0].drafts[0];
+  store.editDraft(original.id,"title","Частная правка");
+  store.dismiss(store.getSnapshot().conversations[0].drafts[0]);
+  store.setQuestion("Ещё"); await store.send(settings);
+  expect(JSON.stringify(runner.mock.calls[1][0])).not.toContain("Частная правка");
+  expect(saveApprovedNote).not.toHaveBeenCalled();
+  store.dispose();
 });
 
 test("reopened chat restores selection and network denial beyond history window", async () => {
@@ -243,12 +431,73 @@ test('attachment drafts survive a new store; picking does not call model or save
   expect(runner.mock.calls[1][0].history[0].attachments[0].data).toBe(file.data);
   store.dispose();reopened.dispose();
 });
-test('failure before transport restores files and question; removal affects only the draft',async()=>{
-  const {repo}=repository();const runner=jest.fn();const store=new DirectChatStore('guest',repo,runner);await store.initialize();const id=store.getSnapshot().activeId!;
-  store.setQuestion('Вопрос');store.setAttachments(id,[{id:'f',name:'x.txt',kind:'text',mime:'text/plain',data:'Text',size:4}]);
-  (loadModelCallLimit as jest.Mock).mockRejectedValueOnce(new Error('bad limit'));
-  await store.send(settings);expect(runner).not.toHaveBeenCalled();expect(store.getSnapshot().conversations[0].attachments).toHaveLength(1);
-  store.setAttachments(id,[]);expect(store.getSnapshot().conversations[0].attachments).toEqual([]);expect(store.getSnapshot().conversations[0].rows[0].attachments).toHaveLength(1);store.dispose();
+test("X016: a rejected file turn has no accepted row and keeps the original editable draft",async()=>{
+  const {repo,records}=repository();
+  const runner=jest.fn(),store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("  Вопрос  ");
+  store.setAttachments(id,[{id:"f",name:"x.txt",kind:"text",mime:"text/plain",data:"Text",size:4}]);
+  (loadModelCallLimit as jest.Mock).mockRejectedValueOnce(new Error("bad limit"));
+  await store.send(settings);
+  expect(runner).not.toHaveBeenCalled();
+  expect(records.get(id)).toMatchObject({question:"  Вопрос  ",rows:[],attachments:[{id:"f"}]});
+  store.setAttachments(id,[]);
+  expect(store.getSnapshot().conversations[0].attachments).toEqual([]);
+  store.dispose();
+});
+
+test("X016: Stop while checking the budget keeps the unsent draft and the previous conversation",async()=>{
+  const {repo,records}=repository();
+  const limit=deferred<number>();
+  const runner=jest.fn().mockResolvedValue({text:"Ответ",sources:[],requests:1});
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Первый");
+  await store.send(settings);
+  (loadModelCallLimit as jest.Mock).mockReturnValueOnce(limit.promise);
+  store.setQuestion("Второй");
+  const next=store.send(settings);
+  store.stop();
+  limit.resolve(4);
+  await next;
+  expect(records.get(id)?.rows.map(x=>x.text)).toEqual(["Первый","Ответ"]);
+  expect(records.get(id)).toMatchObject({question:"Второй",interrupted:false});
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.dispose();
+});
+
+test("X016: a checkpoint and new typing during acceptance cannot erase the row or refill the composer",async()=>{
+  const {repo,records}=repository();
+  const writing=deferred<void>(),release=deferred<void>(),answer=turn();
+  const runner=jest.fn(()=>answer.promise);
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  await store.checkpoint();
+  (repo.save as jest.Mock).mockImplementationOnce(async c=>{
+    writing.resolve(); await release.promise; records.set(id,c);
+  });
+  store.setQuestion("Сумма");
+  const sending=store.send(settings);
+  await writing.promise;
+  expect(store.getSnapshot().conversations[0]).toMatchObject({rows:[],question:"Сумма"});
+  expect(runner).not.toHaveBeenCalled();
+  await store.send(settings);
+  store.setQuestion("Следующий вопрос");
+  const checkpoint=store.checkpoint();
+  release.resolve();
+  await checkpoint;
+  expect(records.get(id)).toMatchObject({question:"Следующий вопрос",rows:[{text:"Сумма"}],interrupted:true});
+  expect(records.get(id)).not.toHaveProperty("accepting");
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.setQuestion("Следующий вопрос с уточнением");
+  answer.resolve({text:"Ответ",sources:[],requests:1});
+  await sending;
+  expect(records.get(id)?.rows.map(x=>x.text)).toEqual(["Сумма","Ответ"]);
+  expect(records.get(id)?.question).toBe("Следующий вопрос с уточнением");
+  store.dispose();
 });
 
 test('external Share appends atomically to the current draft without model invocation or note save',async()=>{
@@ -260,74 +509,16 @@ test('external Share appends atomically to the current draft without model invoc
   store.create();expect(()=>store.appendSharedDraft(id,'late',[])).toThrow('недоступен');store.dispose();
 });
 
-test("internet photo action sends only selected photo, requests web and preserves the unsent draft",async()=>{
-  const {repo,records}=repository();const runner=jest.fn().mockResolvedValue({text:"Информация найдена",sources:["https://example.org/source"],requests:1});
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  const data=Buffer.from([255,216,255,224,1,2,3,4]).toString("base64");
-  const image={id:"photo",name:"Снимок.jpg",kind:"image" as const,mime:"image/jpeg",data,size:8};
-  const text={id:"note",name:"note.txt",kind:"text" as const,mime:"text/plain",data:"Черновик",size:8};
-  store.setAttachments(id,[image,text]);store.setQuestion("Неотправленный вопрос");
-  await store.send({...settings,allowWeb:true},"photo");
-  expect(runner).toHaveBeenCalledTimes(1);
-  const call=runner.mock.calls[0][0];
-  expect(call.prompt).toContain("Найди в интернете");
-  expect(call.prompt).toContain("проверяемые факты");
-  expect(call.attachments).toHaveLength(1);
-  expect(call.attachments[0].id).toBe("photo");
-  expect(call.history).toEqual([]);
-  expect(call.pendingNotes).toEqual([]);
-  expect(call.skipLocalMemory).toBe(true);
-  expect(call.taskState.webPreference).toBe("allow");
-  const result=store.getSnapshot().conversations[0];
-  expect(result.question).toBe("Неотправленный вопрос");
-  // The selected photo is consumed; unrelated draft files are preserved.
-  expect(result.attachments).toHaveLength(1);
-  expect(result.attachments?.[0].id).toBe("note");
-  expect(result.rows[0].attachments).toHaveLength(1);
-  expect(result.rows[0].text).toBe("Что изображено на фото? Найти информацию в интернете");
-  expect(result.title).not.toContain("Найди в интернете сведения");
-  expect(records.get(id)?.rows.at(-1)?.sources).toEqual(["https://example.org/source"]);
-  store.dispose();
-});
-
-test("internet photo action needs the exact selected image and enabled web, never silently sends",async()=>{
-  const {repo}=repository(),runner=jest.fn();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setQuestion("Обычный вопрос");
-  await store.send({...settings,allowWeb:false},"missing");
-  expect(runner).not.toHaveBeenCalled();
-  expect(store.getSnapshot().conversations[0].rows).toHaveLength(0);
-  store.dispose();
-});
-
 const tinyImage={id:"i",name:"bike.png",mime:"image/png" as const,kind:"image" as const,
   data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVz8AAAAASUVORK5CYII=",size:68};
 const deepseekPro={...settings,provider:"openai-compatible" as const,baseUrl:"https://api.deepseek.com",model:"deepseek-v4-pro"};
-test("H5: switching to a documented text-only model never consumes or uploads a pending photo",async()=>{
-  const {repo,records}=repository(),runner=jest.fn();
-  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  const id=store.getSnapshot().activeId!;
-  store.setQuestion("Посмотри фото");store.setAttachments(id,[tinyImage]);
-  await store.send(deepseekPro);
-  expect(runner).not.toHaveBeenCalled();
-  const draft=store.getSnapshot().conversations[0];
-  expect(draft.question).toBe("Посмотри фото");
-  expect(draft.attachments).toEqual([tinyImage]);
-  expect(draft.rows).toEqual([]);
-  expect(draft.busy).toBe(false);
-  expect(store.getSnapshot().notice).toContain("не принимает изображения");
-  // Draft can already be encrypted/persisted; only a network/model call is forbidden.
-  store.dispose();
-});
-test("H5: a text-only model can answer a new text turn without uploading historical photos",async()=>{
+test.each(["deepseek-v4-pro","deepseek-flash","custom"])("H5: no historical photos go to %s",async model=>{
   const {repo,records}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Без фото ответить нельзя",sources:[],requests:1}));
   records.set("old",{id:"old",title:"Фото",createdAt:"2026-11-02",updatedAt:"2026-11-02",
     rows:[{id:"oldphoto",role:"user",text:"Найди велосипед",attachments:[tinyImage]}],
     drafts:[],question:"",interrupted:false});
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  store.setQuestion("О чём говорили?");await store.send(deepseekPro);
+  store.setQuestion("О чём говорили?");await store.send({...deepseekPro,model});
   expect(runner).toHaveBeenCalledTimes(1);
   const history=runner.mock.calls[0][0].history;
   expect(history[0].content).toContain("Изображения из этого старого сообщения не переданы");
@@ -335,14 +526,14 @@ test("H5: a text-only model can answer a new text turn without uploading histori
   expect(records.get("old")!.rows[0].attachments).toEqual([tinyImage]);
   store.dispose();
 });
-test("H5: explicit supported Flash model can pass a photo to the existing runner",async()=>{
-  const {repo}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Велосипед",sources:[],requests:1}));
+test("H5: a text-only model can use a local photo without permission to view it",async()=>{
+  const {repo}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Поиск",sources:[],requests:1}));
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   const id=store.getSnapshot().activeId!;
-  store.setQuestion("Что на фото?");store.setAttachments(id,[tinyImage]);
-  await store.send({...deepseekPro,model:"deepseek-flash"});
-  expect(runner).toHaveBeenCalledTimes(1);
-  expect(runner.mock.calls[0][0].attachments).toEqual([tinyImage]);
+  store.setQuestion("Это у меня уже было?");store.setAttachments(id,[tinyImage]);
+  await store.send(deepseekPro);
+  expect(runner.mock.calls[0][0]).toMatchObject({localPhotoCount:1,attachments:[]});
+  expect(runner.mock.calls[0][0].requestPhotoAccess).toBeUndefined();
   store.dispose();
 });
 
@@ -362,13 +553,24 @@ test("H-DOC1b2: long documents require an explicit approval key before store/mod
   expect(store.getSnapshot().conversations[0].attachments).toEqual(sources);
   expect(store.getSnapshot().conversations[0].rows).toHaveLength(0);
   const plan=planDocumentSynthesis(sources,settings.model)!;
-  (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(5);
-  await store.send(settings,undefined,plan.approvalKey);
+  for(const approval of [plan.approvalKey,{approvalKey:"stale",calls:5},{approvalKey:plan.approvalKey,calls:6}]) {
+    (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
+    await store.send(settings,approval);
+    expect(runner).not.toHaveBeenCalled();
+    expect(store.getSnapshot().conversations[0].attachments).toEqual(sources);
+    (loadModelCallLimit as jest.Mock).mockReset();
+  }
+  (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
+  await store.send(settings,{approvalKey:plan.approvalKey,calls:5});
   expect(runner).toHaveBeenCalledTimes(5);
   expect(store.getSnapshot().conversations[0].rows.at(-1)).toMatchObject({role:"assistant",text:"Общий вывод"});
   expect(records.get(id)?.rows[0].attachments).toEqual(sources);
   expect(runner.mock.calls[0][0].settings.apiKey).toBe(settings.apiKey);
   expect(runner.mock.calls[0][0].settings.allowWeb).toBe(false);
+  (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
+  store.setQuestion("Следующий вопрос");
+  await store.send(settings);
+  expect(runner.mock.calls.at(-1)![0].maxRequests).toBe(2);
   store.dispose();
 });
 
@@ -414,50 +616,39 @@ test("H-SAVE1b: stale approval or explicit Stop never adds a misleading summary"
   store.dispose();
 });
 
-test("context: one model turn commits the topic, section, and source answer together in SQLCipher",async()=>{
+test("context: one model turn commits the topic and source answer together in SQLCipher",async()=>{
   const {repo,records}=repository();
   const runner=jest.fn().mockResolvedValue({
     text:"Возьмите аккумулятор",sources:[],requests:2,
-    contextCandidate:{topic:"Выбор аккумулятора",sectionSlug:"projects",reason:"Обсуждение автомобиля"},
+    contextCandidate:{topic:"Выбор аккумулятора",sectionSlug:null,reason:"Обсуждение автомобиля"},
   });
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   store.setQuestion("Подскажи аккумулятор");await store.send(settings);
   const c=store.getSnapshot().conversations[0],saved=records.get(c.id)!;
   expect(runner.mock.calls[0][0].context).toBeUndefined();
-  expect(c.context).toEqual({topic:"Выбор аккумулятора",sectionSlug:"projects",pinned:false});
+  expect(c.context).toEqual({topic:"Выбор аккумулятора",sectionSlug:null,pinned:false});
   expect(c.title).toBe("Выбор аккумулятора");
   expect(c.rows.at(-1)).toMatchObject({role:"assistant",text:"Возьмите аккумулятор",
-    contextChange:{previousTopic:null,topic:"Выбор аккумулятора",sectionName:"Дела и проекты"}});
+    contextChange:{previousTopic:null,topic:"Выбор аккумулятора",sectionName:null}});
   expect(saved.context).toEqual(c.context);
   expect(saved.rows.at(-1)).toEqual(c.rows.at(-1));
   store.dispose();
 });
 
-test("context: a later switch preserves old snapshots, explicit UI pin blocks remote reclassification",async()=>{
-  const {repo,records}=repository();const runner=jest.fn()
-    .mockResolvedValueOnce({text:"Про авто",sources:[],requests:2,
-      contextCandidate:{topic:"Авто",sectionSlug:"projects",reason:"Дела"}})
-    .mockResolvedValueOnce({text:"Про рецепт",sources:[],requests:2,
-      contextCandidate:{topic:"Лазанья",sectionSlug:"notes",reason:"Смена темы"}})
-    .mockResolvedValueOnce({text:"Уточнение",sources:[],requests:2,
-      contextCandidate:{topic:"Суп",sectionSlug:"projects",reason:"Новая тема"}});
+test("context: a restored pin stays local across a topic switch",async()=>{
+  const {repo,records}=repository();
+  const runner=jest.fn().mockResolvedValue({text:"Про рецепт",sources:[],requests:2,
+    contextCandidate:{topic:"Лазанья",sectionSlug:null,reason:"Смена темы"}});
+  const first=new DirectChatStore("guest",repo,runner);await first.initialize();
+  const c=first.getSnapshot().conversations[0];
+  await first.checkpoint(); first.dispose();
+  records.set(c.id,{...c,context:{topic:"Авто",sectionSlug:"old-pin",pinned:true}});
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
-  store.setQuestion("Авто");await store.send(settings);
   store.setQuestion("Теперь рецепт");await store.send(settings);
-  const c=store.getSnapshot().conversations[0];
-  const history=c.rows.filter(r=>r.contextChange);
-  expect(history.map(row=>row.contextChange?.sectionSlug)).toEqual(["projects","notes"]);
-  expect(history[0].contextChange?.topic).toBe("Авто");
-  expect(history[1].contextChange?.previousSectionSlug).toBe("projects");
-  store.setContextPinned(true);
-  expect(store.getSnapshot().conversations[0].context?.pinned).toBe(true);
-  store.setQuestion("Новая тема");await store.send(settings);
   const after=records.get(c.id)!;
-  expect(runner.mock.calls[2][0].context.pinned).toBe(true);
-  expect(after.context).toEqual({topic:"Лазанья",sectionSlug:"notes",pinned:true});
-  expect(after.rows.filter(r=>r.contextChange)).toHaveLength(2);
-  store.setContextPinned(false);
-  expect(store.getSnapshot().conversations[0].context?.pinned).toBe(false);
+  expect(runner.mock.calls[0][0].sections).toBeUndefined();
+  expect(after.context).toEqual({topic:"Лазанья",sectionSlug:"old-pin",pinned:true});
+  expect(after.rows.at(-1)?.contextChange).toMatchObject({previousTopic:"Авто",topic:"Лазанья"});
   store.dispose();
 });
 
@@ -465,13 +656,13 @@ test("context: an interrupted/failed model answer never saves a proposed new top
   const {repo,records}=repository();
   const runner=jest.fn()
     .mockResolvedValueOnce({text:"Готово",sources:[],requests:2,
-      contextCandidate:{topic:"Работа",sectionSlug:"projects",reason:"Проект"}})
+      contextCandidate:{topic:"Работа",sectionSlug:null,reason:"Проект"}})
     .mockRejectedValueOnce(new Error("network failure"));
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   store.setQuestion("Проект");await store.send(settings);
   store.setQuestion("А теперь отпуск");await store.send(settings);
   const saved=records.get(store.getSnapshot().activeId!)!;
-  expect(saved.context).toMatchObject({topic:"Работа",sectionSlug:"projects"});
+  expect(saved.context).toMatchObject({topic:"Работа",sectionSlug:null});
   expect(saved.rows.filter(r=>r.contextChange)).toHaveLength(1);
   store.dispose();
 });
@@ -492,7 +683,7 @@ test("upload in chat is classified in the SAME model dialogue turn, with user at
   const {repo,records}=repository();
   const runner=jest.fn().mockResolvedValue({
     text:"В файле конспект проекта",sources:[],requests:2,
-    contextCandidate:{topic:"Конспект PersAI",sectionSlug:"projects",reason:"Прочитанное содержимое файла"},
+    contextCandidate:{topic:"Конспект PersAI",sectionSlug:null,reason:"Прочитанное содержимое файла"},
   });
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -503,9 +694,9 @@ test("upload in chat is classified in the SAME model dialogue turn, with user at
   expect(runner.mock.calls[0][0].contextClassificationEnabled).toBe(true);
   expect(runner.mock.calls[0][0].attachments).toEqual([
     expect.objectContaining({id:"file1",name:"notes.txt"})]);
-  expect(saved.context).toMatchObject({topic:"Конспект PersAI",sectionSlug:"projects"});
+  expect(saved.context).toMatchObject({topic:"Конспект PersAI",sectionSlug:null});
   expect(saved.rows[0].attachments).toEqual([expect.objectContaining({id:"file1"})]);
-  expect(saved.rows[1].contextChange?.sectionName).toBe("Дела и проекты");
+  expect(saved.rows[1].contextChange?.sectionName).toBeNull();
   store.dispose();
 });
 
@@ -524,4 +715,284 @@ test("one allowed model request keeps ordinary answer available and does not off
   expect(c.rows.at(-1)?.text).toBe("Ответ в одном обращении");
   expect(c.context).toBeUndefined();
   store.dispose();
+});
+
+test("text corrections require a new decision on the date and person, even across a restart", async () => {
+  jest.useFakeTimers();
+  const { repo } = repository();
+  const runner = jest.fn(async (opts: any) => {
+    const id = opts.propose({ title:"Билет", body:"Встреча 11 декабря", date:"2026-12-11", person:"Лина" });
+    return { text:"Проверьте.", proposalIds:[id], sources:[], requests:1 };
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  const reopened = new DirectChatStore("guest", repo);
+  try {
+    await store.initialize();
+    store.setQuestion("Запомни"); await store.send(settings);
+    const original = store.getSnapshot().conversations[0].drafts[0];
+    store.editDraft(original.id, "body", "Встреча 18 декабря");
+    store.setQuestion("Ещё один");
+    store.setQuestion("Ещё один вопрос");
+    await jest.advanceTimersByTimeAsync(300);
+    store.dispose();
+    await reopened.initialize();
+    const current = reopened.getSnapshot().conversations[0];
+    expect(current.question).toBe("Ещё один вопрос");
+    expect(current.drafts[0]).toMatchObject({body:"Встреча 18 декабря", reviewDate:true, reviewPerson:true});
+    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
+    reopened.editDraft(original.id, "date", "2026-12-18");
+    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
+    expect(saveApprovedNote).not.toHaveBeenCalled();
+    reopened.editDraft(original.id, "person", "");
+    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
+    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}),undefined,{conversationId:reopened.getSnapshot().activeId,draftId:original.id});
+    await jest.advanceTimersByTimeAsync(300);
+    expect(reopened.getSnapshot().conversations[0].drafts).toEqual([]);
+  } finally { store.dispose(); reopened.dispose(); jest.useRealTimers(); }
+});
+
+test("switching flushes the old composer immediately and a pending timer cannot undo Send", async () => {
+  jest.useFakeTimers();
+  const { repo, records } = repository();
+  const runner = jest.fn(async () => ({text:"Ответ", sources:[], requests:1}));
+  const store = new DirectChatStore("guest", repo, runner);
+  try {
+    await store.initialize();
+    const first = store.getSnapshot().activeId!;
+    store.setQuestion("Не отправлено");
+    store.create();
+    const second = store.getSnapshot().activeId!;
+    store.setQuestion("Отправлено");
+    await store.send(settings);
+    await jest.advanceTimersByTimeAsync(500);
+    expect(records.get(first)?.question).toBe("Не отправлено");
+    expect(records.get(second)?.question).toBe("");
+    expect(records.get(second)?.rows.at(-1)?.text).toBe("Ответ");
+  } finally { store.dispose(); jest.useRealTimers(); }
+});
+
+test.each(["switch","stop","lock","allow"])("web approval is scoped to an active, unlocked turn (%s)", async mode => {
+  const { repo, records } = repository();
+  const requested = deferred<void>();
+  let granted: boolean | undefined;
+  const runner = jest.fn(async (opts:any) => {
+    const approval = opts.confirmWeb({kind:"search",provider:"tavily",value:"тестовый запрос"});
+    requested.resolve();
+    granted = await approval;
+    return {text:"Готово",sources:[],requests:1};
+  });
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  store.setQuestion("Уточни");
+  const sending = store.send({...settings, allowWeb:true});
+  await requested.promise;
+  const approval = store.getSnapshot().transferApproval!;
+  expect(approval.value).toBe("тестовый запрос");
+  if (mode === "switch") store.create();
+  if (mode === "stop") store.stop();
+  if (mode === "lock") require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
+  approval.decide(true);
+  await sending;
+  expect(granted).toBe(mode === "allow");
+  expect(store.getSnapshot().transferApproval).toBeUndefined();
+  expect(JSON.stringify([...records.values()])).not.toContain("тестовый запрос");
+  store.dispose();
+});
+
+
+test("X016: AppLock revokes a photo grant between approval and serialization",async()=>{
+  const {repo,records}=repository();
+  const runner=jest.fn(async(opts:any)=>{
+    const permission=opts.requestPhotoAccess();
+    const sheet=store.getSnapshot().transferApproval!;
+    sheet.decide(true);
+    const take=await permission;
+    const session=require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0];
+    session(false);
+    session(true);
+    sheet.decide(true);
+    expect(take()).toEqual([]);
+    return {text:"Без снимка",sources:[],requests:1};
+  });
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setAttachments(id,[tinyImage]);
+  await store.send({...deepseekPro,model:"deepseek-flash"});
+  expect(records.get(id)?.rows.at(-1)?.text).toBe("Без снимка");
+  expect(JSON.stringify(records.get(id))).not.toContain(tinyImage.data);
+  store.dispose();
+});
+
+test("X017: owner opens the original locally, returns to the same draft and ignores late or missing text",async()=>{
+  const {records,repo}=repository();
+  const link={conversationId:"other",rowId:"u",role:"user" as const,version:"a".repeat(64)};
+  const chat={id:"current",title:"Размер",createdAt:"old",updatedAt:"now",question:"Новый черновик",drafts:[],
+    rows:[{id:"a",role:"assistant" as const,text:"Из беседы",historySources:[link]}]};
+  records.set(chat.id,chat);
+  records.set("other",{...chat,id:"other",rows:[{id:"u",role:"user",text:"Старая копия"}]});
+  const request=deferred<any>();
+  repo.readHistorySource=jest.fn().mockResolvedValueOnce({...link,text:"Оригинал"})
+    .mockReturnValueOnce(request.promise).mockResolvedValue(undefined);
+  const runner=jest.fn();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const source=store.getSnapshot().conversations[0].rows[0].historySources![0];
+  await store.openSource(source);
+  expect(store.getSnapshot().sourcePreview?.text).toBe("Оригинал");
+  store.closeSource();
+  expect(store.getSnapshot().sourcePreview).toBeUndefined();
+  const pending=store.openSource(source);
+  store.dismissPrivateOverlays();
+  request.resolve({...link,text:"Старый ответ"});
+  await pending;
+  expect(store.getSnapshot().sourcePreview).toBeUndefined();
+  await store.openSource(source);
+  expect(store.getSnapshot().sourcePreview).toBeUndefined();
+  expect(store.getSnapshot().notice).toContain("недоступно");
+  const locator={conversationId:"current",rowId:"a"};
+  (repo.readHistorySource as jest.Mock).mockResolvedValueOnce({...link,text:"Оригинал"});
+  expect((await store.prepareReplyNote(locator)).body).toBe("Из беседы");
+  await expect(store.prepareReplyNote(locator)).rejects.toThrow("Исходные сообщения");
+  const late=deferred<any>();
+  (repo.readHistorySource as jest.Mock).mockReturnValueOnce(late.promise);
+  const saving=store.prepareReplyNote(locator);
+  store.dismissPrivateOverlays();
+  late.resolve({...link,text:"Оригинал"});
+  await expect(saving).rejects.toThrow("Исходные сообщения");
+  expect(store.getSnapshot().activeId).toBe("current");
+  expect(store.getSnapshot().conversations[0].question).toBe(chat.question);
+  expect(repo.save).not.toHaveBeenCalled();
+  expect(runner).not.toHaveBeenCalled();
+  store.dispose();
+});
+
+test("every additional public query has a distinct numbered decision within that message",async()=>{
+  const {repo}=repository();
+  const runner=jest.fn(async(o:any)=>{
+    for (const value of ["стоимость красок","цена красок"]) {
+      await o.confirmWeb({kind:"search",provider:"tavily",value});
+    }
+    return {text:"Готово",sources:[],requests:3};
+  });
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const decisions:number[]=[];
+  store.subscribe(()=>{
+    const request=store.getSnapshot().transferApproval;
+    if(request){decisions.push(request.searchNumber!);request.decide(request.searchNumber===1);}
+  });
+  for (const q of ["Акрил","Гуашь"]){store.setQuestion(q);await store.send(settings);}
+  expect(decisions).toEqual([1,2,1,2]);
+  store.dispose();
+});
+
+test.each([1,2])("retry after failed document part %i requires fresh approval and never borrows the next draft",async failAt=>{
+  const {repo,records}=repository();
+  let requests=0;
+  const runner=jest.fn(async(args:any)=>{
+    if(++requests===failAt)throw new Error("offline");
+    return {text:"Готовый результат",sources:[],requests:1};
+  });
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const input={id:"old",name:"contract.txt",kind:"text" as const,mime:"text/plain",data:"A".repeat(25000),size:25000};
+  const next={...input,id:"next",name:"other.txt",data:"другая заявка",size:39};
+  const plan=planDocumentSynthesis([input],settings.model)!;
+  store.setQuestion("Условия аренды");store.setAttachments(id,[input]);
+  await store.send(settings,plan.approvalKey);
+  const failed=records.get(id)!.rows.at(-1)!;
+  expect(failed.error).toBe(true);
+  store.setQuestion("Новая тема");store.setAttachments(id,[next]);
+  await store.retry(settings,id,failed.id);
+  expect(requests).toBe(failAt);
+  await Promise.all([store.retry(settings,id,failed.id,plan.approvalKey),store.retry(settings,id,failed.id,plan.approvalKey)]);
+  expect(requests).toBe(failAt+plan.calls);
+  expect(JSON.stringify(runner.mock.calls.map(([arg])=>arg.prompt))).not.toContain(next.data);
+  expect(records.get(id)).toMatchObject({question:"Новая тема",attachments:[next]});
+  expect(records.get(id)!.rows).toMatchObject([
+    {role:"user",text:"Условия аренды"},{role:"info",text:expect.stringContaining("Обработано")},
+    {role:"assistant",text:"Готовый результат"},
+  ]);
+  expect(records.get(id)!.rows.some(r=>r.error)).toBe(false);
+  store.dispose();
+});
+
+test.each([0,1])("photo recovery reuses the accepted user input only, image count %i",async count=>{
+  const {repo}=repository();
+  const runner=jest.fn().mockResolvedValueOnce({text:"Подготовьте фото",sources:[],requests:1,photoAction:"prepare"})
+    .mockResolvedValueOnce({text:"Совпадение",sources:[],requests:1});
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  store.setQuestion("Найди похожие фото");
+  if(count)store.setAttachments(id,[tinyImage]);
+  await store.send(settings);
+  const recovery=store.getSnapshot().conversations[0].rows.at(-1)!;
+  expect(recovery.photoAction).toBe("prepare");
+  expect(runner).toHaveBeenCalledTimes(1);
+  store.setQuestion("Не отправлять");
+  await store.retry(settings,id,recovery.id);
+  expect(runner).toHaveBeenCalledTimes(2);
+  expect(runner.mock.calls[1][0]).toMatchObject({prompt:"Найди похожие фото",localPhotoCount:count});
+  expect(store.getSnapshot().conversations[0].question).toBe("Не отправлять");
+  store.dispose();
+});
+
+test("a user-entered current-chat prefix is ordinary persisted draft text, even before a first send",async()=>{
+  const {repo,records}=repository();
+  const store=new DirectChatStore("guest",repo,jest.fn());await store.initialize();
+  const question="Только в этом чате. Проверь условия аренды";
+  store.setQuestion(question);await store.checkpoint();
+  expect(records.get(store.getSnapshot().activeId!)?.question).toBe(question);
+  store.dispose();
+  const restored=new DirectChatStore("guest",repo,jest.fn());await restored.initialize();
+  expect(restored.getSnapshot().conversations[0]).toMatchObject({question,rows:[]});
+  restored.dispose();
+});
+
+test("example preview never owns the saved draft and cannot cross a chat switch",async()=>{
+  const {repo,records}=repository();
+  const store=new DirectChatStore("guest",repo);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  expect(store.previewExample(id,"","Напомни, где ключи")).toBe(true);
+  await store.checkpoint();
+  expect(records.size).toBe(0);
+  store.setQuestion("Мой текст");
+  expect(store.exampleText()).toBeUndefined();
+  expect(store.previewExample(id,"","устарело")).toBe(false);
+  expect(store.previewExample(id,"Мой текст","заменить")).toBe(true);
+  await store.checkpoint();
+  expect(records.get(id)?.question).toBe("Мой текст");
+  store.create();
+  expect(store.exampleText()).toBeUndefined();
+  expect(store.previewExample(id,"Мой текст","устарело")).toBe(false);
+  store.dispose();
+});
+
+test("X005: approving a correction expires its competitor in another live chat",async()=>{
+  const {repo}=repository();
+  const proposal=(replacement:string)=>({title:"Время",sources:[{id:"lesson",version:1}],
+    change:{id:"lesson",version:1,collectionId:"notes",startChar:0,endChar:2,
+      original:"18",replacement,left:"",right:":00"}});
+  const first=proposal("19"),second=proposal("17");
+  const runner=jest.fn();
+  const store=new DirectChatStore("guest",repo,runner);
+  const write=jest.spyOn(corrections,"applyCorrection").mockResolvedValue({
+    id:"lesson",version:2,collectionId:"notes",undoRevision:"revision"});
+  try{
+    await store.initialize();
+    for(const choice of [first,second]){
+      if(choice===second)store.create();
+      runner.mockResolvedValueOnce({text:"Проверить",sources:[],requests:1,correctionProposal:choice});
+      store.setQuestion("Исправь время на "+choice.change.replacement);
+      await store.send(settings);
+    }
+    const rows=()=>store.getSnapshot().conversations.flatMap(c=>c.rows);
+    const old=rows().find(r=>r.correctionProposal===first)!;
+    const winner=rows().find(r=>r.correctionProposal===second)!;
+    await store.confirmProposal(winner.id,undefined,undefined,second);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(rows().find(r=>r.id===old.id)?.text).toContain("истёк");
+    expect(rows().some(r=>r.correctionProposal)).toBe(false);
+    expect(rows().find(r=>r.id===winner.id)?.correctionReceipt?.version).toBe(2);
+  }finally{write.mockRestore();store.dispose();}
 });

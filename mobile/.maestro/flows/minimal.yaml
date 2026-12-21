@@ -4,17 +4,37 @@ name: PersAI mandatory minimal native smoke
 # Security is never mocked or bypassed.
 - launchApp:
     clearState: true
-- runFlow: ../unlock.yaml
-# A working native composer and retained draft across nested screens.
+- runFlow:
+    file: ../unlock.yaml
+    env:
+      AFTER_UNLOCK: "Пропустить"
+# A working native composer and retained draft across settings and manual memory.
 - tapOn: "Сообщение ассистенту"
 - inputText: "Smoke draft"
 - assertVisible: "Очистить сообщение"
 - hideKeyboard
+# No prior consent. Opening setup and returning must not start recognition.
+- tapOn: "Голосовой ввод"
+- scrollUntilVisible:
+    element: "Google — системное окно"
+    direction: DOWN
+- assertVisible: "Google — системное окно"
+- takeScreenshot: minimal-voice
+- back
+- assertVisible: "Smoke draft"
+- assertNotVisible: "Вкладка Память"
+- takeScreenshot: chat-only
 - tapOn: "Открыть настройки"
 - scrollUntilVisible:
     element: "Управление памятью"
     direction: DOWN
+- takeScreenshot: manual-access
 - tapOn: "Управление памятью"
+- extendedWaitUntil:
+    visible: "Продолжить без восстановления"
+    timeout: 15000
+- assertVisible: "Восстановить копию"
+- tapOn: "Продолжить без восстановления"
 - extendedWaitUntil:
     visible: "Добавить в память"
     timeout: 15000

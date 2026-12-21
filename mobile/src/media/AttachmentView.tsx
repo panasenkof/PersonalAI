@@ -14,6 +14,8 @@ import { localExtractionEvidence } from "../local-memory/extractions";
 import { renderPdfPage, deletePdfPagePreview } from "./pdf-page-preview";
 import type { ExtractionEvidence } from "../local-memory/extractions";
 import type { Attachment } from "./attachments";
+import { attachmentSourceIndex } from "./batch-recognition";
+import { pdfCoverageMessage } from "./pdf-pages";
 import type { VerifiedOriginalLocator } from "../local-memory/types";
 import { attachmentKindLabel, attachmentPreviewKind, readableAttachmentSize } from "./attachmentPresentation";
 import type { AttachmentPreviewKind } from "./attachmentPresentation";
@@ -247,7 +249,25 @@ function AudioPreview({ uri, profile, attachment, onError }: {
     </View>
   </View>;
 }
-export function AttachmentView({ profile, entityId, verifiedOriginal, photoAttachmentId, onRecognize, collapsedByDefault = false }: { onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; verifiedOriginal?: VerifiedOriginalLocator; photoAttachmentId?: string; collapsedByDefault?: boolean }) {
+function duplicatePosition(payload:Record<string,unknown>|undefined,file:Attachment) {
+  const names=payload?.source_files;
+  return payload && Array.isArray(names) && names.indexOf(file.name)!==names.lastIndexOf(file.name)
+    ? attachmentSourceIndex(payload,file)+1 : 0;
+}
+
+function readingDetails(payload:Record<string,unknown>, file:Attachment) {
+  const index=attachmentSourceIndex(payload,file);
+  if (index<0) return;
+  if (Array.isArray(payload.source_unread_files) && payload.source_unread_files.includes(index))
+    return "Оригинал сохранён. Пока нет текста для поиска.";
+  const coverage=payload.source_pdf_coverage;
+  const row=Array.isArray(coverage) && coverage.find(x=>x?.index===index);
+  if (row && Array.isArray(row.missing_pages) && (row.missing_pages.length || row.total_page_count===null))
+    return pdfCoverageMessage({coverage:"partial",missingPages:row.missing_pages,
+      extractedPageCount:row.extracted_page_count,totalPageCount:row.total_page_count},"result");
+}
+
+export function AttachmentView({ profile, entityId, payload, reading, verifiedOriginal, photoAttachmentId, onRecognize, collapsedByDefault = false }: { payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; verifiedOriginal?: VerifiedOriginalLocator; photoAttachmentId?: string; collapsedByDefault?: boolean }) {
   const t = useTheme();
   const focused = useIsFocused();
   const appVisible = useApplicationVisible();
@@ -295,6 +315,9 @@ export function AttachmentView({ profile, entityId, verifiedOriginal, photoAttac
       <Text style={{ flex: 1, color: t.secondary, fontWeight: "600" }}>Оригиналы{scoped.length ? " · " + scoped.length : ""}</Text>
       <Feather name={rowsExpanded ? "chevron-up" : "chevron-down"} size={21} color={t.secondary} />
     </Pressable> : <Text accessibilityRole="header" style={{ color: t.text, fontSize: 18, fontWeight: "700" }}>Вложения{scoped.length ? " · " + scoped.length : ""}</Text>}
+    {reading ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Сохранено. Читаю вложения на телефоне…</Text> :
+      !rowsExpanded && payload && scoped.some(a=>readingDetails(payload,a)) ?
+        <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Не всё удалось прочитать. Откройте оригиналы для проверки.</Text> : null}
     {loading ? <Text style={{ color: t.muted }}>Загружаю список вложений…</Text> : null}
     {error ? <>
       <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text>
@@ -303,6 +326,8 @@ export function AttachmentView({ profile, entityId, verifiedOriginal, photoAttac
     </> : null}
     {missingVerified ? <Text accessibilityRole="alert" style={{ color: t.err }}>Источник изменён или недоступен. Повторите поиск.</Text> : null}
     {rowsExpanded ? listed.map(attachment => <OneAttachment key={attachment.id} onRecognize={onRecognize} profile={profile} attachment={attachment} verified={verifiedOriginal}
+      detail={payload && !reading ? readingDetails(payload,attachment) : undefined}
+      position={duplicatePosition(payload,attachment)}
       expanded={visible && (openId === attachment.id || (openId === null && attachment.id === photoAttachmentId))} visible={visible}
       onToggle={() => setOpenId(id => id === attachment.id || (id === null && attachment.id === photoAttachmentId) ? "" : attachment.id)} />) : null}
     {rowsExpanded && hasMore ? <NebulaAction size="compact" testID="note-attachments-expand"
@@ -317,9 +342,11 @@ export function AttachmentView({ profile, entityId, verifiedOriginal, photoAttac
   </View>;
 }
 
-function OneAttachment({ profile, attachment, expanded, visible, onToggle, verified, onRecognize }: {
+function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle, verified, onRecognize }: {
   profile: string;
   attachment: Attachment;
+  detail?: string;
+  position: number;
   onRecognize?: (attachment: Attachment) => void;
   verified?: VerifiedOriginalLocator;
   expanded: boolean;
@@ -362,7 +389,8 @@ function OneAttachment({ profile, attachment, expanded, visible, onToggle, verif
   const action = kind === "image" ? "Открыть фото" : kind === "audio" ? "Прослушать аудио" : kind === "document" ? "Открыть PDF" : "Открыть видео";
   return <View style={{ padding: nebulaSpacing.md, gap: nebulaSpacing.sm, borderWidth: 1, borderColor: t.line,
     backgroundColor: t.panel, borderRadius: nebulaRadii.card }}>
-    <Text style={{ color: t.text, fontWeight: "700" }} numberOfLines={3}>{attachment.name}</Text>
+    <Text style={{ color: t.text, fontWeight: "700" }} numberOfLines={3}>{position>0 ? "Файл "+position+" · " : ""}{attachment.name}</Text>
+    {detail ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>{detail}</Text> : null}
     <Text style={{ color: t.muted }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}</Text>
     {supported ? <Pressable accessibilityRole="button" accessibilityLabel={action + " " + attachment.name}
       accessibilityState={{ expanded }} onPress={() => {
@@ -380,7 +408,7 @@ function OneAttachment({ profile, attachment, expanded, visible, onToggle, verif
       <Text style={{ color: t.secondary, fontWeight: "700" }}>{expanded ? error ? "Повторить просмотр" : "Закрыть просмотр" : action}</Text>
     </Pressable> : <Text style={{ color: t.muted }}>Оригинал сохранён в зашифрованной памяти. Встроенный просмотр этого формата пока не поддерживается.</Text>}
     {onRecognize ? <NebulaAction icon="refresh-cw" label="Распознать заново" size="compact"
-      accessibilityLabel={"Распознать заново " + attachment.name} onPress={() => onRecognize(attachment)} /> : null}
+      accessibilityLabel={"Распознать заново " + (position>0 ? "файл "+position+" " : "") + attachment.name} onPress={() => onRecognize(attachment)} /> : null}
     {active && loading ? <Text style={{ color: t.muted }}>Подготавливаю защищённый просмотр…</Text> : null}
     {active && uri && !loading && !error ? kind === "image" ? <Image accessibilityLabel={"Просмотр изображения " + attachment.name}
       source={{ uri }} resizeMode="contain" onError={() => setError("Не удалось показать изображение. Оригинал сохранён.")}

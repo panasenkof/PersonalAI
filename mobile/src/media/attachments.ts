@@ -1,5 +1,6 @@
-import { checkedNoteTags } from "../local-memory/note-tags";
-import { replaceFileText } from "./batch-recognition";
+import { scheduleAttachmentText } from "./saved-text";
+import { checkedRecognitions, pdfCoverageRows, unknownSegments, writeRecognition } from "./recognition-evidence";
+import { attachmentSourceIndex, replaceFileText } from "./batch-recognition";
 import * as Crypto from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -11,12 +12,12 @@ import { appendExtractionInTransaction, fingerprintExtractionSource } from '../l
 import type { ExtractionSegmentInput } from '../local-memory/extractions';
 import type { ImportFile } from './kinds';
 import type { FileRecognition } from './batch-recognition';
-import { mediaKind } from './kinds';
+import { mediaKind, MAX_ORIGINALS_PER_NOTE } from './kinds';
 import { sharedLinkPreview } from './messenger-share-links';
 import { validSourceCoverage, validTelegramTextObservation, type SourceCoverage, type TelegramTextObservation } from './source-provenance';
 
 export const MAX_ORIGINAL_BYTES = 80 * 1024 * 1024;
-export const MAX_ORIGINALS_PER_NOTE = 10;
+export { MAX_ORIGINALS_PER_NOTE };
 export const MAX_TOTAL_ORIGINAL_BYTES = 80 * 1024 * 1024;
 const PART_BYTES = 256 * 1024;
 export type Attachment = { id: string; entity_id: string; name: string; mime: string; size: number };
@@ -70,7 +71,7 @@ async function incomingOriginalDigest(file: ImportFile, signal?: AbortSignal): P
 function originalKind(file: ImportFile) {
   return file.mimeType === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'document' : mediaKind(file);
 }
-export async function writeOriginal(db: Pick<SQLiteDatabase, 'runAsync'>, entityId: string, file: ImportFile, signal?: AbortSignal, expectedShareDigest?: string) {
+export async function writeOriginal(db: Pick<SQLiteDatabase, 'runAsync'>, entityId: string, file: ImportFile, signal?: AbortSignal, expectedShareDigest?: string, id = Crypto.randomUUID()) {
   if (!/^(file|content):\/\//.test(file.uri)) throw new Error('Для оригинала нужен локальный файл.');
   originalKind(file);
   const source = new File(file.uri);
@@ -78,7 +79,6 @@ export async function writeOriginal(db: Pick<SQLiteDatabase, 'runAsync'>, entity
   try {
     const size = handle.size;
     if (!size || size > MAX_ORIGINAL_BYTES) throw new Error('Выберите непустой файл размером до 80 МБ.');
-    const id = Crypto.randomUUID();
     await db.runAsync('INSERT INTO memory_attachments(id,entity_id,name,mime,size,created_at) VALUES (?,?,?,?,?,?)',
       [id, entityId, file.name.slice(0, 240), file.mimeType || 'application/octet-stream', size, new Date().toISOString()]);
     let total = 0, ord = 0;
@@ -100,105 +100,6 @@ export async function writeOriginal(db: Pick<SQLiteDatabase, 'runAsync'>, entity
     }
     return id;
   } finally { handle.close(); }
-}
-/** UTF-16-safe bounded segments; avoids fabricating PDF pages or audio times.
- * <=3000 codepoints keeps UTF-16 .length <=6000 even with astral characters.
- */
-function unknownSegments(text: string) {
-  const characters = Array.from(text);
-  const segments: Array<{ text: string; location: { kind: 'unknown' } }> = [];
-  for (let pos = 0; pos < characters.length; pos += 3000) {
-    segments.push({ text: characters.slice(pos, pos + 3000).join(''), location: { kind: 'unknown' } });
-  }
-  return segments;
-}
-/** The recognition was produced separately for each saved original, before
- * the user edited the combined note. Do not infer page/time or trust filenames
- * alone: indexes and file names must match the ORIGINAL selection order. */
-function checkedRecognitions(originals: ImportFile[], values?: FileRecognition[]) {
-  if (values === undefined) return undefined;
-  if (!Array.isArray(values) || !originals.length || values.length > originals.length) throw new Error('invalid_recognition_sources');
-  const used = new Set<number>();
-  let total = 0;
-  return values.map(item => {
-    if (!Number.isSafeInteger(item.index) || item.index < 0 || item.index >= originals.length ||
-        used.has(item.index) || item.name !== originals[item.index].name ||
-        !['success','error'].includes(item.status)) throw new Error('invalid_recognition_sources');
-    used.add(item.index);
-    if (item.status === 'error') {
-      if (item.text !== undefined) throw new Error('invalid_recognition_sources');
-      return { index: item.index, status: 'error' as const };
-    }
-    if (typeof item.text !== 'string' || !item.text.trim()) throw new Error('invalid_recognition_sources');
-    const text = item.text.trim();
-    // Only offline OCR is allowed to produce PDF page evidence; image-only
-    // modes cannot be forged for audio/documents.
-    if (item.imageMode !== undefined &&
-      !((mediaKind(originals[item.index]) === 'image' &&
-         ['describe','document-text','offline-ocr'].includes(item.imageMode)) ||
-        (mediaKind(originals[item.index]) === 'document' && item.imageMode === 'offline-ocr')))
-      throw new Error('invalid_image_recognition_mode');
-    if (item.asrProducerId !== undefined &&
-        (mediaKind(originals[item.index]) !== 'audio' ||
-         !['local-whisper','openai:gpt-transcribe','openai:whisper-1','openai:gpt-4o-transcribe','openai:gpt-4o-mini-transcribe'].includes(item.asrProducerId)))
-      throw new Error('invalid_asr_producer');
-    total += text.length;
-    if (total > 60_000) throw new Error('recognition_source_text_too_large');
-    // Timestamp ranges are accepted only for audio and only when a processor
-    // supplied ALL of them. They mark source intervals, not word-level proof.
-    const segments = item.segments;
-    if (segments !== undefined) {
-      const sourceKind=mediaKind(originals[item.index]);
-      if (!['audio','document'].includes(sourceKind) ||
-          !Array.isArray(segments) || !segments.length || segments.length > 128) {
-        throw new Error('invalid_recognition_segments');
-      }
-      let previousEnd = 0, totalSegmentChars = 0;
-      for (const part of segments) {
-        const loc = part?.location;
-        const validTime = sourceKind === 'audio' && loc?.kind === 'time' &&
-          Number.isSafeInteger(loc.startMs) && Number.isSafeInteger(loc.endMs) &&
-          loc.startMs >= previousEnd && loc.endMs > loc.startMs &&
-          loc.endMs <= 24 * 60 * 60 * 1000;
-        const validPage = sourceKind === 'document' && loc?.kind === 'page' &&
-          Number.isSafeInteger(loc.page) && loc.page >= 1 && loc.page <= 128 &&
-          loc.page >= previousEnd;
-        if (typeof part?.text !== 'string' || !part.text.trim() || part.text.length > 6000 ||
-            (!validTime && !validPage)) {
-          throw new Error('invalid_recognition_segments');
-        }
-        previousEnd = loc.kind === 'time' ? loc.endMs : loc.page;
-        totalSegmentChars += part.text.length;
-      }
-      if (totalSegmentChars > 60_000) throw new Error('invalid_recognition_segments');
-    }
-    // Source page count is metadata, not authority to invent a locator.
-    // Only the trusted document extraction's reported pages may be persisted.
-    const pdf = item.pdfCoverage;
-    if (pdf !== undefined) {
-      const sourceKind = mediaKind(originals[item.index]);
-      const actualPages = new Set(segments?.filter(part => part.location.kind === 'page')
-        .map(part => part.location.kind === 'page' ? part.location.page : 0));
-      const reported = pdf.totalPageCount;
-      if (sourceKind !== 'document' || !segments?.length ||
-          !actualPages.size || pdf.coverage !== 'partial' ||
-          !Number.isSafeInteger(pdf.extractedPageCount) ||
-          pdf.extractedPageCount !== actualPages.size ||
-          (reported !== null && (!Number.isSafeInteger(reported) || reported < 1 || reported > 128)) ||
-          (reported !== null && [...actualPages].some(page => page > reported)) ||
-          !Array.isArray(pdf.missingPages) ||
-          (reported === null && pdf.missingPages.length !== 0)) throw new Error('invalid_pdf_page_coverage');
-      const expectedMissing = reported === null ? [] : Array.from({length:reported},(_,i)=>i+1)
-        .filter(page=>!actualPages.has(page));
-      if (pdf.missingPages.length !== expectedMissing.length ||
-          pdf.missingPages.some((page,i)=>page !== expectedMissing[i])) throw new Error('invalid_pdf_page_coverage');
-    }
-    return { index: item.index, status: 'success' as const, text,
-      ...(segments ? { segments } : {}),
-      ...(pdf ? { pdfCoverage: pdf } : {}),
-      ...(item.imageMode ? { imageMode: item.imageMode } : {}),
-      ...(item.asrProducerId ? { asrProducerId: item.asrProducerId } : {}) };
-  });
 }
 /** Source-v1 identity is independent of contents, target section and any downloaded bytes. */
 export async function telegramSavedReceiptFingerprint(ref:TelegramSavedMessageRef):Promise<string>{
@@ -241,10 +142,10 @@ export const telegramSavedAlbumAlreadyImported=(profile:string,chatId:string,
   },signal);
 
 /** Note + original + receipt commit together. Cancellation never leaves a partial note. */
-export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; recognitions?: FileRecognition[]; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; tags?: string[]; generatedTags?: boolean; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
-  return withLocalMemoryDatabase(profile, async db => {
+export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; recognitions?: FileRecognition[]; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
+  let job: Parameters<typeof scheduleAttachmentText>[0] | undefined;
+  const savedId = await withLocalMemoryDatabase(profile, async db => {
     check(signal);
-    const tags = checkedNoteTags(input.tags);
     if (input.botMessage) {
       const ref=input.botMessage;
       if (!input.receipt || !Number.isSafeInteger(ref.botId) || ref.botId<=0 ||
@@ -296,7 +197,6 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     }
     // LLM suggestions are derived metadata, not a user-authored change of Share
     // identity. Variable model wording must not defeat exact replay detection.
-    const receiptTags = input.generatedTags ? [] : tags;
     const receiptCollectionId = input.generatedSection ? "" : input.collectionId || "";
     if (input.publicationClaim) {
       const claim=input.publicationClaim;
@@ -347,11 +247,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
       if (input.receipt) receivedDigests.push(await incomingOriginalDigest(original, signal));
     }
     const contentHash: string | string[] | null = originals.length > 1 ? originalHashes : originalHashes[0] || null;
-    const pdfCoverage = verified?.flatMap(x => x.status === 'success' && x.pdfCoverage
-      ? [{ index: x.index, total_page_count: x.pdfCoverage.totalPageCount,
-        extracted_page_count: x.pdfCoverage.extractedPageCount,
-        missing_pages: x.pdfCoverage.missingPages }]
-      : []);
+    const pdfCoverage = pdfCoverageRows(verified);
     const recognitionSignature = verified ? verified.filter(x => x.status === 'success').map(x =>
       [x.index, x.text, x.segments || null, x.pdfCoverage || null, x.imageMode || null,
         ...(x.asrProducerId ? [x.asrProducerId] : [])]) : null;
@@ -361,7 +257,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
       JSON.stringify([input.receipt || 'device-import', contentHash, input.title, input.body,
         input.extractedText || "", input.sensitivity, receiptCollectionId, input.sourceUrl || "",
         ...(recognitionSignature ? [recognitionSignature] : []),
-        ...(receiptTags.length ? [receiptTags] : [])]));
+      ]));
     const preview = input.receipt && input.sourceUrl ?
       sharedLinkPreview({ shareType: 'url', value: input.sourceUrl }) : null;
     const postKey = preview?.platform === 'telegram' &&
@@ -389,7 +285,6 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
           normalizedTitle, normalizedBody,
           input.extractedText || "", input.sensitivity, receiptCollectionId,
           postKey || input.sourceUrl || "", recognitionSignature,
-          ...(receiptTags.length ? [receiptTags] : []),
         ]))
       : legacyReceipt;
     async function replayIfFound(): Promise<string | null> {
@@ -418,40 +313,27 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     if (input.collectionId && !col) throw new Error("Раздел не найден.");
     if (!col) col = await repo.createCollection({ name: input.receipt ? 'Входящие' : 'Заметки', slug, sensitivity: input.receipt ? 'sensitive' : 'standard' });
     const title = input.title.trim().slice(0, 160) || originals[0]?.name || 'Входящая запись';
+    // Bind stable identities in selection order, including for identical names.
+    const attachmentIds = originals.map(() => Crypto.randomUUID());
+    const completed = new Set(verified?.filter(r => r.status === "success").map(r => r.index));
+    const targets = verified?.length || !input.extractedText?.trim()
+      ? attachmentIds.flatMap((id, index) => completed.has(index) ? [] : [{id,index}]) : [];
     let entity: EntityRecord;
     try {
       entity = await repo.createEntity({ collection_id: col.id, domain: 'notes', title,
-      payload: { type: 'note', title, ...(input.indexEnrichmentOptOut ? {index_enrichment_opt_out:true} : {}), ...(tags.length ? {tags} : {}),  ...(input.sourceUrl ? { source_url: input.sourceUrl } : {}), ...(input.sourceCoverage ? { source_text_coverage: input.sourceCoverage } : {}), ...(input.telegramObservation ? {source_observation:input.telegramObservation} : {}), ...(input.botMessage ? {source_bot_message:{service:'telegram',channel:'bot',...input.botMessage}} : {}), ...(input.telegramSavedMessage ? {source_telegram_saved:{service:'telegram',channel:'saved',...input.telegramSavedMessage}} : {}), ...(input.publicationClaim ? { source_publication_date:input.publicationClaim.date, source_publication_evidence:input.publicationClaim.evidence, source_publication_attribute:input.publicationClaim.sourceAttribute } : {}), ...(pdfCoverage?.length ? { source_pdf_coverage: pdfCoverage } : {}), body: input.body.trim(), ...(input.extractedText ? { extracted_text: input.extractedText.trim() } : {}), ...(originals.length ? { source_file: originals[0].name, source_media: mediaKind(originals[0]),
-        ...(originals.length > 1 ? { source_files: originals.map(f => f.name), source_media_types: originals.map(mediaKind) } : {}) } : {}) },
+      payload: { type: 'note', title, ...(input.indexEnrichmentOptOut ? {index_enrichment_opt_out:true} : {}),  ...(input.sourceUrl ? { source_url: input.sourceUrl } : {}), ...(input.sourceCoverage ? { source_text_coverage: input.sourceCoverage } : {}), ...(input.telegramObservation ? {source_observation:input.telegramObservation} : {}), ...(input.botMessage ? {source_bot_message:{service:'telegram',channel:'bot',...input.botMessage}} : {}), ...(input.telegramSavedMessage ? {source_telegram_saved:{service:'telegram',channel:'saved',...input.telegramSavedMessage}} : {}), ...(input.publicationClaim ? { source_publication_date:input.publicationClaim.date, source_publication_evidence:input.publicationClaim.evidence, source_publication_attribute:input.publicationClaim.sourceAttribute } : {}), ...(pdfCoverage?.length ? { source_pdf_coverage: pdfCoverage } : {}), body: input.body.trim(), ...(input.extractedText ? { extracted_text: input.extractedText.trim() } : {}), ...(originals.length ? { source_file: originals[0].name, source_media: mediaKind(originals[0]),
+        ...(targets.length ? { source_unread_files: targets.map(t => t.index) } : {}),
+        ...(originals.length > 1 ? { source_attachment_ids: attachmentIds, source_files: originals.map(f => f.name.slice(0,240)), source_media_types: originals.map(mediaKind) } : {}) } : {}) },
       sensitivity: input.sensitivity, source_kind: 'user', source_ref: input.telegramSavedMessage ? 'telegram-saved' : input.botMessage ? 'telegram-bot' : input.receipt ? 'android-share' : 'device-import',
     }, async (tx, entityId) => {
-      const attachmentIds: string[] = [];
-      for (const [index, original] of originals.entries()) attachmentIds.push(await writeOriginal(tx, entityId, original, signal, receivedDigests[index]));
+      for (const [index, original] of originals.entries()) await writeOriginal(tx, entityId, original, signal, receivedDigests[index], attachmentIds[index]);
       // Use only indexed recognition results that were captured separately
       // for the very same ORIGINAL selection. A failed file has no evidence.
       // The user-edited/joint text in payload remains a distinct summary.
       if (verified) {
         for (const run of verified) {
           if (run.status !== 'success') continue;
-          const kind = mediaKind(originals[run.index]);
-          await appendExtractionInTransaction(tx, {
-            attachmentId: attachmentIds[run.index],
-            producerKind: kind === 'audio' ? 'asr' : kind === 'document' ? 'pdf' :
-              kind === 'image' ? 'vision' : kind === 'text' ? 'text' : 'unknown',
-            producerId: kind === 'audio' && run.asrProducerId ? run.asrProducerId :
-              kind === 'document' && run.imageMode === 'offline-ocr' ? 'android-tesseract-5-rus' :
-              kind === 'image' && run.imageMode === 'offline-ocr' ? 'android-tesseract-5-rus' :
-              run.segments && kind === 'document' ? 'android-pdf-text' :
-              run.segments ? 'openai-whisper-1' : 'persai-media-extract',
-            producerRevision: kind === 'audio' && run.asrProducerId ? 'file-asr-v1' :
-              kind === 'document' && run.imageMode === 'offline-ocr' ? 'native-page-and-russian-ocr-v1' :
-              kind === 'image' && run.imageMode === 'offline-ocr' ? 'local-tesseract-rus-v1' :
-              run.segments && kind === 'document' ? 'native-page-v1' :
-              run.segments ? 'official-segment-time-v1' :
-              kind === 'image' && run.imageMode === 'document-text' ? 'provider-photo-document-text-v1' : 'source-text-v1',
-            status: 'partial', coverage: run.pdfCoverage ? 'partial' : 'unknown',
-            segments: run.segments || unknownSegments(run.text),
-          });
+          await writeRecognition(tx, attachmentIds[run.index], mediaKind(originals[run.index]), run);
         }
       } else {
         // Backward-compatible single-file fallback: never bind an edited
@@ -479,8 +361,13 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
       }
       throw error;
     }
+    // Already reviewed text belongs to the owner. Never re-read its originals
+    // automatically, including when a user deliberately cleared a preview.
+    if (targets.length) job={profile,id:entity.id,version:entity.record_version,total:originals.length,targets};
     return entity.id;
   });
+  if (job && !signal?.aborted) scheduleAttachmentText(job,materializeAttachment);
+  return savedId;
 }
 export async function attachmentForEntity(profile: string, entityId: string) {
   return withLocalMemoryDatabase(profile, db => db.getFirstAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=?', [entityId]));
@@ -553,9 +440,10 @@ export async function attachmentsForEntity(profile: string, entityId: string): P
   return withLocalMemoryDatabase(profile, db => db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [entityId]));
 }
 
-/** Revision, metadata and all originals commit together; no recognition or model upload. */
+/** Commit the originals first. Only the new attachment IDs enter the local reader. */
 export async function appendNoteAttachments(profile: string, entityId: string, expectedVersion: number, files: ImportFile[], signal?: AbortSignal) {
-  return withLocalMemoryDatabase(profile, async db => {
+  const targets:{id:string;index:number}[]=[];
+  const updated=await withLocalMemoryDatabase(profile, async db => {
     check(signal);
     if (!files.length) throw new Error('Выберите файлы для добавления.');
     const repo = new SqliteMemoryRepository(db), note = await repo.entity(entityId);
@@ -572,18 +460,36 @@ export async function appendNoteAttachments(profile: string, entityId: string, e
       bytes += size; return kind;
     });
     if (bytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error('Размер всех вложений заметки вместе не должен превышать 80 МБ.');
-    const previousKinds = existing.map(item => { try { return originalKind({ uri: '', name: item.name, mimeType: item.mime }); } catch { return 'document'; } });
+    // Never reconstruct a new batch's selection order from timestamps. Old
+    // notes may only have filenames, so keep ambiguous legacy slots unbound.
+    const priorNames = Array.isArray(note.payload.source_files) && note.payload.source_files.length === existing.length
+      ? note.payload.source_files.map(String) : existing.map(a => a.name);
+    const priorIds = note.payload.source_attachment_ids;
+    const ids = priorNames.map((name,i) => {
+      const match = existing.filter(a => a.name === name);
+      return match.length === 1 ? match[0].id :
+        Array.isArray(priorIds) && match.some(a => a.id === priorIds[i]) ? priorIds[i] : null;
+    });
+    const unread = note.payload.source_unread_files;
+    files.forEach((_,i) => targets.push({id:Crypto.randomUUID(),index:existing.length+i}));
+    const previousKinds = priorNames.map((name,i) => existing.find(a => a.id === ids[i]) || existing.find(a => a.name === name) || existing[i]).map(item => { try { return originalKind({ uri: '', name: item.name, mimeType: item.mime }); } catch { return 'document'; } });
     const payload = { ...note.payload, source_file: note.payload.source_file || existing[0]?.name || files[0].name,
       source_media: note.payload.source_media || previousKinds[0] || kinds[0],
-      source_files: [...existing.map(item => item.name), ...files.map(item => item.name)], source_media_types: [...previousKinds, ...kinds] };
+      source_attachment_ids: [...ids, ...targets.map(t => t.id)],
+      source_unread_files: [...Array.isArray(unread) ? unread : [], ...targets.map(t => t.index)],
+      source_files: [...priorNames, ...files.map(item => item.name.slice(0,240))], source_media_types: [...previousKinds, ...kinds] };
     return repo.reviseEntity(entityId, expectedVersion, payload, `Добавлены вложения: ${files.length}`, undefined, false, async (tx, id) => {
       check(signal);
-      for (const file of files) await writeOriginal(tx, id, file, signal);
+      for (const [i,file] of files.entries()) await writeOriginal(tx,id,file,signal,undefined,targets[i].id);
       const totals = await tx.getFirstAsync<{ count: number; bytes: number }>('SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM memory_attachments WHERE entity_id=?', [id]);
       if (!totals || totals.count > MAX_ORIGINALS_PER_NOTE || totals.bytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error('Лимит вложений: 10 файлов и 80 МБ на заметку.');
       check(signal);
     });
   });
+  if (!signal?.aborted && updated.record_status==="active" && targets.length)
+    scheduleAttachmentText({profile,id:entityId,version:updated.record_version,targets,
+      total:targets[0].index+targets.length},materializeAttachment);
+  return updated;
 }
 
 /** Re-recognition reuses the existing entity writer and extraction evidence.
@@ -605,6 +511,7 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
   note: EntityRecord; attachment: Attachment; expectedSourceVersion: string;
   text: string; producerId: string; producerRevision: string;
   segments?: ExtractionSegmentInput[];
+  pdfCoverage?: FileRecognition["pdfCoverage"];
 }): Promise<EntityRecord> {
   const { note, attachment } = input;
   if (note.domain !== "notes" || note.record_status !== "active" ||
@@ -614,10 +521,20 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
   const segments = input.segments ?? unknownSegments(input.text);
   if (segments.length > 128 || !segments.length) throw new Error("invalid_recognition_segments");
   const names = Array.isArray(note.payload.source_files) ? note.payload.source_files.map(String) : [attachment.name];
-  const index = names.indexOf(attachment.name);
-  if (index < 0 || index !== names.lastIndexOf(attachment.name))
+  const index = attachmentSourceIndex(note.payload,attachment);
+  if (index < 0)
     throw new Error("Не удалось однозначно определить файл. Текущий текст сохранён.");
-  const payload = {...note.payload, extracted_text: replaceFileText(String(note.payload.extracted_text || ""), names, index, input.text.trim())};
+  const unread = Array.isArray(note.payload.source_unread_files) ? note.payload.source_unread_files : [];
+  const payload:Record<string,unknown> = {...note.payload,
+    extracted_text: replaceFileText(String(note.payload.extracted_text || ""), names, index, input.text.trim(), unread),
+    source_unread_files: unread.filter(i=>i!==index)};
+  if (kind==="document") {
+    const verified=checkedRecognitions([{uri:"",name:attachment.name,mimeType:attachment.mime}],
+      [{index:0,name:attachment.name,status:"success",text:input.text,segments:input.segments,pdfCoverage:input.pdfCoverage}]);
+    const old=note.payload.source_pdf_coverage;
+    payload.source_pdf_coverage=[...Array.isArray(old) ? old.filter(row=>row?.index!==index) : [],
+      ...(pdfCoverageRows(verified) || []).map(row=>({...row,index}))];
+  }
   return repo.reviseEntity(note.id,note.record_version,payload,"Повторное распознавание оригинала",
     undefined,false,async (tx,entityId) => {
       const current = await tx.getFirstAsync<{id:string;record_status:string}>(
@@ -630,10 +547,10 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
         throw new MemoryConflictError("stale_memory_version");
       await appendExtractionInTransaction(tx,{
         attachmentId:attachment.id,
-        producerKind:kind === "audio"?"asr":kind==="document"?"pdf":
+        producerKind:kind === "audio" || input.producerId==="local-whisper"?"asr":kind==="document"?"pdf":
           kind==="image"?(input.producerId === "android-tesseract-5-rus"?"ocr":"vision"):kind==="text"?"text":"vision",
         producerId:input.producerId,producerRevision:input.producerRevision,
-        status:"partial",coverage:"unknown",segments,
+        status:"partial",coverage:input.pdfCoverage?"partial":"unknown",segments,
       });
     });
 }

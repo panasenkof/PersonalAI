@@ -10,7 +10,8 @@ import { requireOptionalNativeModule } from "expo-modules-core";
 export type AndroidVoiceActivityResult =
   | { status: "recognized"; transcript: string }
   | { status: "canceled" }
-  | { status: "empty" };
+  | { status: "empty" }
+  | { status: "too_long" };
 
 type NativeVoiceActivity = {
   launchAsync(): Promise<unknown>;
@@ -21,9 +22,11 @@ export function parseAndroidVoiceActivityResult(result: unknown): AndroidVoiceAc
   const row = result as Record<string, unknown>;
   if (row.status === "canceled") return { status: "canceled" };
   if (row.status === "empty") return { status: "empty" };
-  if (row.status === "recognized" && typeof row.transcript === "string" &&
-    row.transcript.trim().length > 0) {
-    return { status: "recognized", transcript: row.transcript.trim().slice(0, 16000) };
+  if (row.status === "too_long") return { status: "too_long" };
+  if (row.status === "recognized" && typeof row.transcript === "string") {
+    const transcript = row.transcript.trim();
+    if (transcript.length > 16_000) return { status: "too_long" };
+    if (transcript) return { status: "recognized", transcript };
   }
   throw new Error("invalid_android_voice_activity_result");
 }

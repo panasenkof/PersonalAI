@@ -82,7 +82,7 @@ test("9T2: the model-initiated preview reads only after unlocked host check",asy
 
 test("9T2: explicit confirm writes via canonical wrapper and exposes persistent undo receipt",async()=>{
   const {store,records,row,id}=await proposed();
-  await store.confirmMoveProposal(row.id);
+  await store.confirmProposal(row.id);
   expect(confirmMove).toHaveBeenCalledTimes(1);
   expect(confirmMove).toHaveBeenCalledWith("guest",preview);
   const result=store.getSnapshot().conversations[0].rows.find(x=>x.id===row.id)!;
@@ -96,7 +96,7 @@ test("9T2: explicit confirm writes via canonical wrapper and exposes persistent 
 
 test("9T2: normal cancel changes only SQLCipher chat history and never the actual note",async()=>{
   const {store,records,row,id}=await proposed();
-  store.cancelMoveProposal(row.id);
+  store.dismissProposal(row.id);
   await store.checkpoint();
   const result=store.getSnapshot().conversations[0].rows.find(x=>x.id===row.id)!;
   expect(result.moveProposal).toBeUndefined();
@@ -110,15 +110,15 @@ test("9T2: normal cancel changes only SQLCipher chat history and never the actua
 
 test("9T2: explicit undo uses the existing note revision batch and disables repeat undo",async()=>{
   const {store,records,row,id}=await proposed();
-  await store.confirmMoveProposal(row.id);
-  await store.undoConfirmedMove(row.id);
+  await store.confirmProposal(row.id);
+  await store.undoProposal(row.id);
   expect(undoMove).toHaveBeenCalledTimes(1);
   expect(undoMove).toHaveBeenCalledWith("guest",receipt);
   const final=store.getSnapshot().conversations[0].rows.find(x=>x.id===row.id)!;
   expect(final.moveReceipt?.undone).toBe(true);
   expect(parseConversation(JSON.stringify(records.get(id)))?.rows.find(x=>x.id===row.id)?.moveReceipt?.undone)
     .toBe(true);
-  await store.undoConfirmedMove(row.id);
+  await store.undoProposal(row.id);
   expect(undoMove).toHaveBeenCalledTimes(1);
   store.dispose();
 });
@@ -126,7 +126,7 @@ test("9T2: explicit undo uses the existing note revision batch and disables repe
 test("9T2: CAS/ACL conflict preserves proposal, shows error and cannot claim success",async()=>{
   const {store,row}=await proposed();
   (confirmMove as jest.Mock).mockRejectedValueOnce(new Error("stale_memory_version"));
-  await store.confirmMoveProposal(row.id);
+  await store.confirmProposal(row.id);
   expect(store.getSnapshot().conversations[0].rows.find(x=>x.id===row.id)?.moveProposal).toEqual(preview);
   expect(store.getSnapshot().conversations[0].rows.some(x=>Boolean(x.moveReceipt))).toBe(false);
   expect(store.getSnapshot().error).toContain("верс");
@@ -136,9 +136,9 @@ test("9T2: CAS/ACL conflict preserves proposal, shows error and cannot claim suc
 
 test("9T2: failed undo leaves receipt actionable; no fabricated restored-state claim",async()=>{
   const {store,row}=await proposed();
-  await store.confirmMoveProposal(row.id);
+  await store.confirmProposal(row.id);
   (undoMove as jest.Mock).mockRejectedValueOnce(new Error("stale_memory_version"));
-  await store.undoConfirmedMove(row.id);
+  await store.undoProposal(row.id);
   expect(store.getSnapshot().conversations[0].rows.find(x=>x.id===row.id)?.moveReceipt?.undone)
     .toBeUndefined();
   expect(store.getSnapshot().error).toContain("Отмена не выполнена");
@@ -153,7 +153,7 @@ test("9T2: moving is disabled during another busy LLM turn and never repeats",as
   runner.mockImplementationOnce(()=>new Promise(r=>resolve=r));
   const sent=store.send(settings);
   for(let i=0;i<20&&!runner.mock.calls[1];i++)await Promise.resolve();
-  await store.confirmMoveProposal(row.id);
+  await store.confirmProposal(row.id);
   expect(confirmMove).not.toHaveBeenCalled();
   resolve({text:"Другое",sources:[],requests:1});
   await sent;

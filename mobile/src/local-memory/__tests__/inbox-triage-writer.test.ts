@@ -32,9 +32,9 @@ function fakeDb(rows:Record<string,ReturnType<typeof note>>, sections=collection
   return {runAsync,getAllAsync,getFirstAsync,execAsync:jest.fn()};
 }
 const suggestion=(id="note1",version=3)=>({
-  noteId:id,expectedVersion:version,targetSectionSlug:"projects",tags:["AI"],
+  noteId:id,expectedVersion:version,targetSectionSlug:"projects",
 });
-test("S9-1c3: confirmed move and tags use one canonical revision + FTS",async()=>{
+test("S9-1c3: confirmed move preserves legacy data and use one canonical revision + FTS",async()=>{
   const db=fakeDb({note1:note("note1",3)});
   const result=await applyInboxTriageNotes(db as never,[suggestion()]);
   expect(result).toEqual({batch:"notes:inbox_triage:batch-test",applied:["note1"],skipped:[]});
@@ -42,7 +42,7 @@ test("S9-1c3: confirmed move and tags use one canonical revision + FTS",async()=
   expect(update).toBeDefined();
   expect(update![1][0]).toBe("projects-id");
   expect(update![1][3]).toBe("standard");
-  expect(JSON.parse(update![1][1]).tags).toEqual(["ai","важно"]);
+  expect(JSON.parse(update![1][1]).tags).toEqual(["важно"]);
   expect(db.runAsync.mock.calls.some(call=>call[0].includes("INSERT INTO memory_revisions"))).toBe(true);
 });
 test("S9-1c3: stale version is skipped without writes",async()=>{
@@ -69,7 +69,7 @@ test("S9-1c3: duplicate and malformed selections rejected",async()=>{
   const db=fakeDb({note1:note("note1",3)});
   await expect(applyInboxTriageNotes(db as never,[suggestion(),suggestion()]))
     .rejects.toThrow("invalid_inbox_triage_selection");
-  await expect(applyInboxTriageNotes(db as never,[{...suggestion(),tags:["bad tag"]}]))
+  await expect(applyInboxTriageNotes(db as never,[{...suggestion(),tags:["bad tag"]} as any]))
     .rejects.toThrow();
   expect(db.runAsync).not.toHaveBeenCalled();
 });

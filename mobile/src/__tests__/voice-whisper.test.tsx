@@ -70,3 +70,23 @@ test("Whisper automatically finalizes after silence; clearing the input ignores 
   expect(changed).toHaveBeenCalledTimes(1);
   expect((startWhisperDictation as jest.Mock).mock.calls[0][3].signal.aborted).toBe(true);
 });
+
+test("editing an interim Whisper result aborts decoding and protects a new session", async () => {
+  const props = { onChange: jest.fn(), onError: jest.fn() };
+  const v = render(<VoiceInput value="У пруда" {...props} />);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(v.getByLabelText("Остановить диктовку")).toBeTruthy());
+  const late = mockCallbacks.text!;
+  act(() => late("утки"));
+  v.rerender(<VoiceInput value="У пруда утки" {...props} />);
+  expect(mockSession.stop).not.toHaveBeenCalled();
+  v.rerender(<VoiceInput value="У пруда цапли" {...props} />);
+  expect(mockSession.stop).toHaveBeenCalledTimes(1);
+  expect((startWhisperDictation as jest.Mock).mock.calls[0][3].signal.aborted).toBe(true);
+  fireEvent.press(v.getByLabelText("Голосовой ввод"));
+  await waitFor(() => expect(v.getByLabelText("Остановить диктовку")).toBeTruthy());
+  act(() => late("утки и гуси"));
+  act(() => mockCallbacks.text!("на рассвете"));
+  expect(props.onChange.mock.calls).toEqual([["У пруда утки"], ["У пруда цапли на рассвете"]]);
+  expect(props.onError).not.toHaveBeenCalled();
+});

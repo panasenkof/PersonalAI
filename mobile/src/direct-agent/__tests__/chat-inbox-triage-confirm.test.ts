@@ -22,9 +22,9 @@ jest.mock("../memory",()=>({
 jest.mock("expo-crypto",()=>({randomUUID:()=> "id-"+Math.random().toString(36).slice(2)}));
 
 const proposal:InboxTriageProposal={items:[
-  {noteId:"n1",expectedVersion:3,targetSectionSlug:"projects",tags:["a"],
+  {noteId:"n1",expectedVersion:3,targetSectionSlug:"projects",
     displayTitle:"План",targetSectionName:"Проекты",reason:"Относится к проектам"},
-  {noteId:"n2",expectedVersion:7,targetSectionSlug:"notes",tags:["b"],
+  {noteId:"n2",expectedVersion:7,targetSectionSlug:"notes",
     displayTitle:"Идея",targetSectionName:"Заметки",reason:"Общая заметка"},
 ]};
 function fixture() {
@@ -48,7 +48,7 @@ test("S9-1c4: only selected rows are written, receipt persisted, existing undo h
   await store.confirmProposal("p1",undefined,["n2"]);
   expect(applyInboxTriageNotes).toHaveBeenCalledTimes(1);
   expect((applyInboxTriageNotes as jest.Mock).mock.calls[0][1]).toEqual([{
-    noteId:"n2",expectedVersion:7,targetSectionSlug:"notes",tags:["b"],
+    noteId:"n2",expectedVersion:7,targetSectionSlug:"notes",
   }]);
   const row=store.getSnapshot().conversations[0].rows.find(x=>x.id==="p1");
   expect(row?.inboxTriageProposal).toBeUndefined();

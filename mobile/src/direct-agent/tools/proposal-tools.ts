@@ -3,7 +3,7 @@ import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, factPropos
 import { validMoveProposal } from "../move-proposal";
 import { verifyDuplicateMergeRequest } from "../duplicate-merge-gate";
 import { validSectionProposal, type ChatSectionProposal } from "../section-actions";
-import { sectionToolError } from "./helpers";
+import { limited, sectionToolError } from "./helpers";
 import type { ToolSpec, TurnState } from "./types";
 
 /** ARCH-2: all memory mutations remain proposals, never direct device writes. */
@@ -20,8 +20,8 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
         },required:["noteId","expectedVersion","targetSectionSlug","reason"],
           additionalProperties:false},
       },effect:"proposal" as const,
+      ...limited(()=>Boolean(turn.movePreview),"move_preview_already_proposed_this_turn"),
       execute:async(args:Record<string,unknown>)=>{
-        if(turn.movePreview)return {error:"move_preview_already_proposed_this_turn"};
         const id=args.noteId, version=args.expectedVersion, to=args.targetSectionSlug, reason=args.reason;
         if(Object.keys(args).length!==4 ||
            typeof id!=="string"||!/^[A-Za-z0-9:_-]{1,128}$/.test(id) ||
@@ -29,7 +29,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
            typeof to!=="string"|| !/^[a-z0-9_-]{1,80}$/.test(to) ||
            typeof reason!=="string"||reason.trim().length<5||reason.length>240)
           return {error:"invalid_move_arguments"};
-        if(turn.moveHandles.get(id)!==version)
+        if(turn.noteHandles.get(id)!==version)
           return {error:"note_not_selected_for_move"};
         if(options.signal?.aborted)throw new Error("Запрос остановлен");
         options.status?.("Проверяю предложение переноса");
@@ -57,12 +57,12 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
         description:"Предложить создание нового раздела или подраздела памяти. parentSlug = slug существующего обычного родителя либо null для корня. Называй только последний уровень, не путь. После вызова появится карточка подтверждения; не утверждай, что раздел создан.",
         parameters:{type:"object",properties:{
           name:{type:"string",minLength:1,maxLength:80},
-          parentSlug:{type:["string","null"],description:"Точный slug существующего родительского раздела или null для корня."},
+          parentSlug:{type:["string","null"],description:"Точный slug родительского раздела либо null."},
           reason:{type:"string",minLength:5,maxLength:240},
         },required:["name","parentSlug","reason"],additionalProperties:false}},
       effect:"proposal" as const,
+      ...limited(()=>Boolean(turn.sectionPreview),"section_action_already_proposed_this_turn"),
       execute:async(args:Record<string,unknown>)=>{
-        if(turn.sectionPreview)return {error:"section_action_already_proposed_this_turn"};
         const request={kind:"create",...args};
         if(Object.keys(args).sort().join(",")!=="name,parentSlug,reason" ||
            typeof args.name!=="string"||!args.name.trim()||args.name.length>80 ||
@@ -87,12 +87,12 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       definition:{name:"propose_delete_memory_section",
         description:"Предложить удаление существующего ПУСТОГО пользовательского обычного раздела. Только точный sectionSlug; удаление заблокировано для системных, защищённых разделов, разделов с записями (включая архив/корзину) или вложенными разделами. Не вызывай для очистки содержимого. Никогда не удаляй без отдельного подтверждения пользователя.",
         parameters:{type:"object",properties:{
-          sectionSlug:{type:"string",minLength:1,maxLength:64,description:"Точный slug существующего раздела из списка в инструкции."},
+          sectionSlug:{type:"string",minLength:1,maxLength:64,description:"Точный slug раздела."},
           reason:{type:"string",minLength:5,maxLength:240},
         },required:["sectionSlug","reason"],additionalProperties:false}},
       effect:"proposal" as const,
+      ...limited(()=>Boolean(turn.sectionPreview),"section_action_already_proposed_this_turn"),
       execute:async(args:Record<string,unknown>)=>{
-        if(turn.sectionPreview)return {error:"section_action_already_proposed_this_turn"};
         if(Object.keys(args).sort().join(",")!=="reason,sectionSlug" ||
            typeof args.sectionSlug!=="string"||!/^[a-z][a-z0-9_-]{0,63}$/.test(args.sectionSlug) ||
            typeof args.reason!=="string"||args.reason.trim().length<5||args.reason.length>240)
@@ -127,8 +127,8 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       },required:["noteIds","expectedVersions","keepNoteId","reason"],additionalProperties:false},
     },
     effect:"proposal" as const,
+    ...limited(()=>Boolean(turn.duplicateMergePreview),"merge_preview_already_proposed_this_turn"),
     execute:async args=>{
-      if(turn.duplicateMergePreview)return {error:"merge_preview_already_proposed_this_turn"};
       if(options.signal?.aborted)throw new Error("aborted");
       let preview;
       try {preview=verifyDuplicateMergeRequest(args,turn.duplicateGroups);}
@@ -137,26 +137,60 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       turn.duplicateMergePreview=preview;
       return {status:"awaiting_user_confirmation",saved:false,
         requiresUserTap:true,keepNoteId:preview.keepNoteId,
-        noteCount:preview.noteIds.length,attachments:preview.attachmentCount,
-        sourceTagEntries:preview.sourceTagEntries};
+        noteCount:preview.noteIds.length,attachments:preview.attachmentCount};
     },
     verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false &&
       r.requiresUserTap===true ? "pending_confirmation" as const : "failed" as const,
   }] : [];
 
-  const draftSpecs:ToolSpec[]=[
-    { definition: { name: FACT_TOOL_NAME, description: FACT_TOOL_DESCRIPTION, parameters: FACT_TOOL_PARAMETERS }, effect: "proposal",
-      execute: async args => {
-        const proposal = factProposal(args, options.sections);
-        const key = turn.fingerprint(proposal);
-        if (turn.pending.has(key) && turn.pending.get(key)) turn.proposalIds.add(turn.pending.get(key)!);
-        if (turn.pending.has(key)) return { status: "awaiting_user_confirmation", saved: false, duplicate: true, ...(turn.pending.get(key) ? { proposalId: turn.pending.get(key) } : {}) };
-        const proposalId = options.propose(proposal);
-        turn.pending.set(key, proposalId || undefined);
-        if (proposalId) turn.proposalIds.add(proposalId);
-        options.diagnostic?.("memory.tool_draft", { name: FACT_TOOL_NAME });
-        return { status: "awaiting_user_confirmation", saved: false, ...(proposalId ? { proposalId } : {}) };
-      }, verify: r => r.status === "awaiting_user_confirmation" && r.saved === false ? "pending_confirmation" : "failed" },
-  ];
-  return {move,section,duplicates,draft:draftSpecs[0]};
+  // Photo positions refer to the current message only, never provider IDs
+  // or filenames. Claims stay inside this catalog even on protected turns.
+  const count=options.localPhotoCount || 0;
+  const all=Array.from({length:count},(_,i)=>i+1);
+  const select=count>1 || Boolean(count && options.previousPhotos);
+  const claimed=new Set<number>();
+  const textSource=options.attachments?.some(f=>f.kind==="text");
+  const parameters = select ? {
+    ...FACT_TOOL_PARAMETERS,
+    properties:{...FACT_TOOL_PARAMETERS.properties,photoNumbers:{
+      type:"array",items:{type:"integer"},maxItems:count,
+      description:"Номера фото в этой заметке от 1 до "+count+" по порядку в сообщении. Для общей подписи укажи все номера в одном черновике. При смене задачи после уточнения укажи [].",
+    }},
+    required:[...FACT_TOOL_PARAMETERS.required,"photoNumbers"],
+  } : FACT_TOOL_PARAMETERS;
+  const draft:ToolSpec={
+    definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
+      (count ? " Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»." : "") +
+      (count>1 ? " Один набор фото — одна заметка. Разделяй только по явной просьбе. Один снимок нельзя включать дважды." : "") +
+      (textSource ? " В заметку доступен только извлечённый текст. Исходный файл из чата не прикрепляется." : "")},
+    effect:"proposal",
+    execute: async args=>{
+      const numbers=args.photoNumbers===undefined && count<2 ? all : args.photoNumbers;
+      if ((!select && args.photoNumbers!==undefined) || !Array.isArray(numbers) ||
+          numbers.length>count || (!numbers.length && count && !options.previousPhotos) ||
+          numbers.some(n=>!Number.isInteger(n) || !all.includes(n)) || new Set(numbers).size!==numbers.length)
+        return {error:"invalid_photo_selection"};
+      const proposal=factProposal(args);
+      const subset=numbers.length!==count || numbers.some((n,i)=>n!==i+1);
+      const key=turn.fingerprint(proposal)+(subset ? JSON.stringify(numbers) : "");
+      const duplicate=turn.pending.has(key);
+      if (!duplicate) {
+        if (numbers.some(n=>claimed.has(n))) return {error:"photo_already_in_draft"};
+        const propose=turn.protectedTurn() ? options.stageHistoryDraft : options.propose;
+        if (!propose) return {error:"tool_not_allowed"};
+        const id=select ? propose(proposal,numbers) : propose(proposal);
+        turn.pending.set(key,id || undefined);
+        numbers.forEach(n=>claimed.add(n));
+        options.diagnostic?.("memory.tool_draft",{name:FACT_TOOL_NAME});
+      }
+      const proposalId=turn.pending.get(key);
+      if (proposalId && options.draftIsActive?.(proposalId)===false) return {error:"draft_closed"};
+      if (proposalId) turn.proposalIds.add(proposalId);
+      return {status:"awaiting_user_confirmation",saved:false,...(duplicate?{duplicate:true}:{}),
+        ...(proposalId?{proposalId}:{}),...(textSource?{file:"text_only"}:{}),
+        ...(numbers.length?{photos:"owner_opt_in",photoNumbers:numbers}:{})};
+    },
+    verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false ? "pending_confirmation" : "failed",
+  };
+  return {move,section,duplicates,draft};
 }

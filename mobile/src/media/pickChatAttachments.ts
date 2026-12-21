@@ -1,3 +1,5 @@
+import { incomingName } from './kinds';
+import { Platform } from "react-native";
 import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
@@ -17,13 +19,17 @@ import { chatAttachmentAdmissionIssue, checkedChatAttachments, MAX_CHAT_FILE_BYT
  * can display failures per material (H3).
  */
 export type ChatFileFailure = {name:string; reason:string};
-export type ChatFilePickResult = {files:ChatAttachment[]; failures:ChatFileFailure[]};
+/** Local handle only. Never put this in ChatAttachment, navigation or model data. */
+export type PickedOriginal = {id:string; uri:string; name:string; mimeType?:string|null; size:number; md5:string};
+export type ChatFilePickResult = {files:ChatAttachment[]; failures:ChatFileFailure[]; originals?:PickedOriginal[]};
 
 /** Stable, privacy-safe diagnostics for picker and Android Share. */
 export function safeChatFileFailure(error:unknown):string {
   const message=error instanceof Error ? error.message : "";
   // Only fixed human-readable phrases reach the UI. Never leak a provider URI,
   // a local cache path or an arbitrary native exception.
+  // The format list itself mentions Whisper, PDF and UTF-8.
+  if (message.startsWith("В чат можно прикрепить")) return "Формат файла не поддерживается в чате.";
   if (message.includes("Whisper") || message.includes("Модель распознавания")) return "Для аудио скачайте локальную модель Whisper в настройках голосового ввода.";
   if (message.includes("20 МБ")) return "Аудиофайл превышает 20 МБ.";
   if (message.includes("Нет распознанной речи")) return "В аудио не удалось распознать речь.";
@@ -33,12 +39,10 @@ export function safeChatFileFailure(error:unknown):string {
   if (message.includes("не является PDF")) return "Файл не является настоящим PDF.";
   if (message.includes("текстовый слой")) return "В PDF нет читаемого текстового слоя.";
   if (message.includes("защищён паролем")) return "PDF защищён паролем.";
-  if (message.includes("6 МБ")) return "PDF превышает 6 МБ.";
+  if (message.includes("6 МБ")) return message.includes("PDF") ? "PDF превышает 6 МБ." : "Файл превышает 6 МБ.";
   if (message.includes("240 000") || message.includes("doc_text_memory_bound")) return "Документ превышает ресурсный предел защищённого черновика — 240 000 символов. Это не предел выбранной модели. Файл не прикреплён.";
   if (message.includes("80 МБ")) return "Фотография превышает 80 МБ.";
-  // The unsupported-format diagnostic mentions UTF-8 as an allowed format;
-  // classify the full error before looking for a true text decoding failure.
-  if (message.includes("В чат можно прикрепить") || message.includes("не поддерживается"))
+  if (message.includes("не поддерживается"))
     return "Формат файла не поддерживается в чате.";
   if (message.includes("UTF-8")) return "Не удалось прочитать текстовый файл UTF-8.";
   if (message.includes("Чтение страниц PDF") || message.includes("системным средством") ||
@@ -47,55 +51,105 @@ export function safeChatFileFailure(error:unknown):string {
   return "Не удалось подготовить файл. Проверьте формат и доступ.";
 }
 
-/** Strict legacy picker: unchanged contract for existing callers and tests. */
-export async function pickChatAttachments(signal: AbortSignal): Promise<ChatAttachment[]> {
-  return (await pickChatAttachmentsInternal(signal, false)).files;
+const formats = {
+  photo: ['image/jpeg','image/png','image/webp'],
+  document: ['application/pdf','text/*','application/json'],
+  audio: ['audio/mpeg','audio/mp3','audio/mp4','audio/x-m4a','audio/wav','audio/x-wav','audio/ogg','audio/flac','audio/aac','audio/x-aac'],
+};
+export type ChatFileCategory = keyof typeof formats | "all";
+
+// Android providers can omit or understate the size. Bound the actual read,
+// yield periodically for lock/cancel and always close both descriptors.
+async function stageContent(uri:string, copy:File, max:number, reason:string, check:()=>void) {
+  const input=new File(uri).open(FileMode.ReadOnly);
+  try {
+    copy.create();
+    const output=copy.open(FileMode.WriteOnly);
+    try {
+      let total=0;
+      for (;;) {
+        check();
+        const bytes=input.readBytes(Math.min(128*1024,max+1-total));
+        if(!bytes.length) break;
+        total+=bytes.length;
+        if(total>max) throw new Error(reason);
+        output.writeBytes(bytes);
+        if(total%(1024*1024)===0) await new Promise<void>(resolve=>setTimeout(resolve,0));
+      }
+      if(!total) throw new Error("empty");
+    } finally { output.close(); }
+  } finally { input.close(); }
 }
 
-/** H2: tolerate an invalid item without losing other selected files.
- * Nothing is sent to an LLM until the normal chat Send action.
- */
-export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudioPreparing?:()=>void):Promise<ChatFilePickResult> {
-  return pickChatAttachmentsInternal(signal,true,onAudioPreparing);
-}
-
-async function pickChatAttachmentsInternal(signal:AbortSignal, isolated:boolean,onAudioPreparing?:()=>void):Promise<ChatFilePickResult> {
+/** A bad file must not discard the other selections. Lock and abort cancel
+ * the entire pick. No file is sent until the user sends the message. */
+export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudioPreparing?:()=>void,
+  category:ChatFileCategory="all",existing:ChatAttachment[]=[]):Promise<ChatFilePickResult> {
   let assets: DocumentPicker.DocumentPickerAsset[] = [];
+  const keepGrant=Platform.OS==="android" && Boolean(FileSystem.cacheDirectory);
+  const originals:PickedOriginal[]=[];
   const check = () => { if (signal.aborted || !localMemorySessionUnlocked()) throw new Error('Выбор файлов прерван.'); };
   try {
     check();
     await withNativeInteraction(async () => {
-      const result = await DocumentPicker.getDocumentAsync({ type:['image/jpeg','image/png','image/webp','text/*','application/json','application/pdf','audio/mpeg','audio/mp4','audio/wav','audio/ogg','audio/flac','audio/aac'], multiple:true, copyToCacheDirectory:true });
-      if (!result.canceled) assets = result.assets;
+      const type=category==="all" ? Object.values(formats).flat() : formats[category];
+      const result=await DocumentPicker.getDocumentAsync({type,multiple:true,copyToCacheDirectory:!keepGrant});
+      if(!result.canceled) assets=result.assets.map((asset,index)=>({
+        ...asset,name:incomingName(asset.name,asset.mimeType,existing.length+index)
+      }));
     });
     check();
-    if(!isolated) return {files:await readChatAttachments(assets,signal,true),failures:[]};
     const files:ChatAttachment[] = [], failures:ChatFileFailure[] = [];
     for(const asset of assets){
       check();
-      if(files.length>=MAX_CHAT_FILES) {
+      if(existing.length+files.length>=MAX_CHAT_FILES) {
         failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),
           reason:'К одному сообщению можно прикрепить до 3 файлов. Этот файл не был прочитан и отправлен.'});
         continue;
       }
+      let copy:File|undefined;
       try {
         // Use the SAME validation, format reader, and transport budget as the
         // strict path. Checking the aggregate here prevents a later invalid
         // item from discarding earlier valid selections.
-        if(chatFileFormat(asset).kind==='audio')onAudioPreparing?.();
-        const [file]=await readChatAttachments([asset],signal,true);
+        const {kind}=chatFileFormat(asset);
+        const group=kind==="image" ? "photo" : kind==="audio" ? "audio" : "document";
+        if(category!=="all" && category!==group) throw new Error("Формат не поддерживается");
+        const max=kind==="image" ? MAX_CHAT_IMAGE_SOURCE_BYTES : kind==="audio" ? 20*1024*1024 : MAX_CHAT_FILE_BYTES;
+        const reasonTooLarge=kind==="image" ? "80 МБ" : kind==="audio" ? "20 МБ" : kind==="pdf" ? "PDF 6 МБ" : "6 МБ";
+        if(asset.size && asset.size>max) throw new Error(reasonTooLarge);
+        if(kind==="audio")onAudioPreparing?.();
+        // The native PDF and audio readers require file://. Stage only
+        // for the read. Keep at most a revocable Android content handle.
+        const content=keepGrant && asset.uri.startsWith("content://");
+        if(content) {
+          const suffix=asset.name.match(/\.[a-z0-9]{1,8}$/i)?.[0] || "";
+          copy=new File(FileSystem.cacheDirectory!+"chat-"+Crypto.randomUUID()+suffix);
+          await stageContent(asset.uri,copy,max,reasonTooLarge,check);
+          check();
+        }
+        const [file]=await readChatAttachments([copy ? {...asset,uri:copy.uri} : asset],signal,true);
         check();
-        const reason=chatAttachmentAdmissionIssue(files,file);
+        const reason=chatAttachmentAdmissionIssue([...existing,...files],file);
         if(reason) { failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),reason}); continue; }
         files.push(file);
+        if(copy && file.kind==="text") {
+          // A missing fingerprint must not block sending extracted text.
+          try {
+            const md5=copy.md5;
+            if(md5) originals.push({id:file.id,uri:asset.uri,name:asset.name,mimeType:asset.mimeType,size:copy.size,md5});
+          } catch {}
+        }
       } catch(error) {
         check(); // Lock/abort is global; never report it as an item error.
         failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),reason:safeChatFileFailure(error)});
+      } finally {
+        try { if(copy?.exists) copy.delete(); } catch {}
       }
     }
-    return {files,failures};
+    return {files,failures,...(originals.length?{originals}:{})};
   } finally {
-    for (const asset of assets) if (FileSystem.cacheDirectory && asset.uri.startsWith(FileSystem.cacheDirectory)) {
+    if(!keepGrant) for (const asset of assets) if (FileSystem.cacheDirectory && asset.uri.startsWith(FileSystem.cacheDirectory)) {
       try { const file = new File(asset.uri); if (file.exists) file.delete(); } catch { /* Picker copy only. */ }
     }
   }
@@ -265,15 +319,19 @@ async function pdfChatText(uri: string, name: string, signal: AbortSignal): Prom
 
 export function chatFileFormat(asset: {name:string; mimeType?:string|null}): {kind:'image'|'text'|'pdf'|'audio';mime:string} {
   const ext=asset.name.split('.').pop()?.toLowerCase();
-  const declared=asset.mimeType || '';
+  const declared=asset.mimeType?.toLowerCase() || '';
+  // A misleading extension must not send binary data through the text reader.
+  if(declared && declared!=="application/octet-stream" && ext!=="pdf" &&
+    !declared.startsWith("text/") && !formats.document.includes(declared) &&
+    !formats.audio.includes(declared) && !formats.photo.includes(declared))
+    throw new Error("Формат файла не поддерживается в чате.");
   const mime=(!declared || declared==='application/octet-stream') ? ({jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',pdf:'application/pdf'} as Record<string,string>)[ext || ''] || declared : declared;
   // An extension or declared PDF MIME never passes through the UTF-8 reader:
   // the actual magic bytes and native parser must both accept the original.
   if (ext === 'pdf' || declared === 'application/pdf') return {kind:'pdf',mime:'application/pdf'};
   const audioExts=['mp3','m4a','wav','ogg','flac','aac'];
-  const audioMime=['audio/mpeg','audio/mp3','audio/mp4','audio/x-m4a','audio/wav','audio/x-wav','audio/ogg','audio/flac','audio/aac','audio/x-aac'];
-  if(audioExts.includes(ext || '') || audioMime.includes(declared))return {kind:'audio',mime:declared||'audio/mpeg'};
-  if (['image/jpeg','image/png','image/webp'].includes(mime)) return {kind:'image',mime};
+  if(audioExts.includes(ext || '') || formats.audio.includes(declared))return {kind:'audio',mime:declared||'audio/mpeg'};
+  if (formats.photo.includes(mime)) return {kind:'image',mime};
   if (mime.startsWith('text/') || mime==='application/json' || ['txt','md','csv','json','log','srt','vtt'].includes(ext || '')) return {kind:'text',mime:'text/plain'};
   throw new Error('В чат можно прикрепить фото JPEG/PNG/WebP, текст UTF-8, PDF с текстовым слоем или аудио через локальный Whisper. Видео пока доступно в памяти.');
 }

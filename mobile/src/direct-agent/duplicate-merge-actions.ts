@@ -24,16 +24,13 @@ export function validDuplicateMergeProposal(value:unknown):value is VerifiedDupl
      p.expectedVersions.some(v=>!Number.isSafeInteger(v)||v<1)||
      typeof p.fingerprint!=="string"||!/^[a-f0-9]{64}$/.test(p.fingerprint)||
      typeof p.reason!=="string"||p.reason.trim().length<5||p.reason.length>240||
-     !Number.isSafeInteger(p.attachmentCount)||p.attachmentCount<0||
-     !Number.isSafeInteger(p.sourceTagEntries)||p.sourceTagEntries<0)return false;
+     !Number.isSafeInteger(p.attachmentCount)||p.attachmentCount<0)return false;
   if(p.records.some((r,i)=>!r||r.id!==p.noteIds[i]||r.version!==p.expectedVersions[i]||
      typeof r.title!=="string"||r.title.length>160||
      typeof r.section!=="string"||r.section.length>80||
      typeof r.collectionId!=="string"||
-     !Number.isSafeInteger(r.attachmentCount)||r.attachmentCount<0||
-     !Number.isSafeInteger(r.tagCount)||r.tagCount<0))return false;
-  return p.attachmentCount===p.records.reduce((a,r)=>a+r.attachmentCount,0) &&
-    p.sourceTagEntries===p.records.reduce((a,r)=>a+r.tagCount,0);
+     !Number.isSafeInteger(r.attachmentCount)||r.attachmentCount<0))return false;
+  return p.attachmentCount===p.records.reduce((a,r)=>a+r.attachmentCount,0);
 }
 export function validDuplicateMergeReceipt(value:unknown):value is DuplicateMergeReceipt {
   if(!value||typeof value!=="object"||Array.isArray(value))return false;

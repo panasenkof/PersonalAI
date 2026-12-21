@@ -50,17 +50,35 @@ export type TemporalClaimCandidate = {
   evidence: TemporalEvidenceRef;
 };
 
-function isRecordedInstant(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+export function isRecordedInstant(value: string): boolean {
+  if (typeof value!=="string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
   const time = Date.parse(value);
   return Number.isFinite(time) && new Date(time).toISOString() === value;
 }
-function isCalendarDate(date: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+export const localDay = (d: Date) => `${String(d.getFullYear()).padStart(4,"0")}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+/** Midnight in the phone's calendar, without treating a day as 86,400,000 ms. */
+export function calendarBoundary(day:string,following=false):Date {
+  if(!isCalendarDate(day))throw new Error("invalid_catalog_date_window");
+  const [y,m,d]=day.split("-").map(Number);
+  const local=new Date(y,m-1,d);
+  if(localDay(local)!==day)throw new Error("invalid_catalog_date_window");
+  return following ? new Date(y,m-1,d+1) : local;
+}
+export function isCalendarDate(date: string): boolean {
+  if (typeof date!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const [year, month, day] = date.split("-").map(Number);
   const time = Date.UTC(year, month - 1, day);
   return year >= 1000 && year <= 9999 &&
     new Date(time).toISOString().slice(0, 10) === date;
+}
+/** Observation metadata is distinct from dates mentioned in free text.
+ * Preserve its original precision. Unparseable legacy values remain unknown. */
+export function observationTime(value:unknown):string|undefined {
+  if(typeof value!=="string") return;
+  if(isCalendarDate(value) || isRecordedInstant(value)) return value;
+  if(isCalendarDate(value.slice(0,10)) &&
+    /^.{10}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    Number.isFinite(Date.parse(value))) return value;
 }
 function isDateForPrecision(date: string, precision: TemporalPrecision): boolean {
   if (precision === "day") return isCalendarDate(date);
@@ -180,4 +198,52 @@ export function compareTemporalCandidates(
   }
   return previous.value === incoming.value
     ? "possible_reconfirmation" : "possible_change";
+}
+
+/** Inclusive civil dates. A state may span the window even if neither
+ * endpoint lies inside it. A point with coarse precision may straddle it. */
+export function temporalWindowFit(claim:TemporalClaimCandidate,first:string,last:string):
+  "outside_date"|"boundary_uncertain"|"potentially_applicable" {
+  validateTemporalClaim(claim);
+  if(!isCalendarDate(first)||!isCalendarDate(last)||first>last)throw new Error("temporal_query_date_invalid");
+  if(claim.modality!=="asserted" || claim.negated)return "outside_date";
+  const start=earliestValidDay(claim.occurredOrStarted),latest=latestValidDay(claim.occurredOrStarted);
+  if(start && start>last)return "outside_date";
+  if(claim.kind!=="state"){
+    if(!start||!latest)return "boundary_uncertain";
+    if(latest<first)return "outside_date";
+    return start<first || latest>last ? "boundary_uncertain" : "potentially_applicable";
+  }
+  const end=claim.endConfirmed ? latestValidDay(claim.ended) : null;
+  if(end && end<first)return "outside_date";
+  if(!start || !latest || (start!==latest && last<=latest))return "boundary_uncertain";
+  if(claim.endConfirmed){
+    const earliestEnd=earliestValidDay(claim.ended);
+    if(!earliestEnd || (earliestEnd!==end && first>=earliestEnd))return "boundary_uncertain";
+  }
+  return "potentially_applicable";
+}
+
+/** Literal coordinates, not classifications. A correction, a plan and an
+ * event may share a date. Never infer a missing day from the save instant. */
+export function calendarMentions(passage:{
+  content:string;offset:number;hasMore:boolean;
+  origin?:{kind:string;textRanges?:readonly {startChar:number;endChar:number}[]};
+},from:string,before:string) {
+  if(!isCalendarDate(from)||!isCalendarDate(before)||from>=before)throw new Error("temporal_query_date_invalid");
+  const {content,offset,hasMore}=passage;
+  const mentions:{day:string;startChar:number;endChar:number;inWindow:boolean}[]=[];
+  let invalid=false,limited=false;
+  for(const hit of content.matchAll(/\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4}/gu)){
+    const pos=hit.index!,end=pos+hit[0].length;
+    if(passage.origin?.kind==="link_only" || (passage.origin?.textRanges &&
+       !passage.origin.textRanges.some(r=>r.startChar<=offset+pos && r.endChar>=offset+end)))continue;
+    if((!pos && offset>0)||(end===content.length && hasMore)){limited=true;continue;}
+    if(/[\p{L}\d_-]/u.test(content[pos-1]||"") || /[\p{L}\d_-]/u.test(content[end]||""))continue;
+    const day=hit[0].includes(".") ? hit[0].split(".").reverse().join("-") : hit[0];
+    if(!isCalendarDate(day)){invalid=true;continue;}
+    if(mentions.length>=12){limited=true;break;}
+    mentions.push({day,startChar:offset+pos,endChar:offset+end,inWindow:day>=from&&day<before});
+  }
+  return {scope:"date_mentions_only",mentions,invalid,limited:limited||!!offset||hasMore};
 }

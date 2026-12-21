@@ -1,94 +1,56 @@
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
-import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import React from "react";
+import {ScrollView,Text,Pressable,View} from "react-native";
+import {useNavigation} from "@react-navigation/native";
+import {useSafeAreaInsets} from "react-native-safe-area-context";
 import Constants from "expo-constants";
-import React, { useCallback, useState } from "react";
-import { ScrollView, Text } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useProfile } from "../profile/ProfileContext";
-import { loadDirectConnections } from "../direct-agent/settings";
-import { loadModelCallLimit } from "../direct-agent/agent-preferences";
-import { loadPhotoResultCount } from "../media/photo-result-preferences";
-import { resolveVoiceEngine, useVoiceEngine } from "../media/voice-engine";
-import type { RootStackParams } from "../navigation";
-import type { SettingsTopic } from "./SettingsDetailScreen";
-import { NebulaSettingRow, NebulaSection } from "../design/nebula/components";
-import { nebulaSpacing, nebulaTypography } from "../design/nebula/tokens";
-import { useTheme } from "../theme";
+import Feather from "@expo/vector-icons/Feather";
+import {SetupOrb} from "../setup/SetupOrb";
+import {NebulaSurface,NebulaAction} from "../design/nebula/components";
+import {useTheme} from "../theme";
+import {Badge,type Icon} from "../setup/Surface";
+import {features,openSetup,type Feature,type SetupNav} from "../setup/features";
+import {useSetup} from "../setup/useSetup";
 
-/** Short settings index. Editors remain canonical on their own pages, so the
- * user never scrolls through several model cards to reach a single option. */
-export function DeviceSettingsScreen() {
-  const profile = useProfile();
-  const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
-  const t = useTheme();
-  const insets = useSafeAreaInsets();
-  const voice = useVoiceEngine();
-  const [model, setModel] = useState("Выберите подключение");
-  const [limit, setLimit] = useState<number | null>(null);
-  const [photoCount, setPhotoCount] = useState<number | null>(null);
-
-  useFocusEffect(useCallback(() => {
-    let alive = true;
-    if (!profile) {
-      setModel("Выберите подключение"); setLimit(null); setPhotoCount(null);
-      return () => { alive = false; };
-    }
-    void loadDirectConnections(profile).then(value => {
-      const active = value.connections.find(c => c.id === value.activeId);
-      if (alive) setModel(active ? active.name + " · " + active.model : "Выберите подключение");
-    }).catch(() => { if (alive) setModel("Открыть подключения"); });
-    void loadModelCallLimit(profile).then(value => { if (alive) setLimit(value); })
-      .catch(() => { if (alive) setLimit(null); });
-    void loadPhotoResultCount(profile).then(value => { if (alive) setPhotoCount(value); })
-      .catch(() => { if (alive) setPhotoCount(null); });
-    return () => { alive = false; };
-  }, [profile]));
-
-  const open = (topic: SettingsTopic) => navigation.navigate("SettingsDetail", { topic });
-  const engine = voice.pending ?? resolveVoiceEngine(voice.preference, false);
-  const voiceSummary = !voice.loaded ? "Загружаю способ ввода…" :
-    engine === "whisper" ? "Whisper · распознавание на телефоне" :
-    "Google · системное распознавание";
-
-  return <ScrollView testID="settings-overview" style={{ flex: 1, backgroundColor: t.bg }}
-    keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-    contentContainerStyle={{ padding: nebulaSpacing.md, gap: nebulaSpacing.xl,
-      paddingBottom: insets.bottom + nebulaSpacing.xl }}>
-    <NebulaSection title="Помощник">
-      <NebulaSettingRow icon="cpu" title="Модели и подключения" summary={model}
-        onPress={() => navigation.navigate("ModelConnections")} />
-      <NebulaSettingRow icon="mic" title="Голосовой ввод" summary={voiceSummary} onPress={() => open("voice")} />
-      <NebulaSettingRow icon="sliders" title="Работа ИИ"
-        summary={limit !== null ? `До ${limit} обращений к LLM на сообщение` : "Лимит обращений к модели"}
-        onPress={() => open("limits")} />
-      <NebulaSettingRow icon="search" title="Умный поиск по памяти"
-        summary="Поиск по смыслу и дополнительные слова" onPress={() => open("smart-search")} />
-    </NebulaSection>
-    <NebulaSection title="Мультимедиа">
-      <NebulaSettingRow icon="image" title="Фото и поиск"
-        summary={photoCount !== null ? `До ${photoCount} результатов · модели поиска` : "Модели и результаты поиска"}
-        onPress={() => open("photos")} />
-      <NebulaSettingRow icon="file-text" title="Распознавание файлов"
-        summary="Фото, PDF, аудио и видео · выбор подключений" onPress={() => open("media")} />
-    </NebulaSection>
-    <NebulaSection title="Интеграции">
-      <NebulaSettingRow icon="send" title="Telegram" summary="Аккаунт · резервный бот · синхронизация"
-        onPress={() => navigation.navigate("TelegramSettings")} />
-    </NebulaSection>
-    <NebulaSection title="Данные">
-      <NebulaSettingRow icon="database" title="Управление памятью"
-        summary="Открыть записи вручную, проверить архив и корзину"
-        onPress={() => navigation.navigate("LocalMemory")} />
-      <NebulaSettingRow icon="archive" title="Резервные копии"
-        summary="Записи и диалоги · перенос на другой телефон"
-        onPress={() => navigation.navigate("MemoryBackup")} />
-    </NebulaSection>
-    <NebulaSection title="Обслуживание">
-      <NebulaSettingRow icon="activity" title="Диагностика и сбои"
-        summary="Диалоги, вылеты Android и отчёты о сбоях" onPress={() => navigation.navigate("DiagnosticLogs")} />
-      <Text selectable style={{ color: t.muted, ...nebulaTypography.label }}>
-        PersAI {Constants.expoConfig?.version || "—"} · {String(Constants.expoConfig?.extra?.buildSha || "—").slice(0, 7)}
-      </Text>
-    </NebulaSection>
+export function DeviceSettingsScreen(){
+  const n=useNavigation<SetupNav>(),t=useTheme(),insets=useSafeAreaInsets();
+  const {data,failed,refresh}=useSetup();
+  const pending=failed?"Не удалось проверить":"Проверяем…";
+  const row=(title:string,icon:Icon,summary:string,onPress:()=>void,entry=false)=>
+    <Pressable key={title} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={summary}
+      onPress={onPress} style={({pressed})=>({flexDirection:"row",alignItems:"center",minHeight:70,gap:12,
+        paddingVertical:14,opacity:pressed?0.65:1})}>
+      {entry?<SetupOrb size={44} backdrop={t.soft}/>:<Badge icon={icon}/>}
+      <View style={{flex:1,gap:5}}>
+        <Text style={{color:t.text,fontWeight:"700",fontSize:16}}>{title}</Text>
+        <Text style={{color:t.muted,fontSize:14,lineHeight:20}}>{summary}</Text>
+      </View>
+      <Feather name="chevron-right" size={18} color={t.muted}/>
+    </Pressable>;
+  const item=(id:Feature)=>row(features[id].title,features[id].icon,data?.states[id].text||pending,()=>features[id].open(n));
+  const group=(title:string,...items:React.ReactNode[])=><View style={{gap:9}}>
+    <Text accessibilityRole="header" style={{color:t.muted,fontSize:13,fontWeight:"700",letterSpacing:0.6}}>{title.toUpperCase()}</Text>
+    <NebulaSurface style={{paddingVertical:0}}>{items.map((child,i)=>
+      <View key={i} style={{borderTopWidth:i?1:0,borderTopColor:t.line}}>{child}</View>)}</NebulaSurface>
+  </View>;
+  return <ScrollView testID="settings-overview" style={{backgroundColor:t.bg}} contentContainerStyle={{
+    padding:16,gap:24,width:"100%",maxWidth:720,alignSelf:"center",paddingBottom:24+insets.bottom}}>
+    <NebulaSurface elevated style={{paddingVertical:4}}>{row("Начальная настройка","star",
+      "Пройти настройку и проверить возможности",()=>openSetup(n,"overview"),true)}</NebulaSurface>
+    {failed && <NebulaAction label="Повторить проверку" onPress={refresh}/>}
+    {group("Искусственный интеллект",item("model"),item("web"),row("Лимиты и расходы","bar-chart-2",
+      data?.limit?"До "+data.limit+" обращений на сообщение":data?"Не удалось проверить":pending,
+      ()=>n.navigate("SettingsDetail",{topic:"limits"})))}
+    {group("Память и данные",row("Управление памятью","database","Память открыта",()=>n.navigate("LocalMemory")),
+      item("memory"),item("backup"))}
+    {group("Голос и материалы",item("voice"),item("photos"),item("files"))}
+    {group("Подключённые сервисы",item("telegram"))}
+    {group("Приложение",
+      row("Оформление","moon","Вид чата и анимация",()=>n.navigate("SettingsDetail",{topic:"appearance"})),
+      row("Конфиденциальность и безопасность","shield",data?.recipients?
+        data.recipients.some(c=>c.history)?"Доступ к беседам разрешён":"Доступ к беседам выключен":data?"Не удалось проверить":pending,
+        ()=>openSetup(n,"privacy")),
+      row("Помощь и примеры","book-open","Примеры сообщений и подсказки",()=>openSetup(n,"help")),
+      row("Диагностика","activity","Отчёты на устройстве",()=>n.navigate("DiagnosticLogs")),
+      row("О приложении","info","PersAI · "+(Constants.expoConfig?.version||"Версия неизвестна"),()=>openSetup(n,"about")))}
   </ScrollView>;
 }

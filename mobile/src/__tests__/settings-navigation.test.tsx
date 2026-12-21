@@ -6,11 +6,16 @@ import { loadDirectConnections } from "../direct-agent/settings";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
 import { loadPhotoResultCount } from "../media/photo-result-preferences";
 
+jest.mock("../setup/SetupOrb",()=>({SetupOrb:()=>null}));
+jest.mock("../setup/status",()=>({configured:(c:any)=>!!c.apiKey,localSearch:()=>({text:"Поиск по словам"})}));
+jest.mock("../setup/Trials",()=>({VoiceTrial:()=>null,FileTrial:()=>null}));
+jest.mock("../local-memory/storage",()=>({localMemorySessionUnlocked:()=>true}));
+jest.mock("../setup/useSetup",()=>({useSetup:()=>({data:{limit:7,states:new Proxy({},{get:()=>({text:"Не проверено"})})}})}));
 const mockNavigate = jest.fn();
 let mockTopic: string = "voice";
 jest.mock("@expo/vector-icons/Feather", () => () => null);
 jest.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ navigate: mockNavigate }),
+  useNavigation: () => ({ navigate: mockNavigate,push:mockNavigate }),
   useRoute: () => ({ params: { topic: mockTopic } }),
   useFocusEffect: (cb: () => void | (() => void)) => require("react").useEffect(cb, [cb]),
 }));
@@ -25,8 +30,7 @@ jest.mock("../media/voice-engine", () => ({
   resolveVoiceEngine: () => "system",
 }));
 jest.mock("../components/VoiceModelCard", () => ({
-  VoiceModelCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
-    "Голос: " + (defaultOpen ? "открыт" : "закрыт")),
+  VoiceModelCard: () => require("react").createElement(require("react-native").Text, null, "Способ диктовки"),
 }));
 jest.mock("../components/AgentLimitsCard", () => ({
   AgentLimitsCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
@@ -60,31 +64,41 @@ beforeEach(() => {
 
 test("settings overview navigates to the right owner and shows saved values without expansion", async () => {
   const ui = render(<DeviceSettingsScreen />);
-  await waitFor(() => ui.getByText("OpenAI · gpt-4.1"));
-  await waitFor(() => ui.getByText("До 7 обращений к LLM на сообщение"));
-  await waitFor(() => ui.getByText("До 6 результатов · модели поиска"));
+  expect(ui.getAllByRole("button")).toHaveLength(16);
+  fireEvent.press(ui.getByLabelText("Оформление"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail",{topic:"appearance"});
+  await waitFor(()=>ui.getByText("До 7 обращений на сообщение"));
+  fireEvent.press(ui.getByLabelText("Интернет-поиск"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("ModelConnections",{web:true});
+  fireEvent.press(ui.getByLabelText("Управление памятью"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("LocalMemory");
+  fireEvent.press(ui.getByLabelText("Резервное копирование и восстановление"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("MemoryBackup");
   fireEvent.press(ui.getByLabelText("Голосовой ввод"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "voice" });
-  fireEvent.press(ui.getByLabelText("Работа ИИ"));
+  fireEvent.press(ui.getByLabelText("Лимиты и расходы"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "limits" });
   fireEvent.press(ui.getByLabelText("Распознавание файлов"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "media" });
-  fireEvent.press(ui.getByLabelText("Фото и поиск"));
+  fireEvent.press(ui.getByLabelText("Фотографии и поиск"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "photos" });
-  fireEvent.press(ui.getByLabelText("Управление памятью"));
-  expect(mockNavigate).toHaveBeenLastCalledWith("LocalMemory");
   fireEvent.press(ui.getByLabelText("Telegram"));
   expect(mockNavigate).toHaveBeenLastCalledWith("TelegramSettings");
   fireEvent.press(ui.getByLabelText("Модели и подключения"));
   expect(mockNavigate).toHaveBeenLastCalledWith("ModelConnections");
-  expect(loadDirectConnections).toHaveBeenCalledWith("guest");
+  expect(loadDirectConnections).not.toHaveBeenCalled();
 });
 
 test("each detail opens only its canonical editor; legacy photo route shares the same owner", async () => {
+  mockTopic = "voice";
+  const voice = render(<SettingsDetailScreen />);
+  expect(voice.getByText("Способ диктовки")).toBeTruthy();
+  voice.unmount();
+
   mockTopic = "limits";
   const limits = render(<SettingsDetailScreen />);
   expect(limits.getByText("Лимит: открыт")).toBeTruthy();
-  expect(limits.queryByText("Голос: открыт")).toBeNull();
+  expect(limits.queryByText("Способ диктовки")).toBeNull();
   limits.unmount();
 
   mockTopic = "media";
@@ -95,9 +109,9 @@ test("each detail opens only its canonical editor; legacy photo route shares the
   mockTopic = "photos";
   const photos = render(<SettingsDetailScreen />);
   expect(photos.getByText("Фото: открыт")).toBeTruthy();
-  expect(photos.getByText("Результаты: открыт")).toBeTruthy();
+  expect(photos.getByText("Результаты: закрыт")).toBeTruthy();
   photos.unmount();
   const legacy = render(<PhotoSearchSettingsScreen />);
   expect(legacy.getByText("Фото: открыт")).toBeTruthy();
-  expect(legacy.getByText("Результаты: открыт")).toBeTruthy();
+  expect(legacy.getByText("Результаты: закрыт")).toBeTruthy();
 });

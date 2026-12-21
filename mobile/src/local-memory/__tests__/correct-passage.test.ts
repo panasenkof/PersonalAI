@@ -1,0 +1,151 @@
+import {NodeSqlite} from "../../../eval/evaluate";
+import {SCHEMA_SQL} from "../storage";
+import {SqliteMemoryRepository} from "../repository";
+
+jest.mock("expo-crypto",()=>({randomUUID:()=>require("node:crypto").randomUUID()}));
+
+test.each([["теплица","плёнка","стекло"],["склад","север","запад"]])(
+  "R1: correct only the reviewed occurrence and undo from history after reopening (%s)",async(subject,old,next)=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const body="🧭 "+subject+" A — "+old+"; Б — "+old+".";
+    const payload={body,extracted_text:"Копия "+old,source_files:["source.pdf"],custom:{tag:"наследие"}};
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",title:subject,payload,sensitivity:"inherit"});
+    const startChar=body.lastIndexOf(old),endChar=startChar+old.length;
+    const patch={id:item.id,version:1,collectionId:c.id,startChar,endChar,original:old,replacement:next,
+      left:body.slice(Math.max(0,startChar-24),startChar),right:body.slice(endChar,endChar+24)};
+    for(const delta of [{field:"extracted_text"},{undoRevision:"forged"},{original:next},{replacement:old},{left:"другое"},{right:""},{collectionId:"missing"},
+      {startChar:body.indexOf(old),endChar:body.indexOf(old)+old.length},{startChar:1},{endChar:9999}]){
+      await expect(repo.correctNote({...patch,...delta},()=>true)).rejects.toThrow();
+    }
+    expect(await repo.revisions("entity",item.id)).toHaveLength(0);
+    const attempts=await Promise.allSettled([repo.correctNote(patch,()=>true),repo.correctNote(patch,()=>true)]);
+    expect(attempts.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const reopened=new SqliteMemoryRepository(db as never);
+    expect(await reopened.entity(item.id)).toMatchObject({record_version:2,collection_id:c.id,sensitivity:"inherit",
+      payload:{...payload,body:body.slice(0,startChar)+next+"."}});
+    expect((await reopened.searchNotes(next)).map(n=>n.id)).toEqual([item.id]);
+    const history=await reopened.revisions("entity",item.id);
+    expect(history).toHaveLength(1);
+    const undo={id:item.id,collectionId:c.id,version:2,undoRevision:history[0].id};
+    await db.runAsync("UPDATE memory_collections SET sensitivity='sensitive' WHERE id=?",[c.id]);
+    await expect(reopened.correctNote(undo,()=>true)).rejects.toThrow();
+    await db.runAsync("UPDATE memory_collections SET sensitivity='standard' WHERE id=?",[c.id]);
+    await expect(reopened.correctNote({...undo,undoRevision:"other"},()=>true)).rejects.toThrow();
+    await reopened.correctNote(undo,()=>true);
+    expect(await reopened.entity(item.id)).toMatchObject({record_version:3,payload});
+    expect(await reopened.searchNotes(next)).toHaveLength(0);
+    await expect(reopened.correctNote(undo,()=>true)).rejects.toThrow();
+    expect(await reopened.revisions("entity",item.id)).toHaveLength(2);
+  }finally{db.close();}
+});
+
+test("R1: revoke a parent, cancel after indexing, or race a manual edit without a stale commit",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const p=await repo.createCollection({name:"Группа",slug:"group",sensitivity:"standard"});
+    await db.runAsync("UPDATE memory_collections SET parent_id=? WHERE id=?",[p.id,c.id]);
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",payload:{body:"ошибка"}});
+    const patch={id:item.id,version:1,collectionId:c.id,startChar:0,endChar:6,
+      original:"ошибка",replacement:"правка",left:"",right:""};
+    await db.runAsync("UPDATE memory_collections SET sensitivity='secret' WHERE id=?",[p.id]);
+    await expect(repo.correctNote(patch,()=>true)).rejects.toThrow();
+    await db.runAsync("UPDATE memory_collections SET sensitivity='standard' WHERE id=?",[p.id]);
+    await expect(repo.correctNote(patch,()=>false)).rejects.toThrow();
+    const version=()=>db.sqlite.prepare("SELECT record_version v FROM memory_entities WHERE id=?").get(item.id)!.v;
+    let cancelled=false;
+    await expect(repo.correctNote(patch,()=>{cancelled=version()===2;return !cancelled;})).rejects.toThrow();
+    expect(cancelled).toBe(true);
+    expect(await repo.revisions("entity",item.id)).toHaveLength(0);
+    expect(await repo.searchNotes("правка")).toHaveLength(0);
+    expect(await repo.entity(item.id)).toMatchObject({record_version:1,payload:{body:"ошибка"}});
+    await repo.reviseEntity(item.id,1,{body:"новее"},"Изменено вручную");
+    await expect(repo.correctNote(patch,()=>true)).rejects.toThrow();
+    expect(await repo.entity(item.id)).toMatchObject({record_version:2,payload:{body:"новее"}});
+  }finally{db.close();}
+});
+
+test("R1: only authored text can be proposed, all supporting versions must still match in the transaction",async()=>{
+  const {inspectCorrection,validCorrectionReceipt}=require("../../direct-agent/note-correction");
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const create=(body:string,source_ref="device")=>repo.createEntity({collection_id:c.id,domain:"notes",
+      source_kind:"user",source_ref,payload:{body,extracted_text:"юг"}});
+    const note=await create("юг");
+    const other=await create("резерв");
+    const sources=[{id:note.id,version:1},{id:other.id,version:1}];
+    const req={...sources[0],startChar:0,endChar:2,original:"юг",replacement:"север"};
+    for(const delta of [{version:2},{startChar:4,endChar:6},{original:"Юг"},{replacement:"юг"},
+      {replacement:"  "},{replacement:"юг\u202eзапад"},{replacement:"a".repeat(401)}])
+      expect(await inspectCorrection(repo,{...req,...delta},sources)).toBeUndefined();
+    const imported=await create("юг","telegram-saved");
+    const repeated=await create("ф".repeat(90));
+    const url=await create("https://example.org/юг");
+    const ambiguous=await create("А — юг. Б — юг.");
+    for(const [record,original,startChar] of [[imported,"юг",0],[repeated,"фф",34],[url,"юг",20],[ambiguous,"юг",4]] as const)
+      expect(await inspectCorrection(repo,{...req,id:record.id,original,startChar,endChar:startChar+2},
+        [{id:record.id,version:1}])).toBeUndefined();
+    const preview=await inspectCorrection(repo,req,sources);
+    expect(preview.change).toMatchObject(req);
+    await repo.reviseEntity(other.id,1,{body:"новый резерв"},"Изменено основание");
+    await expect(repo.correctNote(preview.change,()=>true,preview.sources)).rejects.toThrow();
+    expect((await repo.entity(note.id))?.record_version).toBe(1);
+    expect(await repo.revisions("entity",note.id)).toHaveLength(0);
+    const r={id:note.id,collectionId:c.id,version:2,undoRevision:"r"};
+    expect(validCorrectionReceipt(r)).toBe(true);
+    for(const delta of [{version:0},{undoRevision:""},{original:"юг"},{undone:false}])
+      expect(validCorrectionReceipt({...r,...delta})).toBe(false);
+  }finally{db.close();}
+});
+
+test("R1: editor stops on stale origin or session, owner can still edit a private note locally",async()=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const payload={body:"Сталь",extracted_text:"  МАРКЕР  \n",custom_detail:"только здесь"};
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",payload,title:"Материал"},undefined,
+      {kind:"note",aliases:["Секция Б"],userTerms:["лист"]});
+    const source={id:item.id,version:1};
+    const save=(guard:{active:()=>boolean;source?:typeof source})=>repo.reviseEntity(item.id,1,
+      {...payload,body:"Алюминий"},"Редактирование записи",c.id,false,undefined,undefined,guard);
+    await expect(save({active:()=>true,source:{...source,id:"another"}})).rejects.toThrow();
+    let count=0;
+    await expect(save({active:()=>++count<2,source})).rejects.toThrow("correction_cancelled");
+    expect(count).toBe(2);
+    expect(await repo.revisions("entity",item.id)).toHaveLength(0);
+    expect(await repo.searchNotes("Алюминий")).toHaveLength(0);
+    await db.runAsync("UPDATE memory_collections SET sensitivity='sensitive' WHERE id=?",[c.id]);
+    await expect(save({active:()=>true,source})).rejects.toThrow();
+    expect((await repo.entity(item.id))?.payload).toEqual(payload);
+    const aliases=await repo.aliases(item.id),terms=await repo.indexTerms(item.id);
+    expect(aliases).toHaveLength(1);
+    expect(terms).toHaveLength(1);
+    await save({active:()=>true});
+    expect(await repo.entity(item.id)).toMatchObject({title:item.title,record_version:2,sensitivity:item.sensitivity,
+      payload:{...payload,body:"Алюминий"}});
+    expect(await repo.aliases(item.id)).toEqual(aliases);
+    expect(await repo.indexTerms(item.id)).toEqual(terms);
+    expect(await repo.noteSourcesCurrent([{id:item.id,version:2}])).toBe(false);
+    await expect(save({active:()=>true})).rejects.toThrow();
+    expect(await repo.revisions("entity",item.id)).toHaveLength(1);
+  }finally{db.close();}
+});
+
+test.each([["17","19"],["19","17"]])("X005: first approved hour %s wins across chats and reopening",async(first,late)=>{
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Репетиции",
+      payload:{body:"Время 18:00"},sensitivity:"inherit"});
+    const change={id:item.id,version:1,collectionId:c.id,startChar:6,endChar:8,
+      left:"Время ",right:":00",original:"18",replacement:first};
+    await repo.correctNote(change,()=>true);
+    const reopened=new SqliteMemoryRepository(db as never);
+    await expect(reopened.correctNote({...change,replacement:late},()=>true)).rejects.toThrow();
+    expect(await reopened.entity(item.id)).toMatchObject({record_version:2,payload:{body:"Время "+first+":00"}});
+    expect(await reopened.revisions("entity",item.id)).toHaveLength(1);
+  }finally{db.close();}
+});

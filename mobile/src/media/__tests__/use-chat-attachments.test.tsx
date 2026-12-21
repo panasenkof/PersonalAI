@@ -6,7 +6,7 @@ import { pickChatAttachmentsWithResults } from "../pickChatAttachments";
 import type { ChatAttachment } from "../../direct-agent/chat-attachments";
 
 jest.mock("../pickChatAttachments",()=>({pickChatAttachmentsWithResults:jest.fn()}));
-jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:()=>()=>{}}));
+jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:()=>()=>{},localMemorySessionUnlocked:()=>true}));
 const textFile=(id:string,count:number):ChatAttachment=>({
   id,name:id+".txt",kind:"text",mime:"text/plain",data:"т".repeat(count),size:count*3,
 });

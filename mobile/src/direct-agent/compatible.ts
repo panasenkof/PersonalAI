@@ -1,11 +1,13 @@
+import { malformedToolText } from "./reply-policy";
+import { CORRECT_NOTE } from "./tools/correction-tool";
 import { diagnosticToolResultContent } from "./tool-diagnostics";
 import { chatContent } from "./chat-attachments";
 import type { DirectAgentOptions, DirectResult } from "./engine";
 import type { DirectAgentSettings } from "./settings";
-import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./settings";
+import { validateBaseUrl, validateModel } from "./settings";
 
 export { fetchWebContext } from "./web-search";
-import { createToolCatalog } from "./tool-catalog";
+import { createToolCatalog, checkToolBatch } from "./tool-catalog";
 import { buildAgentSystemPrompt } from "./prompt";
 
 import { dialogueHistory } from "./dialogue";
@@ -14,9 +16,8 @@ import { requestModel } from "./request";
 
 
 
-import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_USER_PROMPT_CHARS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
+import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
 const MAX_OUTPUT_TOKENS = MAX_DIRECT_REPLY_TOKENS;
-export { compatibleSystemPrompt as system } from "./prompt";
 
 const safe = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
 export { yandexFolder } from "./settings";
@@ -26,11 +27,10 @@ function apiEndpoint(settings: DirectAgentSettings): string {
   const base = validateBaseUrl(settings.baseUrl, settings.provider);
   return base + (settings.provider === "anthropic" ? "/messages" : "/chat/completions");
 }
-function conversation(options: DirectAgentOptions, context: string, systemText: string) {
+function conversation(options: DirectAgentOptions, context: string) {
   return [
-    { role: "system", content: systemText },
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat")})),
-    { role: "user", content: chatContent(withData(context, options.prompt.trim()), options.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat") },
+    { role: "user", content: chatContent(withData(context, options.prompt), options.attachments, options.settings.provider === "anthropic" ? "anthropic" : "chat") },
   ];
 }
 
@@ -38,58 +38,58 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   const { settings, signal } = options;
   const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);
   options.diagnostic?.("agent.call_limit", { maxRequests });
-  if (!settings.model || (!settings.apiKey && !anonymousLocalAllowed(settings))) throw new Error("Сначала укажите API-ключ и модель");
-  if (!options.prompt.trim()) throw new Error("Введите вопрос");
-  if (options.prompt.trim().length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
   const endpoint = apiEndpoint(settings);
   const model = validateModel(settings.model);
   const search = await prepareDirectContext(options);
+  if (search.protect) options=search.protect();
   options.diagnostic?.("agent.context", { chars: search.context.length,
     used: search.used.length, builtinWeb: search.builtinWeb });
   const sources: string[] = [];
   // No provider-specific instruction inventory: the one catalog is authoritative.
   const catalog = createToolCatalog(options, sources, search.notes, search.used);
-  const systemText = buildAgentSystemPrompt({
-    protocol: "compatible",
-    contextOnly: options.contextOnly,
-    importTagsEnabled: options.importTagsEnabled,
-    sections: options.sections,
-    context: options.context,
-    contextEnabled: options.contextClassificationEnabled,
-    tools: catalog.guidance,
-  });
-  options.diagnostic?.("agent.prompt", { chars: systemText.length });
-  const messages: Array<Record<string, unknown>> = conversation(options, search.context, systemText);
-  const memory = catalog.memory;
-  const tools = catalog.definitions;
-  options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name) });
+  const messages: Array<Record<string, unknown>> = conversation(options, search.context);
   const anthropic = settings.provider === "anthropic";
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
+    const photos = catalog.takePhotos();
+    const {definitions:tools,guidance,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt);
+    const systemText = buildAgentSystemPrompt({
+      ...evidence,hasHistoryEvidence:Boolean(search.historySources?.length),
+      protocol:"compatible", contextOnly:options.contextOnly,
+      context:options.context, contextEnabled:options.contextClassificationEnabled,
+      tools:guidance,
+    }) + correction;
+    options.diagnostic?.("agent.prompt", {chars:systemText.length});
+    options.diagnostic?.("agent.tools_available", { names: tools.map(t => t.name), canProposeCorrection:tools.some(t=>t.name===CORRECT_NOTE) });
+    // Anthropic requires tool results first in the returning user message.
+    const last=messages.at(-1);
+    const outgoing=!recap ? messages : anthropic && last?.role==="user" && Array.isArray(last.content) ?
+      [...messages.slice(0,-1),{...last,content:[...last.content,{type:"text",text:recap}]}] :
+      [...messages,{role:"user",content:recap}];
     const payload = anthropic
       ? {
-          model, system: String(messages[0].content), max_tokens: MAX_OUTPUT_TOKENS,
-          messages: messages.slice(1),
+          model, system: systemText, max_tokens: MAX_OUTPUT_TOKENS,
+          messages:outgoing,
           ...(tools.length ? { tools: tools.map(tool => ({
             name: tool.name, description: tool.description, input_schema: tool.parameters,
           })) } : {}),
         }
       : {
-          model, messages, max_tokens: MAX_OUTPUT_TOKENS,
+          model, messages:[{role:"system",content:systemText}, ...outgoing], max_tokens: MAX_OUTPUT_TOKENS,
           ...(tools.length ? { tools: tools.map(tool => ({
             type: "function", function: {
               name: tool.name, description: tool.description, parameters: tool.parameters,
             },
           })) } : {}),
         };
-    const data = await requestModel(options, endpoint, anthropic
+    const data = await requestModel({...options,onText:catalog.onText}, endpoint, anthropic
       ? { "Content-Type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" }
       : { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: "Bearer " + settings.apiKey } : {}),
           // Yandex AI Studio identifies the cloud folder from the model URI.
           ...(yandexFolder(model) ? { "OpenAI-Project": yandexFolder(model)! } : {}) },
-      payload, anthropic ? "anthropic" : "chat") as Record<string, any>;
+      payload, anthropic ? "anthropic" : "chat", false, photos) as Record<string, any>;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error) { options.diagnostic?.("llm.provider_error", { protocol: anthropic ? "anthropic" : "chat", attempt });
       throw new Error("Модель не смогла обработать запрос"); }
@@ -98,12 +98,14 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       const calls = blocks.filter(block => block.type === "tool_use");
       options.diagnostic?.("llm.response", { protocol: "anthropic", attempt, stopReason: data.stop_reason || null,
         contentBlocks: blocks.length, toolCalls: calls.length });
-      if (!calls.length) {
-        const answer = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
-        if (!answer) throw new Error("Модель не вернула текст ответа");
-        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), ...catalog.finish() };
+      const raw = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
+      if (!calls.length || malformedToolText(raw)) {
+        if (!raw) throw new Error("Модель не вернула текст ответа");
+        const answer=catalog.finalReply(raw);
+        if (answer===undefined) continue;
+        return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
       }
-      if (attempt === maxRequests || calls.length > 5) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
+      checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: blocks });
       const results: Array<Record<string, unknown>> = [];
       for (const call of calls) {
@@ -123,12 +125,14 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       options.diagnostic?.("llm.response", { protocol: "chat", attempt,
         finishReason: data.choices?.[0]?.finish_reason || null, toolCalls: calls.length,
         answerChars: typeof message.content === "string" ? message.content.length : 0 });
-      if (!calls.length) {
-        const answer = safe(message.content, 24000).trim();
-        if (!answer) throw new Error("Модель не вернула текст ответа");
-        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, memory: memory(), ...catalog.finish() };
+      const raw = safe(message.content, 24000).trim();
+      if (!calls.length || malformedToolText(raw)) {
+        if (!raw) throw new Error("Модель не вернула текст ответа");
+        const answer=catalog.finalReply(raw);
+        if (answer===undefined) continue;
+        return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
       }
-      if (attempt === maxRequests || calls.length > 5) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
+      checkToolBatch(calls.length,attempt,maxRequests);
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });
       for (const call of calls) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
@@ -144,6 +148,8 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
           content: JSON.stringify(toolResult) });
       }
     }
+    const checked=await catalog.checkedResult(attempt,search.historySources);
+    if(checked)return checked;
   }
   throw new Error("Превышен лимит запросов к LLM");
 }

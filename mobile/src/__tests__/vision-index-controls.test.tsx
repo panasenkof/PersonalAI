@@ -21,7 +21,7 @@ beforeEach(()=>{jest.clearAllMocks();page.mockResolvedValue({
 test("index is opt-in, runs in same profile and reports results, not on mount",async()=>{
  const v=render(<VisionIndexControls activeModel />);
  expect(page).not.toHaveBeenCalled();
- fireEvent.press(v.getByLabelText("Индексировать фотографии"));
+ fireEvent.press(v.getByLabelText("Подготовить фотографии"));
  await waitFor(()=>expect(v.getByText(/Проверено: 1 · Новых: 1/)).toBeTruthy());
  expect(page).toHaveBeenCalledWith("guest",expect.objectContaining({
    afterId:"",limit:2,signal:expect.any(Object),
@@ -29,8 +29,8 @@ test("index is opt-in, runs in same profile and reports results, not on mount",a
 });
 test("no active model disables a pass and never touches user memory",()=>{
  const v=render(<VisionIndexControls activeModel={false} />);
- expect(v.getByLabelText("Индексировать фотографии").props.accessibilityState.disabled).toBe(true);
- fireEvent.press(v.getByLabelText("Индексировать фотографии"));
+ expect(v.getByLabelText("Подготовить фотографии").props.accessibilityState.disabled).toBe(true);
+ fireEvent.press(v.getByLabelText("Подготовить фотографии"));
  expect(page).not.toHaveBeenCalled();
 });
 test("multi-page index resumes from prior cursor, never starts a second queue",async()=>{
@@ -44,7 +44,7 @@ test("multi-page index resumes from prior cursor, never starts a second queue",a
    indexed:1,sourceChanged:0,failed:0,halted:"none",
  });
  const v=render(<VisionIndexControls activeModel />);
- fireEvent.press(v.getByLabelText("Индексировать фотографии"));
+ fireEvent.press(v.getByLabelText("Подготовить фотографии"));
  await waitFor(()=>expect(v.getByText(/Проверено: 2 · Новых: 1 · Уже готовы: 1/)).toBeTruthy());
  expect(page).toHaveBeenNthCalledWith(2,"guest",expect.objectContaining({afterId:"att-01"}));
 });
