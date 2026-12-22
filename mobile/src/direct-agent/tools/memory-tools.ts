@@ -121,7 +121,7 @@ function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateRev
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly answerOverride?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -173,6 +173,8 @@ export function memoryTools(
     return fail;
   }
   let shownReply:string|undefined;
+  // A rejected calculation blocks unverified prose, not further tool calls.
+  let totalsFallback:string|undefined;
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
@@ -196,37 +198,45 @@ export function memoryTools(
     return summaries;
   }
   async function totals(args:Record<string,unknown>){
-    shownReply="Не удалось проверить все величины и их единицы. Подытог не рассчитан.";
-    if(!options.verifyNotes || !canTotal() ||
-       Object.keys(args).some(k=>k!=="totals" && args[k]!=null))return {error:"invalid_quantity_selection"};
-    const invalid={error:"invalid_quantity_selection"};
+    totalsFallback="Не удалось проверить все величины и их единицы. Подытог не рассчитан.";
+    const invalid=(reason:string)=>({error:"invalid_quantity_selection",reason,
+      hint:"При необходимости дочитай записи через read_local_note с totals=null. Исправь выбор по quantities и повтори totals, если инструмент ещё доступен. Не выдавай непроверенный итог."});
+    if(!options.verifyNotes || !canTotal())
+      return invalid("Нет согласованного набора прочитанных записей для расчёта.");
+    if(Object.keys(args).some(k=>k!=="totals" && args[k]!=null))
+      return invalid("При расчёте передай только totals, остальные поля должны быть null.");
     const observed=turn.articleCoverage.report(citations,"cited_note_reads");
+    let reason="";
+    const explain=(message:string)=>{reason=message;};
     const items=expandQuantityRanges(args.totals,values,
-      i=>observed?.entries[i-1]?.status==="complete_saved_note_text");
-    if(!items)return invalid;
+      i=>observed?.entries[i-1]?.status==="complete_saved_note_text",explain);
+    if(!items)return invalid(reason);
     const unmeasured=items.filter(n=>n.role==="unmeasured");
     const numeric=items.filter(n=>n.role!=="unmeasured");
     const answer=unmeasured.length && !numeric.length && !values.size ?
-      "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values);
+      "Нет подтверждённых величин для расчёта." : checkedTotals(numeric,values,explain);
     if(!answer){
       if(numeric.some(n=>n.role==="copy" || n.role==="superseded"))
-        shownReply="Не удалось подтвердить связь между операциями. Сверьте номера и исправления в источниках. Подытог не рассчитан.";
-      return invalid;
+        totalsFallback="Не удалось подтвердить связь между операциями. Сверьте номера и исправления в источниках. Подытог не рассчитан.";
+      return invalid(reason);
     }
     const extra:string[]=[];
     const ranges=new Map<string,NonNullable<ReturnType<typeof readRange>>[]>();
     for(const n of items){
       const ref=readRange(n.at,observed);
-      if(!ref)return invalid;
+      if(!ref)return invalid("Диапазон at не подтверждён прочитанным текстом этой версии.");
       const previous=ranges.get(ref.id)??[];
-      if(previous.some(r=>r.startChar<ref.endChar && ref.startChar<r.endChar))return invalid;
+      if(previous.some(r=>r.startChar<ref.endChar && ref.startChar<r.endChar))
+        return invalid("Диапазоны at пересекаются. Используй непересекающиеся фрагменты.");
       previous.push(ref);
       ranges.set(ref.id,previous);
       if(n.role!=="unmeasured")continue;
       const length=ref.endChar-ref.startChar;
-      if(n.target!==null || Object.keys(n).length!==3 || length>160)return invalid;
+      if(n.target!==null || Object.keys(n).length!==3 || length>160)
+        return invalid("Для unmeasured нужны target=null и фрагмент до 160 знаков.");
       const excerpt=await turn.verifiedNoteRead({id:ref.id,version:ref.version},ref.startChar,length);
-      if(excerpt.content.length!==length || /[\[\]\r\n]/.test(excerpt.content))return invalid;
+      if(excerpt.content.length!==length || /[\[\]\r\n]/.test(excerpt.content))
+        return invalid("Для unmeasured укажи точный фрагмент одной строки без квадратных скобок.");
       extra.push("Без измерения — «"+excerpt.content+"» [["+n.at+"]]");
     }
     await options.verifyNotes!(options.noteSources!);
@@ -561,5 +571,6 @@ export function memoryTools(
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
   return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,coverageWarning,readCoverage,
+    get answerOverride(){return shownReply??totalsFallback;},
     get shownReply(){return shownReply;}};
 }

@@ -316,6 +316,12 @@ test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric res
     if(kind==="stale")verifyNotes.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("revoked"));
     const result=await cat.run("read_local_note",{totals:kind==="missing"?[]:[value],...(kind==="extra"?ref:{})});
     expect(result).toHaveProperty("error");
+    if(kind!=="stale"){
+      expect(result).toMatchObject({error:"invalid_quantity_selection",reason:expect.stringMatching(/\S/),
+        hint:expect.stringContaining("read_local_note")});
+      expect(JSON.stringify(result)).not.toMatch(/105 ₽|999|N2:0-5/);
+      expect(await cat.checkedResult(2,undefined)).toBeUndefined();
+    }
     const text=cat.finalReply("Сумма 999 ₽");
     expect(text).not.toContain("₽");
     expect(cat.finish().articleReadReport).toBeUndefined();
@@ -507,6 +513,27 @@ async function readExamples(examples:string[],onText?: (text:string)=>void){
     expect(await catalog.run("read_local_note",{id:String(index),version:1})).toMatchObject({outcome:"read"});
   return catalog;
 }
+
+test("X007: rejected duplicates and unrelated fuel operations can be corrected without losing the reads",async()=>{
+  const onText=jest.fn();
+  const cat=await readExamples(["A1 20 л.","B2 20 л."],onText);
+  const first={at:"N1:3-7",role:"add",target:null},second={...first,at:"N2:3-7"};
+  cat.forRequest(3);
+  expect(await cat.run("read_local_note",{totals:[first,first]})).toMatchObject({
+    error:"invalid_quantity_selection",reason:expect.stringContaining("Повторяется at N1:3-7")});
+  expect(await cat.checkedResult(2,undefined)).toBeUndefined();
+  cat.onText?.("Итог 99 л");
+  expect(onText).not.toHaveBeenCalled();
+  cat.forRequest(2);
+  expect(await cat.run("read_local_note",{totals:[first,{...second,role:"copy",target:first.at}]}))
+    .toMatchObject({error:"invalid_quantity_selection",reason:expect.stringContaining("код операции")});
+  expect(await cat.checkedResult(3,undefined)).toBeUndefined();
+  cat.forRequest(1);
+  expect(await cat.run("read_local_note",{totals:[first,second]})).toHaveProperty("scope","checked_note_quantities");
+  const checked=await cat.checkedResult(4,undefined);
+  expect(checked?.text).toContain("Подытог по выбранным позициям — 40 л.");
+  expect(checked?.articleReadReport?.entries).toHaveLength(2);
+});
 
 // Model prose has no authority to calculate a host subtotal. A range proves
 // where a citation leads, even if the statement beside it is wrong.

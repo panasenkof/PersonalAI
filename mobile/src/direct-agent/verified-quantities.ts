@@ -118,8 +118,9 @@ export const totalsField={
 // Abbreviate consecutive, individually checked one-value records. Intervals
 // are resolved locally and never create amounts, capabilities or new labels.
 export function expandQuantityRanges(items:unknown,available:ReadonlyMap<string,Quantity>,
-  complete:(index:number)=>boolean):Array<{at:string;role:string;target:unknown}>|undefined {
-  if(!Array.isArray(items))return;
+  complete:(index:number)=>boolean,explain?:(reason:string)=>void):Array<{at:string;role:string;target:unknown}>|undefined {
+  function reject(reason:string):undefined{explain?.(reason);}
+  if(!Array.isArray(items))return reject("totals должен быть массивом позиций.");
   // Only free-text annotations require additional individual reads. The
   // number of numeric operands is bounded by the actual observed values.
   let operands=0,annotations=0;
@@ -131,25 +132,27 @@ export function expandQuantityRanges(items:unknown,available:ReadonlyMap<string,
   const expanded=[];
   for(const row of items){
     if(!row || typeof row!=="object" || typeof row.at!=="string" ||
-       typeof row.role!=="string" || !Object.hasOwn(row,"target") || Object.keys(row).length!==3)return;
+       typeof row.role!=="string" || !Object.hasOwn(row,"target") || Object.keys(row).length!==3)
+      return reject("Для каждой позиции нужны только at, role и target. Не передавай сами числа.");
     if(row.at.includes(":")){
       if(row.role==="unmeasured"){
-        if(++annotations>6)return;
-      }else if(++operands>available.size)return;
+        if(++annotations>6)return reject("За один расчёт можно проверить до 6 позиций unmeasured.");
+      }else if(++operands>available.size)return reject("Позиций больше, чем прочитанных величин. Проверь повторы и непрочитанные записи.");
       expanded.push(row);
       continue;
     }
-    if(row.target!==null || !["add","outside","uncertain","cancelled","plan"].includes(row.role))return;
+    if(row.target!==null || !["add","outside","uncertain","cancelled","plan"].includes(row.role))
+      return reject("Для этой роли или target нужен точный диапазон at вместо номера записи.");
     for(const group of row.at.split(",")){
       const range=/^N([1-9]\d*)(?:-N([1-9]\d*))?$/.exec(group.trim());
-      if(!range)return;
+      if(!range)return reject("Неверный формат at. Возьми at из quantities или укажи диапазон вида N1-N3.");
       const first=Number(range[1]),last=Number(range[2]??range[1]);
       if(!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last<first ||
-         last-first+1>available.size-operands)return;
+         last-first+1>available.size-operands)return reject("Диапазон неверен или превышает число прочитанных величин.");
       operands+=last-first+1;
       for(let i=first;i<=last;i++){
         const at=single.get(i);
-        if(!at || !complete(i))return;
+        if(!at || !complete(i))return reject("Для сокращения N"+i+" нужна полностью прочитанная запись с одной величиной. Иначе используй точные at из quantities.");
         expanded.push({at,role:row.role,target:null});
       }
     }
@@ -174,13 +177,19 @@ export function subtotal(items:readonly Quantity[]){
 
 /** Evaluate the model's grouping, never its arithmetic. The only operands are
  * previously revealed ranges, identified by ephemeral per-answer labels. */
-export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity>){
-  if(!Array.isArray(rows) || !rows.length || rows.length!==available.size)return;
+export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity>,explain?:(reason:string)=>void){
+  function reject(reason:string):undefined{explain?.(reason);}
+  if(!Array.isArray(rows) || !rows.length || rows.length!==available.size)
+    return reject(available.size ? "Нужно указать все величины из quantities со всех чтений ("+available.size+"), включая исключённые с ролью outside." :
+      "В прочитанных фрагментах нет подтверждённых величин.");
   const byKey=new Map<string,Operand>();
   for(const item of rows){
-    if(!item || typeof item!=="object" || Object.keys(item).length!==3 ||
-       !available.has(item.at) || byKey.has(item.at) || !roles.includes(item.role) ||
-       (item.role==="copy" || item.role==="superseded" ? typeof item.target!=="string":item.target!==null))return;
+    if(!item || typeof item!=="object" || Object.keys(item).length!==3 || !available.has(item.at))
+      return reject("Позиция не совпадает с прочитанной величиной. Скопируй at из quantities без изменений.");
+    if(byKey.has(item.at))return reject("Повторяется at "+item.at+". Укажи каждую величину ровно один раз.");
+    if(!roles.includes(item.role) ||
+       (item.role==="copy" || item.role==="superseded" ? typeof item.target!=="string":item.target!==null))
+      return reject("Проверь роль и target у "+item.at+". Для copy и superseded укажи at учитываемой позиции, иначе null.");
     byKey.set(item.at,item);
   }
   const supports=new Map<string,string[]>(),replacements=new Map<string,Set<Quantity>>();
@@ -207,7 +216,8 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       const target=available.get(item.target);
       if(!target || byKey.get(item.target)?.role!=="add" || units[target.unit][0]!==dimension ||
           !value.operation || value.operation!==target.operation ||
-          (item.role==="copy" ? !value.copy || value.value!==target.value : target.replaces!==value.value))return;
+          (item.role==="copy" ? !value.copy || value.value!==target.value : target.replaces!==value.value))
+        return reject("Не подтверждена связь "+at+" с target. Проверь роль add у цели, общий код операции, величины и явную пометку копии или замены.");
       continue;
     }
     if(item.role==="outside")continue;
@@ -217,12 +227,13 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       continue;
     }
     const updated=value.operation && replacements.get(JSON.stringify([value.operation,dimension,value.value]));
-    if(value.copy || value.prior || value.unsettled || updated && (updated.size>1 || !updated.has(value)))return;
+    if(value.copy || value.prior || value.unsettled || updated && (updated.size>1 || !updated.has(value)))
+      return reject("Роль add недопустима для "+at+". Проверь копии, поправки и статус операции.");
     included.push(value);
     const links=supports.get(at);
     lines.push((lines.length+1)+". "+value.literal+" "+link+(links?" ("+links.join(", ")+")":""));
   }
   const result=subtotal(included);
-  if(!result)return;
+  if(!result)return reject("Точный подытог непредставим. Проверь единицы и допустимый диапазон чисел.");
   return [result,...lines,...(extra.length?["В расчёт не вошли "+extra.join(", ")+"."]:[])].join("\n");
 }

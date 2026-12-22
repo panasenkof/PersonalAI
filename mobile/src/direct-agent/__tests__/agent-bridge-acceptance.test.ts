@@ -1850,6 +1850,69 @@ test.each(connections)("X008 %s: two items from the same receipt survive a reloa
   }finally{store.dispose();reopen.dispose();}
 });
 
+test.each(connections)("X007 %s: a rejected range reaches the model, which can read the rest and retry",async(provider,baseUrl,model)=>{
+  const ref={id:"receipt",version:2},body="100 ₽. Ещё 250 ₽.";
+  const args={id:null,version:null,periodFrom:null,periodBefore:null,offset:null,budget:null,additional:null};
+  const add=(at:string)=>({at,role:"add",target:null});
+  const transport=jest.fn()
+    .mockResolvedValueOnce(step(provider,"read_local_note",{...args,...ref,budget:6}))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{...args,totals:[add("N1")]}))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{...args,...ref,offset:6,totals:null}))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{...args,totals:[
+      {...add("N1:0-5"),role:"outside"},add("N1:11-16")]}));
+  const read=jest.fn(async(id,version,offset,budget)=>{
+    const content=body.slice(offset,offset+budget),end=offset+content.length;
+    return {id,title:"Чек",revision:version,content,offset,totalChars:body.length,
+      hasMore:end<body.length,nextOffset:end,evidence:{recordId:id,recordVersion:version,
+        startChar:offset,endChar:end,coverage:"excerpt"}};
+  });
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+    prompt:"Сколько потрачено без первой покупки?",history:[],maxRequests:5,
+    lookup:async()=>[{...ref,title:"Чек",body:"Чек"}],read,verifyNotes:jest.fn(),propose:jest.fn()});
+  expect(transport).toHaveBeenCalledTimes(4);
+  const retry=transport.mock.calls[2][1].body;
+  expect(retry).toContain("invalid_quantity_selection");
+  expect(retry).toContain("полностью прочитан");
+  expect(retry).toContain("quantities");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(result.requests).toBe(4);
+  expect(result.text).toContain("Подытог по выбранным позициям — 250 ₽.");
+  expect(result.text).not.toMatch(/100 ₽|invalid_quantity_selection|не рассчитан/);
+  expect(result.articleReadReport?.entries[0]).toMatchObject(ref);
+});
+
+test.each(["limit","revoked","cancelled"])("X007: rejected totals respect %s before the next request",async mode=>{
+  const provider="openai-compatible",ref={id:"receipt",version:2},body="100 ₽";
+  const abort=new AbortController();
+  let revoked=false;
+  const transport=jest.fn()
+    .mockResolvedValueOnce(step(provider,"read_local_note",ref))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{totals:[]}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"Итого 999 ₽. [[N1:0-5]]"));
+  const result=runDirectAgent({settings:{...settings,provider,baseUrl:"https://api.deepseek.com",model:"deepseek-flash"},
+    transport,prompt:"Сложи покупки",history:[],maxRequests:3,signal:abort.signal,propose:jest.fn(),
+    lookup:async()=>[{...ref,title:"Чек",body}],verifyNotes:async()=>{if(revoked)throw new Error("revoked");},
+    read:async()=>({id:ref.id,title:"Чек",revision:ref.version,content:body,offset:0,totalChars:5,hasMore:false,
+      evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:5,coverage:"complete"}}),
+    diagnostic:(event,fields)=>{
+      if(event==="llm.tool_result" && fields?.failed){
+        if(mode==="cancelled")abort.abort();
+        if(mode==="revoked")revoked=true;
+      }
+    }});
+  if(mode==="limit"){
+    const reply=await result;
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(transport.mock.calls[2][1].body).toContain("invalid_quantity_selection");
+    expect(reply.text).toContain("Подытог не рассчитан");
+    expect(reply.text).not.toMatch(/999|invalid_quantity_selection/);
+    expect(reply.articleReadReport).toBeUndefined();
+  }else{
+    await expect(result).rejects.toThrow(/revoked|остановлен/);
+    expect(transport).toHaveBeenCalledTimes(2);
+  }
+});
+
 test.each(connections)("X007 %s: never publish, store or replay a rewritten total, including the next turn",async(provider,baseUrl,model)=>{
   const raw="Чек 0,10 € и 0,20 €.";
   const ref={id:"test-amount",version:2};
