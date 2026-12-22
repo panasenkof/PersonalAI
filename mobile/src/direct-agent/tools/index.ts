@@ -169,7 +169,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   }
   function verifiedText(raw:string):string | undefined {
     citedReport=undefined;
-    if(memory.shownReply)raw=memory.shownReply;
+    if(memory.answerOverride)raw=memory.answerOverride;
     else if(!options.skipLocalMemory && !options.contextOnly && raw.includes("[[coverage:"))
       raw=memory.coverageReply(raw);
     const state=facts();
@@ -296,7 +296,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
   }
   function memoryLinks() {
-    if(memory.shownReply)return [];
+    if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposal)];
   }
   function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articlePage" | "articleReadReport" | "awaitingClarification" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
@@ -366,7 +366,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   return { forRequest, finalReply, checkedResult,
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
-      if(memory.shownReply)return;
+      if(memory.answerOverride)return;
       const prose=withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
       options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
     }),
