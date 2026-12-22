@@ -73,7 +73,8 @@ test("full logging needs confirmation on each activation and stops without delet
   fireEvent(toggle(), "valueChange", true);
   fireEvent.press(view.getByLabelText("Включить запись"));
   await waitFor(() => expect(recordingEnabled(view)).toBe(true));
-  expect(view.getByText(/Запись полных вопросов и ответов включена/)).toBeTruthy();
+  expect(view.queryByText(/Запись полных вопросов и ответов включена/)).toBeNull();
+  expect(view.queryByText(/Действует прежний режим/)).toBeNull();
   expect(setDiagnosticSettings).toHaveBeenCalledWith("guest", {enabled:true, includeContent:true, answerConsent:true});
   fireEvent(toggle(), "valueChange", false);
   await waitFor(() => expect(recordingEnabled(view)).toBe(false));
