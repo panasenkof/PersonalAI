@@ -2,7 +2,7 @@ import React from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { DiagnosticLogsScreen } from "../screens/DiagnosticLogsScreen";
 import { deleteDiagnosticFiles, getDiagnosticSettings, listDiagnosticFiles, setDiagnosticSettings } from "../direct-agent/diagnostics";
-import { recentAndroidCrashes, shareAndroidCrashReport } from "../direct-agent/android-crash-diagnostics";
+import { clearAndroidCrashHistory, readAndroidCrashHistory, shareAndroidCrashReport } from "../direct-agent/android-crash-diagnostics";
 
 let mockProfile = "guest";
 let mockFiles: Array<{ name: string; size: number }> = [];
@@ -29,8 +29,8 @@ jest.mock("../direct-agent/diagnostics", () => ({
   shareDiagnosticFile: jest.fn(),
 }));
 jest.mock("../direct-agent/android-crash-diagnostics", () => ({
-  systemCrashDiagnosticsAvailable: jest.fn(() => true),
-  recentAndroidCrashes: jest.fn(() => []),
+  readAndroidCrashHistory: jest.fn(),
+  clearAndroidCrashHistory: jest.fn(),
   shareAndroidCrashReport: jest.fn(async () => {}),
 }));
 
@@ -45,7 +45,10 @@ beforeEach(() => {
   (setDiagnosticSettings as jest.Mock).mockImplementation(async (_profile, next) => {
     (getDiagnosticSettings as jest.Mock).mockResolvedValue(next);
   });
-  (recentAndroidCrashes as jest.Mock).mockReturnValue([]);
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue({reports:[],revision:"empty",hasFiles:false});
+  (clearAndroidCrashHistory as jest.Mock).mockImplementation(async () => {
+    (readAndroidCrashHistory as jest.Mock).mockReturnValue({reports:[],revision:"cleared",hasFiles:false});
+  });
   (listDiagnosticFiles as jest.Mock).mockImplementation(async () => mockFiles);
   (deleteDiagnosticFiles as jest.Mock).mockImplementation(async () => { mockFiles = []; });
 });
@@ -70,6 +73,7 @@ test("full logging needs confirmation on each activation and stops without delet
   fireEvent(toggle(), "valueChange", true);
   fireEvent.press(view.getByLabelText("Включить запись"));
   await waitFor(() => expect(recordingEnabled(view)).toBe(true));
+  expect(view.getByText(/Запись полных вопросов и ответов включена/)).toBeTruthy();
   expect(setDiagnosticSettings).toHaveBeenCalledWith("guest", {enabled:true, includeContent:true, answerConsent:true});
   fireEvent(toggle(), "valueChange", false);
   await waitFor(() => expect(recordingEnabled(view)).toBe(false));
@@ -153,7 +157,7 @@ test("switching profile closes a pending destructive confirmation without deleti
 
 test("native crash appears locally but export starts only after explicit sharing", async () => {
   const crash = { timestamp: 1794751200000, reason: "native", status: 6, importance: 100, description: "SIGABRT" };
-  (recentAndroidCrashes as jest.Mock).mockReturnValue([crash]);
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue({reports:[crash],revision:"native",hasFiles:false});
   const view = render(<DiagnosticLogsScreen />);
   await waitFor(() => view.getByText("Сбои Android (1)"));
   expect(shareAndroidCrashReport).not.toHaveBeenCalled();
@@ -164,7 +168,7 @@ test("native crash appears locally but export starts only after explicit sharing
 
 test("Java crashes remain visible and export only upon explicit tap", async () => {
   const crash = { timestamp: 1794805594441, reason: "java", status: 0, importance: 100, description: "crash" };
-  (recentAndroidCrashes as jest.Mock).mockReturnValue([crash]);
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue({reports:[crash],revision:"java",hasFiles:true});
   const view = render(<DiagnosticLogsScreen />);
   await waitFor(() => view.getByText("Сбои Android (1)"));
   expect(view.getByText(/Ошибка Java/)).toBeTruthy();
@@ -172,4 +176,80 @@ test("Java crashes remain visible and export only upon explicit tap", async () =
   fireEvent.press(view.getByLabelText("Поделиться отчётом Android " + crash.timestamp));
   await waitFor(() => expect(shareAndroidCrashReport).toHaveBeenCalledTimes(1));
   expect((shareAndroidCrashReport as jest.Mock).mock.calls[0][0]).toEqual(crash);
+});
+
+const clearCrashes = "Очистить сбои Android";
+const recent = {reports:[{timestamp:12345,reason:"anr",status:0,importance:100,description:"fixture"}],
+  revision:"one",hasFiles:true};
+
+test("clearing Android crashes requires confirmation and leaves chat logs and recording alone", async () => {
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue(recent);
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  fireEvent.press(view.getByLabelText(clearCrashes));
+  expect(view.getByText(/Системная история Android, журналы диалогов и заметки сохранятся/)).toBeTruthy();
+  fireEvent.press(view.getByLabelText("Оставить сбои"));
+  expect(clearAndroidCrashHistory).not.toHaveBeenCalled();
+  fireEvent.press(view.getByLabelText(clearCrashes));
+  fireEvent.press(view.getByLabelText("Очистить список"));
+  await waitFor(() => view.getByText("Сбои Android (0)"));
+  expect(clearAndroidCrashHistory).toHaveBeenCalledTimes(1);
+  expect(clearAndroidCrashHistory).toHaveBeenCalledWith("one");
+  expect(view.queryByLabelText(clearCrashes)).toBeNull();
+  expect(view.getByText("Журналы (2)")).toBeTruthy();
+  expect(deleteDiagnosticFiles).not.toHaveBeenCalled();
+  expect(setDiagnosticSettings).not.toHaveBeenCalled();
+  expect(shareAndroidCrashReport).not.toHaveBeenCalled();
+});
+
+test("a stale crash confirmation refreshes the list without removing the new report", async () => {
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue(recent);
+  (clearAndroidCrashHistory as jest.Mock).mockRejectedValueOnce(new Error("ANDROID_CRASHES_CHANGED"));
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  fireEvent.press(view.getByLabelText(clearCrashes));
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue({revision:"two",hasFiles:true,
+    reports:[...recent.reports,{...recent.reports[0],timestamp:67890}]});
+  fireEvent.press(view.getByLabelText("Очистить список"));
+  await waitFor(() => view.getByText(/Список сбоев изменился/));
+  expect(view.getByText("Сбои Android (2)")).toBeTruthy();
+  expect(clearAndroidCrashHistory).toHaveBeenCalledWith("one");
+  expect(view.queryByText("Список сбоев в PersAI очищен.")).toBeNull();
+});
+
+test("private files can be cleared without Android system rows, with retry on storage error", async () => {
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue({...recent,reports:[]});
+  (clearAndroidCrashHistory as jest.Mock).mockRejectedValueOnce(new Error("storage"));
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  fireEvent.press(view.getByLabelText(clearCrashes));
+  fireEvent.press(view.getByLabelText("Очистить список"));
+  await waitFor(() => view.getByText(/Не удалось очистить все сбои Android/));
+  fireEvent.press(view.getByLabelText(clearCrashes));
+  fireEvent.press(view.getByLabelText("Очистить список"));
+  await waitFor(() => view.getByText("Список сбоев пуст."));
+  expect(deleteDiagnosticFiles).not.toHaveBeenCalled();
+});
+
+test("a crash confirmation expires when the profile changes and cannot clear another profile", async () => {
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue(recent);
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  fireEvent.press(view.getByLabelText(clearCrashes));
+  mockProfile = "second";
+  view.rerender(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  expect(view.queryByText("Очистить сбои Android?")).toBeNull();
+  expect(clearAndroidCrashHistory).not.toHaveBeenCalled();
+});
+
+test("unavailable Android history does not prevent clearing the separate diagnostic logs", async () => {
+  (readAndroidCrashHistory as jest.Mock).mockReturnValue(null);
+  const view = render(<DiagnosticLogsScreen />);
+  await waitFor(() => view.getByText("Журналы (2)"));
+  expect(view.queryByLabelText(clearCrashes)).toBeNull();
+  fireEvent.press(view.getByLabelText("Удалить все журналы"));
+  fireEvent.press(view.getByLabelText("Удалить журналы"));
+  await waitFor(() => view.getByText("Журналы (0)"));
+  expect(clearAndroidCrashHistory).not.toHaveBeenCalled();
 });

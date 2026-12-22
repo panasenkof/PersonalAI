@@ -10,8 +10,8 @@ import { NebulaAction } from "../design/nebula/components";
 import { withNativeInteraction } from "../security/native-interaction";
 import { DEFAULT_DIAGNOSTICS, deleteDiagnosticFiles, getDiagnosticSettings, listDiagnosticFiles, setDiagnosticSettings, shareDiagnosticFile } from "../direct-agent/diagnostics";
 import type { DiagnosticFile, DiagnosticSettings } from "../direct-agent/diagnostics";
-import { recentAndroidCrashes, shareAndroidCrashReport, systemCrashDiagnosticsAvailable } from "../direct-agent/android-crash-diagnostics";
-import type { AndroidCrash } from "../direct-agent/android-crash-diagnostics";
+import { clearAndroidCrashHistory, readAndroidCrashHistory, shareAndroidCrashReport } from "../direct-agent/android-crash-diagnostics";
+import type { AndroidCrashHistory } from "../direct-agent/android-crash-diagnostics";
 
 /** Temporary QA-only screen. Files are private; nothing is uploaded automatically. */
 export function DiagnosticLogsScreen() {
@@ -25,8 +25,10 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
   const insets = useSafeAreaInsets();
   const [prefs, setPrefs] = useState<DiagnosticSettings>(DEFAULT_DIAGNOSTICS);
   const [logs, setLogs] = useState<DiagnosticFile[]>([]);
-  const [crashes, setCrashes] = useState<AndroidCrash[]>([]);
-  const [crashAvailable, setCrashAvailable] = useState(false);
+  const [history, setHistory] = useState<AndroidCrashHistory | null>(null);
+  const crashes = history?.reports ?? [];
+  const [crashScope, setCrashScope] = useState<AndroidCrashHistory | null>(null);
+  const [crashNotice, setCrashNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const operationPending = useRef(false);
   const [notice, setNotice] = useState("");
@@ -34,47 +36,56 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
   const [consentProfile, setConsentProfile] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const card = { backgroundColor: t.panel, borderWidth: 1, borderColor: t.line, borderRadius: 18, padding: 16 };
+  const refreshCrashes = useCallback((message = "") => {
+    try {
+      setHistory(readAndroidCrashHistory());
+      setCrashNotice(message);
+    } catch {
+      setHistory(null);
+      setCrashNotice("Не удалось прочитать список сбоев. Обновите его ещё раз.");
+    }
+  }, []);
   const refresh = useCallback(async () => {
     if (!profile) return;
+    refreshCrashes();
     const [settings, files] = await Promise.all([
       getDiagnosticSettings(profile), listDiagnosticFiles(profile),
     ]);
     setPrefs(settings); setLogs(files);
-    const native = systemCrashDiagnosticsAvailable();
-    setCrashAvailable(native); setCrashes(native ? recentAndroidCrashes() : []);
     setReady(true);
-  }, [profile]);
+  }, [profile, refreshCrashes]);
   useFocusEffect(useCallback(() => {
     let current = true;
     if (profile) {
+      refreshCrashes();
       void Promise.all([
         getDiagnosticSettings(profile), listDiagnosticFiles(profile),
       ]).then(([settings, files]) => {
         if (current) {
           setPrefs(settings); setLogs(files);
           if (settings.enabled && !settings.answerConsent) setConsentProfile(profile);
-          try {
-            const native = systemCrashDiagnosticsAvailable();
-            setCrashAvailable(native); setCrashes(native ? recentAndroidCrashes() : []);
-          } catch {
-            setCrashAvailable(false); setCrashes([]);
-            setNotice("Не удалось получить историю системных сбоев Android.");
-          }
           setReady(true);
         }
       }).catch(() => { if (current) { setNotice("Не удалось прочитать диагностику"); setReady(true); } });
     }
-    return () => { current = false; setClearScope(null); setConsentProfile(null); };
-  }, [profile]));
-  const run = async (operation: () => Promise<void>, success?: string) => {
+    return () => { current = false; setClearScope(null); setCrashScope(null); setConsentProfile(null); };
+  }, [profile, refreshCrashes]));
+  const run = async (operation: () => Promise<void>, success?: string, crashesOnly = false) => {
     if (!profile || busy || operationPending.current) return;
     operationPending.current = true;
     setBusy(true); setNotice("");
     try {
       await operation();
+      if (crashesOnly) { refreshCrashes(success); return; }
       if (success) setNotice(success);
       await refresh();
     } catch (error) {
+      if (crashesOnly) {
+        refreshCrashes(error instanceof Error && error.message === "ANDROID_CRASHES_CHANGED"
+          ? "Список сбоев изменился. Проверьте его и подтвердите очистку заново."
+          : "Не удалось очистить все сбои Android. Повторите попытку.");
+        return;
+      }
       const changed = error instanceof Error && error.message === "DIAGNOSTIC_FILES_CHANGED";
       if (changed) { try { await refresh(); } catch { /* keep cancellation safe */ } }
       setNotice(changed
@@ -95,6 +106,12 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
   const confirmClear = () => {
     if (!profile || !ready || busy || !logs.length) return;
     setClearScope({ profile, names: logs.map(file => file.name).sort() });
+  };
+  const finishCrashClear = () => {
+    const scope = crashScope;
+    setCrashScope(null);
+    if (!scope || busy || !ready || !profile) return;
+    void run(() => clearAndroidCrashHistory(scope.revision), "Список сбоев в PersAI очищен.", true);
   };
   const finishClear = () => {
     const scope = clearScope;
@@ -124,7 +141,9 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
     {control("Записывать диагностику",
       prefs.enabled && !prefs.answerConsent
         ? "Действует прежний режим. Чтобы записывать ответы по памяти и прошлым чатам, выключите и снова включите диагностику."
-        : "В журнал попадут вопросы, ответы, этапы поиска, вызовы ИИ, время и ошибки. После проверки выключите запись.",
+        : prefs.enabled
+          ? "Запись полных вопросов и ответов включена. После проверки выключите запись."
+          : "В журнал попадут вопросы, ответы, этапы поиска, вызовы ИИ, время и ошибки. После проверки выключите запись.",
       prefs.enabled, !profile, enabled => enabled ? setConsentProfile(profile) : update(DEFAULT_DIAGNOSTICS))}
     <Text style={{ color: t.muted, lineHeight: 21 }}>До 12 файлов примерно по 2 МБ. При записи удаляются журналы старше 7 дней. Выключение диагностики сохраняет файлы. Удалить их можно внизу экрана.</Text>
     <View style={{ gap: 9 }}>
@@ -132,9 +151,10 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
       <Text style={{ color: t.muted, lineHeight: 20 }}>
         История вылетов и зависаний Android за последние 7 дней. Для новых Java-сбоев приложение также пытается сохранить стек ошибки в приватном хранилище. Отчёт доступен после повторного запуска. Отправить его можно вручную.
       </Text>
-      {!crashAvailable ? <Text style={{ color: t.muted }}>Системная диагностика недоступна в этой сборке или на устройстве.</Text> :
-        crashes.length === 0 ? <Text style={{ color: t.muted }}>Недавних сбоев не обнаружено.</Text> : crashes.map(crash =>
-          <Pressable key={crash.timestamp + "-" + crash.reason} accessibilityRole="button"
+      {!history ? (!crashNotice && <Text style={{ color: t.muted }}>Системная диагностика недоступна в этой сборке или на устройстве.</Text>) :
+        crashes.length === 0 ? <Text style={{ color: t.muted }}>{history.hasFiles
+          ? "На телефоне остались локальные файлы отчётов." : "Список сбоев пуст."}</Text> : crashes.map((crash, index) =>
+          <Pressable key={crash.timestamp + "-" + crash.reason + "-" + index} accessibilityRole="button"
             accessibilityLabel={"Поделиться отчётом Android " + crash.timestamp} disabled={busy}
             onPress={() => void run(() => withNativeInteraction(() => shareAndroidCrashReport(crash, String(Constants.expoConfig?.extra?.buildSha || ""))))}
             style={{ ...card, gap: 6 }}>
@@ -143,9 +163,13 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
             </Text>
             <Text style={{ color: t.muted }}>Код: {crash.status} · нажмите, чтобы поделиться отчётом</Text>
           </Pressable>)}
-      <Text style={{ color: t.muted, lineHeight: 19 }}>
+      {crashes.length > 0 && <Text style={{ color: t.muted, lineHeight: 19 }}>
         Отчёт может содержать личные данные. Проверьте получателя перед передачей. Tombstone Android 12+ сохраняется в исходном бинарном формате (Base64).
-      </Text>
+      </Text>}
+      {history && (crashes.length > 0 || history.hasFiles) && <NebulaAction icon="trash-2"
+        label="Очистить сбои Android" accessibilityLabel="Очистить сбои Android" variant="danger"
+        disabled={busy || !ready} onPress={() => setCrashScope(history)} />}
+      {crashNotice ? <Text accessibilityRole="alert" style={{ color: t.muted }}>{crashNotice}</Text> : null}
     </View>
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8 }}>
       <Text style={{ color: t.text, fontSize: 20, fontWeight: "700" }}>Журналы ({logs.length})</Text>
@@ -167,6 +191,10 @@ function ProfileDiagnostics({ profile }: { profile: string }) {
       accessibilityLabel="Удалить все журналы" variant="danger" disabled={busy || !ready} onPress={confirmClear} /> : null}
     {notice ? <Text accessibilityRole="alert" style={{ color: t.muted }}>{notice}</Text> : null}
   </ScrollView>
+    <NebulaConfirmSheet visible={crashScope !== null} title="Очистить сбои Android?"
+      message="PersAI уберёт из списка все текущие сбои и удалит локальные файлы отчётов о сбоях. Восстановить их в приложении нельзя. Системная история Android, журналы диалогов и заметки сохранятся."
+      confirmLabel="Очистить список" cancelLabel="Оставить сбои" danger disabled={busy || !ready}
+      onCancel={() => setCrashScope(null)} onConfirm={finishCrashClear} />
     <NebulaConfirmSheet visible={clearScope !== null && clearScope.profile === profile}
       title="Удалить журналы?"
       message={`Файлов диагностики для удаления: ${clearScope?.names.length ?? 0}. Восстановить их нельзя. Заметки и диалоги сохранятся.`}

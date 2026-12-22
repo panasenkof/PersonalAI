@@ -14,11 +14,11 @@ import java.io.ByteArrayOutputStream
  * Binary tombstones and saved Java stacks are exported only on explicit tap.
  */
 class PersaiCrashDiagnosticsModule : Module() {
-  private fun recentCrashes(): List<ApplicationExitInfo> {
+  private fun systemCrashes(): List<ApplicationExitInfo> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
-    val context = appContext.reactContext ?: return emptyList()
+    val context = checkNotNull(appContext.reactContext)
     PersaiJavaCrashCapture.install(context)
-    val manager = context.getSystemService(ActivityManager::class.java) ?: return emptyList()
+    val manager = checkNotNull(context.getSystemService(ActivityManager::class.java))
     return manager.getHistoricalProcessExitReasons(context.packageName, 0, 32)
       .filter {
         it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
@@ -26,6 +26,19 @@ class PersaiCrashDiagnosticsModule : Module() {
           it.reason == ApplicationExitInfo.REASON_ANR
       }
       .filter { it.timestamp > System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000 }
+  }
+
+  private fun store(): CrashHistoryStore {
+    val context = checkNotNull(appContext.reactContext)
+    return CrashHistoryStore(context.noBackupFilesDir, context.cacheDir)
+  }
+
+  private fun exitId(info: ApplicationExitInfo) = "${info.timestamp}:${info.pid}:${info.reason}"
+
+  private fun history(): Pair<List<ApplicationExitInfo>, CrashHistoryStore.Snapshot> {
+    val exits = systemCrashes()
+    val snapshot = store().read(exits.map(::exitId))
+    return exits.filter { exitId(it) in snapshot.visible } to snapshot
   }
 
   private fun fields(info: ApplicationExitInfo): Map<String, Any?> = mapOf(
@@ -46,8 +59,15 @@ class PersaiCrashDiagnosticsModule : Module() {
     // Register when the Expo module starts; Java failures after startup are captured.
     OnCreate { appContext.reactContext?.let { context -> PersaiJavaCrashCapture.install(context) } }
 
-    Function("recentCrashes") { limit: Int ->
-      recentCrashes().take(limit.coerceIn(1, 10)).map { fields(it) }
+    Function("crashHistory") {
+      val (exits, snapshot) = history()
+      mapOf("reports" to exits.map { fields(it) }, "revision" to snapshot.revision,
+        "hasFiles" to snapshot.hasFiles)
+    }
+
+    AsyncFunction("clearCrashHistory") { expected: String ->
+      val ids = systemCrashes().map(::exitId)
+      synchronized(PersaiJavaCrashCapture) { store().clear(ids, expected) }
     }
 
     // Called only after the user explicitly selects an exit report to share.
@@ -56,7 +76,7 @@ class PersaiCrashDiagnosticsModule : Module() {
       require(timestamp.isFinite() && timestamp >= 0 && timestamp < 9_007_199_254_740_991.0) {
         "invalid_crash_timestamp"
       }
-      val info = recentCrashes().firstOrNull { it.timestamp == timestamp.toLong() }
+      val info = history().first.firstOrNull { it.timestamp == timestamp.toLong() }
         ?: throw IllegalArgumentException("crash_report_not_found")
       val bytes = ByteArrayOutputStream()
       var truncated = false

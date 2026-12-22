@@ -19,8 +19,6 @@ import kotlin.system.exitProcess
  */
 internal object PersaiJavaCrashCapture {
   private const val VERSION = "persai-java-crash-v1"
-  private const val FILENAME = "persai-pending-java-crash.txt"
-  private const val TEMP_FILENAME = "persai-pending-java-crash.tmp"
   private const val MAX_STACK_CHARS = 32_768
   private const val MAX_FILE_BYTES = 120_000
   private const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000
@@ -56,13 +54,15 @@ internal object PersaiJavaCrashCapture {
             .append('\n')
           append(stack.take(MAX_STACK_CHARS))
         }
-        val pending = File(context.noBackupFilesDir, FILENAME)
-        val temporary = File(context.noBackupFilesDir, TEMP_FILENAME)
-        FileOutputStream(temporary).use { stream ->
-          stream.write(body.toByteArray(Charsets.UTF_8))
-          stream.fd.sync()
+        synchronized(PersaiJavaCrashCapture) {
+          val pending = File(context.noBackupFilesDir, CrashHistoryStore.PENDING)
+          val temporary = File(context.noBackupFilesDir, CrashHistoryStore.TEMPORARY)
+          FileOutputStream(temporary).use { stream ->
+            stream.write(body.toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+          }
+          if (!temporary.renameTo(pending)) temporary.delete()
         }
-        if (!temporary.renameTo(pending)) temporary.delete()
       } catch (_: Throwable) {
         // Out-of-memory and file system errors must not hide the actual exception.
       } finally {
@@ -79,7 +79,7 @@ internal object PersaiJavaCrashCapture {
   /** Match both PID and exit time to prevent attaching the wrong crash stack. */
   fun readFor(context: Context, info: ApplicationExitInfo): CapturedStack? {
     if (info.reason != ApplicationExitInfo.REASON_CRASH) return null
-    val pending = File(context.noBackupFilesDir, FILENAME)
+    val pending = File(context.noBackupFilesDir, CrashHistoryStore.PENDING)
     try {
       if (!pending.isFile) return null
       val age = System.currentTimeMillis() - pending.lastModified()
