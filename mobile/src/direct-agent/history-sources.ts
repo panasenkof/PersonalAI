@@ -16,9 +16,10 @@ export function historyLinks(rows:readonly HistorySource[]):HistorySource[] {
         (row.role!=="user" && row.role!=="assistant") ||
         typeof row.version!=="string" || !/^[a-f0-9]{64}$/.test(row.version) ||
         seen.has(sourceKey(row))) continue;
+    const {conversationId,rowId,role,version,originRowId}=row;
+    if (originRowId!==undefined && (typeof originRowId!=="string" || !originRowId || originRowId.length>128)) continue;
     seen.add(sourceKey(row));
-    const {conversationId,rowId,role,version}=row;
-    links.push({conversationId,rowId,role,version});
+    links.push({conversationId,rowId,role,version,...(originRowId?{originRowId}:{})});
   }
   return links;
 }
@@ -97,6 +98,7 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     if (!evidence) return;
     links.splice(0,links.length,...evidence.links);
     guarded.verifyHistory=async()=>{
+      await options.verifyHistory?.();
       if (JSON.stringify(historyEvidence(await resolve(),links))!==JSON.stringify(evidence)) throw new HistoryAccessError();
     };
     protectHistoryTurn(guarded,options);

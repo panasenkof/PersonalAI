@@ -460,8 +460,9 @@ export class DirectChatStore {
     this.requests.set(id, aborter);
     const currentTransfer = () => !this.disposed && !aborter.signal.aborted && this.snapshot.activeId === id &&
       this.transferEpoch === transferEpoch && this.requests.get(id) === aborter && localMemorySessionUnlocked();
+    const ordinaryTurn=!documentPlan && !intent?.inboxApprovalRowId && !intent?.articleRowId;
     const { previousSources, history, taskState } = prepareTurnHistory(
-      submitted, prompt,
+      submitted, prompt, ordinaryTurn && settings.allowHistory===true,
     );
     this.publish({ error: "" });
     this.update(id,{busy:true,accepting:"original",progress:"Проверяю лимит обращений…"});
@@ -558,12 +559,12 @@ export class DirectChatStore {
         await agentOptions.verifyHistory();
         protectHistoryTurn(agentOptions,{...agentOptions});
       }
-      if (!documentPlan && !intent?.inboxApprovalRowId && !intent?.articleRowId)
-        agentOptions.approvedHistory=historyForTurn({
+      if (ordinaryTurn)
+        Object.assign(agentOptions,historyForTurn({
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
           attachmentCaption:localPhotos.length || textFiles.length ? prompt : undefined,
           active:currentTransfer,conversations:()=>this.snapshot.conversations,
-        });
+        }));
       const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
       if (pinned) agentOptions.keepArticleScope=true;
       if (reply) agentOptions.previousPhotos=true;

@@ -121,7 +121,7 @@ function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateRev
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageWarning:()=>string;coverageReply:(raw:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const citations:CatalogHandle[]=[];
@@ -411,13 +411,21 @@ export function memoryTools(
   const pageReviews=new Map<string,{records:CatalogHandle[];complete:boolean}>();
   function coverageWarning(){
     const warnings:string[]=[];
-    for(const {records,complete} of pageReviews.values()){
+    for(const {records,complete} of pageReviews.values())
       if(!complete)warnings.push("Обход записей не завершён. Просмотрено записей по фильтру — "+records.length+".");
-      const summary=turn.articleCoverage.summary(records);
-      const gaps=records.length-summary.fullyReadCount;
-      if(gaps)warnings.push("Прочитано не полностью — "+gaps+" из "+records.length+".");
-    }
     return [...new Set(warnings)].join(" ");
+  }
+  // Only counters, never a user-provided filter or note text, enter the instructions.
+  function readCoverage(){
+    const pending:string[]=[];
+    let index=0;
+    for(const {records} of pageReviews.values()){
+      index++;
+      const gaps=records.length-turn.articleCoverage.summary(records).fullyReadCount;
+      if(gaps)pending.push("выборка "+index+" — "+gaps+" из "+records.length);
+    }
+    return pending.length ? "\nНеполное чтение записей по фильтрам list_local_notes в порядке первого запроса ("+
+      pending.join(", ")+"). Оцени, влияют ли пропуски на ответ. При необходимости дочитай записи или объясни, что осталось неизвестным. Если пропуски несущественны, не упоминай их." : "";
   }
   let continuation:{filter:string;cursor:string;records:CatalogHandle[];review?:ReturnType<typeof reviewDates>}|undefined;
   const listingSpecs:ToolSpec[] = [
@@ -552,6 +560,6 @@ export function memoryTools(
     verify:r=>Array.isArray(r.groups) && r.scope==="standard_active_notes" ?
       r.groups.length ? "found" as const : "empty" as const : "failed" as const,
   }] : [];
-  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,coverageWarning,
+  return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,coverageWarning,readCoverage,
     get shownReply(){return shownReply;}};
 }

@@ -1,5 +1,6 @@
 import { foldText, STOP_WORDS, wordStem } from "../local-memory/query";
-import type { ConversationRepository, HistoryExcerpt, HistoryReadScope } from "./conversations";
+import type { ConversationRepository, HistoryExcerpt, HistoryReadScope, HistorySource } from "./conversations";
+import type { DirectAgentOptions } from "./engine";
 import type { LiveConversation } from "./chat-store";
 import { HistoryAccessError } from "./history-sources";
 import { historyGrantActive, type DirectAgentSettings } from "./settings";
@@ -79,7 +80,7 @@ export function historyForTurn(input:{
   const canRead:HistoryReadScope["canRead"]=(owner,id,rowId)=>{
     if (owner!==profile || !active() || signal.aborted || currentId===id) return false;
     const c=conversations().find(chat=>chat.id===id);
-    return !!c && !c.excludeFromHistory && c.updatedAt===versions.get(id) &&
+    return !!c && !c.deleting && !c.busy && !c.excludeFromHistory && c.updatedAt===versions.get(id) &&
       (!rowId || c.rows.some(r=>r.id===rowId));
   };
   let candidates:HistoryExcerpt[]|undefined;
@@ -89,24 +90,54 @@ export function historyForTurn(input:{
   let hits:HistoryExcerpt[]=[];
   let more=false;
   let incomplete=false;
-  return async (query?:string,room=SEARCH_PAGE_CHARS)=>{
-    const check=async()=>{
-      if (!active() || signal.aborted || !await historyGrantActive(profile,settings) || !active())
-        throw new HistoryAccessError();
-    };
+  let scope:HistoryReadScope|undefined;
+  const check=async()=>{
+    if (!active() || signal.aborted || !await historyGrantActive(profile,settings) || !active())
+      throw new HistoryAccessError();
+    if (!scope) {
+      // Pin the same eligible chats for replay and new searches after consent.
+      for (const chat of conversations()) {
+        if (chat.id===currentId || chat.excludeFromHistory || chat.deleting || chat.busy) continue;
+        versions.set(chat.id,chat.updatedAt);
+      }
+      scope={currentId,signal,canRead,conversationIds:[...versions.keys()],versions};
+    }
+    return scope;
+  };
+  const verifyOriginals=async(access:HistoryReadScope,rows:readonly (HistorySource|HistoryExcerpt)[])=>{
+    const batch=rows.length>1 && repository.readHistorySources
+      ? await repository.readHistorySources(access,rows) : undefined;
+    for (const row of rows) {
+      if (!canRead(profile,row.conversationId,row.rowId)) throw new HistoryAccessError();
+      const original=batch ? batch.find(r=>r.conversationId===row.conversationId && r.rowId===row.rowId)
+        : await readHistorySource(access,row);
+      if (!original || original.conversationId!==row.conversationId || original.rowId!==row.rowId ||
+          original.version!==row.version || original.role!==row.role) throw new HistoryAccessError();
+      if ("text" in row && (original.sentAt!==row.sentAt ||
+          original.text.slice(row.startChar??0,(row.startChar??0)+row.text.length)!==row.text)) throw new HistoryAccessError();
+    }
     await check();
-    const scope={currentId,signal,canRead,conversationIds:[...versions.keys()],versions};
+    if (rows.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
+  };
+  const verifyPreviousReplies:NonNullable<DirectAgentOptions["verifyPreviousReplies"]>=async replies=>{
+    const present=()=>{
+      const current=conversations().find(chat=>chat.id===currentId && !chat.deleting);
+      return current && replies.every(reply=>current.rows.some(r=>r.id===reply.rowId && r.role==="assistant" &&
+        r.historySources===reply.sources && !r.incompleteHistorySources && !r.inboxTriageResult));
+    };
+    const access=await check();
+    if (!present()) throw new HistoryAccessError();
+    await verifyOriginals(access,replies.flatMap(reply=>reply.sources));
+    if (!present()) throw new HistoryAccessError();
+  };
+  const approvedHistory=async(query?:string,room=SEARCH_PAGE_CHARS)=>{
+    const access=await check();
     if (query!==undefined) {
       const words=terms(query);
       const matches=!candidates && input.attachmentCaption ? attachmentMatch(input.attachmentCaption) : undefined;
       if (words.size && !candidates) {
         candidates=[];
-        for (const chat of conversations()) {
-          if (chat.id===currentId || chat.excludeFromHistory || chat.deleting || chat.busy) continue;
-          versions.set(chat.id,chat.updatedAt);
-        }
-        scope.conversationIds=[...versions.keys()];
-        for await (const page of readHistory(scope)) {
+        for await (const page of readHistory(access)) {
           if (!active() || signal.aborted) throw new HistoryAccessError();
           candidates.push(...page.excerpts);
           incomplete ||= page.incomplete;
@@ -123,19 +154,8 @@ export function historyForTurn(input:{
       incomplete ||= result.incomplete;
       selected=available.flatMap(row=>picked.get(row) ?? []);
     }
-    const rows:HistoryExcerpt[]=[];
-    const batch=selected.length>1 && repository.readHistorySources
-      ? await repository.readHistorySources(scope,selected) : undefined;
-    for (const row of selected) {
-      if (!canRead(profile,row.conversationId,row.rowId)) throw new HistoryAccessError();
-      const original=batch ? batch.find(r=>r.conversationId===row.conversationId && r.rowId===row.rowId)
-        : await readHistorySource(scope,row);
-      if (!original || original.version!==row.version || original.role!==row.role || original.sentAt!==row.sentAt ||
-          original.text.slice(row.startChar??0,(row.startChar??0)+row.text.length)!==row.text) throw new HistoryAccessError();
-      rows.push(row);
-    }
-    await check();
-    if (rows.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
-    return {rows,more,incomplete:incomplete || rows.some(r=>r.truncated)};
+    await verifyOriginals(access,selected);
+    return {rows:selected,more,incomplete:incomplete || selected.some(r=>r.truncated)};
   };
+  return {approvedHistory,verifyPreviousReplies};
 }

@@ -100,6 +100,8 @@ export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: s
   inboxTriageResult?: boolean; contextChange?: ContextChange;
   /** A derived answer remains local even if no valid source links survive. */
   historySources?: HistorySource[]; noteSources?: ChatNoteSource[];
+  /** Valid links can still be opened locally if another dependency was lost. */
+  incompleteHistorySources?:true;
   /** One-based, render-only positions. Missing only on old rows that showed all links. */
   historyCitations?:number[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
@@ -124,6 +126,8 @@ export type HistoryReadScope = {
 /** A local reference contains no quote, permission, title or inferred date. */
 export type HistorySource = {
   conversationId:string; rowId:string; role:"user"|"assistant"; version:string;
+  /** Local to the replay window, just like ChatNoteSource.originRowId. */
+  originRowId?:string;
 };
 export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true; startChar?:number};
 export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean};
@@ -316,6 +320,8 @@ export function parseConversation(json: string): SavedConversation | null {
       // Preserve the restriction even if every link is obsolete or malformed.
       ...(refs ? {noteSources:refs} : {}),
       ...(history ? {historySources:history} : {}),
+      ...(history && (r.incompleteHistorySources || history.length!==r.historySources?.length)
+        ? {incompleteHistorySources:true as const} : {}),
       ...(historyCitations ? {historyCitations} : {}),
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),

@@ -56,6 +56,15 @@ test("X017: this chat only keeps plain messages, never carries derived notes, pr
   expect(JSON.stringify(history)).not.toMatch(/Закрытая сумма|Частная запись|Пересказ|private|Старый файл/);
 });
 
+test("one malformed source blocks replay even if another link still opens",()=>{
+  const chat=base();
+  const ref={conversationId:"other",rowId:"source",role:"user" as const,version:"a".repeat(64)};
+  chat.rows=[{id:"old",role:"assistant",text:"secret",historySources:[ref,{...ref,rowId:"bad",version:"invalid"}]}];
+  const restored=parseConversation(JSON.stringify(parseConversation(JSON.stringify(chat))))!;
+  expect(restored.rows[0].historySources).toEqual([ref]);
+  expect(prepareTurnHistory({...chat,rows:restored.rows},"Продолжим",true).history).toEqual([]);
+});
+
 test("a single lookup must not keep unrelated answers protected forever",()=>{
   const convo=base();
   convo.rows=[{id:"original",role:"assistant",text:"Дата из памяти",noteSources:[{id:"n",version:2}]}];
