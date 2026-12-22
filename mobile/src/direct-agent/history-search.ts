@@ -1,10 +1,10 @@
 import { foldText, STOP_WORDS, wordStem } from "../local-memory/query";
 import type { ConversationRepository, HistoryExcerpt, HistoryReadScope } from "./conversations";
 import type { LiveConversation } from "./chat-store";
-import { HISTORY_CHARS, HISTORY_LIMIT, HistoryAccessError } from "./history-sources";
+import { HistoryAccessError } from "./history-sources";
 import { historyGrantActive, type DirectAgentSettings } from "./settings";
+import { EXCERPT_CHARS, SEARCH_PAGE_CHARS, SEARCH_PAGE_SIZE, searchWindow } from "./search-window";
 
-export const HISTORY_SCAN_MS = 750;
 const terms = (input:string) => new Set((foldText(input.toLowerCase()).match(/[\p{L}\p{N}]{3,}/gu) || [])
   .filter(word=>!STOP_WORDS.has(word)).map(wordStem));
 
@@ -25,7 +25,7 @@ export function attachmentMatch(caption:string) {
 
 /** Keep the repository's order, even when a later correction only refers to
  * the previous message. The rank determines membership, never chronology. */
-function select(rows:HistoryExcerpt[], query:Set<string>, selected:HistoryExcerpt[], room:number, matches?:(words:Set<string>)=>boolean) {
+function rank(rows:HistoryExcerpt[], query:Set<string>, matches?:(words:Set<string>)=>boolean) {
   const ranked:{row:HistoryExcerpt;score:number}[]=[];
   let later:HistoryExcerpt|undefined;
   for (const row of rows) {
@@ -40,21 +40,32 @@ function select(rows:HistoryExcerpt[], query:Set<string>, selected:HistoryExcerp
     }
     if (row.role==="user") later=row;
   }
-  const picked=new Set<HistoryExcerpt>(selected);
-  const known=new Set(selected.map(r=>r.role+"\n"+r.text));
-  let incomplete=false;
-  for (const {row} of ranked.sort((a,b)=>b.score-a.score)) {
-    const key=row.role+"\n"+row.text;
-    if (known.has(key)) continue;
-    if (picked.size===HISTORY_LIMIT || room<row.text.length) {incomplete=true;continue;}
-    known.add(key);
-    picked.add(row);
-    room-=row.text.length;
-  }
-  return {matches:rows.filter(r=>picked.has(r)),incomplete};
+  // Two identical purchases in different messages have separate provenance.
+  // A correction may also be a match itself. Count that message only once.
+  return [...new Set(ranked.sort((a,b)=>b.score-a.score).map(hit=>hit.row))];
 }
 
-/** One bounded, in-memory candidate set for the lifetime of an accepted turn.
+function select(hits:HistoryExcerpt[], query:Set<string>, selected:Map<HistoryExcerpt,HistoryExcerpt>, room:number) {
+  const page=hits.slice(0,SEARCH_PAGE_SIZE);
+  let added=0;
+  for (const [index,row] of page.entries()) {
+    const needed=Math.min(row.text.length,EXCERPT_CHARS);
+    if (room<needed) continue;
+    const reserve=Math.min(page.length-index-1,Math.floor((room-needed)/EXCERPT_CHARS));
+    const {text,complete,start}=searchWindow(row.text,row.text,true,room,reserve,()=>{
+      for (const match of foldText(row.text.toLowerCase()).matchAll(/[\p{L}\p{N}]{3,}/gu))
+        if (query.has(wordStem(match[0]))) return match.index;
+      return 0;
+    });
+    if (!text.trim()) continue;
+    selected.set(row,complete ? row : {...row,text,truncated:true,startChar:start});
+    room-=text.length;
+    added++;
+  }
+  return {more:added>0 && hits.length>added,incomplete:hits.length>0 && !added};
+}
+
+/** One in-memory candidate set for the lifetime of an accepted turn.
  * Never use a cached excerpt as proof that the original is still available. */
 export function historyForTurn(input:{
   attachmentCaption?:string;
@@ -72,9 +83,13 @@ export function historyForTurn(input:{
       (!rowId || c.rows.some(r=>r.id===rowId));
   };
   let candidates:HistoryExcerpt[]|undefined;
+  const picked=new Map<HistoryExcerpt,HistoryExcerpt>();
   let selected:HistoryExcerpt[]=[];
+  let previous:string|undefined;
+  let hits:HistoryExcerpt[]=[];
+  let more=false;
   let incomplete=false;
-  return async (query?:string,room=HISTORY_LIMIT*HISTORY_CHARS)=>{
+  return async (query?:string,room=SEARCH_PAGE_CHARS)=>{
     const check=async()=>{
       if (!active() || signal.aborted || !await historyGrantActive(profile,settings) || !active())
         throw new HistoryAccessError();
@@ -85,7 +100,6 @@ export function historyForTurn(input:{
       const words=terms(query);
       const matches=!candidates && input.attachmentCaption ? attachmentMatch(input.attachmentCaption) : undefined;
       if (words.size && !candidates) {
-        const start=Date.now();
         candidates=[];
         for (const chat of conversations()) {
           if (chat.id===currentId || chat.excludeFromHistory || chat.deleting || chat.busy) continue;
@@ -93,27 +107,35 @@ export function historyForTurn(input:{
         }
         scope.conversationIds=[...versions.keys()];
         for await (const page of readHistory(scope)) {
-          if (Date.now()-start>HISTORY_SCAN_MS) { incomplete=true;break; }
+          if (!active() || signal.aborted) throw new HistoryAccessError();
           candidates.push(...page.excerpts);
           incomplete ||= page.incomplete;
         }
       }
       if (selected.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
-      const result=select((candidates||[]).filter(r=>canRead(profile,r.conversationId,r.rowId)),words,selected,
-        room-selected.reduce((sum,r)=>sum+r.text.length,0),matches);
+      const available=(candidates||[]).filter(r=>canRead(profile,r.conversationId,r.rowId));
+      // Continue the same ranking and attachment rule on later pages.
+      if (query!==previous) hits=rank(available,words,matches);
+      previous=query;
+      hits=hits.filter(r=>!picked.has(r) && canRead(profile,r.conversationId,r.rowId));
+      const result=select(hits,words,picked,Math.min(room,SEARCH_PAGE_CHARS));
+      more=result.more;
       incomplete ||= result.incomplete;
-      selected=result.matches;
+      selected=available.flatMap(row=>picked.get(row) ?? []);
     }
     const rows:HistoryExcerpt[]=[];
+    const batch=selected.length>1 && repository.readHistorySources
+      ? await repository.readHistorySources(scope,selected) : undefined;
     for (const row of selected) {
       if (!canRead(profile,row.conversationId,row.rowId)) throw new HistoryAccessError();
-      const original=await readHistorySource(scope,row);
-      if (!original || original.version!==row.version || original.role!==row.role ||
-          !original.text.startsWith(row.text)) throw new HistoryAccessError();
+      const original=batch ? batch.find(r=>r.conversationId===row.conversationId && r.rowId===row.rowId)
+        : await readHistorySource(scope,row);
+      if (!original || original.version!==row.version || original.role!==row.role || original.sentAt!==row.sentAt ||
+          original.text.slice(row.startChar??0,(row.startChar??0)+row.text.length)!==row.text) throw new HistoryAccessError();
       rows.push(row);
     }
     await check();
     if (rows.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
-    return {rows,incomplete};
+    return {rows,more,incomplete:incomplete || rows.some(r=>r.truncated)};
   };
 }

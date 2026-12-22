@@ -2,7 +2,7 @@
  * verified host adapters, with synthetic fixtures. NO paid LLM and NO
  * physical Android claims. Canonical SQL transaction integration is covered
  * separately by local-memory/__tests__/chat-note-move.test.ts. */
-import {historyForTurn,HISTORY_SCAN_MS} from "../history-search";
+import {historyForTurn} from "../history-search";
 import * as connectionsSettings from "../settings";
 import { DirectChatStore } from "../chat-store";
 import { runDirectAgent } from "../engine";
@@ -1171,7 +1171,44 @@ test("X017: the entire note result cannot expand the history budget, repeat a se
   expect(approvedHistory).toHaveBeenCalledTimes(2);
 });
 
-test("X017: time and character boundaries stop selection while a cancelled recheck fails closed",async()=>{
+test.each(connections)("X017 %s: history pages keep distinct messages, stable citations and fresh permissions",async(provider,baseUrl,model)=>{
+  const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
+  const recipient={...settings,provider,baseUrl,model,allowHistory:true,id:"chosen"};
+  const {store,repo,records,transport,diagnostic}=fixture([
+    step(provider,"search_conversation_history",{query:"",nextPage:true}),
+    step(provider,undefined,{},"По последней записи. [[H13]]"),
+  ]);
+  const quotes=Array.from({length:13},(_,i)=>({role:"user" as const,conversationId:"old",rowId:"m"+i,
+    text:i===12 ? "я".repeat(13000)+" Велосипед контрольный" : "Велосипед покупка",
+    version:i.toString(16).repeat(64)}));
+  records.set("old",{id:"old",title:"Вчера",createdAt:"now",updatedAt:"now",drafts:[],question:"",
+    rows:quotes.map(q=>({role:q.role,text:q.text,id:q.rowId})).reverse()});
+  repo.readHistory=jest.fn(async function*(){yield {excerpts:quotes,incomplete:false};});
+  repo.readHistorySource=jest.fn(async(_,source)=>quotes.find(q=>q.rowId===source.rowId));
+  try {
+    await store.initialize();
+    store.create();
+    const id=store.getSnapshot().activeId!;
+    store.setQuestion("Когда покупал велосипед?");
+    await store.send(recipient);
+    const first=transport.mock.calls[0][1].body;
+    expect(first).toContain("more=true");
+    expect(first).not.toContain("контрольный");
+    expect(first.match(/Велосипед покупка/g)).toHaveLength(12);
+    const second=transport.mock.calls[1][1].body;
+    expect(second).toContain("Велосипед контрольный");
+    expect(second).not.toContain("я".repeat(901));
+    expect(second.match(/Велосипед покупка/g)).toHaveLength(12);
+    expect(repo.readHistory).toHaveBeenCalledTimes(1);
+    const saved=parseConversation(JSON.stringify(records.get(id)))!.rows.at(-1)!;
+    expect(saved.historySources?.[12].rowId).toBe("m12");
+    expect(saved.historyCitations).toEqual([13]);
+    expect(diagnostic).toHaveBeenCalledWith("history.search",expect.objectContaining({
+      messages:13,conversations:1,pageMessages:1,more:false,incomplete:true}));
+  } finally {store.dispose();grant.mockRestore();}
+});
+
+test("X017: a slow scan still finds matches while room and cancellation are respected",async()=>{
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const clock=jest.spyOn(Date,"now").mockReturnValue(0);
   const row={text:"Велосипед",role:"user" as const,conversationId:"old",rowId:"x",version:"c".repeat(64)};
@@ -1180,7 +1217,7 @@ test("X017: time and character boundaries stop selection while a cancelled reche
     rows:[{id:"x",text:row.text,role:"user"}]});
   try {
     await store.initialize();
-    for (const [ms,chars,found] of [[HISTORY_SCAN_MS,9,1],[HISTORY_SCAN_MS+1,9,0],[0,8,0]]) {
+    for (const [ms,chars,found] of [[750,9,1],[1500,9,1],[0,8,0]]) {
       clock.mockReturnValue(0);
       repo.readHistory=async function*(){clock.mockReturnValue(ms);yield {excerpts:[row],incomplete:false};};
       repo.readHistorySource=async()=>row;

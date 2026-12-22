@@ -7,6 +7,7 @@ import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptio
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { usedNotes } from "../context";
+import { SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
 
@@ -313,7 +314,7 @@ export function memoryTools(
     return {scope:"shown_note_items",selectedCount:keep.length,contentIncluded:false};
   }
   const searchSpecs:ToolSpec[] = [
-    { definition: { name: "search_local_notes", description: "Быстрый поиск по 1–3 словам, до 12 совпадений. Для полного списка используй list_local_notes. Найденный фрагмент не является полным чтением записи.", parameters: queryParameters }, effect: "read",
+    { definition: { name: "search_local_notes", description: `Быстрый поиск по 1–3 словам, до ${SEARCH_PAGE_SIZE} совпадений. Для полного списка используй list_local_notes. Найденный фрагмент не является полным чтением записи.`, parameters: queryParameters }, effect: "read",
       execute: async args => {
         const query = text(args.query, 120).trim();
         if (query.length < 2) return { error: "invalid_search_query" };

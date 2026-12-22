@@ -263,11 +263,11 @@ test("X017: bounded read skips unapproved material, keeps an equal-date cursor t
   const long=reader.readHistory({...scope,conversationIds:more});
   const firstPage=(await long.next()).value;
   expect(firstPage.excerpts.map((x:any)=>x.conversationId)).toEqual(more.slice(0,4));
-  expect(firstPage.incomplete).toBe(true);
+  expect(firstPage.incomplete).toBe(false);
   await reader.remove(more[4]);
   const later=[];
   for await (const page of long) later.push(...page.excerpts.map(x=>x.conversationId));
-  expect(later).toEqual(more.slice(5,32));
+  expect(later).toEqual(more.slice(5));
   db.close();
 });
 
@@ -285,8 +285,8 @@ test("X017: historical excerpts are bounded and access is rechecked after SQLite
   const read=()=>conversationRepository("guest").readHistory(scope).next();
   const {value}=await read();
   expect(value.incomplete).toBe(true);
-  expect(value.excerpts).toHaveLength(24);
-  expect(value.excerpts.every((x:any)=>x.conversationId==="many" && x.text.length===480)).toBe(true);
+  expect(value.excerpts).toHaveLength(25);
+  expect(value.excerpts.every((x:any)=>x.conversationId==="many" && x.text.length===481)).toBe(true);
   expect((await select.mock.results[0].value)[0].snapshot).toBeNull();
   const revoked=read();
   allowed=false;
@@ -313,8 +313,8 @@ test("X017: a link is local to the profile, author and complete original, includ
     rows:[{id:"fact",role:"user" as const,text}]};
   await repo.save(old);
   const excerpt=(await repo.readHistory(scope).next()).value.excerpts[0];
-  expect(excerpt.text).toBe("я".repeat(479));
-  expect(excerpt.truncated).toBe(true);
+  expect(excerpt.text).toBe(text);
+  expect(excerpt.truncated).toBeUndefined();
   expect(excerpt.sentAt).toBeUndefined();
   expect(excerpt.version).toBe(require("node:crypto").createHash("sha256")
     .update(JSON.stringify(["guest","origin","fact","user",text])).digest("hex"));
@@ -335,6 +335,9 @@ test("X017: a link is local to the profile, author and complete original, includ
   const mixed=(await repo.readHistory(scope).next()).value.excerpts;
   expect(mixed.map((r:any)=>[r.rowId,r.sentAt])).toEqual([["legacy",undefined],["fact",sentAt]]);
   const [dated]=historyLinks([mixed[1]]);
+  const batch=await repo.readHistorySources(scope,[mixed[1],mixed[0]]);
+  expect(batch).toEqual(mixed);
+  expect(await repo.readHistorySources({...scope,canRead:(_,__,row)=>row!=="fact"},batch)).toEqual([mixed[0]]);
   expect(dated).not.toHaveProperty("sentAt");
   expect(await repo.readHistorySource(scope,dated)).toMatchObject({sentAt,text});
   expect(await open()).toBeUndefined();

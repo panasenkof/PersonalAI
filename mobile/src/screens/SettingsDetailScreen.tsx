@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import React, { useCallback, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, Switch, Text, View } from "react-native";
 import type { RootStackParams } from "../navigation";
+import { SEARCH_PAGE_SIZE } from "../direct-agent/search-window";
 import { localMemorySessionUnlocked } from "../local-memory/storage";
 import { useProfile } from "../profile/ProfileContext";
 import { useTheme } from "../theme";
@@ -164,7 +165,7 @@ function HistoryAccess({profile,onConnect}:{profile:string;onConnect:()=>void}) 
   }
   return <Card icon="message-square" title="Прошлые беседы">
     <Copy>Помощник сможет вспомнить, что вы обсуждали раньше.</Copy>
-    <Copy>Модель может получить до пяти подходящих фрагментов других чатов. Запрос может стоить дороже.</Copy>
+    <Copy>Модель сможет читать подходящие сообщения из других чатов по {SEARCH_PAGE_SIZE} за раз и запрашивать следующие страницы. Это может увеличить стоимость ответа.</Copy>
     {view?.recipients.map(c=>{
       const recipient=c.name+" · "+c.model+" · "+c.host;
       return <View key={c.id} style={{gap:6,paddingVertical:8}}>
@@ -188,7 +189,7 @@ function HistoryAccess({profile,onConnect}:{profile:string;onConnect:()=>void}) 
     </> : null}
     <Link label="Исключить чат в «Моих диалогах»" onPress={()=>n.popTo("Home",{history:true})}/>
     <NebulaConfirmSheet visible={!!allow} title="Разрешить доступ к беседам?"
-      message={(allow?.name||"")+" сможет получать до пяти фрагментов из других чатов. Запрос может стоить дороже."}
+      message={`${allow?.name||""} сможет получать до ${SEARCH_PAGE_SIZE} подходящих сообщений из других чатов за раз и запрашивать следующие страницы. Это может увеличить стоимость ответа.`}
       confirmLabel="Разрешить" cancelLabel="Отмена" onCancel={()=>ask(null)}
       onConfirm={()=>{if(allow)void change(allow.id,true);ask(null);}}/>
     <Text style={{color:t.muted,lineHeight:21}}>Для одного вопроса скажите или напишите «Ответь только по этому чату». Тогда другие чаты, записи памяти и интернет использоваться не будут.</Text>

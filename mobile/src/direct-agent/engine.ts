@@ -57,8 +57,8 @@ export type DirectAgentOptions = {
   history: AgentTurn[];
   promptSentAt?: string;
   /** Re-read with fresh scoped permissions, preserving order. No default grant. */
-  approvedHistory?: (query?:string,room?:number) => Promise<{rows:readonly HistoryExcerpt[]; incomplete?:boolean}>;
-  refineHistory?: (query:string) => Promise<{evidence?:string; incomplete:boolean}>;
+  approvedHistory?: (query?:string,room?:number) => Promise<{rows:readonly HistoryExcerpt[]; incomplete?:boolean; more?:boolean}>;
+  refineHistory?: (query:string,nextPage?:boolean) => Promise<{evidence?:string; incomplete:boolean; more?:boolean}>;
   /** Installed internally only after prior messages are actually selected. */
   verifyHistory?: () => Promise<void>;
   /** One fresh set per turn, separate from the display limit on memory links. */
