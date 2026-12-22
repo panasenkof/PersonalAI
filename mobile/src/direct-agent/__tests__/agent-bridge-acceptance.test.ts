@@ -1171,6 +1171,55 @@ test("X017: the entire note result cannot expand the history budget, repeat a se
   expect(approvedHistory).toHaveBeenCalledTimes(2);
 });
 
+test.each(connections)("X017 %s: Маяк follow-up replays the prior answer, keeping inherited dependencies separate from new citations",async(provider,baseUrl,model)=>{
+  const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
+  const recipient={...settings,provider,baseUrl,model,allowHistory:true,id:"chosen"};
+  const {store,repo,records,transport,runner}=fixture([
+    step(provider,undefined,{},"13 покупок на 1350 рублей. [[M1]]"),
+    step(provider,undefined,{},"12 покупок на 1250 рублей. [[H1]][[H2]]"),
+    step(provider,undefined,{},"Уточните список."),
+  ]);
+  const original={role:"user" as const,conversationId:"other",rowId:"prior",version:"a".repeat(64),text:"Маяк, покупки за год"};
+  const fresh={...original,rowId:"newer",version:"b".repeat(64),text:"Маяк, список чеков"};
+  records.set("other",{id:"other",title:"Архив",createdAt:"now",updatedAt:"now",drafts:[],question:"",
+    rows:[original,fresh].map(q=>({role:q.role,text:q.text,id:q.rowId}))});
+  let first=true;
+  repo.readHistory=async function*(){yield {excerpts:[first?original:fresh],incomplete:false};};
+  repo.readHistorySource=jest.fn(async(scope,ref)=>scope.canRead("guest","other",ref.rowId)
+    ? [original,fresh].find(q=>q.rowId===ref.rowId):undefined);
+  let reopened:DirectChatStore|undefined;
+  try {
+    await store.initialize();store.create();
+    const id=store.getSnapshot().activeId!;
+    store.setQuestion("Сколько я потратил в магазине Маяк?");
+    await store.send(recipient);
+    const saved=parseConversation(JSON.stringify(records.get(id)))!;
+    expect(saved.rows[1]).toMatchObject({historyCitations:[],historySources:[{rowId:"prior"}]});
+    records.set(id,saved);
+    store.dispose();
+    first=false;
+    reopened=new DirectChatStore("guest",repo,runner);
+    await reopened.initialize();reopened.select(id);
+    reopened.setQuestion("А если исключить ещё М5?");
+    await reopened.send(recipient);
+    const wire=JSON.parse(transport.mock.calls[1][1].body);
+    const messages=(wire.input??wire.messages).filter((r:any)=>r.role!=="system");
+    expect(messages.map((r:any)=>r.role)).toEqual(["user","assistant","user"]);
+    expect(JSON.stringify(messages[1])).toContain("13 покупок на 1350");
+    expect(JSON.stringify(messages)).not.toContain(original.text);
+    expect(JSON.stringify(messages)).toContain(fresh.text);
+    const next=parseConversation(JSON.stringify(records.get(id)))!.rows.at(-1)!;
+    expect(next.historySources?.map(r=>r.rowId)).toEqual(["newer","prior"]);
+    expect(next.historySources?.[1].originRowId).toBe(saved.rows[1].id);
+    expect(next.historyCitations).toEqual([1]);
+    // Both answers depend on the first original, including one without a visible link.
+    original.version="c".repeat(64);
+    reopened.setQuestion("Повтори вычисление");
+    await reopened.send(recipient);
+    expect(transport.mock.calls[2][1].body).not.toMatch(/1350 рублей|1250 рублей/);
+  } finally {reopened?.dispose();store.dispose();grant.mockRestore();}
+});
+
 test.each(connections)("X017 %s: history pages keep distinct messages, stable citations and fresh permissions",async(provider,baseUrl,model)=>{
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const recipient={...settings,provider,baseUrl,model,allowHistory:true,id:"chosen"};
@@ -1222,7 +1271,7 @@ test("X017: a slow scan still finds matches while room and cancellation are resp
       repo.readHistory=async function*(){clock.mockReturnValue(ms);yield {excerpts:[row],incomplete:false};};
       repo.readHistorySource=async()=>row;
       const controller=new AbortController();
-      const read=historyForTurn({profile:"guest",settings:{...settings,allowHistory:true},repository:repo,currentId:"new",
+      const {approvedHistory:read}=historyForTurn({profile:"guest",settings:{...settings,allowHistory:true},repository:repo,currentId:"new",
         active:()=>true,conversations:()=>store.getSnapshot().conversations,signal:controller.signal})!;
       const result=await read("велосипед",chars);
       expect(result.rows).toHaveLength(found);

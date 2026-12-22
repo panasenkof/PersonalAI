@@ -267,15 +267,18 @@ export function prepareAgentDraft(input: DraftInputs) {
 export function prepareTurnHistory(
   current: LiveConversation,
   prompt: string,
+  checkPriorReplies=false,
 ) {
     const restricted = currentChatOnly(prompt);
     const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && !r.noteSources && !r.memory?.length && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
     const recent = current.rows.filter(r =>
-      r.role !== "info" && !r.historySources &&
+      r.role !== "info" && (!r.historySources || (checkPriorReplies && !restricted &&
+        r.role==="assistant" && !r.inboxTriageResult && !r.incompleteHistorySources && r.historySources.length>0)) &&
       !(r.role==="assistant" && r.memory?.some(m=>!m.photo) && !r.noteSources) &&
       (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8);
     const previousHistory = recent
-      .filter(r=>!r.noteSources || r.noteSources.every(n=>!n.originRowId || recent.some(o=>o.id===n.originRowId)))
+      .filter(r=>[...(r.noteSources??[]),...(r.historySources??[])].every(n=>
+        !n.originRowId || recent.some(o=>o.id===n.originRowId)))
       .map(r => {
         const role = r.role as "user" | "assistant";
         if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
@@ -289,7 +292,9 @@ export function prepareTurnHistory(
         // later removes this row there is no fallback to another list.
         const report=!restricted && r===current.rows.at(-1) && role==="assistant" &&
           noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
-        return { role, content, ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}), ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
+        return { role, content, ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
+          ...(r.historySources ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
+          ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;

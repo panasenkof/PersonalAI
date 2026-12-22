@@ -635,6 +635,27 @@ test("D04: reading the parent keeps the verified observation link through reload
   } finally {f.sql.close();}
 });
 
+test("X017: an unrelated partial note informs the model without adding a warning to the answer",async()=>{
+  const f=fixture();
+  try{
+    for (const body of ["Маяк, покупки на 1350 ₽.","Маяк, программа выставки. "+"Экспонат. ".repeat(120)])
+      await saveApprovedNote("dialogue-fixture",{title:"Маяк",body,kind:"note",section:"notes"},f.repo);
+    const text="В магазине потрачено 1350 ₽.";
+    const {answer}=await f.run("Сколько потрачено в магазине Маяк?",[
+      {tool:"list_local_notes",args:{query:"Маяк",readPage:true}},
+      {answer:text,inspect:payload=>{
+        expect(payload.messages[0].content).toContain("выборка 1 — 1 из 2");
+        expect(payload.messages[0].content).not.toContain("Экспонат");
+        expect(JSON.parse(payload.messages.at(-1).content).records).toHaveLength(2);
+      }},
+    ],[],{
+      list:(...args)=>listAllowedNotes(f.sql as never,...args),
+      verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);},
+    });
+    expect(answer.text).toBe(text);
+  }finally{f.sql.close();}
+});
+
 test.each([[60,"₽","покупок","6 000 ₽",50],[113,"литров","заправок","11 300 л",50],
   [365,"рублей","покупок","36 500 ₽",200]] as const)(
   "X007–009: %i notes across pages, amounts in %s, automatic calculation with reopenable sources",

@@ -654,7 +654,7 @@ test("paged totals: an interrupted scan stays visibly partial, even for an other
   expect(reply).not.toContain("999");
 });
 
-test("page excerpts retain a warning until the missing tail is read and verified",async()=>{
+test("the model sees partial reads until the tail is verified, without an automatic answer suffix",async()=>{
   const body="2025-02-01 оплата 100 ₽. "+"x".repeat(513);
   const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[{id:"tail",version:1}],
     hasMore:false,metadataCoverage:"complete_for_filter"});
@@ -668,8 +668,11 @@ test("page excerpts retain a warning until the missing tail is read and verified
     lookup:jest.fn(),read,list,verifyNotes:jest.fn(),propose:jest.fn()},[],[],[]);
   expect(await catalog.run("list_local_notes",{query:"Счёт",readPage:true})).toMatchObject({
     hasMore:false,records:[{status:"partial_saved_note",nextOffset:500}]});
-  expect(catalog.finalReply("Ответ.")).toContain("Прочитано не полностью");
+  expect(catalog.forRequest(1,true).correction).not.toContain("Неполное чтение");
+  expect(catalog.forRequest(1).correction).toContain("выборка 1 — 1 из 1");
+  expect(catalog.finalReply("Ответ.")).toBe("Ответ.");
   await catalog.run("read_local_note",{id:"tail",version:1,offset:500});
+  expect(catalog.forRequest(0).correction).not.toContain("Неполное чтение");
   expect(catalog.finalReply("Ответ.")).toBe("Ответ.");
 });
 

@@ -1,5 +1,6 @@
 import { bindNoteCitations } from "../article-citations";
 import { answerSources, withoutSourceLabels } from "../answer-sources";
+import { historyLinks } from "../history-sources";
 import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, verifiedReply, type ReplyFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly, declinedWrites } from "../dialogue";
@@ -227,6 +228,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       repair="used";
     }
     const privateScope=!publicOnly && !options.contextOnly && !options.skipLocalMemory;
+    if(privateScope) correction+=memory.readCoverage();
     // On the closing request, the last data may be an unsuccessful lookup
     // or an unrelated lead. Re-state the actual task at user priority, never
     // in the system prompt. No new turn, attachment, or public web payload.
@@ -313,9 +315,13 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }
     const selected = !turn.mixedArticleFilters && turn.usedSelectedArticleTool ? selectedArticleHandles() : undefined;
     const articleReadReport=articleCoverage.report(selected,"selected_saved_note_reads") ?? citedReport;
-    const historySources=options.articleSources ?? history;
+    // Keep this turn's H numbers stable. A dependency carried by an older
+    // answer is not itself a selectable citation or a new search result.
+    const inherited=options.history.flatMap(({historyReply:reply})=>reply
+      ? reply.sources.map(r=>({...r,originRowId:r.originRowId??reply.rowId})) : []);
+    const historySources=historyLinks([...(options.articleSources ?? history ?? []),...inherited]);
     const historyCitations=options.articleSources ? [] :
-      (historySources??[]).map((_,i)=>i+1).filter(i=>chosen.history.has(i));
+      (history??[]).map((_,i)=>i+1).filter(i=>chosen.history.has(i));
     const links=memoryLinks();
     if(protectedTurn)options.diagnostic?.("agent.answer_sources",{
       noteDependencies:options.noteSources?.length??0, memoryLinks:links.length,

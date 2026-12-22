@@ -61,6 +61,57 @@ test.each(providers)("%s: check actual transport with diagnostics on and off",as
 });
 
 
+const recipient={provider:"openai-compatible" as const,apiKey:"fixture",model:"fixture-model",
+  allowHistory:true,baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false};
+
+test("a reply without visible history links remains protected even with no fresh matches",async()=>{
+  const {history}=prepareTurnHistory(chat(true),prompt,true);
+  const verifyPreviousReplies=jest.fn(async()=>{});
+  const {body,events,answer}=await replay("openai-compatible",true,true,{settings:recipient,history,
+    transferAvailable:()=>true,verifyPreviousReplies,approvedHistory:async()=>({rows:[]})});
+  expect(body).toContain(previous);
+  expect(body).not.toContain("old-reply");
+  expect(verifyPreviousReplies.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(answer.historySources).toHaveLength(5);
+  expect(answer.historyCitations).toEqual([]);
+  expect(events).toHaveBeenCalledWith("llm.dispatch",expect.objectContaining({protectedHistory:true,assistants:1}));
+});
+
+test("closed access, a missing verifier or a stale note never allow replay",async()=>{
+  const {history}=prepareTurnHistory(chat(true),prompt,true);
+  const denied=async()=>{throw new Error("private-revocation");};
+  for(const extra of [
+    {verifyPreviousReplies:denied},{verifyPreviousReplies:undefined},{verifyNotes:denied},
+    {settings:{...recipient,allowHistory:false}},{prompt:"Ответь только по этому чату"},
+  ]){
+    const {body,rows}=await replay("openai-compatible",true,true,{settings:recipient,history,
+      transferAvailable:()=>true,verifyPreviousReplies:async()=>{},...extra});
+    expect(body).not.toMatch(/REPLY_CANARY|private-revocation/);
+    expect(rows.map((r:any)=>r.role)).toEqual(["user","user"]);
+  }
+});
+
+test.each(["before","after"])("a revoked prior source %s transport blocks use even alongside fresh history",async phase=>{
+  const convo=chat(true);
+  delete convo.rows[1].articleReadReport;
+  const {history}=prepareTurnHistory(convo,prompt,true);
+  const fresh={role:"user" as const,text:"Описание",conversationId:"another",rowId:"new",version:"b".repeat(64)};
+  const transport=jest.fn(async()=>({ok:true,status:200,json:async()=>({
+    choices:[{message:{role:"assistant",content:"PRIVATE_ANSWER"},finish_reason:"stop"}]})}));
+  const onText=jest.fn(),onTaskState=jest.fn();
+  let allowed=true;
+  await expect(runDirectAgent({settings:recipient,history,prompt,transferAvailable:()=>true,
+    verifyNotes:async()=>{},verifyPreviousReplies:async()=>{
+      if(!allowed || transport.mock.calls.length)throw new Error("revoked");
+    },
+    approvedHistory:async()=>{if(phase==="before")allowed=false;return {rows:[fresh]};},
+    lookup:async()=>[],propose:jest.fn(),onText,onTaskState,transport:transport as unknown as typeof fetch,
+  })).rejects.toThrow();
+  expect(transport).toHaveBeenCalledTimes(phase==="before"?0:1);
+  expect(onText).not.toHaveBeenCalled();
+  expect(onTaskState).not.toHaveBeenCalled();
+});
+
 test("revoked note sources remove only dependent messages before dispatch", async()=>{
   const {events,body}=await replay("openai-compatible",false,true,{
     verifyNotes:async()=>{throw new Error("PRIVATE_REVOKED");}

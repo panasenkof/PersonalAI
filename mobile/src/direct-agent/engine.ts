@@ -12,7 +12,8 @@ import { createToolCatalog, scopeAgentInputs, checkToolBatch } from "./tool-cata
 import { REQUEST_BUILTIN } from "./web-tools";
 import { buildAgentSystemPrompt } from "./prompt";
 import type { TaskState } from "./task-state";
-import { dialogueHistory } from "./dialogue";
+import { currentChatOnly, dialogueHistory } from "./dialogue";
+import { protectHistoryTurn } from "./history-sources";
 import { requestModel } from "./request";
 import type { Phase, XhrFactory } from "./stream";
 import type { Timeouts } from "./net";
@@ -32,7 +33,8 @@ import type { SectionActionRequest, ChatSectionProposal } from "./section-action
 import type { ContextCandidate, ConversationContext } from "./conversation-context";
 
 
-export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
+type HistoryReply = {rowId:string; sources:HistorySource[]};
+export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
@@ -61,6 +63,7 @@ export type DirectAgentOptions = {
   refineHistory?: (query:string,nextPage?:boolean) => Promise<{evidence?:string; incomplete:boolean; more?:boolean}>;
   /** Installed internally only after prior messages are actually selected. */
   verifyHistory?: () => Promise<void>;
+  verifyPreviousReplies?: (replies:HistoryReply[])=>Promise<void>;
   /** One fresh set per turn, separate from the display limit on memory links. */
   verifyNotes?: (refs:ChatNoteSource[])=>Promise<void>;
   /** Undefined result until a count or page (including an empty one) is used. */
@@ -234,19 +237,40 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   options = { ...options, prompt, attachments, noteSources:undefined };
   // Only reintroduce a dependent answer after checking every underlying
   // record. Preserve independent messages even if an old source is gone.
-  if(options.history.some(turn=>turn.noteSources)) {
+  let removedByHistoryCheck=0;
+  if(options.history.some(turn=>turn.noteSources || turn.historyReply)) {
     const history:AgentTurn[]=[];
+    const replies:HistoryReply[]=[];
+    const verify=options.verifyPreviousReplies;
     for(const turn of options.history) {
       if(turn.noteSources) {
         if(!options.verifyNotes || !turn.noteSources.length) continue;
         try { await options.verifyNotes(turn.noteSources); } catch { continue; }
       }
+      if(turn.historyReply) {
+        const reply=turn.historyReply;
+        if(!verify || !settings.allowHistory || currentChatOnly(prompt) || turn.role!=="assistant" || !reply.sources.length) {
+          removedByHistoryCheck++;
+          continue;
+        }
+        try { await verify([reply]); } catch { removedByHistoryCheck++; continue; }
+        replies.push(reply);
+      }
       history.push(turn);
     }
     options.history=history;
+    if(replies.length && verify) {
+      const prior=options;
+      options={...prior,verifyHistory:async()=>{
+        await prior.verifyHistory?.();
+        await verify(replies);
+      }};
+      protectHistoryTurn(options,prior);
+    }
   }
   options.diagnostic?.("agent.history", {
-    removedByScope: historyInput - scopedHistory, removedByNoteCheck: scopedHistory - options.history.length,
+    removedByScope: historyInput - scopedHistory, removedByNoteCheck: scopedHistory - options.history.length - removedByHistoryCheck,
+    removedByHistoryCheck,
     validatedTurns: options.history.length, validatedRoles: options.history.map(t => t.role),
     lastHasReport: Boolean(options.history.at(-1)?.articleReadReport),
   });
