@@ -232,7 +232,7 @@ export async function loadDirectConnections(profile: string, activeOnly=false): 
     for (const id of activeOnly ? [index.activeId] : index.ids) {
       const stored = await SecureStore.getItemAsync(connectionKey(profile, index.generation, id));
       if (!stored) throw new Error("connection_missing");
-      const item = JSON.parse(stored) as DirectConnection & { credentialIdentity?: string };
+      const item = JSON.parse(stored) as DirectConnection & { credentialIdentity?: string; historyScope?:string };
       const [savedApiKey, savedSearch] = await Promise.all([
         SecureStore.getItemAsync(connectionKey(profile, index.generation, id) + ".api"),
         SecureStore.getItemAsync(connectionKey(profile, index.generation, id) + ".search"),
@@ -243,7 +243,9 @@ export async function loadDirectConnections(profile: string, activeOnly=false): 
       connections.push({
         id, name: String(item.name || "Модель").slice(0, 60), provider, baseUrl,
         model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), allowWeb: item.allowWeb === true,
-        ...(item.allowHistory === true && item.credentialIdentity === identityOf({provider,baseUrl}) ? {allowHistory:true} : {}),
+        // Earlier grants explicitly allowed at most five excerpts per answer.
+        ...(item.allowHistory === true && item.historyScope==="pages" &&
+          item.credentialIdentity === identityOf({provider,baseUrl}) ? {allowHistory:true} : {}),
         searchProvider: search.provider, searchFolderId: validFolder(item.searchFolderId),
         apiKey: item.credentialIdentity === identityOf({ provider, baseUrl }) ? savedApiKey || "" : "",
         ...(() => {
@@ -339,7 +341,7 @@ async function writeConnections(profile:string,value:DirectConnections,source?:"
           from.baseUrl!==to.baseUrl || from.model!==to.model)await SecureStore.deleteItemAsync(termsGrantKey(profile));
     }
   const records=validated.map(({apiKey,webSearchKey,searchKeys,searchSecret,...metadata})=>
-    ({id:metadata.id,metadata:JSON.stringify(metadata),apiKey,searchSecret}));
+    ({id:metadata.id,metadata:JSON.stringify({...metadata,historyScope:metadata.allowHistory?"pages":undefined}),apiKey,searchSecret}));
   await publishConnections(profile,previous,value.activeId,records,current);
 }
 
@@ -416,7 +418,8 @@ export async function saveHistoryGrant(profile:string,view:HistoryRecipients,id:
           const key=connectionKey(profile,saved.generation,entry);
           const [raw,apiKey,searchSecret]=await Promise.all(["",".api",".search"].map(s=>SecureStore.getItemAsync(key+s)));
           if(!raw) throw changed();
-          const metadata=entry===id ? JSON.stringify({...JSON.parse(raw),allowHistory:allowed || undefined}) : raw;
+          const metadata=entry===id ? JSON.stringify({...JSON.parse(raw),allowHistory:allowed || undefined,
+            historyScope:allowed?"pages":undefined}) : raw;
           records.push({id:entry,metadata,apiKey,searchSecret});
         }
         await publishConnections(profile,previous,saved.activeId,records,current);

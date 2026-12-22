@@ -89,6 +89,18 @@ describe("one key per search service", () => {
   });
 });
 
+test("a legacy five-excerpt grant cannot enable paging without renewed permission",async()=>{
+  const a={...newDirectConnection("openai","a"),apiKey:"k",allowHistory:true};
+  await saveDirectConnections("guest",{activeId:a.id,connections:[a]},"owner");
+  const key=[...vault.keys()].find(k=>k.endsWith(".a"))!;
+  vault.set(key,JSON.stringify({...JSON.parse(vault.get(key)!),historyScope:undefined}));
+  const view=await loadHistoryRecipients("guest");
+  expect(view.recipients[0].allowed).toBe(false);
+  expect(await historyGrantActive("guest",a)).toBe(false);
+  await saveHistoryGrant("guest",view,a.id,true,()=>true);
+  expect(await historyGrantActive("guest",a)).toBe(true);
+});
+
 test("history only changes one stored grant even with broken unrelated search and stale editors",async()=>{
   const a={...newDirectConnection("openai","a"),apiKey:"private-key-a",allowHistory:true};
   const b={...newDirectConnection("anthropic","b"),apiKey:"private-key-b",allowHistory:true};

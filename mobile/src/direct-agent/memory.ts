@@ -27,10 +27,7 @@ export async function verifyNoteSources(profile:string,refs:readonly import("../
     throw new Error("Запись изменилась или недоступна. Повторите вопрос.");
 }
 
-/** Return complete ordinary notes when possible, but bound the total data sent to an external LLM. */
-const FULL_NOTE_CHARS = 12_000;
-const MAX_CONTEXT_NOTE_CHARS = 24_000;
-const EXCERPT_CHARS = 900;
+import { EXCERPT_CHARS, SEARCH_PAGE_CHARS, SEARCH_PAGE_SIZE, searchWindow } from "./search-window";
 export { FACT_TOOL_NAME, KIND_NAMES, PROPOSABLE_KINDS, factProposal } from "./fact-tool";
 export type { MemorySection, NoteProposal, ProposableKind } from "./fact-tool";
 
@@ -118,12 +115,12 @@ export async function searchApprovedNotes(
     const standards=standardCollectionIds(collections);
     if(!standards.size)return [];
     const hits=await db.searchMemory(query,{
-      collectionIds:[...standards],sensitivities:["standard","inherit"],limit:12,
+      collectionIds:[...standards],sensitivities:["standard","inherit"],limit:SEARCH_PAGE_SIZE,
       ...(values&&space?{vector:{model:space,values}}:{}),
     });
     const allowed=hits.filter(({entity})=>standards.has(entity.collection_id)&&
       entity.record_status==="active"&&["standard","inherit"].includes(entity.sensitivity));
-    let remaining=MAX_CONTEXT_NOTE_CHARS;
+    let remaining=SEARCH_PAGE_CHARS;
     const snippets:MemorySnippet[]=[];
     const ids=searchIdentifiers(query);
     for (const [index,{entity,chunk}] of allowed.entries()) {
@@ -134,11 +131,8 @@ export async function searchApprovedNotes(
       if(range===null && !match)continue;
       const visible=range===undefined ? original||body : range ? body.slice(range.start,range.end) : "";
       remaining-=match?.eventText.length || 0;
-      const available=Math.max(0,remaining-(allowed.length-index-1)*EXCERPT_CHARS);
-      const complete=range===undefined&&body.length<=FULL_NOTE_CHARS&&body.length<=available;
-      const at=complete ? -1 : evidenceOffset(visible,ids);
-      const start=Math.max(0,at-240);
-      const text=complete?body:visible.slice(start,start+Math.min(EXCERPT_CHARS,available));
+      const {text,complete,start}=searchWindow(body,visible,range===undefined,remaining,
+        allowed.length-index-1,()=>evidenceOffset(visible,ids));
       // A hit in the tail of a 60k note must not force the LLM to read from
       // offset zero blindly. Only advertise a source offset if exact text occurs
       // in the saved body, never fabricate coordinates for derived text/OCR.

@@ -1,32 +1,33 @@
 import type { DirectAgentOptions } from "./engine";
 import type { HistoryExcerpt, HistorySource } from "./conversations";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
+import { FULL_RESULT_CHARS, SEARCH_PAGE_CHARS } from "./search-window";
 
-export const HISTORY_CHARS = 480;
-export const HISTORY_LIMIT = 5;
+const sourceKey=(row:HistorySource)=>JSON.stringify([row.conversationId,row.rowId]);
 export const HISTORY_PARTIAL = "Проверена только часть прошлых бесед. Важные сведения могли остаться за пределами поиска.";
 
 /** Never restore cached text or trust source objects supplied by a model. */
 export function historyLinks(rows:readonly HistorySource[]):HistorySource[] {
   const links:HistorySource[]=[];
+  const seen=new Set<string>();
   for (const row of rows) {
     if (!row || typeof row.conversationId!=="string" || !row.conversationId || row.conversationId.length>128 ||
         typeof row.rowId!=="string" || !row.rowId || row.rowId.length>128 ||
         (row.role!=="user" && row.role!=="assistant") ||
         typeof row.version!=="string" || !/^[a-f0-9]{64}$/.test(row.version) ||
-        links.some(link=>link.conversationId===row.conversationId && link.rowId===row.rowId)) continue;
+        seen.has(sourceKey(row))) continue;
+    seen.add(sourceKey(row));
     const {conversationId,rowId,role,version}=row;
     links.push({conversationId,rowId,role,version});
-    if (links.length===HISTORY_LIMIT) break;
   }
   return links;
 }
 
 /** Input is bounded, authorized and in repository order (latest first per
  * conversation). Never imply chronological order across different chats. */
-function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly HistorySource[]) {
+function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly HistorySource[],skip=0) {
   const excerpts=rows.filter(row=>row && typeof row.text==="string" &&
-    row.text.trim() && row.text.length<=HISTORY_CHARS);
+    row.text.trim() && row.text.length<=FULL_RESULT_CHARS);
   const ordered=historyLinks(excerpts);
   // A refinement can find a newer message. Its position changes, but a
   // citation already sent to the model must still open the same original.
@@ -39,8 +40,9 @@ function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly Histor
   const groups=new Map<string,number>();
   for (const {conversationId} of links)
     if (!groups.has(conversationId)) groups.set(conversationId,groups.size+1);
-  const entries=ordered.map(({conversationId,rowId,version,role})=>{
+  const entries=ordered.flatMap(({conversationId,rowId,version,role})=>{
     const index=links.findIndex(r=>r.conversationId===conversationId && r.rowId===rowId);
+    if(index<skip) return [];
     const excerpt=excerpts.find(row=>row.conversationId===conversationId && row.rowId===rowId && row.version===version)!;
     return {источник:index+1,беседа:groups.get(conversationId),
       автор:role==="user" ? "пользователь" : "помощник",
@@ -71,24 +73,31 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   let incomplete=false;
   if (room<1) return;
   const links:HistorySource[]=[];
+  let more=false;
   const resolve=async(query?:string)=>{
     if (!current()) throw new HistoryAccessError();
-    const result=await read(query,room).catch(()=>{throw new HistoryAccessError();});
+    const result=await read(query,links.length?SEARCH_PAGE_CHARS:room).catch(()=>{throw new HistoryAccessError();});
     if (!current()) throw new HistoryAccessError();
-    incomplete ||= Boolean(result.incomplete);
-    return historyEvidence(result.rows,links);
+    if (query!==undefined) {
+      incomplete ||= Boolean(result.incomplete);
+      more=!!result.more;
+      options.diagnostic?.("history.search",{messages:result.rows.length,
+        conversations:new Set(result.rows.map(r=>r.conversationId)).size,
+        pageMessages:result.rows.length-links.length,more,incomplete});
+    }
+    return result.rows;
   };
   const lastUser=options.history.filter(t=>t.role==="user").at(-1)?.content;
   const query=[options.prompt,options.taskState?.selection,options.taskState?.goal,lastUser?.slice(-500),
     ...options.attachments?.filter(a=>a.kind==="text").map(a=>a.data.slice(0,512))||[]].filter(Boolean).join(" ");
-  let evidence=prefetch ? await resolve(query) : undefined;
+  let previous=query;
+  let evidence=prefetch ? historyEvidence(await resolve(query),links) : undefined;
   const guarded:DirectAgentOptions={...options};
   const protect=()=>{
     if (!evidence) return;
-    if (evidence.links.length===HISTORY_LIMIT) guarded.refineHistory=undefined;
     links.splice(0,links.length,...evidence.links);
     guarded.verifyHistory=async()=>{
-      if (JSON.stringify(await resolve())!==JSON.stringify(evidence)) throw new HistoryAccessError();
+      if (JSON.stringify(historyEvidence(await resolve(),links))!==JSON.stringify(evidence)) throw new HistoryAccessError();
     };
     protectHistoryTurn(guarded,options);
   };
@@ -98,15 +107,18 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     attempted.add(key(query));
     attempted.add(key(options.prompt));
   }
-  guarded.refineHistory=async value=>{
-    const term=key(value);
-    if (!attempted.has(term) && links.length<HISTORY_LIMIT) {
-      attempted.add(term);
-      const next=await resolve(term);
+  guarded.refineHistory=async (value,nextPage)=>{
+    const term=nextPage ? previous : key(value);
+    if (nextPage ? more : !attempted.has(term)) {
+      previous=term;
+      attempted.add(key(term));
+      const rows=await resolve(term);
+      const next=historyEvidence(rows,links);
       if (next && next.links.length>links.length) {
+        const page=historyEvidence(rows,links,links.length);
         evidence=next;
         protect();
-        return {evidence:next.text,incomplete};
+        return {evidence:page?.text,incomplete:incomplete||more,more};
       }
     }
     guarded.refineHistory=undefined;
@@ -114,7 +126,8 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   };
   protect();
   // Coverage belongs to the evidence, never to an unrelated chat message.
-  const limit=incomplete && evidence ? "\nВыборка неполная. Уточни границы, только если они влияют на вывод." : "";
+  const limit=(more ? "\nmore=true. Для полного списка продолжи search_conversation_history с nextPage=true и пустым query." : "")+
+    (incomplete ? "\nПрошлые беседы проверены частично. Учти это, если от полноты зависит вывод." : "");
   return {text:(evidence?.text ?? "")+limit,links,protect:()=>guarded};
 }
 

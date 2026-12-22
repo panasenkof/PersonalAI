@@ -1,6 +1,6 @@
 import { segmentSource, type NoteSource } from "../local-memory/types";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
-import { HISTORY_CHARS, HISTORY_PARTIAL, historyLinks } from "./history-sources";
+import { HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
@@ -125,12 +125,13 @@ export type HistoryReadScope = {
 export type HistorySource = {
   conversationId:string; rowId:string; role:"user"|"assistant"; version:string;
 };
-export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true};
+export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true; startChar?:number};
 export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean};
 
 export interface ConversationRepository {
   readHistory?(scope:HistoryReadScope):AsyncGenerator<HistoryPage>;
   readHistorySource?(scope:HistoryReadScope,source:HistorySource):Promise<HistoryExcerpt|undefined>;
+  readHistorySources?(scope:HistoryReadScope,sources:readonly HistorySource[]):Promise<HistoryExcerpt[]>;
   load(): Promise<SavedConversation[]>;
   save(conversation: SavedConversation): Promise<void>;
   remove(id: string): Promise<void>;
@@ -359,10 +360,9 @@ export function parseConversation(json: string): SavedConversation | null {
 
 // Local read ceiling, not a provider context allowance. Reject oversized
 // snapshots inside SQLite before they can cross the device bridge.
-const HISTORY_CONVERSATIONS = 32;
 const HISTORY_PAGE_SIZE = 4;
 const HISTORY_SNAPSHOT_BYTES = 512 * 1024;
-const HISTORY_ROWS = 24;
+const DIGEST_BATCH_SIZE = 24;
 type HistorySnapshot = {id:string; updated_at:string; snapshot:string|null};
 
 /** Old records did not have per-message timestamps. A conversation timestamp
@@ -387,17 +387,13 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     seen.add(row.id);
   }
   const pending:Promise<HistoryExcerpt>[]=[];
-  let remaining = HISTORY_ROWS;
   for (let i=snapshot.rows.length-1; i>=0; i--) {
+    if (scope.signal.aborted) return;
     const row = snapshot.rows[i];
     if (opening && row?.id!==opening.rowId) continue;
     if (!row || typeof row.id!=="string" || !row.id || row.id.length>128 || repeated.has(row.id) ||
         typeof row.text!=="string" || !row.text.trim() ||
         !plainHistoryMessage(row) || !scope.canRead(profile,source.id,row.id)) continue;
-    if (!remaining) { page.incomplete=true; break; }
-    remaining--;
-    const truncated = !opening && row.text.length>HISTORY_CHARS;
-    if (truncated) page.incomplete=true;
     // Hash the entire original, including any text beyond the excerpt. A
     // change to unrelated drafts or the chat's sort timestamp does not matter.
     // Keep the original digest for undated rows so old citations still open.
@@ -406,9 +402,10 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
       JSON.stringify([profile,source.id,row.id,row.role,row.text,...(sentAt ? [sentAt] : [])])).then(version=>({
         conversationId:source.id,rowId:row.id,role:row.role,version,
         ...(sentAt ? {sentAt} : {}),
-        text:truncated ? row.text.slice(0,HISTORY_CHARS).replace(/[\uD800-\uDBFF]$/,"") : row.text,
-        ...(truncated ? {truncated:true as const} : {}),
+        text:row.text,
       })));
+    if (!opening && pending.length===DIGEST_BATCH_SIZE)
+      page.excerpts.push(...await Promise.all(pending.splice(0)));
   }
   for (const item of await Promise.all(pending)) {
     if (opening && (opening.version!==item.version || opening.role!==item.role)) continue;
@@ -423,17 +420,15 @@ async function* readHistory(profile:string,scope:HistoryReadScope,opening?:Histo
   // The iterator owns the continuation. A new task cannot supply a cursor
   // from another profile. Recheck permissions before each page and after IO.
   const allowed = new Set<string>();
-  let clipped = false;
   for (const id of scope.conversationIds) {
     if (!active()) return;
     if (opening && id!==opening.conversationId) continue;
     if (!id || id.length>128 || id===currentId || allowed.has(id) || !canRead(profile,id)) continue;
-    if (allowed.size===HISTORY_CONVERSATIONS) {clipped=true; break;}
     allowed.add(id);
   }
   let cursor:Pick<HistorySnapshot,"id"|"updated_at"> | undefined;
   while (active() && allowed.size) {
-    const page:HistoryPage = {excerpts:[],incomplete:clipped};
+    const page:HistoryPage = {excerpts:[],incomplete:false};
     const batch:HistorySnapshot[] = await withLocalMemoryDatabase(profile,async db=>{
       const ids = [...allowed].filter(id=>canRead(profile,id));
       if (!active() || !ids.length) return [];
@@ -468,6 +463,20 @@ export function conversationRepository(profile: string, onSkipped?: (count: numb
     readHistory:(scope:HistoryReadScope)=>readHistory(profile,scope),
     async readHistorySource(scope:HistoryReadScope,source:HistorySource) {
       for await (const page of readHistory(profile,scope,source)) return page.excerpts[0];
+    },
+    // Revalidate all pages before each transfer, once per chat instead of once
+    // per citation. The caller checks the full version and the exact excerpt.
+    async readHistorySources(scope:HistoryReadScope,sources:readonly HistorySource[]) {
+      const requested=new Map<string,Set<string>>();
+      for (const {conversationId,rowId} of sources) {
+        if (!requested.has(conversationId)) requested.set(conversationId,new Set());
+        requested.get(conversationId)!.add(rowId);
+      }
+      const rows:HistoryExcerpt[]=[];
+      const canRead:HistoryReadScope["canRead"]=(owner,id,rowId)=>
+        requested.has(id) && (!rowId || requested.get(id)!.has(rowId)) && scope.canRead(owner,id,rowId);
+      for await (const page of readHistory(profile,{...scope,canRead})) rows.push(...page.excerpts);
+      return rows;
     },
     load: () => withLocalMemoryDatabase(profile, async db => {
       const rows = await db.getAllAsync<{ snapshot_json: string }>(
