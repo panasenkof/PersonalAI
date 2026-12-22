@@ -1,4 +1,4 @@
-/** Android system exit history. No automatic transfer or persistence.
+/** Android system exit history. The native module remembers cleared exit IDs.
  * Diagnostic traces can contain private information: share only on explicit tap.
  */
 import { requireOptionalNativeModule } from "expo-modules-core";
@@ -13,8 +13,14 @@ export type AndroidCrash = {
   importance: number;
   description: string;
 };
+export type AndroidCrashHistory = {
+  reports: AndroidCrash[];
+  revision: string;
+  hasFiles: boolean;
+};
 type NativeCrash = {
-  recentCrashes(limit: number): unknown;
+  crashHistory(): unknown;
+  clearCrashHistory(revision: string): Promise<boolean>;
   getCrashReport(timestamp: number): unknown;
 };
 
@@ -23,7 +29,6 @@ function bridge(): NativeCrash | null {
     ? requireOptionalNativeModule<NativeCrash>("PersaiCrashDiagnostics")
     : null;
 }
-export function systemCrashDiagnosticsAvailable(): boolean { return bridge() !== null; }
 
 export function validateAndroidCrash(value: unknown): AndroidCrash | null {
   if (!value || typeof value !== "object") return null;
@@ -37,12 +42,29 @@ export function validateAndroidCrash(value: unknown): AndroidCrash | null {
     description: row.description.slice(0, 500) };
 }
 
-export function recentAndroidCrashes(): AndroidCrash[] {
+export function readAndroidCrashHistory(): AndroidCrashHistory | null {
   const native = bridge();
-  if (!native) return [];
-  const received = native.recentCrashes(10);
-  if (!Array.isArray(received)) throw new Error("invalid_android_crash_list");
-  return received.map(validateAndroidCrash).filter((row): row is AndroidCrash => row !== null);
+  if (!native) return null;
+  const received = native.crashHistory() as Partial<AndroidCrashHistory> | null;
+  if (!Array.isArray(received?.reports) || typeof received.revision !== "string" ||
+      !received.revision || typeof received.hasFiles !== "boolean") {
+    throw new Error("invalid_android_crash_list");
+  }
+  const reports = received.reports.map(row => {
+    const checked = validateAndroidCrash(row);
+    // Never offer to clear a scope with an unrecognised, invisible report.
+    if (!checked) throw new Error("invalid_android_crash");
+    return checked;
+  });
+  return { reports, revision: received.revision, hasFiles: received.hasFiles };
+}
+
+export async function clearAndroidCrashHistory(revision: string): Promise<void> {
+  const native = bridge();
+  if (!native || !revision) throw new Error("system_crash_diagnostics_unavailable");
+  const cleared = await native.clearCrashHistory(revision);
+  if (cleared === false) throw new Error("ANDROID_CRASHES_CHANGED");
+  if (cleared !== true) throw new Error("android_crash_clear_failed");
 }
 
 export async function shareAndroidCrashReport(crash: AndroidCrash, buildSha?: string): Promise<void> {
