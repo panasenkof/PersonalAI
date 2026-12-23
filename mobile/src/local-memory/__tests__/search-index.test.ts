@@ -1,6 +1,6 @@
 import { contentHash, matchingSnippets, searchIdentifiers } from "../query";
 import { chunkText, defaultKind, normalizeAlias } from "../search-index";
-import { foldText, ftsPhrase, searchSteps } from "../query";
+import { fleetingStem, foldText, ftsPhrase, searchSteps, wordStem } from "../query";
 
 test("chunks keep paragraphs together and never exceed the limit", () => {
   expect(chunkText("")).toEqual([]);
@@ -103,4 +103,16 @@ test("source constraints preserve comparisons without turning dates, units or un
   expect(matchingSnippets("Вроде PV-005 с опечаткой",snippets)).toEqual(snippets);
   expect(searchIdentifiers("В декабре 2024 было 35кг. Если не найдёшь AB-77, скажи.")).toEqual([]);
   expect(matchingSnippets("сравни PV-2025 и PV-05",snippets)).toEqual(snippets);
+});
+
+test("a fleeting vowel gives one key and searches both forms",()=>{
+  for(const [full,short] of [["котёл","котла"],["подарок","подарка"],["огурец","огурца"],["кошек","кошка"]])
+    expect(fleetingStem(wordStem(full))).toBe(fleetingStem(wordStem(short)));
+  expect(fleetingStem("дом")).toBe("дом");
+  expect(fleetingStem("лед")).toBe("лед");
+  const prefixes=(q:string)=>searchSteps(q).filter(s=>s.prefix).map(s=>s.term);
+  expect(prefixes("котёл")).toContain("котл");
+  expect(prefixes("котла")).toContain("котел");
+  expect(prefixes("подарка")).toContain("подарок");
+  expect(prefixes("машину")).toEqual(["машин"]);
 });

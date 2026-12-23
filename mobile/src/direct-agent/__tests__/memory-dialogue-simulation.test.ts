@@ -1053,3 +1053,14 @@ test("X006: a partial search page carries no limit warning",async()=>{
     expect(JSON.stringify(transport.mock.calls.map(c=>c[1].body))).not.toMatch(/limitReached|Показаны первые/);
   }finally{f.sql.close();}
 });
+
+test("X006: either form of a noun with a fleeting vowel finds the same records",async()=>{
+  const f=fixture();
+  try{
+    for(const [title,body] of [["Весна","Котёл барахлит."],["Лето","У котла заменили датчик."],["Осень","В котле снова 1,4 бар."],["Прочее","Котлета по-киевски. Кот спит."]])
+      await saveApprovedNote("dialogue-fixture",{title,body},f.repo);
+    for(const query of ["котёл","котла"])
+      // A shared prefix («котлета») may also match, as it already did for «котла».
+      expect((await f.lookup(query)).map(n=>n.title)).toEqual(expect.arrayContaining(["Весна","Лето","Осень"]));
+  }finally{f.sql.close();}
+});
