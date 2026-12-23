@@ -137,6 +137,46 @@ export async function readApprovedObservations(db:SqliteMemoryRepository,id:stri
   return {entries,partial,hasMore:false};
 }
 
+/** Earlier texts of one current note, newest first, from the same revision
+ * journal that the note screen shows. Read only. An earlier text needs the
+ * access of its own time too: a passage once kept in a closed section stays closed. */
+export async function readApprovedVersions(db:SqliteMemoryRepository,id:string,version:number,
+  owner:string,budget:number) {
+  if(!await db.noteSourcesCurrent([{id,version}]))throw new Error("memory_read_not_available");
+  const allowed=standardCollectionIds(await db.listCollections());
+  const states=(await db.revisions("entity",id)).map(({before_state,created_at})=>{
+    // The bulk journal keeps the stored row, the editor keeps the record.
+    const state=before_state as Partial<EntityRecord> & {payload_json?:string};
+    return {...state,replacedAt:created_at,
+      payload:state.payload ?? JSON.parse(state.payload_json ?? "{}") as Record<string,unknown>};
+  }).reverse();
+  let later=memoryText((await db.entity(id))!.payload),remaining=budget;
+  let partial=states.length<version-1;
+  const entries:{version:number;content:string;recordedAt?:string;replacedAt?:string;excerptOnly?:true}[]=[];
+  for(const state of states) {
+    const body=memoryText(state.payload),next=later;
+    later=body;
+    // Moves, titles and index hints also write a revision without a new text.
+    if(body===next || !body.trim())continue;
+    const range=contactExcerpt(body,owner);
+    if(!allowed.has(state.collection_id ?? "") || !["standard","inherit"].includes(state.sensitivity ?? "") ||
+       range===null || entries.length>=SEARCH_PAGE_SIZE || remaining<Math.min(body.length,EXCERPT_CHARS)) {
+      partial=true;
+      continue;
+    }
+    const visible=range ? body.slice(range.start,range.end) : body;
+    let changed=0;
+    while(changed<visible.length && visible[changed]===next[changed])changed++;
+    const {text,complete}=searchWindow(body,visible,!range,remaining,0,()=>changed);
+    remaining-=text.length;
+    if(!complete)partial=true;
+    entries.push({version:Number(state.record_version),content:text,...(complete?{}:{excerptOnly:true as const}),
+      ...(isRecordedInstant(state.updated_at ?? "")?{recordedAt:state.updated_at}:{}),
+      ...(isRecordedInstant(state.replacedAt)?{replacedAt:state.replacedAt}:{})});
+  }
+  return {entries,partial};
+}
+
 export async function searchApprovedNotes(
   profile: string,
   query: string,

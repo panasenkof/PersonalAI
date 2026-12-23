@@ -125,6 +125,7 @@ export function memoryTools(
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const readEvents=options.verifyNotes && options.verifyCatalog && options.readObservations;
+  const readVersions=options.verifyNotes && options.readVersions;
   // A continuation belongs to this note and this turn. Never persist page text.
   const eventPages=new Map<string,{version:number;nextOffset?:number;partial:boolean}>();
   const citations:CatalogHandle[]=[];
@@ -350,7 +351,7 @@ export function memoryTools(
         return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))),
           ...(matches.length>=SEARCH_PAGE_SIZE && options.list?{limitReached:true,hint:SEARCH_LIMIT_HINT}:{}), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
-              ...(readEvents?{observations:one.event?true:null}:{}),
+              ...(readEvents?{observations:one.event?true:null}:{}),...(readVersions?{versions:null}:{}),
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
           : {}) };
       }, verify: r => Array.isArray(r.notes) ? r.notes.length ? "found" : "empty" : "failed" },
@@ -369,18 +370,22 @@ export function memoryTools(
             required:["exclude","format"],additionalProperties:false}}:{}),
           ...(readEvents?{observations:{type:["boolean","null"],description:
             "true — текстовые наблюдения одной записи. Один id/version, без периода, offset=0, далее nextOffset. Одинаковый observation объединяет фрагменты события. При partial=true укажи пропуски. Цитируй linkAs. Для чтения самой заметки null."}}:{}),
+          ...(readVersions?{versions:{type:["boolean","null"],description:
+            "true — прежние тексты одной записи с version больше 1, от новых к старым. Один id/version, остальные поля null. recordedAt и replacedAt — время записи и замены текста, не дата события. Замена не говорит, была ли это поправка или смена состояния. При partial=true укажи пропуски. Для чтения самой записи null."}}:{}),
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(readEvents?["observations"]:[]),...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(readEvents?["observations"]:[]),...(readVersions?["versions"]:[]),...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
         } };
       },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
         if(args.observations!=null && (typeof args.observations!=="boolean" ||
           (args.observations && (args.totals!=null || args.shown!=null))))return {error:"invalid_memory_read_request"};
+        if(args.versions!=null && (typeof args.versions!=="boolean" ||
+          (args.versions && (args.totals!=null || args.shown!=null || args.observations===true))))return {error:"invalid_memory_read_request"};
         if(args.correction!=null)return {error:"invalid_memory_read_request"};
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
@@ -393,6 +398,17 @@ export function memoryTools(
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
           return { error: "invalid_memory_read_request" };
         const {periodFrom,periodBefore}=args;
+        if(args.versions===true){
+          if(!readVersions || args.id!==id || turn.noteHandles.get(id)!==version || offset!==0 ||
+             args.additional!=null || periodFrom!=null || periodBefore!=null)
+            return {error:"invalid_memory_read_request"};
+          const ref={id,version:Number(version)};
+          const page=await readVersions(id,ref.version,Number(args.budget??6000));
+          turn.trackNote(ref);
+          // The source opens the current note, where the owner sees the same journal.
+          return {scope:"note_versions",...ref,...page,
+            ...(page.entries.length?{linkAs:rememberSource({...ref,title:"История записи",via:"assistant"})}:{})};
+        }
         if(args.observations===true){
           const prior=eventPages.get(id);
           if(!readEvents || args.id!==id || turn.noteHandles.get(id)!==version ||
@@ -435,7 +451,7 @@ export function memoryTools(
         return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => r.scope==="note_observations" && Array.isArray(r.entries)
+      verify: (r: Record<string, unknown>) => (r.scope==="note_observations" || r.scope==="note_versions") && Array.isArray(r.entries)
         ? (r.entries.length?"read" as const:"empty" as const) : (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :

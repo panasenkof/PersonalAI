@@ -117,6 +117,9 @@ export type DirectAgentOptions = {
   read?: (id: string, version: number, offset?: number, budget?: number) => Promise<Record<string, unknown>>;
   readObservations?: (id:string,version:number,offset:number,budget:number) =>
     ReturnType<typeof import("./memory").readApprovedObservations>;
+  /** Earlier texts of the same current note. */
+  readVersions?: (id:string,version:number,budget:number) =>
+    ReturnType<typeof import("./memory").readApprovedVersions>;
   /** List metadata/short previews from source-attached extraction records for
    * an already authorized record/version; all ACL checks repeat on the phone. */
   /** Searches only FTS-indexed source segments that independently pass note ACL. */

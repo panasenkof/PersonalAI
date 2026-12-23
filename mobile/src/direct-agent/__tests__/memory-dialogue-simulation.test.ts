@@ -6,7 +6,7 @@
  */
 import {createCatalogGuard,listAllowedNotes} from "../../local-memory/agent-catalog";
 import {runDirectAgent} from "../engine";
-import {saveApprovedNote,searchApprovedNotes,readApprovedNote,readApprovedObservations,verifyNoteSources} from "../memory";
+import {saveApprovedNote,searchApprovedNotes,readApprovedNote,readApprovedObservations,readApprovedVersions,verifyNoteSources} from "../memory";
 import {noteSourcePassage} from "../../screens/noteSourcePassage";
 import {SqliteMemoryRepository} from "../../local-memory/repository";
 import {authorizeLocalMemorySession, revokeLocalMemorySession, SCHEMA_SQL} from "../../local-memory/storage";
@@ -1062,5 +1062,68 @@ test("X006: either form of a noun with a fleeting vowel finds the same records",
     for(const query of ["котёл","котла"])
       // A shared prefix («котлета») may also match, as it already did for «котла».
       expect((await f.lookup(query)).map(n=>n.title)).toEqual(expect.arrayContaining(["Весна","Лето","Осень"]));
+  }finally{f.sql.close();}
+});
+
+test("X006: the model reads earlier texts of an edited note through read_local_note, the search still shows only the current one",async()=>{
+  const f=fixture(),prompt="Какой номер Ирис был раньше?";
+  try{
+    const id=await saveApprovedNote("dialogue-fixture",{title:"Ирис",body:"Рабочий номер 771905."},f.repo);
+    const edit=async(version:number,patch:Record<string,unknown>)=>
+      f.repo.reviseEntity(id,version,{...(await f.repo.entity(id))!.payload,...patch},"Правка");
+    await edit(1,{body:"Рабочий номер 772006."});
+    await edit(2,{title:"Ирис, доставка"});
+    await edit(3,{body:"Рабочий номер 773300."});
+    const readVersions=jest.fn((id:string,version:number,budget:number)=>readApprovedVersions(f.repo,id,version,prompt,budget));
+    const args={id,version:4,versions:true,additional:null,periodFrom:null,periodBefore:null,offset:null,budget:null};
+    const last=(payload:any)=>JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+    const {answer}=await f.run(prompt,[
+      {tool:"search_local_notes",args:{query:"Ирис"}},
+      {tool:"read_local_note",args:{...args,version:3},inspect:payload=>{
+        expect(JSON.stringify(last(payload))).not.toMatch(/771905|772006/);
+      }},
+      {tool:"read_local_note",args,inspect:payload=>expect(last(payload)).toMatchObject({error:"invalid_memory_read_request"})},
+      {answer:"Раньше был 772006, до него 771905. [[M1]]",inspect:payload=>{
+        const page=last(payload);
+        expect(page).toMatchObject({scope:"note_versions",id,version:4,partial:false,outcome:"read",linkAs:"[[M1]]"});
+        // The title change is not another text.
+        expect(page.entries.map((e:any)=>[e.version,e.content])).toEqual([[3,"Рабочий номер 772006."],[1,"Рабочий номер 771905."]]);
+        expect(page.entries.every((e:any)=>e.recordedAt && e.replacedAt)).toBe(true);
+      }},
+    ],[],{readVersions,verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);}});
+    expect(readVersions).toHaveBeenCalledTimes(1);
+    expect(answer.memory?.map(m=>[m.id,m.version])).toEqual([[id,4]]);
+    expect((await f.repo.entity(id))!.record_version).toBe(4);
+  }finally{f.sql.close();}
+});
+
+test("X006: an earlier text keeps the access and contact limits of its own time",async()=>{
+  const f=fixture();
+  try{
+    const closed=await f.repo.createCollection({name:"Личное",slug:"private",sensitivity:"sensitive"});
+    const id=await saveApprovedNote("dialogue-fixture",{title:"Ирис",body:"Склад на юге."},f.repo);
+    const standard=(await f.repo.entity(id))!.collection_id;
+    const edit=async(version:number,body:string,collection?:string,allowAgent=false)=>
+      f.repo.reviseEntity(id,version,{...(await f.repo.entity(id))!.payload,body},"Правка",collection,allowAgent);
+    await edit(1,"Тайный шифр 4471.",closed.id);
+    await edit(2,"Склад на западе. Телефон +7 912 345-67-89.",standard,true);
+    await edit(3,"Склад на севере.");
+    const page=await readApprovedVersions(f.repo,id,4,"Где был склад?",6000);
+    expect(page.partial).toBe(true);
+    expect(page.entries.map(e=>[e.version,e.content])).toEqual([[3,"Склад на западе."],[1,"Склад на юге."]]);
+    expect(JSON.stringify(page)).not.toMatch(/4471|345-67/);
+    await expect(readApprovedVersions(f.repo,id,3,"",6000)).rejects.toThrow("memory_read_not_available");
+    // A long text shows the changed place, a small budget is reported as a gap.
+    const long="я".repeat(9000);
+    await edit(4,long+" старое");
+    await edit(5,long+" новое");
+    const [first]=(await readApprovedVersions(f.repo,id,6,"",6000)).entries;
+    expect(first).toMatchObject({version:5,excerptOnly:true,content:expect.stringContaining("старое")});
+    const small=await readApprovedVersions(f.repo,id,6,"",20);
+    expect(small).toMatchObject({partial:true,entries:[{version:4}]});
+    // Archiving writes the journal in the stored-row shape and changes no text.
+    await f.repo.changeNotes("archive",[{id,record_version:6}]);
+    await f.repo.changeNotes("unarchive",[{id,record_version:7}]);
+    expect((await readApprovedVersions(f.repo,id,8,"",6000)).entries[0].version).toBe(5);
   }finally{f.sql.close();}
 });
