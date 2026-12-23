@@ -871,6 +871,34 @@ test("SEARCH-04 / X004: one search hit opens three independently dated observati
   }finally{f.sql.close();}
 });
 
+test("A period taken from one hit cannot limit the journal and the retry shows the valid observation parameters",async()=>{
+  const f=fixture(),prompt="Покажи всю историю замеров Лазурь";
+  try{
+    const id=await saveApprovedNote("guest",{title:"Журнал",body:"Технический журнал."},f.repo);
+    for(const day of ["2026-03-19","2026-06-07"])await f.repo.createObservation({
+      entity_id:id,kind:"reading",occurred_at:day,payload:{text:"Лазурь. Замер."}});
+    const readers=observationReads(f,prompt);
+    const args={id,version:1,observations:true,additional:null,periodFrom:null,periodBefore:null,offset:0,budget:null};
+    let first="";
+    await f.run(prompt,[
+      {tool:"read_local_note",args:{...args,periodFrom:"2026-06-07",periodBefore:"2026-06-08"},
+        inspect:p=>{first=p.messages.at(-1).content;}},
+      {tool:"read_local_note",args,inspect:p=>{
+        const {error,hint}=JSON.parse(p.messages.at(-1).content);
+        expect(error).toBe("invalid_memory_read_request");
+        const parameters=JSON.parse(hint.slice(hint.indexOf("{"),hint.lastIndexOf("}")+1));
+        expect({id,version:1,...parameters}).toEqual(args);
+        expect(first).toContain(hint);
+        expect(readers.readObservations).not.toHaveBeenCalled();
+      }},
+      {answer:"Два замера [[M1]] [[M2]].",inspect:p=>{
+        expect(JSON.parse(p.messages.at(-1).content).entries).toHaveLength(2);
+      }},
+    ],[],readers);
+    expect(readers.readObservations).toHaveBeenCalledTimes(1);
+  }finally{f.sql.close();}
+});
+
 test("SEARCH-01/06: tied repairs, separate fields, masked contacts and a partial page stay distinct",async()=>{
   const f=fixture(),prompt="Ремонт мастерской без телефона";
   try{
