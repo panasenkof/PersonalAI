@@ -223,3 +223,22 @@ test("checkpoint for another selected topic cannot be resumed from all Saved",as
   await waitFor(()=>expect(loadSavedHistoryCheckpoint).toHaveBeenCalledWith("guest"));
   expect(ui.queryByText("Продолжить с места остановки")).toBeNull();
 });
+
+test("loading Telegram topic filters is distinct from importing notes",async()=>{
+ let finish!:(topics:Array<{id:string;kind:string;isPinned:boolean;order:string}>)=>void;
+ (listSavedTopics as jest.Mock).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+ const ui=render(<TelegramSavedImportCard profile="guest"/>);
+ fireEvent.press(ui.getByText("Показать подборки"));
+ expect(ui.getByText("Получаю список подборок Telegram…")).toBeTruthy();
+ expect(ui.queryByText(/Читаю «Избранное»/)).toBeNull();
+ expect(ui.queryByText("Отменить импорт Telegram")).toBeNull();
+ expect(importEntireSavedHistory).not.toHaveBeenCalled();
+ expect(importSavedTextPage).not.toHaveBeenCalled();
+ finish([{id:"17",kind:"savedMessagesTopicTypeMyNotes",isPinned:false,order:"1"}]);
+ await waitFor(()=>ui.getByText(/Показано подборок: 1/));
+ expect(ui.getByText(/Просмотр и выбор подборок не импортируют сообщения/)).toBeTruthy();
+ expect(importSavedTextPage).not.toHaveBeenCalled();
+ fireEvent.press(ui.getByText("Импортировать последние 20 сообщений"));
+ await waitFor(()=>expect(importSavedTextPage).toHaveBeenCalledTimes(1));
+ await waitFor(()=>ui.getByText(/Сохранено: 2/));
+});
