@@ -540,7 +540,8 @@ test.each(connections)("X016 %s: a plain attachment question and a short answer 
   expect(chat().drafts).toHaveLength(2);
   expect(chat().drafts[0].photos?.count).toBe(1);
   expect(chat().drafts[1].photos).toBeUndefined();
-  expect(JSON.stringify(chat().rows)).not.toContain("я сохранил");
+  expect(chat().rows.find(r=>r.text.includes("я сохранил"))?.text)
+    .toBe("Готово, я сохранил запись в память.\n\nЧерновик подготовлен. Сохранение требует вашего подтверждения.");
   expect(saveApprovedNote).not.toHaveBeenCalled();
   expectPrivate(transport.mock.calls,records.get(id));
   store.dispose();
@@ -571,7 +572,12 @@ test("X016: a denied action, an unrelated proposal and a working goal cannot vou
   expect(transport).toHaveBeenCalledTimes(14);
   expect(chat().drafts).toHaveLength(2);
   expect(chat().drafts[1].textSource).toBe(true);
-  expect(JSON.stringify(chat().rows.filter(r=>r.role==="assistant"))).not.toMatch(/15 дней|ждёт вашего|запросил доступ|1500|сохранил|Файл будет/);
+  // The model's wording stays, each unverified claim carries the app's own status.
+  const replies=chat().rows.filter(r=>r.role==="assistant").map(r=>r.text);
+  for(const [claim,status] of [["15 дней","Фото не передано модели."],["ещё ждёт вашего","Карточка для подтверждения не создана."],
+    ["запросил доступ","Сейчас нет запроса на доступ"],["1500","Интернет-поиск в этом ответе не выполнялся."],
+    ["Запись сохранил","не сохранялись и не менялись."],["Файл будет","можно включить текст файла."]])
+    expect(replies.find(text=>text.includes(claim))).toContain(status);
   expect(transport.mock.calls[10][1].body).not.toContain('"name":"draft_memory_fact"');
   expect(transport.mock.calls[13][1].body).toContain("text_only");
   expectPrivate(transport.mock.calls,records.get(id));
@@ -1617,9 +1623,8 @@ test.each(connections)("X016 %s: preserve denials, quotations and a useful answe
   }
   const rows=records.get(store.getSnapshot().activeId!)!.rows.filter(r=>r.role==="assistant");
   expect(rows).toHaveLength(5);
-  expect(rows[0].text).not.toMatch(/сохранил/);
-  expect(rows[1].text).toContain("Доставка в пятницу.");
-  expect(rows[1].text).not.toContain("уже сохранена");
+  const status="\n\nВ этом ответе записи в памяти не сохранялись и не менялись.";
+  expect(rows.slice(0,2).map(r=>r.text)).toEqual(texts.slice(0,2).map(text=>text+status));
   expect(rows.slice(2).map(r=>r.text)).toEqual(texts.slice(2));
   expect(transport).toHaveBeenCalledTimes(5);
   expect(saveApprovedNote).not.toHaveBeenCalled();

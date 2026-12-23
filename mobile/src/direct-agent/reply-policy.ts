@@ -29,7 +29,7 @@ export function unsupportedClaim(answer:string, facts:ReplyFacts): Conflict | un
         /(?:жд[её]т|ожидает|подтвердите|разрешить|карточк|pending|waiting)/.test(s)) return "access";
     if (facts.photo!=="absent" && facts.photo!=="viewed" &&
         /^(?:я )?(?:вижу (?:на |во? |что )|(?:на (?:фото|снимке|изображении|скриншоте)\s+)(?:видно|изображ|вижу|написан)|(?:прочитал|распознал)[аи]? (?:снимок|фото|текст на )|i (?:can )?see (?:in|on) )/.test(s)) return "vision";
-    if (!facts.webRead && /^(?:я )?(?:уже )?(?:(?:проверил|посмотрел|наш[её]л|поискал)[аи]? (?:.{0,42} )?(?:в интернете|в сети|онлайн)|i (?:searched|checked) (?:the web|online))/.test(s)) return "web";
+    if (!facts.webRead && /^(?:я )?(?:уже )?(?:(?:проверил|посмотрел|наш[её]л|поискал)[аи]? (?:.{0,42} )?(?:в интернете|онлайн)|i (?:searched|checked) (?:the web|online))/.test(s)) return "web";
     if (facts.textFile && /(?:файл|оригинал)\s+(?:будет |уже )?(?:прикрепл[её]н|приложен|сохран[её]н|войд[её]т в заметку)|(?:прикрепил|добавил)[аи]? (?:исходный )?файл/.test(s)) return "file";
     // The chat catalog has no note writer. Only a separate owner action
     // can save. Even a verified proposal cannot prove a committed write.
@@ -48,22 +48,21 @@ export function asksAboutAttachment(answer:string) {
     /(?:фото|файл|вложени|изображени|сним[ок]|картинк|скриншот|image|photo|attachment)/iu.test(answer);
 }
 
-export function verifiedReply(issue:Conflict,facts:ReplyFacts,answer="") {
+/** Status of this turn, established by the app. Each line is true whether the
+ * matched sentence was a false receipt or described an older record, so the
+ * model's wording stays intact and a wrong match cannot remove a fact. */
+export function hostNotice(issue:Conflict,facts:ReplyFacts) {
   const draft=facts.draft ? "Черновик подготовлен. Сохранение требует вашего подтверждения." : "";
   const notice:Record<Conflict,string>={
     access:"Сейчас нет запроса на доступ, который нужно подтвердить.",
     vision:"Фото не передано модели. Его содержимое не проверено.",
-    web:"Результатов интернет-поиска для этого ответа нет.",
+    web:"Интернет-поиск в этом ответе не выполнялся.",
     file:"В заметку из чата можно включить текст файла. Для сохранения оригинала используйте импорт.",
-    saved:draft ? "" : "Сохранение записи не подтверждено.",
+    saved:draft ? "" : "В этом ответе записи в памяти не сохранялись и не менялись.",
     confirmation:"Карточка для подтверждения не создана.",
     draft:"Черновик для этой просьбы не создан.",
   };
-  // Keep independent useful sentences. Never infer success from a rejected
-  // clause or resubmit tools to repair a receipt.
-  const retained=answer.replace(/([.!?…])\s+/gu,"$1\n").split(/\n+/u)
-    .filter(line=>!unsupportedClaim(line,facts) && !/^\s*(?:готово|сделано)[.!…]*\s*$/iu.test(line)).join(" ").trim();
-  return [retained,notice[issue],draft].filter(Boolean).join(" ");
+  return [notice[issue],draft].filter(Boolean).join(" ");
 }
 
 // A textual tool imitation is never a call. Keep the provider's raw buffer

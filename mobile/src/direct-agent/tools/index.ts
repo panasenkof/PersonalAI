@@ -1,7 +1,7 @@
 import { bindNoteCitations } from "../article-citations";
 import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { historyLinks } from "../history-sources";
-import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, verifiedReply, type ReplyFacts } from "../reply-policy";
+import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, hostNotice, type ReplyFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly, declinedWrites } from "../dialogue";
 import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
@@ -39,6 +39,15 @@ export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions 
 export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
   if(count>5) throw new Error("Модель запросила слишком много инструментов");
   if(attempt>=maxRequests) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
+}
+
+/** Serialized arguments of one call, the same limit for every provider.
+ * Tools apply their own narrower limits (a note body: MAX_NOTE_BODY_CHARS). */
+export function toolArguments(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string" || value.length > 120_000) throw new Error("Некорректные аргументы инструмента");
+  const obj: unknown = JSON.parse(value);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Некорректные аргументы инструмента");
+  return obj as Record<string, unknown>;
 }
 
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
@@ -167,6 +176,15 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const warning=memory.coverageWarning();
     return text && warning ? text+"\n\n"+warning : text;
   }
+  function withCitations(answer:string) {
+    if(!answer.includes("[[N"))return answer;
+    const bound=bindNoteCitations(answer,!turn.usedSelectedArticleTool && !turn.mixedArticleFilters ?
+      articleCoverage.report(memory.citations,"cited_note_reads") : undefined);
+    if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
+      return "Не удалось проверить ссылку на прочитанный фрагмент.";
+    citedReport=bound.report;
+    return bound.text;
+  }
   function verifiedText(raw:string):string | undefined {
     citedReport=undefined;
     if(memory.answerOverride)raw=memory.answerOverride;
@@ -181,20 +199,12 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (!issue) {
       if (state.photo==="available" && !state.draft && !state.otherPreview && asksAboutAttachment(answer))
         turn.askedForClarification=true;
-      if(answer.includes("[[N")){
-        const bound=bindNoteCitations(answer,!turn.usedSelectedArticleTool && !turn.mixedArticleFilters ?
-          articleCoverage.report(memory.citations,"cited_note_reads") : undefined);
-        if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
-          return "Не удалось проверить ссылку на прочитанный фрагмент.";
-        citedReport=bound.report;
-        return bound.text;
-      }
-      return answer;
+      return withCitations(answer);
     }
-    options.onText?.("");
     if (issue!=="protocol" && (state.draft || state.otherPreview || operationFailed || draftAttempted ||
         issue!=="draft" && issue!=="confirmation" && issue!=="access"))
-      return verifiedReply(issue,state,withoutSourceLabels(answer).trim());
+      return withCitations(answer)+"\n\n"+hostNotice(issue,state);
+    options.onText?.("");
     // Never replay a malformed message or any inline image. Keep the
     // original budget and require space for a typed call + answer.
     const inlineImages = options.attachments?.some(f=>f.kind==="image") ||
@@ -207,7 +217,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       return undefined;
     }
     if (issue==="protocol") {
-      if (state.draft) return verifiedReply("saved",state);
+      if (state.draft) return hostNotice("saved",state);
       if (state.otherPreview) return "Проверьте предложенное действие в карточке.";
       throw new Error("Модель вернула служебную команду вместо ответа. Повторите сообщение.");
     }
@@ -367,8 +377,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
       if(memory.answerOverride)return;
-      const prose=withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,"");
-      options.onText?.(unsupportedClaim(prose,facts()) ? "" : prose);
+      options.onText?.(withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,""));
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},
