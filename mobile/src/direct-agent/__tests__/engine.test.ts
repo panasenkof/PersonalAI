@@ -433,6 +433,26 @@ test("long note proposals are preserved through Responses tool arguments", async
   expect(propose).toHaveBeenCalledWith(expect.objectContaining({ title: "Рецепт", body: longBody }));
 });
 
+test.each([
+  ["openai-compatible","https://llm.example.net/v1"], ["anthropic","https://api.anthropic.com/v1"],
+] as const)("%s: a long note reaches the same confirmation and malformed arguments return to the model",async(provider,baseUrl)=>{
+  const note={title:"Рецепт",body:"Ингредиенты и слои. ".repeat(350)+"Конец рецепта.",kind:"note",person:null,date:null};
+  const call=(args:unknown,id:string)=>({ok:true,status:200,json:async()=>provider==="anthropic"
+    ? {content:[{type:"tool_use",id,name:"draft_memory_fact",input:args}],stop_reason:"tool_use"}
+    : {choices:[{message:{role:"assistant",content:null,tool_calls:[{id,type:"function",
+        function:{name:"draft_memory_fact",arguments:typeof args==="string"?args:JSON.stringify(args)}}]}}]}});
+  const transport=jest.fn().mockResolvedValueOnce(call('{"title":"Рец',"broken")).mockResolvedValueOnce(call(note,"whole"))
+    .mockResolvedValueOnce({ok:true,status:200,json:async()=>provider==="anthropic"
+      ? {content:[{type:"text",text:"Проверьте карточку."}],stop_reason:"end_turn"}
+      : {choices:[{message:{role:"assistant",content:"Проверьте карточку."}}]}});
+  const propose=jest.fn().mockReturnValue("draft-1");
+  const result=await start({provider,baseUrl,model:"test-model"},transport,{propose,prompt:"Сохрани рецепт"});
+  expect(result.text).toContain("Проверьте карточку.");
+  expect(transport.mock.calls[1][1].body).toContain("invalid_tool_args");
+  expect(propose).toHaveBeenCalledTimes(1);
+  expect(propose).toHaveBeenCalledWith(expect.objectContaining({title:note.title,body:note.body}));
+});
+
 test("neither Responses nor compatible endpoints silently slice a long submitted transcript", async () => {
   const prompt = "Текст рецепта. ".repeat(400) + "Заправка в самом конце.";
   expect(prompt.length).toBeGreaterThan(4000);

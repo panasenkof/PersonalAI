@@ -8,7 +8,7 @@ import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./setting
 import { runCompatibleAgent } from "./compatible";
 import { prepareDirectContext, withData } from "./context";
 import type { UsedNote } from "./context";
-import { createToolCatalog, scopeAgentInputs, checkToolBatch } from "./tool-catalog";
+import { createToolCatalog, scopeAgentInputs, checkToolBatch, toolArguments } from "./tool-catalog";
 import { REQUEST_BUILTIN } from "./web-tools";
 import { buildAgentSystemPrompt } from "./prompt";
 import type { TaskState } from "./task-state";
@@ -212,12 +212,6 @@ function extractText(response: Response): string {
     .flatMap(i => i.content || [])
     .filter(c => c.type === "output_text" && typeof c.text === "string")
     .map(c => c.text || "").join("\n").trim();
-}
-function toolArguments(value: unknown): Record<string, unknown> {
-  if (typeof value !== "string" || value.length > 120_000) throw new Error("Некорректные аргументы инструмента");
-  const obj: unknown = JSON.parse(value);
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Некорректные аргументы инструмента");
-  return obj as Record<string, unknown>;
 }
 
 /** Stateless Responses API: no backend, no remote conversation store.

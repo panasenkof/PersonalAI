@@ -82,6 +82,24 @@ test("QA-29: neither prose alone nor a failed proposal can issue a receipt",asyn
   }
 });
 
+test("a statement about an older record stays intact in the stream, the reply and its table",()=>{
+  const emit=jest.fn();
+  const {catalog}=harness(undefined,emit);
+  catalog.forRequest(4);
+  const status="\n\nВ этом ответе записи в памяти не сохранялись и не менялись.";
+  for(const text of ["Эта запись сохранена 5 мая 2026 года. Пробег 48 000 км.",
+    "Заметка добавлена 12 декабря.\n\n| Дата | Сумма |\n| --- | --- |\n| 5 мая | 5400 ₽ |"]) {
+    catalog.onText!(text);
+    expect(emit).toHaveBeenLastCalledWith(text);
+    expect(catalog.finalReply(text)).toBe(text+status);
+  }
+  // A shop chain is not the internet, a claimed web check still gets a status.
+  const shop="Нашёл в сети «Лента» два чека.";
+  expect(catalog.finalReply(shop)).toBe(shop);
+  const web="Я проверил в интернете, магазин открыт.";
+  expect(catalog.finalReply(web)).toBe(web+"\n\nИнтернет-поиск в этом ответе не выполнялся.");
+});
+
 test.each([
   ["Исправь ошибку в тексте и создай заметку",true],
   ["Исправь, пожалуйста, опечатки и создай новую заметку",true],

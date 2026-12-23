@@ -7,7 +7,7 @@ import type { DirectAgentSettings } from "./settings";
 import { validateBaseUrl, validateModel } from "./settings";
 
 export { fetchWebContext } from "./web-search";
-import { createToolCatalog, checkToolBatch } from "./tool-catalog";
+import { createToolCatalog, checkToolBatch, toolArguments } from "./tool-catalog";
 import { buildAgentSystemPrompt } from "./prompt";
 
 import { dialogueHistory } from "./dialogue";
@@ -136,11 +136,10 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });
       for (const call of calls) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
-        if (!call.id || typeof call.function?.arguments !== "string" || call.function.arguments.length > 5000) {
-          throw new Error("Некорректный вызов инструмента");
-        }
-        let args: unknown;
-        try { args = JSON.parse(call.function.arguments); } catch { args = null; }
+        if (!call.id || typeof call.function?.name !== "string") throw new Error("Некорректный вызов инструмента");
+        // The catalog answers null with invalid_tool_args, so the model can repeat the call.
+        let args: Record<string, unknown> | null = null;
+        try { args = toolArguments(call.function.arguments); } catch { /* returned to the model */ }
         const toolResult = await catalog.run(call.function.name, args);
         options.diagnostic?.("llm.tool_result", { name: call.function.name, failed: "error" in toolResult,
           chars: JSON.stringify(toolResult).length }, diagnosticToolResultContent(call.function.name, toolResult));
