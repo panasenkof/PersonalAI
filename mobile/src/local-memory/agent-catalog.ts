@@ -166,10 +166,20 @@ const FROM = "FROM memory_entities e JOIN memory_collections c ON c.id=e.collect
 export function createCatalogGuard() {
   type Stamp={writes:number;external:number};
   type Member=Pick<Row,"id"|"record_version"|"created_at"|"updated_at"> & {collection_id:string};
-  const scopes=new Map<string,{options:AllowedListOptions;digest:string;connection:Db;stamp:Stamp;gaps:boolean}>();
-  async function observe(db:Db,options:AllowedListOptions,gaps=false) {
-    const {where,params}=filters(options,false,gaps);
-    const key=JSON.stringify([where,params]);
+  // An observation can be inserted or revised without bumping its parent.
+  // This is a private guard predicate, never a model-supplied catalogue filter.
+  type Scope=AllowedListOptions | {eventsOf:string};
+  const scopes=new Map<string,{options:Scope;digest:string;connection:Db;stamp:Stamp;gaps:boolean}>();
+  async function observe(db:Db,options:Scope,gaps=false) {
+    const events="eventsOf" in options;
+    const {where,params}=filters(events?{}:options,false,gaps);
+    const query=events
+      ? "SELECT o.id,o.record_version,o.created_at,o.occurred_at AS updated_at,e.collection_id "+FROM+
+        " JOIN memory_observations o ON o.entity_id=e.id WHERE "+where+
+        " AND e.id=? AND o.sensitivity IN ('standard','inherit')"
+      : "SELECT e.id,e.record_version,e.created_at,e.updated_at,e.collection_id "+FROM+" WHERE "+where;
+    if(events)params.push(options.eventsOf);
+    const key=JSON.stringify([query,params]);
     const old=scopes.get(key);
     // Compare SQLite counters only on the SAME connection. A local write,
     // a commit on any other connection or a reopen requires a fresh check.
@@ -178,12 +188,12 @@ export function createCatalogGuard() {
     if(!stamp || !Number.isSafeInteger(stamp.writes) || !Number.isSafeInteger(stamp.external))
       throw new Error("catalog_changed");
     if(old && old.connection===db && old.stamp.writes===stamp.writes && old.stamp.external===stamp.external)return;
-    await checkScope(db,options);
+    if(!events)await checkScope(db,options);
+    const column=events?"o.id":"e.id";
     let digest="",last:string|undefined;
     for(;;) {
       const rows:Member[]=await db.getAllAsync<Member>(
-        "SELECT e.id,e.record_version,e.created_at,e.updated_at,e.collection_id "+FROM+" WHERE "+where+
-        (last===undefined?"":" AND e.id>?")+" ORDER BY e.id LIMIT 256",
+        query+(last===undefined?"":" AND "+column+">?")+" ORDER BY "+column+" LIMIT 256",
         last===undefined?params:[...params,last]);
       if(rows.length){
         digest=await FINGERPRINT(digest+JSON.stringify(rows.map(r=>
@@ -196,7 +206,7 @@ export function createCatalogGuard() {
       last=next;
     }
     if(old && old.digest!==digest)throw new Error("catalog_changed");
-    const frozen=old?.options ?? {...options,queryTerms:options.queryTerms?.slice()};
+    const frozen=old?.options ?? (events?{...options}:{...options,queryTerms:options.queryTerms?.slice()});
     scopes.set(key,{options:frozen,digest,connection:db,stamp,gaps});
   }
   return {observe,active:()=>scopes.size>0,async verify(db:Db){

@@ -197,7 +197,9 @@ export class SqliteMemoryRepository implements MemoryRepository {
   }
 
   observation(id: string): Promise<ObservationRecord | null> { return observation(this.db, id); }
-  observations(entityId: string): Promise<ObservationRecord[]> { return observations(this.db, entityId, key => this.entity(key)); }
+  observations(entityId: string, scope?:"standard"): Promise<ObservationRecord[]> {
+    return observations(this.db, entityId, key => this.entity(key),scope);
+  }
   createObservation(item: NewObservation): Promise<ObservationRecord> { return createObservation(this.db, item, id => this.entity(id)); }
   reviseObservation(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string): Promise<ObservationRecord> {
     return reviseObservation(this.db, id, expectedVersion, payload, reason);

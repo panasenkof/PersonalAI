@@ -107,7 +107,7 @@ export interface MemoryRepository {
   reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string): Promise<EntityRecord>;
   setEntityStatus(id: string, expectedVersion: number, status: "active" | "archived"): Promise<EntityRecord>;
   observation(id: string): Promise<ObservationRecord | null>;
-  observations(entityId: string): Promise<ObservationRecord[]>;
+  observations(entityId: string, scope?:"standard"): Promise<ObservationRecord[]>;
   createObservation(item: NewObservation): Promise<ObservationRecord>;
   reviseObservation(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string): Promise<ObservationRecord>;
   /** User-facing typed memory workflow, never a blind LLM approval path. */

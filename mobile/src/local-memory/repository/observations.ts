@@ -26,11 +26,12 @@ export async function observation(db: SQL, id: string): Promise<ObservationRecor
     return row ? obsFrom(row) : null;
   }
 
-export async function observations(db: SQL, entityId: string, lookupEntity: EntityLookup): Promise<ObservationRecord[]> {
+export async function observations(db: SQL, entityId: string, lookupEntity: EntityLookup, scope?:"standard"): Promise<ObservationRecord[]> {
     const owner = await lookupEntity(entityId);
     if (!owner) return [];
     const rows = await db.getAllAsync<Row>(
-      "SELECT * FROM memory_observations WHERE entity_id=? ORDER BY occurred_at DESC, id",
+      "SELECT * FROM memory_observations WHERE entity_id=?"+
+        (scope==="standard"?" AND sensitivity IN ('standard','inherit')":"")+" ORDER BY occurred_at DESC, id",
       [entityId],
     );
     return rows.map(obsFrom);
