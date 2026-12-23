@@ -17,12 +17,13 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
   const beforeWrite=React.useContext(WriteGate);
   const t=useTheme();
   const [cursor,setCursor]=useState("0");
-  const [busy,setBusy]=useState(false);
+  const [operation,setOperation]=useState<"topics"|"page"|"history"|null>(null);
+  const busy=operation!==null;
+  const fullRunning=operation==="history";
   const [done,setDone]=useState(false);
   const [result,setResult]=useState<SavedTextImportResult|null>(null);
   const [error,setError]=useState("");
   const [cancelRequested,setCancelRequested]=useState(false);
-  const [fullRunning,setFullRunning]=useState(false);
   const [historyCheckpoint,setHistoryCheckpoint]=useState<SavedHistoryCheckpoint|null>(null);
   const [historyProgress,setHistoryProgress]=useState<SavedHistoryCheckpoint|null>(null);
   const [historyStatus,setHistoryStatus]=useState("");
@@ -39,9 +40,9 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
     activeImport.current?.abort();
     activeImport.current=null;
     running.current=false;
-    setBusy(false);setCancelRequested(false);
+    setOperation(null);setCancelRequested(false);
     setCursor("0");setDone(false);setResult(null);setError("");
-    setFullRunning(false);setHistoryCheckpoint(null);setHistoryProgress(null);
+    setHistoryCheckpoint(null);setHistoryProgress(null);
     setHistoryStatus("");setHistoryLoaded(false);
     void loadSavedHistoryCheckpoint(profile).then(checkpoint=>{
       if(generation.current===version){setHistoryCheckpoint(checkpoint);setHistoryLoaded(true);}
@@ -65,7 +66,7 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
     const version=generation.current;
     const request=new AbortController();
     activeImport.current=request;
-    running.current=true;setBusy(true);setError("");setCancelRequested(false);
+    running.current=true;setOperation("page");setError("");setCancelRequested(false);
     try{
       const target=await loadTelegramTargetForWrite(profile,"saved");
       const outcome=selectedTopic
@@ -84,7 +85,7 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
       if(activeImport.current===request){
         running.current=false;
         activeImport.current=null;
-        if(generation.current===version){setBusy(false);setCancelRequested(false);}
+        if(generation.current===version){setOperation(null);setCancelRequested(false);}
       }
     }
   }
@@ -93,7 +94,7 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
     const version=generation.current;
     const request=new AbortController();
     activeImport.current=request;
-    running.current=true;setBusy(true);setFullRunning(true);
+    running.current=true;setOperation("history");
     setError("");setCancelRequested(false);setHistoryStatus("");
     try{
       const target=await loadTelegramTargetForWrite(profile,"saved");
@@ -127,14 +128,14 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
       if(activeImport.current===request){
         running.current=false;activeImport.current=null;
         if(generation.current===version){
-          setBusy(false);setFullRunning(false);setCancelRequested(false);
+          setOperation(null);setCancelRequested(false);
         }
       }
     }
   }
   async function showTopics(){
     if(running.current)return;
-    running.current=true;setBusy(true);setError("");
+    running.current=true;setOperation("topics");setError("");
     const version=generation.current;
     try{
       const result=await listSavedTopics(profile);
@@ -143,8 +144,7 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
       if(generation.current===version)setError(
         "Не удалось получить подборки Telegram. Проверьте вход и попробуйте ещё раз.");
     }finally{
-      running.current=false;
-      if(generation.current===version)setBusy(false);
+      if(generation.current===version){running.current=false;setOperation(null);}
     }
   }
   function chooseTopic(value:TelegramSavedTopic|null){
@@ -181,9 +181,12 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
     </Text>
     <NebulaAction icon="layers" label={topics===null?"Показать подборки":"Загрузить ещё подборки"}
       disabled={busy} onPress={()=>void showTopics()}/>
+    {operation==="topics"?<Text accessibilityLiveRegion="polite" style={{color:t.muted,...nebulaTypography.label}}>
+      Получаю список подборок Telegram…
+    </Text>:null}
     {topics!==null?<View style={{gap:nebulaSpacing.xs}}>
-      <Text style={{color:t.muted,...nebulaTypography.label}}>
-        Telegram группирует пересылки по источнику — это не разделы PersAI.
+      <Text accessibilityLiveRegion="polite" style={{color:t.muted,...nebulaTypography.label}}>
+        Показано подборок: {topics.length}. Просмотр и выбор подборок не импортируют сообщения.
         {topics.length===0?" Список пока пуст. Если синхронизация только началась, обновите его ещё раз.":""}
       </Text>
       <NebulaAction icon="list" size="compact" label={(selectedTopic===null?"● ":"○ ")+"Все сообщения «Избранного»" }
@@ -223,7 +226,7 @@ export function TelegramSavedImportCard({profile}:{profile:string}){
       {result.pendingAlbum?" Альбом из "+result.pendingAlbum+" элементов ожидает завершения. Повторите импорт позже — эти файлы не пропущены.":""}
       {done?" Больше сообщений в этом диапазоне нет.":""}
     </Text>:null}
-    {busy?<View style={{gap:nebulaSpacing.xs}}>
+    {operation==="page"||fullRunning?<View style={{gap:nebulaSpacing.xs}}>
       <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>
         {cancelRequested
           ? "Останавливаю после текущего запроса TDLib…"

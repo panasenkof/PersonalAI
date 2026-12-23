@@ -58,25 +58,33 @@ export function TelegramAccountCard({profile,apiConfigured}:{
 }){
   const t=useTheme();
   const [nativeAvailable,setNativeAvailable]=useState(false);
-  const [state,setState]=useState<TelegramAccountState>("offline");
-  const [value,setValue]=useState("");
+  const [{state,value,notice},setAuth]=useState({state:"offline" as TelegramAccountState,value:"",notice:""});
   const [saving,setSaving]=useState(false),[confirmLogout,setConfirmLogout]=useState(false);
   const [authorizedBefore,setAuthorizedBefore]=useState(false);
-  const [error,setError]=useState(""),[notice,setNotice]=useState("");
+  const [error,setError]=useState("");
   const running=useRef(false),version=useRef(0);
+  // TDLib can repeat the current step while the user is still typing.
+  function applyAuthState(next:TelegramAccountState,message=""){
+    setAuth(previous=>({
+      state:next,
+      value:stepFor(previous.state)===stepFor(next)?previous.value:"",
+      notice:next==="authorizationStateReady"?"":message,
+    }));
+  }
   useEffect(()=>{
     const current=++version.current;
     const supported=tdlibAvailable();
-    setNativeAvailable(supported);setState(tdlibAccountState());
-    setValue("");setError("");setNotice("");setAuthorizedBefore(false);
+    setNativeAvailable(supported);setAuth({state:tdlibAccountState(),value:"",notice:""});
+    running.current=false;setSaving(false);setConfirmLogout(false);
+    setError("");setAuthorizedBefore(false);
     void wasTelegramAuthorized(profile).then(value=>{
       if(current===version.current)setAuthorizedBefore(value);
     }).catch(()=>{});
     const unsubscribe=observeTelegramAccountState(next=>{
-      if(current===version.current){setState(next);setValue("");setError("");}
+      if(current===version.current){applyAuthState(next);setError("");}
     });
     const lock=onLocalMemorySessionChange(unlocked=>{
-      if(!unlocked && current===version.current){setValue("");setConfirmLogout(false);}
+      if(!unlocked && current===version.current){setAuth(old=>({...old,value:"",notice:""}));setConfirmLogout(false);}
     });
     return()=>{version.current++;unsubscribe();lock();};
   },[profile]);
@@ -89,15 +97,17 @@ export function TelegramAccountCard({profile,apiConfigured}:{
   async function run(action:()=>Promise<TelegramAccountState>,message:string){
     if(running.current)return;
     const current=version.current;
-    running.current=true;setSaving(true);setError("");setNotice("");
+    running.current=true;setSaving(true);setError("");setAuth(old=>({...old,notice:""}));
     try{
       const next=await action();
-      if(version.current===current){setState(next);setNotice(message);}
+      if(version.current===current)applyAuthState(next,message);
     }catch(e){
-      if(version.current===current)setError(telegramAccountError(e));
+      if(version.current===current){
+        setError(telegramAccountError(e));
+        if(secret)setAuth(old=>old.state===state?{...old,value:""}:old);
+      }
     }finally{
-      running.current=false;
-      if(version.current===current){setSaving(false);setValue("");}
+      if(version.current===current){running.current=false;setSaving(false);}
     }
   }
   const step=stepFor(state);
@@ -129,8 +139,9 @@ export function TelegramAccountCard({profile,apiConfigured}:{
       </Text>:null}
       {step?<View style={{gap:nebulaSpacing.sm}}>
         <Text style={{color:t.text,...nebulaTypography.label}}>{labelFor[step]}</Text>
-        <TextInput accessibilityLabel={labelFor[step]} value={value}
-          onChangeText={setValue} editable={!saving}
+        <TextInput key={step} accessibilityLabel={labelFor[step]} value={value}
+          onChangeText={text=>setAuth(old=>stepFor(old.state)===step?{...old,value:text}:old)}
+          editable={!saving}
           keyboardType={step==="phone"?"phone-pad":step==="email"?"email-address":
             step==="password"||step==="emailCode"?"default":"number-pad"}
           secureTextEntry={secret} autoCapitalize="none" autoCorrect={false}
