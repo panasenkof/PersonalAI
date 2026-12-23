@@ -35,6 +35,23 @@ class FakeSqlite {
   }
 }
 
+test("immediate undo restores an archived note and cannot undo a later trash of the same ID", async () => {
+  const repo = new SqliteMemoryRepository(new FakeSqlite() as never);
+  const col = await repo.createCollection({ name: "Заметки", slug: "notes", sensitivity: "standard" });
+  const note = await repo.createEntity({ collection_id: col.id, domain: "notes", payload: { body: "Бронь", extracted_text: "Поезд 145" } });
+  const archived = await repo.setEntityStatus(note.id, note.record_version, "archived");
+  const batch = await repo.changeNotes("trash", [archived]);
+  expect((await repo.entity(note.id))?.record_status).toBe("trashed");
+  await repo.undoNotes(batch);
+  const restored = (await repo.entity(note.id))!;
+  expect(restored).toMatchObject({ record_status: "archived", record_version: archived.record_version + 2 });
+  expect(restored.payload).toEqual(archived.payload);
+  expect(await repo.searchNotes("Бронь")).toEqual([]);
+  await repo.changeNotes("trash", [restored]);
+  await expect(repo.undoNotes(batch)).rejects.toBeInstanceOf(MemoryConflictError);
+  expect((await repo.entity(note.id))?.record_status).toBe("trashed");
+});
+
 test("trash preview is a single read-only SQL snapshot with only trashed note versions", async () => {
   const fake = new FakeSqlite();
   const repo = new SqliteMemoryRepository(fake as never);

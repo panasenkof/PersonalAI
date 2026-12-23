@@ -20,7 +20,7 @@ import { VoiceInput } from "../components/VoiceInput";
 import { localMemoryRepository } from "../local-memory/repository";
 import type { SqliteMemoryRepository } from "../local-memory/repository";
 import { MemoryConflictError } from "../local-memory/types";
-import { noteHistoryLabel } from "../local-memory/note-actions";
+import { noteHistoryLabel, type NoteSelection } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord, ObservationRecord, RelationRecord, RevisionRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
 import { noteSourcePassage } from "./noteSourcePassage";
@@ -85,13 +85,14 @@ export function MemoryNoteScreen() {
   }>(null);
   const [repeatMessage, setRepeatMessage] = useState<string | null>(null);
   const sourceLock = useRef(0);
-  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { sourceLock.current++; extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]); setConfirmKind(null); } }); return () => { off(); extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckSequence.current++; }; }, []);
+  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { sourceLock.current++; extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckController.current=null; sourceCheckSequence.current++; setSourceCheckBusy(false); setSourceCheckMessage(null); repeatRequest.current++; repeatApproval.current = null; setRepeatMessage(null); setCandidate(null); setRepeatFiles([]); setConfirmKind(null); setNoteMenu(null); } }); return () => { off(); extraction.current?.abort(); sourceCheckController.current?.abort(); sourceCheckSequence.current++; }; }, []);
   const repository = useRef<SqliteMemoryRepository | null>(null); const alive = useRef(true); const pending = useRef(false);
   const loadSequence = useRef(0);
   const [editing, setEditing] = useState(!route.params?.entityId || route.params?.edit === true);
   const [aiField, setAiField] = useState<"body" | "extracted" | null>(null);
   const aiOpen = aiField !== null;
-  const [noteMenu, setNoteMenu] = useState(false);
+  const [noteMenu, setNoteMenu] = useState<"actions" | NoteSelection | null>(null);
+  const [trashBatch, setTrashBatch] = useState<string | null>(null);
   const [confirmKind, setConfirmKind] = useState<"leave" | "agent" | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
   const [beforeAi, setBeforeAi] = useState<(NoteDraft & { extracted?: string }) | null>(null);
@@ -167,6 +168,7 @@ const [termsOpen, setTermsOpen] = useState(false);
   });
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
+    setNoteMenu(null); setTrashBatch(null);
     const sequence = ++loadSequence.current;
     const openedAtLock=sourceLock.current;
     setSelected(null); setLinkedSource(undefined);
@@ -233,6 +235,28 @@ const [termsOpen, setTermsOpen] = useState(false);
     catch (e) { if (alive.current) setError(e instanceof MemoryConflictError ? "Запись изменилась. Откройте её заново перед сохранением." : memoryErrorMessage(e)); }
     finally { pending.current = false; if (alive.current) setBusy(false); }
   }, []);
+  // Pin the confirmation to the revision visible when the sheet opened.
+  const canTrash = Boolean(selected && selected.id === route.params?.entityId &&
+    selected.domain === "notes" && ["active", "archived"].includes(selected.record_status) &&
+    !loading && !editing && !busy && !dirty && !attachmentDraft && !reading &&
+    !candidate && !sourceCheckBusy && !voiceActive && profile);
+  const trashTarget = noteMenu === "actions" ? null : noteMenu;
+  const viewSequence = loadSequence.current, viewLock = sourceLock.current;
+  const sameView = () => alive.current && loadSequence.current === viewSequence &&
+    activeProfile.current === profile && sourceLock.current === viewLock && localMemorySessionUnlocked();
+  const trashOpenedNote = () => {
+    setNoteMenu(null);
+    if (!canTrash || !trashTarget || !selected || trashTarget.id !== selected.id ||
+        trashTarget.record_version !== selected.record_version || !sameView()) return;
+    void run(async db => {
+      const batch = await db.changeNotes("trash", [trashTarget]);
+      if (!sameView()) return;
+      // The cited version is now stale. Keep only the operation receipt on
+      // screen. Reopening the link must still go through noteSourcePassage.
+      setLinkedSource(undefined);
+      setTrashBatch(batch);
+    });
+  };
   const save = () => run(async db => {
     if (voiceActive) throw new Error("Завершите диктовку перед сохранением.");
     if (!title.trim() && !body.trim()) throw new Error("Введите заголовок или текст записи.");
@@ -486,6 +510,26 @@ const [termsOpen, setTermsOpen] = useState(false);
   }));
   const hasRecognizedText = memoryNoteHasRecognizedText(selected, extractedText);
   const button = { minHeight: nebulaTouch.minimum, borderRadius: nebulaRadii.field, justifyContent: "center" as const, padding: nebulaSpacing.md };
+  const restoreAction = <View testID="note-quick-actions"
+    style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: nebulaSpacing.sm }}>
+    <Text accessibilityLiveRegion="polite" style={{ color: t.muted }}>Запись в корзине</Text>
+    <NebulaAction icon="rotate-ccw" label="Восстановить" accessibilityLabel="Восстановить запись из корзины"
+      disabled={busy} onPress={() => {
+        if (!selected || !profile || !sameView()) return;
+        void run(async db => {
+          if (trashBatch) await db.undoNotes(trashBatch);
+          else await db.changeNotes("restore", [selected], undefined);
+          if (!sameView()) return;
+          scheduleVectors(profile);
+          setLeaving(true);
+        });
+      }} />
+  </View>;
+  if (trashBatch) return <ScrollView style={{ backgroundColor: t.bg }}
+    contentContainerStyle={{ padding: nebulaSpacing.md, gap: nebulaSpacing.sm }}>
+    {restoreAction}
+    {error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text> : null}
+  </ScrollView>;
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? headerHeight : 0}>
     <ScrollView testID="note-editor-scroll" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: Math.max(insets.bottom, 24) + nebulaSpacing.xl, gap: nebulaSpacing.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
@@ -494,20 +538,11 @@ const [termsOpen, setTermsOpen] = useState(false);
           style={{ minHeight: nebulaTouch.minimum, minWidth: nebulaTouch.minimum, alignItems: "center", justifyContent: "center", borderRadius: nebulaRadii.field, backgroundColor: t.soft }}>
           <Feather name="edit-3" size={21} color={t.secondary} />
         </Pressable> : null}
-        {selected && !editing ? <Pressable accessibilityRole="button" accessibilityLabel="Меню записи" style={{ ...button, minWidth: nebulaTouch.minimum, alignItems: "center" }} onPress={() => setNoteMenu(true)}><Feather name="more-vertical" size={22} color={t.text} /></Pressable> : null}
+        {selected && !loading && !editing && selected.record_status !== "trashed" ? <Pressable accessibilityRole="button" disabled={busy} accessibilityLabel="Меню записи" style={{ ...button, minWidth: nebulaTouch.minimum, alignItems: "center" }} onPress={() => setNoteMenu("actions")}><Feather name="more-vertical" size={22} color={t.text} /></Pressable> : null}
         {!loading && dirty ? <Text accessibilityLabel="Несохранённые изменения" style={{ color: t.muted, ...nebulaTypography.label }}>Не сохранено</Text> : null}
       </View>
-      {!loading && repository.current && selected && !editing && selected.record_status === "trashed" ? <View testID="note-quick-actions"
-        style={{ flexDirection: "row", flexWrap: "wrap", gap: nebulaSpacing.sm }}>
-        <NebulaAction
-          icon="rotate-ccw" label="Восстановить" accessibilityLabel="Восстановить запись из корзины" disabled={busy}
-          onPress={() => void run(async db => {
-            // The existing versioned writer checks ACL and record_version atomically.
-            await db.changeNotes("restore", [selected], undefined);
-            if (profile) scheduleVectors(profile);
-            if (alive.current) setLeaving(true);
-          })} />
-      </View> : null}
+      {!loading && repository.current && selected && !editing && selected.record_status === "trashed"
+        ? restoreAction : null}
       {loading ? <ActivityIndicator accessibilityLabel="Загрузка записи" /> : null}
       {!loading && route.params?.chatReply && !selected ? <Text style={{color:t.muted,...nebulaTypography.label}}>
         {sourceAtOpen.current?.kind === "dialogue_summary"
@@ -740,12 +775,24 @@ const [termsOpen, setTermsOpen] = useState(false);
             </View>
           </View> : null}
     </BottomSheet>
-    <BottomSheet visible={noteMenu} title="Запись" onClose={() => setNoteMenu(false)}>
-      {selected?.record_status !== "trashed" ? <>
-      <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(false); setEditing(true); setMetadataOpen(true); }}><Text style={{ color: t.text }}>Свойства и доступ</Text></Pressable>
-      <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(false); setEditing(true); void loadDetails(); }}><Text style={{ color: t.text }}>История, события и связи</Text></Pressable>
-      {hasRecognizedText ? <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(false); setEditing(true); setFileContentOpen(true); }}><Text style={{ color: t.text }}>Распознанный текст и оригиналы</Text></Pressable> : null}
-      </> : <Text style={{ color: t.muted }}>Восстановите запись из корзины, чтобы редактировать её.</Text>}
+    <BottomSheet visible={Boolean(noteMenu && selected && !loading)}
+      title={trashTarget ? "Убрать запись в корзину?" : "Запись"} onClose={() => setNoteMenu(null)}>
+      {trashTarget ? <>
+        <Text selectable style={{ color: t.text, fontWeight: "700" }}>{readingTitle}</Text>
+        <Text style={{ color: t.text }}>
+          В корзину попадёт вся запись со всеми вложениями. Переписка и другие записи сохранятся. Восстановить запись можно до очистки корзины.
+        </Text>
+        <Text style={{ color: t.muted }}>Если неверен один факт, отмените и исправьте текст карандашом.</Text>
+        <NebulaAction icon="trash-2" label="Переместить 1 запись в корзину" variant="danger"
+          disabled={!canTrash} onPress={trashOpenedNote} />
+        <NebulaAction icon="x" label="Отмена" accessibilityLabel="Оставить запись" onPress={() => setNoteMenu(null)} />
+      </> : <>
+      <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(null); setEditing(true); setMetadataOpen(true); }}><Text style={{ color: t.text }}>Свойства и доступ</Text></Pressable>
+      <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(null); setEditing(true); void loadDetails(); }}><Text style={{ color: t.text }}>История, события и связи</Text></Pressable>
+      {hasRecognizedText ? <Pressable accessibilityRole="button" style={{...button,backgroundColor:t.soft}} onPress={() => { setNoteMenu(null); setEditing(true); setFileContentOpen(true); }}><Text style={{ color: t.text }}>Распознанный текст и оригиналы</Text></Pressable> : null}
+      {canTrash && selected ? <NebulaAction icon="trash-2" label="В корзину" variant="danger"
+        accessibilityLabel="Убрать открытую запись в корзину" onPress={() => setNoteMenu({ id: selected.id, record_version: selected.record_version })} /> : null}
+      </>}
     </BottomSheet>
     {manual ? <BottomSheet visible={sectionOpen} title="Раздел записи" onClose={() => setSectionOpen(false)}>
       {collections.length ? collectionTree(collections).map(({collection:c,path}) => <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={"Поместить в раздел " + path} accessibilityState={{ selected: c.id === collectionId }} style={button} onPress={() => { setCollectionId(c.id); setSectionOpen(false); if (!selected && !kindTouched.current) setKind(defaultKind(c.slug)); }}><Text style={{ color: c.id === collectionId ? t.secondary : t.text }}>{path}</Text></Pressable>) : <Text style={{ color: t.muted }}>Первая запись будет в разделе «Заметки». Другие разделы можно создать на странице памяти.</Text>}
