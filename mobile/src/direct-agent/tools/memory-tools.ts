@@ -7,7 +7,7 @@ import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptio
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { inEventOrder, usedNotes } from "../context";
-import { SEARCH_PAGE_SIZE } from "../search-window";
+import { EXCERPT_CHARS, SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
 
@@ -124,6 +124,9 @@ export function memoryTools(
 ): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly answerOverride?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
+  const readEvents=options.verifyNotes && options.verifyCatalog && options.readObservations;
+  // A continuation belongs to this note and this turn. Never persist page text.
+  const eventPages=new Map<string,{version:number;nextOffset?:number;partial:boolean}>();
   const citations:CatalogHandle[]=[];
   const values=new Map<string,Quantity>();
   let incompleteValues=false;
@@ -346,6 +349,7 @@ export function memoryTools(
         const one=found.length===1 && options.read ? found[0] : undefined;
         return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
+              ...(readEvents?{observations:one.event?true:null}:{}),
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
           : {}) };
       }, verify: r => Array.isArray(r.notes) ? r.notes.length ? "found" : "empty" : "failed" },
@@ -362,16 +366,20 @@ export function memoryTools(
             description:"Для смены формы или исключения строк одного последнего показанного списка или расчёта. Сохраняет оговорки, пересчитывает подытог. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",items:{type:"integer"}},format:{type:"string",enum:["numbered","table","bullet"]}},
             required:["exclude","format"],additionalProperties:false}}:{}),
+          ...(readEvents?{observations:{type:["boolean","null"],description:
+            "true — текстовые наблюдения одной записи. Один id/version, без периода, offset=0, далее nextOffset. Одинаковый observation объединяет фрагменты события. При partial=true укажи пропуски. Цитируй linkAs. Для чтения самой заметки null."}}:{}),
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(readEvents?["observations"]:[]),...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
         } };
       },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
+        if(args.observations!=null && (typeof args.observations!=="boolean" ||
+          (args.observations && (args.totals!=null || args.shown!=null))))return {error:"invalid_memory_read_request"};
         if(args.correction!=null)return {error:"invalid_memory_read_request"};
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
@@ -384,6 +392,24 @@ export function memoryTools(
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
           return { error: "invalid_memory_read_request" };
         const {periodFrom,periodBefore}=args;
+        if(args.observations===true){
+          const prior=eventPages.get(id);
+          if(!readEvents || args.id!==id || turn.noteHandles.get(id)!==version ||
+             args.additional!=null || periodFrom!=null || periodBefore!=null || Number(budget)<EXCERPT_CHARS ||
+             (offset!==0 && (!prior || prior.version!==version || prior.nextOffset!==offset)))
+            return {error:"invalid_memory_read_request"};
+          const page=await readEvents(id,Number(version),Number(offset),Number(budget));
+          const parent={id,version:Number(version)};
+          turn.trackNote(parent);
+          const entries=page.entries.map(({event,...row})=>{
+            const ref={...parent,event};
+            turn.trackNote(ref);
+            const linkAs=rememberSource({...ref,title:"Наблюдение "+row.observation,via:"assistant"});
+            return {...row,field:event.field,startChar:event.startChar,linkAs};
+          });
+          eventPages.set(id,{version:parent.version,nextOffset:page.nextOffset,partial:page.partial});
+          return {scope:"note_observations",...parent,...page,entries};
+        }
         const period=periodFrom!=null || periodBefore!=null;
         if(period && (typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
           !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
@@ -408,7 +434,8 @@ export function memoryTools(
         return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
+      verify: (r: Record<string, unknown>) => r.scope==="note_observations" && Array.isArray(r.entries)
+        ? (r.entries.length?"read" as const:"empty" as const) : (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
         typeof r.content === "string" &&
@@ -421,6 +448,8 @@ export function memoryTools(
   const pageReviews=new Map<string,{records:CatalogHandle[];complete:boolean}>();
   function coverageWarning(){
     const warnings:string[]=[];
+    if([...eventPages.values()].some(p=>p.nextOffset!=null || p.partial))
+      warnings.push("Наблюдения проверены частично.");
     for(const {records,complete} of pageReviews.values())
       if(!complete)warnings.push("Обход записей не завершён. Просмотрено записей по фильтру — "+records.length+".");
     return [...new Set(warnings)].join(" ");

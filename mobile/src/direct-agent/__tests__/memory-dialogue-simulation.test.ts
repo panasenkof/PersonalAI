@@ -4,9 +4,10 @@
  * the Expo->SQLite native bridge are controlled. No network or LLM credentials.
  * The scripted provider does NOT measure live-model understanding/accuracy.
  */
-import {listAllowedNotes} from "../../local-memory/agent-catalog";
+import {createCatalogGuard,listAllowedNotes} from "../../local-memory/agent-catalog";
 import {runDirectAgent} from "../engine";
-import {saveApprovedNote,searchApprovedNotes,readApprovedNote} from "../memory";
+import {saveApprovedNote,searchApprovedNotes,readApprovedNote,readApprovedObservations,verifyNoteSources} from "../memory";
+import {noteSourcePassage} from "../../screens/noteSourcePassage";
 import {SqliteMemoryRepository} from "../../local-memory/repository";
 import {authorizeLocalMemorySession, revokeLocalMemorySession, SCHEMA_SQL} from "../../local-memory/storage";
 import {DirectChatStore} from "../chat-store";
@@ -817,5 +818,202 @@ test("A contact-filtered fragment or unsupported calendar day carries no event d
     const hits=await f.lookup("Метеостанция");
     expect(hits).toHaveLength(2);
     for(const hit of hits)expect(hit).not.toHaveProperty("noteEventDate");
+  }finally{f.sql.close();}
+});
+
+function observationReads(f:ReturnType<typeof fixture>,prompt:string) {
+  const guard=createCatalogGuard();
+  return {
+    verifyNotes:(refs:import("../../local-memory/types").NoteSource[])=>verifyNoteSources("guest",refs,f.repo),
+    verifyCatalog:()=>guard.active()?guard.verify(f.sql as never):undefined,
+    readObservations:jest.fn(async(id:string,version:number,offset:number,budget:number)=>{
+      await guard.observe(f.sql as never,{eventsOf:id});
+      return readApprovedObservations(f.repo,id,version,prompt,offset,budget);
+    }),
+  };
+}
+
+test("SEARCH-04 / X004: one search hit opens three independently dated observations with restorable citations",async()=>{
+  const f=fixture(),prompt="Покажи всю историю замеров Лазурь";
+  try{
+    const id=await saveApprovedNote("guest",{title:"Журнал",body:"Технический журнал."},f.repo);
+    const add=(day:string,n:number)=>f.repo.createObservation({
+      entity_id:id,kind:"reading",occurred_at:day,payload:{text:"Лазурь. Замер "+n+"."}});
+    const mid=await add("2026-03-19",14),latest=await add("2026-06-07",23),old=await add("2025-09-11",11);
+    const readers=observationReads(f,prompt);
+    const {answer}=await f.run(prompt,[
+      {tool:"read_local_note",args:{id,version:1,observations:true},inspect:payload=>{
+        expect(payload.messages.at(-1).content).toContain("Замер 23");
+        expect(payload.messages.at(-1).content).not.toContain("Замер 11");
+      }},
+      {answer:"11 [[M3]], 14 [[M2]], 23 [[M1]]",inspect:payload=>{
+        const page=JSON.parse(payload.messages.at(-1).content);
+        expect(page).toMatchObject({scope:"note_observations",partial:false,hasMore:false,entries:
+          [latest,mid,old].map((e,i)=>({eventText:e.payload.text,observation:i+1,
+            eventRecordedAt:e.created_at,eventOccurredAt:e.occurred_at,linkAs:"[[M"+(i+1)+"]]"}))});
+        expect(page).not.toHaveProperty("content");
+        expect(JSON.stringify(page)).not.toContain(old.id);
+      }},
+    ],[],readers);
+    expect(f.read).not.toHaveBeenCalled();
+    const restored=parseConversation(JSON.stringify({id:"c",title:"",createdAt:"now",updatedAt:"now",
+      question:"",drafts:[],rows:[{...answer,id:"r",role:"assistant"}]}))!.rows[0];
+    expect(restored.memory?.map(m=>m.event?.id)).toEqual([old.id,mid.id,latest.id]);
+    expect(JSON.stringify(restored.noteSources)).not.toContain("Замер");
+    expect(await f.repo.noteSourcesCurrent(restored.noteSources!)).toBe(true);
+    for(const [i,e] of [old,mid,latest].entries()){
+      const link=restored.memory![i];
+      const text=await noteSourcePassage("guest",f.repo,await f.repo.entity(id),{id,version:1,event:link.event});
+      expect(text).toContain(e.payload.text);
+    }
+    await f.repo.reviseObservation(old.id,1,{text:"Исправлено"},"Правка");
+    expect(await f.repo.noteSourcesCurrent(restored.noteSources!)).toBe(false);
+  }finally{f.sql.close();}
+});
+
+test("A period taken from one hit cannot limit the journal and the retry shows the valid observation parameters",async()=>{
+  const f=fixture(),prompt="Покажи всю историю замеров Лазурь";
+  try{
+    const id=await saveApprovedNote("guest",{title:"Журнал",body:"Технический журнал."},f.repo);
+    for(const day of ["2026-03-19","2026-06-07"])await f.repo.createObservation({
+      entity_id:id,kind:"reading",occurred_at:day,payload:{text:"Лазурь. Замер."}});
+    const readers=observationReads(f,prompt);
+    const args={id,version:1,observations:true,additional:null,periodFrom:null,periodBefore:null,offset:0,budget:null};
+    let first="";
+    await f.run(prompt,[
+      {tool:"read_local_note",args:{...args,periodFrom:"2026-06-07",periodBefore:"2026-06-08"},
+        inspect:p=>{first=p.messages.at(-1).content;}},
+      {tool:"read_local_note",args,inspect:p=>{
+        const {error,hint}=JSON.parse(p.messages.at(-1).content);
+        expect(error).toBe("invalid_memory_read_request");
+        const parameters=JSON.parse(hint.slice(hint.indexOf("{"),hint.lastIndexOf("}")+1));
+        expect({id,version:1,...parameters}).toEqual(args);
+        expect(first).toContain(hint);
+        expect(readers.readObservations).not.toHaveBeenCalled();
+      }},
+      {answer:"Два замера [[M1]] [[M2]].",inspect:p=>{
+        expect(JSON.parse(p.messages.at(-1).content).entries).toHaveLength(2);
+      }},
+    ],[],readers);
+    expect(readers.readObservations).toHaveBeenCalledTimes(1);
+  }finally{f.sql.close();}
+});
+
+test("SEARCH-01/06: tied repairs, separate fields, masked contacts and a partial page stay distinct",async()=>{
+  const f=fixture(),prompt="Ремонт мастерской без телефона";
+  try{
+    const id=await saveApprovedNote("guest",{title:"Мастерская",body:"Ремонт мастерской"},f.repo);
+    const add=(payload:Record<string,string>,sensitivity:"inherit"|"secret"="inherit")=>
+      f.repo.createObservation({entity_id:id,kind:"service",occurred_at:"2026-01-03",payload,sensitivity});
+    for(let i=0;i<12;i++)await add({text:"Заменён фильтр."});
+    const secret=await add({text:"Секрет ремонта."},"secret");
+    await add({text:"Только почта test@example.org."});
+    await add({text:"Ремонт мастерской. Телефон +7 900 000 12 34.",body:"Покраска."});
+    const readers=observationReads(f,prompt);
+    const args={id,version:1,observations:true};
+    const entries:any[]=[];
+    const page=(payload:any)=>JSON.parse(payload.messages.at(-1).content);
+    const {answer,transport}=await f.run(prompt,[
+      {tool:"read_local_note",args},
+      {tool:"read_local_note",args:{...args,offset:12},inspect:p=>{
+        expect(page(p)).toMatchObject({nextOffset:12,hasMore:true});
+        entries.push(...page(p).entries);
+      }},
+      {answer:"Результат по журналу.",inspect:p=>{
+        expect(page(p)).toMatchObject({hasMore:false,partial:true});
+        entries.push(...page(p).entries);
+      }},
+    ],[],readers);
+    expect(entries).toHaveLength(14);
+    expect(new Set(entries.map(row=>row.linkAs)).size).toBe(14);
+    const both=entries.filter(r=>r.eventText!=="Заменён фильтр.");
+    expect(both.map(r=>r.eventText)).toEqual(["Ремонт мастерской.","Покраска."]);
+    expect(both[0].observation).toBe(both[1].observation);
+    expect(answer.text).toContain("Наблюдения проверены частично");
+    const sent=JSON.stringify(transport.mock.calls);
+    for(const token of [secret.id,"Секрет ремонта","900 000","test@example.org"])expect(sent).not.toContain(token);
+  }finally{f.sql.close();}
+});
+
+test("Unissued observation handles or offsets, mixed reads and stale parents fail closed",async()=>{
+  const f=fixture(),prompt="Мастерская";
+  try{
+    const id=await saveApprovedNote("guest",{title:prompt,body:prompt},f.repo);
+    const readers=observationReads(f,prompt);
+    const args={id,version:1,observations:true};
+    const rejected=(p:any)=>expect(JSON.parse(p.messages.at(-1).content)).toHaveProperty("error");
+    await f.run(prompt,[
+      {tool:"read_local_note",args:{...args,id:"forged"}},
+      {tool:"read_local_note",args:{...args,offset:1},inspect:rejected},
+      {tool:"read_local_note",args:{...args,additional:[{id,version:1}]},inspect:rejected},
+      {answer:"Недоступно.",inspect:rejected},
+    ],[],readers);
+    expect(readers.readObservations).not.toHaveBeenCalled();
+    expect(f.read).not.toHaveBeenCalled();
+    await f.repo.reviseEntity(id,1,{body:"Изменено"},"Правка");
+    await expect(readApprovedObservations(f.repo,id,1,prompt,0,4000)).rejects.toThrow("memory_read_not_available");
+    await f.sql.runAsync("UPDATE memory_entities SET sensitivity='secret' WHERE id=?",[id]);
+    await expect(readApprovedObservations(f.repo,id,2,prompt,0,4000)).rejects.toThrow("memory_read_not_available");
+  }finally{f.sql.close();}
+});
+
+test("A new observation during a model reply invalidates coverage even for an initially empty journal",async()=>{
+  const f=fixture(),prompt="Компрессор";
+  try{
+    const id=await saveApprovedNote("guest",{title:prompt,body:prompt},f.repo);
+    await expect(f.run(prompt,[
+      {tool:"read_local_note",args:{id,version:1,observations:true}},
+      {answer:"Нет событий.",inspect:async p=>{
+        expect(JSON.parse(p.messages.at(-1).content)).toMatchObject({entries:[],hasMore:false});
+        await f.repo.createObservation({entity_id:id,kind:"service",occurred_at:"2026-01-05",payload:{text:"Осмотр."}});
+      }},
+    ],[],observationReads(f,prompt))).rejects.toThrow("catalog_changed");
+    expect((await f.repo.entity(id))?.record_version).toBe(1);
+  }finally{f.sql.close();}
+});
+
+test("Observation limits preserve restorable coordinates, do not date a revision and report unfinished reads",async()=>{
+  const f=fixture(),prompt="Обжиги";
+  try{
+    const id=await saveApprovedNote("guest",{title:prompt,body:prompt},f.repo);
+    const e=await f.repo.createObservation({entity_id:id,kind:"reading",occurred_at:"2026-06-02",payload:{text:"Проба"}});
+    const text="а".repeat(899)+"🌱"+"б".repeat(3100)+"ХВОСТ";
+    await f.repo.reviseObservation(e.id,1,{text},"Расширено");
+    const page=await readApprovedObservations(f.repo,id,1,prompt,0,6000);
+    expect(page).toMatchObject({partial:true,hasMore:false});
+    expect(page.entries.map(r=>r.eventText).join("")).toBe(text.slice(0,4000));
+    for(const row of page.entries){
+      expect(row.event).toMatchObject({id:e.id,version:2});
+      expect(row.eventText).toBe(text.slice(row.event.startChar,row.event.endChar));
+      expect(row.eventText.length).toBeLessThanOrEqual(900);
+      expect(row.eventText).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/);
+      expect(row.eventOccurredAt).toBe("2026-06-02");
+      expect(row).not.toHaveProperty("eventRecordedAt");
+    }
+    await f.repo.reviseObservation(e.id,2,{text:text.slice(0,1200)},"Сокращено");
+    const {answer}=await f.run(prompt,[
+      {tool:"read_local_note",args:{id,version:1,observations:true,budget:900}},
+      {answer:"Проверил первую часть.",inspect:p=>{
+        expect(JSON.parse(p.messages.at(-1).content)).toMatchObject({hasMore:true,nextOffset:1,partial:false});
+      }},
+    ],[],observationReads(f,prompt));
+    expect(answer.text).toContain("Наблюдения проверены частично");
+  }finally{f.sql.close();}
+});
+
+test("Between pages a changed unread observation invalidates the cursor, a secret one stays outside the selection",async()=>{
+  const f=fixture(),prompt="Журнал";
+  try{
+    const id=await saveApprovedNote("guest",{title:prompt,body:prompt},f.repo);
+    const add=(day:string,sensitivity:"inherit"|"secret")=>f.repo.createObservation({
+      entity_id:id,kind:"reading",occurred_at:day,payload:{text:"П".repeat(900)},sensitivity});
+    await add("2026-03-15","inherit");
+    const tail=await add("2026-03-14","inherit");
+    const readers=observationReads(f,prompt);
+    expect(await readers.readObservations(id,1,0,900)).toMatchObject({nextOffset:1,hasMore:true});
+    await add("2026-03-16","secret");
+    await readers.verifyCatalog();
+    await f.repo.reviseObservation(tail.id,1,{text:"Правка"},"Обновление");
+    await expect(readers.readObservations(id,1,1,900)).rejects.toThrow("catalog_changed");
   }finally{f.sql.close();}
 });

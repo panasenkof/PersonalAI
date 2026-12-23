@@ -594,6 +594,8 @@ export class DirectChatStore {
       const result = documentPlan ? await runDocumentSynthesis(agentOptions,documentPlan,this.runner) : await this.runner(agentOptions);
       const protectedResult=Boolean(result.historySources?.length || result.noteSources?.length);
       if(result.noteSources?.length) await agentOptions.verifyNotes!(result.noteSources);
+      const verifySelection=agentOptions.verifyCatalog?.();
+      if(verifySelection)await verifySelection;
       if (result.historySources?.length && !currentTransfer()) throw new Error("Доступ к беседе изменился.");
       const c = this.snapshot.conversations.find(c => c.id === id);
       if (!c || this.disposed) return;

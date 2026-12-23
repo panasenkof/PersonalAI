@@ -6,7 +6,7 @@ import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly, declinedWrites } from "../dialogue";
 import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
-import type { UsedNote } from "../context";
+import { OBSERVATION_READ_HINT, type UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
 import { FACT_TOOL_NAME } from "../fact-tool";
 import { TOOL_GUIDANCE } from "../prompt";
@@ -297,7 +297,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
     if (canonical===FACT_TOOL_NAME && !declined) draftAttempted=true;
     if(canonical==="read_local_note" && result.error==="invalid_memory_read_request")
-      result.hint="Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
+      result.hint=args?.observations===true && options.readObservations ? OBSERVATION_READ_HINT :
+        "Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
     if (outcome==="failed" || result.approved===false) operationFailed=true;
     if ((canonical==="search_web" && (outcome==="found" || outcome==="empty")) ||
         (canonical==="read_web_page" && outcome==="read")) webRead=true;

@@ -4,7 +4,7 @@ import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { contactExcerpt, contactIn, foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
 import { isCalendarDate, isRecordedInstant, observationTime } from "../local-memory/temporal-claims";
-import type { EntityRecord, EventSource, MemoryRepository } from "../local-memory/types";
+import type { EntityRecord, EventSource, MemoryRepository, ObservationRecord } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, memoryTextParts, normalizeAlias as normalizeName } from "../local-memory/search-index";
@@ -61,6 +61,25 @@ export type QueryEmbedder = (text: string) => Promise<Float32Array | null>;
 /** On the phone the question is also compared by meaning, when the model is downloaded. */
 const deviceEmbedder: QueryEmbedder = text => (require("../media/embedder") as typeof import("../media/embedder")).embedQuery(text);
 
+// Observations have their own revision, clock and source coordinates. Share
+// the same text projection between a ranked hit and an explicit page read.
+function* eventFields(events:ObservationRecord[],id:string) {
+  for(const event of events) {
+    if(event.entity_id!==id || !["standard","inherit"].includes(event.sensitivity))continue;
+    for(const field of ["text","body"] as const) {
+      const value=event.payload[field];
+      if(typeof value==="string" && value.trim())yield {event,field,value};
+    }
+  }
+}
+
+function eventPassage(row:ObservationRecord,field:EventSource["field"],startChar:number,eventText:string) {
+  const when=observationTime(row.occurred_at);
+  return {eventText,...(row.record_version===1 && isRecordedInstant(row.created_at)?{eventRecordedAt:row.created_at}:{}),
+    ...(when?{eventOccurredAt:when}:{}),
+    event:{id:row.id,version:row.record_version,field,startChar,endChar:startChar+eventText.length}};
+}
+
 // Resolve an indexed event to its own revision. A mixed FTS chunk can
 // include the note, structured fields and several events: never send it as
 // though all those characters belonged to the parent body.
@@ -70,25 +89,52 @@ async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:st
   const fragment=fold(chunk);
   const candidates=terms.filter(t=>fragment.includes(t));
   if(!candidates.length) return;
-  const events=await db.observations(id);
-  for(const term of candidates) for(const event of events) {
-    if(event.entity_id!==id || !["standard","inherit"].includes(event.sensitivity)) continue;
-    for(const field of ["text","body"] as const) {
-      const value=event.payload[field];
-      if(typeof value!=="string") continue;
-      const at=fold(value.slice(0,4000)).indexOf(term);
-      if(at<0) continue;
-      const range=contactExcerpt(value,owner,at);
-      if(range===null)continue;
-      const startChar=Math.max(range?.start??0,at-240);
-      const eventText=value.slice(startChar,Math.min(range?.end??4000,4000,startChar+EXCERPT_CHARS));
-      // Keep the observation's own timestamp separate from dates in its text.
-      // Neither belongs in a persisted navigation handle.
-      const when=observationTime(event.occurred_at);
-      return {eventText,...(event.record_version===1 && isRecordedInstant(event.created_at)?{eventRecordedAt:event.created_at}:{}),...(when?{eventOccurredAt:when}:{}),event:{id:event.id,version:event.record_version,field,
-        startChar,endChar:startChar+eventText.length}};
+  const events=await db.observations(id,"standard");
+  for(const term of candidates) for(const {event,field,value} of eventFields(events,id)) {
+    const at=fold(value.slice(0,4000)).indexOf(term);
+    if(at<0)continue;
+    const range=contactExcerpt(value,owner,at);
+    if(range===null)continue;
+    const start=Math.max(range?.start??0,at-240);
+    return eventPassage(event,field,start,value.slice(start,Math.min(range?.end??4000,4000,start+EXCERPT_CHARS)));
+  }
+}
+
+// Called inside the host's guarded catalogue transaction. The cursor counts
+// visible passages only. Never return the raw payload or a hidden row count.
+export async function readApprovedObservations(db:SqliteMemoryRepository,id:string,version:number,
+  owner:string,offset:number,budget:number) {
+  if(!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(budget) ||
+     budget<EXCERPT_CHARS || budget>6000 || !await db.noteSourcesCurrent([{id,version}]))
+    throw new Error("memory_read_not_available");
+  const entries:(ReturnType<typeof eventPassage> & {observation:number})[]=[];
+  let index=0,partial=false,observation=0,previous:string|undefined;
+  for(const {event,field,value} of eventFields(await db.observations(id,"standard"),id)){
+    const range=contactExcerpt(value,owner);
+    if(range===null)continue;
+    // The existing index and restorable EventSource cover the first 4000
+    // characters of each field, in individually verifiable passages of 900.
+    const end=Math.min(4000,range?.end??value.length);
+    let at=range?.start??0;
+    if(range || end<value.length)partial=true;
+    if(at>=end)continue;
+    if(previous!==event.id){observation++;previous=event.id;}
+    while(at<end){
+      let next=Math.min(end,at+EXCERPT_CHARS);
+      if(next<value.length && /[\uDC00-\uDFFF]/.test(value.charAt(next)))next--;
+      if(next<=at)break;
+      if(index>=offset){
+        if(entries.length>=SEARCH_PAGE_SIZE || budget<next-at)
+          return {entries,partial,hasMore:true,nextOffset:index};
+        entries.push({observation,...eventPassage(event,field,at,value.slice(at,next))});
+        budget-=next-at;
+      }
+      at=next;
+      index++;
     }
   }
+  if(offset>0 && !entries.length)throw new Error("invalid_memory_read_range");
+  return {entries,partial,hasMore:false};
 }
 
 export async function searchApprovedNotes(

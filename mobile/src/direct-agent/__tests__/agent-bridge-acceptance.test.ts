@@ -2466,3 +2466,33 @@ test.each(connections)("Dated events on %s keep original citations and distinct 
   expect(JSON.parse(output).notes).toMatchObject(expected);
   expect(notes.map(n=>n.id)).toEqual(["new","old"]);
 });
+
+test.each(connections)("X004 %s reads observation pages only on request and keeps different links to the same parent",async(provider,baseUrl,model)=>{
+  const note={id:"journal",version:1,title:"Журнал",body:"Регламент обслуживания"};
+  const entries=[1,2].map(n=>({observation:n,eventText:"Осмотр",eventOccurredAt:"2026-03-0"+n,
+    event:{id:"event-private-"+n,version:1,field:"text" as const,startChar:0,endChar:6}}));
+  const readObservations=jest.fn().mockResolvedValueOnce({entries:[entries[0]],partial:false,hasMore:true,nextOffset:1})
+    .mockResolvedValueOnce({entries:[entries[1]],partial:false,hasMore:false});
+  const args={id:note.id,version:1,observations:true};
+  const transport=jest.fn().mockResolvedValueOnce(step(provider,"read_local_note",args))
+    .mockResolvedValueOnce(step(provider,"read_local_note",{...args,offset:1}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"Два осмотра. [[M2]] [[M3]]"));
+  const read=jest.fn(),verifyNotes=jest.fn();
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+    history:[],verifyNotes,verifyCatalog:jest.fn(),prompt:"Когда проводили обслуживание?",lookup:async()=>[note],
+    maxRequests:3,propose:jest.fn(),read,readObservations});
+  expect(read).not.toHaveBeenCalled();
+  expect(readObservations.mock.calls.map(c=>c[2])).toEqual([0,1]);
+  const first=JSON.parse(transport.mock.calls[0][1].body);
+  const tool=first.tools.map((t:any)=>t.function??t).find((t:any)=>t.name==="read_local_note");
+  const schema=tool.parameters??tool.input_schema;
+  expect(schema.required).toContain("observations");
+  expect(schema.properties.observations.type).toEqual(["boolean","null"]);
+  const sent=transport.mock.calls[2][1].body;
+  expect(sent).toContain("2026-03-01");
+  expect(sent).toContain("2026-03-02");
+  expect(sent).not.toContain("event-private");
+  expect(result.memory?.map(m=>m.event)).toEqual(entries.map(row=>row.event));
+  expect(verifyNotes).toHaveBeenLastCalledWith(result.noteSources);
+  expect(result.text).not.toContain("частично");
+});
