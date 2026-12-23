@@ -1017,3 +1017,39 @@ test("Between pages a changed unread observation invalidates the cursor, a secre
     await expect(readers.readObservations(id,1,1,900)).rejects.toThrow("catalog_changed");
   }finally{f.sql.close();}
 });
+
+test("X006: a full search page says that more records may exist and the catalogue returns all of them",async()=>{
+  const f=fixture();
+  try{
+    for(let i=1;i<=20;i++)await saveApprovedNote("dialogue-fixture",{title:"Насос "+i,body:"Насос, показание "+i+"."},f.repo);
+    const list=jest.fn((filters:import("../../local-memory/agent-catalog").NotePageOptions)=>listAllowedNotes(f.sql as never,filters));
+    const all={query:"Насос",queryTerms:null,collectionId:null,includeDescendants:false,knownBefore:null,savedFrom:null,savedBefore:null,
+      publicationFrom:null,publicationBefore:null,unknownPublicationOnly:false,periodFrom:null,periodBefore:null,readPage:null,
+      limit:50,beforeUpdatedAt:null,beforeCreatedAt:null,beforeId:null};
+    const last=(payload:any)=>JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
+    await f.run("Вся история насоса",[
+      {tool:"search_local_notes",args:{query:"Насос"},inspect:payload=>
+        expect(JSON.stringify(payload.messages)).toContain("Показаны первые 12 совпадений")},
+      {tool:"list_local_notes",args:all,inspect:payload=>{
+        expect(last(payload).notes).toHaveLength(12);
+        expect(last(payload)).toMatchObject({limitReached:true,hint:expect.stringContaining("list_local_notes")});
+      }},
+      {tool:"search_local_notes",args:{query:"показание 7"},inspect:payload=>{
+        expect(last(payload).records).toHaveLength(20);
+        expect(last(payload).hasMore).toBe(false);
+      }},
+      {answer:"Готово."},
+    ],[],{list});
+  }finally{f.sql.close();}
+});
+
+test("X006: a partial search page carries no limit warning",async()=>{
+  const f=fixture();
+  try{
+    await saveApprovedNote("dialogue-fixture",{title:"Насос",body:"Показание 1."},f.repo);
+    const {transport}=await f.run("Вся история насоса",[
+      {tool:"search_local_notes",args:{query:"Насос"}},{answer:"Готово."},
+    ],[],{list:filters=>listAllowedNotes(f.sql as never,filters)});
+    expect(JSON.stringify(transport.mock.calls.map(c=>c[1].body))).not.toMatch(/limitReached|Показаны первые/);
+  }finally{f.sql.close();}
+});

@@ -2,6 +2,8 @@
  * describe one result page, never the number of records in the database. */
 export const SEARCH_PAGE_SIZE = 12;
 export const SEARCH_PAGE_CHARS = 24_000;
+/** The page is full, so other matches may exist. An exactly full page counts too. */
+export const SEARCH_LIMIT_HINT = `Показаны первые ${SEARCH_PAGE_SIZE} совпадений, могут быть и другие. Для полной истории или перечня пройди list_local_notes до hasMore=false.`;
 export const FULL_RESULT_CHARS = 12_000;
 export const EXCERPT_CHARS = 900;
 
