@@ -53,7 +53,10 @@ export function sourceTools(
           return { error: "invalid_source_search_request" };
         }
         const result=await options.searchSources!(query, Number(limit), Number(offset));
-        return track(result,Number(limit));
+        const checked=track(result,Number(limit));
+        // The phrase index has no stems, so an empty page only covers this word form.
+        return "segments" in checked && Array.isArray(checked.segments) && !checked.segments.length && checked.hasMore===false
+          ? {...checked,hint:"Проверена только эта форма слов. Попробуй другую форму или search_local_notes. Это не доказывает отсутствие сведений."} : checked;
       },
       verify: (r: Record<string,unknown>) => Array.isArray(r.segments) &&
         r.scope === "standard_active_notes" &&

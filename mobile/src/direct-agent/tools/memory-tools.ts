@@ -7,7 +7,7 @@ import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptio
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
 import { inEventOrder, usedNotes } from "../context";
-import { EXCERPT_CHARS, SEARCH_PAGE_SIZE } from "../search-window";
+import { EXCERPT_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
 
@@ -347,7 +347,8 @@ export function memoryTools(
         // Include a ready single-read call only for an unambiguous result.
         // This is a hint, never a capability. verifiedNoteRead still checks the source.
         const one=found.length===1 && options.read ? found[0] : undefined;
-        return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
+        return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))),
+          ...(matches.length>=SEARCH_PAGE_SIZE && options.list?{limitReached:true,hint:SEARCH_LIMIT_HINT}:{}), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
               ...(readEvents?{observations:one.event?true:null}:{}),
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}

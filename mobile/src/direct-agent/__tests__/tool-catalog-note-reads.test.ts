@@ -720,3 +720,14 @@ test("wide reviews cannot promote a repeated ID, changed version, or a cursor wi
     expect(read).not.toHaveBeenCalled();
   }
 });
+
+test("X006: an empty attachment search covers only the requested word form",async()=>{
+  const page={scope:"standard_active_notes",matchMode:"exact_fts_phrase",segments:[],hasMore:false,candidateLimit:80};
+  const searchSources=jest.fn().mockResolvedValueOnce(page).mockResolvedValueOnce({...page,hasMore:true,nextOffset:320});
+  const catalog=createToolCatalog({settings:{provider:"openai",allowWeb:false} as never,prompt:"История котла",history:[],
+    lookup:jest.fn(),propose:jest.fn(),searchSources},[],[],[]);
+  const run=()=>catalog.run("search_local_source_segments",{query:"котёл",limit:null,offset:null});
+  expect(await run()).toMatchObject({segments:[],hint:expect.stringContaining("другую форму")});
+  // An unfinished scan already has its own continuation.
+  expect(await run()).not.toHaveProperty("hint");
+});
