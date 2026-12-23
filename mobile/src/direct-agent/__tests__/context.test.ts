@@ -1,5 +1,5 @@
 import { createToolCatalog } from "../tool-catalog";
-import { prepareDirectContext } from "../context";
+import { inEventOrder, prepareDirectContext } from "../context";
 import { defaultDirectPreferences } from "../settings";
 const defaults = { ...defaultDirectPreferences, provider: "openai-compatible" as const, searchProvider: "tavily" as const,
   apiKey: "key", webSearchKey: "tvly-k", allowWeb: true };
@@ -228,4 +228,18 @@ test("X017: the model sees weak candidates too, without a paid rewrite or an aut
   const ticket={...weak,body:"Квитанция ZX77881"};
   lookup.mockResolvedValue([ticket]);
   expect((await prepareDirectContext({...input,prompt:"Найди оригинал для возврата старой покупки по квитанции ZX77881"})).notes).toContain(ticket);
+});
+
+test("Event order preserves relevance on ties and for mixed or partial evidence",()=>{
+  const latest={id:"a",title:"A",body:"a",noteEventDate:"2026-03-01"};
+  const first={id:"b",title:"B",body:"b",noteEventDate:"2026-02-28"};
+  const sameDay={...first,id:"c"};
+  expect(inEventOrder([latest,first,sameDay])).toEqual([first,sameDay,latest]);
+  for(const other of [
+    {...sameDay,noteEventDate:undefined}, {...sameDay,noteEventDate:"2026-02-29"},
+    {...sameDay,excerptOnly:true},
+    {...sameDay,event:{id:"observation",version:1,field:"text" as const,startChar:0,endChar:1}},
+  ]){
+    expect(inEventOrder([latest,other,first])).toEqual([latest,other,first]);
+  }
 });

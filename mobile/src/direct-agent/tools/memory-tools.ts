@@ -6,7 +6,7 @@ import type { DirectAgentOptions } from "../engine";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
-import { usedNotes } from "../context";
+import { inEventOrder, usedNotes } from "../context";
 import { SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
@@ -344,7 +344,7 @@ export function memoryTools(
         // Include a ready single-read call only for an unambiguous result.
         // This is a hint, never a capability. verifiedNoteRead still checks the source.
         const one=found.length===1 && options.read ? found[0] : undefined;
-        return { notes: found.map((n,i)=>({...n,linkAs:labels[i]})), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
+        return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
           : {}) };
@@ -399,8 +399,8 @@ export function memoryTools(
           if(chosen.some(n=>!n || typeof n.id!=="string" || !Number.isSafeInteger(n.version) ||
              Object.keys(n).length!==2 || turn.noteHandles.get(n.id)!==n.version) ||
              new Set(chosen.map(n=>n.id)).size!==chosen.length)return {error:"invalid_memory_read_request"};
-          const batch=await turn.verifiedBatch(chosen,0,perNote,
-            period?{from:String(periodFrom),before:String(periodBefore)}:undefined);
+          const batch=await turn.verifiedBatch(chosen,0,perNote,{includeNoteTimes:true,
+            window:period?{from:String(periodFrom),before:String(periodBefore)}:undefined});
           batch.entries.forEach((row,i)=>Object.assign(row,cite(chosen[i].id,chosen[i].version,row)));
           return {scope:"current_note_handles",checked:chosen.length,...batch};
         }
@@ -498,7 +498,7 @@ export function memoryTools(
         added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
         const overview=withText ? await turn.verifiedBatch(added,0,
           Math.min(500,Math.floor(PAGE_CHARS*pages/Math.max(1,added.length))),
-          review?{from:periodFrom as string,before:periodBefore as string}:undefined) : undefined;
+          {includeNoteTimes:true,window:review?{from:periodFrom as string,before:periodBefore as string}:undefined}) : undefined;
         const summary=overview && review ? reviewDates(overview.entries,reviewed):undefined;
         if(page.hasMore && c)continuation={filter,cursor:cursor(c),records,review:summary};
         if(!overview)return page;
@@ -507,8 +507,9 @@ export function memoryTools(
         return {...page,contentIncluded:true,review:{...counts,...summary?.progress,scope:review?"date_mentions_only":"note_text",
           hint:"Счётчики дат накопительные. Пары с тем же кодом, датой и пометкой копии — подсказки, сохрани оба источника. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
           records:entries.map(row=>{
-            const {id,version,content,status,linkAs,calendar,origin,nextOffset,title}=row;
-            return {id,version,title,content,status,linkAs,calendar,origin,nextOffset,
+            const {id,version,content,status,linkAs,calendar,origin,nextOffset,title,
+              noteCreatedAt,versionRecordedAt,noteEventDate}=row;
+            return {id,version,title,content,status,linkAs,calendar,origin,nextOffset,noteCreatedAt,versionRecordedAt,noteEventDate,
               ...cite(String(id),Number(version),row)};
           })};
       },

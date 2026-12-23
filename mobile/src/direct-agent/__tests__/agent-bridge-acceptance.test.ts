@@ -2440,3 +2440,29 @@ for(const {scenario,prompt,notes,answer} of [
   expect(transport).toHaveBeenCalledTimes(3);
   expect(propose).not.toHaveBeenCalled();
 });
+
+test.each(connections)("Dated events on %s keep original citations and distinct event dates",async(provider,baseUrl,model)=>{
+  const notes=[
+    {id:"new",title:"Этап",body:"Маяк второй",version:1,noteCreatedAt:"2026-02-02T10:00:00.000Z",noteEventDate:"2025-01-03"},
+    {id:"old",title:"Этап",body:"Маяк первый",version:1,noteCreatedAt:"2026-04-04T10:00:00.000Z",noteEventDate:"2024-08-03"},
+  ];
+  const transport=jest.fn().mockResolvedValueOnce(step(provider,"search_local_notes",{query:"Маяк"}))
+    .mockResolvedValueOnce(step(provider,undefined,{},"Маяк первый. [[M2]]"));
+  const result=await runDirectAgent({settings:{...settings,provider,baseUrl,model},transport,
+    history:[],verifyNotes:jest.fn(),prompt:"Когда появились записи Маяк?",lookup:async()=>notes,
+    maxRequests:2,propose:jest.fn()});
+  expect(result.memory?.map(m=>m.id)).toEqual(["old"]);
+  expect(transport).toHaveBeenCalledTimes(2);
+  const expected=[{...notes[1],linkAs:"[[M2]]"},{...notes[0],linkAs:"[[M1]]"}];
+  const [first,second]=transport.mock.calls.map(([,init])=>JSON.parse(init.body));
+  const prompt=(first.input??first.messages).at(-1).content as string;
+  const prefetch=prompt.split("\n").find(line=>line.startsWith("[{") && line.includes("noteEventDate"));
+  expect(JSON.parse(prefetch!)).toMatchObject(expected);
+  // Inspect the actual tool response, independently of the repeated prefetch.
+  const chain=second.input??second.messages;
+  const output=provider==="openai" ? chain.find((m:any)=>m.type==="function_call_output").output :
+    provider==="anthropic" ? chain.at(-1).content.find((b:any)=>b.type==="tool_result").content :
+    chain.find((m:any)=>m.role==="tool").content;
+  expect(JSON.parse(output).notes).toMatchObject(expected);
+  expect(notes.map(n=>n.id)).toEqual(["new","old"]);
+});
