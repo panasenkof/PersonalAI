@@ -738,3 +738,84 @@ test("X007: a change on the phone between two internal SQL pages invalidates the
     expect(answer.text).not.toContain("₽");
   }finally{f.sql.close();}
 });
+
+test("A dated draft keeps the event day through ordinary and grouped reads, without dating revised or partial text",async()=>{
+  const f=fixture();
+  try{
+    const add=(date:string,body:string)=>saveApprovedNote("dialogue-fixture",
+      {title:"Метеостанция",kind:"event",body,date},f.repo);
+    const id=await add("2025-11-07","Метеостанция. Показание 38.");
+    const second=await add("2026-02-01","Метеостанция. Показание 75.");
+    const n=(await f.repo.entity(id))!;
+    const times={noteCreatedAt:n.created_at,noteEventDate:"2025-11-07"};
+    expect(await f.read(id,1,0,500)).toMatchObject(times);
+    expect(await f.read(id,1,0,4)).not.toHaveProperty("noteEventDate");
+    expect(await f.read(id,1,4,500)).not.toHaveProperty("noteEventDate");
+    const {answer}=await f.run("Что показала метеостанция?",[
+      {tool:"list_local_notes",args:{query:"Метеостанция",readPage:true},inspect:payload=>{
+        const text=payload.messages.at(-1).content;
+        expect(text).toContain("2025-11-07");
+        expect(text).toContain("2026-02-01");
+      }},
+      {tool:"read_local_note",args:{id,version:1,additional:[{id:second,version:1}]},inspect:payload=>{
+        const result=JSON.parse(payload.messages.at(-1).content);
+        expect(result.records).toContainEqual(expect.objectContaining({id,...times}));
+      }},
+      {answer:"Показание 38.",inspect:payload=>{
+        const result=JSON.parse(payload.messages.at(-1).content);
+        expect(result.entries).toMatchObject([{id,...times},{id:second,noteEventDate:"2026-02-01"}]);
+      }},
+    ],[],{list:(...args)=>listAllowedNotes(f.sql as never,...args),verifyNotes:async()=>{}});
+    expect(answer.text).toContain("38");
+    const editTime=new Date(Date.parse(n.created_at)+60_000);
+    jest.useFakeTimers({now:editTime});
+    try{
+      await f.repo.reviseEntity(id,1,{...n.payload,body:"Метеостанция. Показание 39."},"Исправление",n.collection_id);
+    }finally{jest.useRealTimers();}
+    const revised=await f.read(id,2,0,500);
+    expect(revised).not.toHaveProperty("noteEventDate");
+    expect(revised.versionRecordedAt).toEqual(editTime.toISOString());
+    await f.run("Что показала метеостанция?",[
+      {tool:"list_local_notes",args:{query:"Метеостанция",readPage:true}},
+      {answer:"Показание 39.",inspect:payload=>{
+        const {records}=JSON.parse(payload.messages.at(-1).content);
+        const row=records.find((r:{id:string})=>r.id===id);
+        expect(row).toMatchObject({version:2,noteCreatedAt:times.noteCreatedAt,versionRecordedAt:revised.versionRecordedAt});
+        expect(row).not.toHaveProperty("noteEventDate");
+      }},
+    ],[],{list:(...args)=>listAllowedNotes(f.sql as never,...args),verifyNotes:async()=>{}});
+    await expect(f.read(id,1,0,500)).rejects.toThrow("stale_memory_version");
+  }finally{f.sql.close();}
+});
+
+test("A shared event year alone does not disclose the body of an unrelated note",async()=>{
+  const f=fixture();
+  try{
+    await saveApprovedNote("dialogue-fixture",{title:"Оклад",body:"Оклад 55000 рублей.",date:"2025-08-03"},f.repo);
+    await f.run("Что показала метеостанция в 2025 году?",[
+      {answer:"Данных недостаточно.",inspect:payload=>{
+        const text=JSON.stringify(payload.messages);
+        expect(text).not.toContain("55000");
+        expect(text).not.toContain("2025-08-03");
+      }},
+    ]);
+  }finally{f.sql.close();}
+});
+
+test("A contact-filtered fragment or unsupported calendar day carries no event day",async()=>{
+  const f=fixture();
+  try{
+    const id=await saveApprovedNote("dialogue-fixture",
+      {title:"Метеостанция",body:"Метеостанция работает. Почта station@example.org.",date:"2025-11-07"},f.repo);
+    const unsupported=await saveApprovedNote("dialogue-fixture",
+      {title:"Метеостанция",body:"Метеостанция открыта.",date:"0999-12-31"},f.repo);
+    const fragment=await f.read(id,1,0,500);
+    expect(fragment.content).toContain("работает");
+    expect(fragment.content).not.toContain("@");
+    expect(fragment).not.toHaveProperty("noteEventDate");
+    expect(await f.read(unsupported,1,0,500)).not.toHaveProperty("noteEventDate");
+    const hits=await f.lookup("Метеостанция");
+    expect(hits).toHaveLength(2);
+    for(const hit of hits)expect(hit).not.toHaveProperty("noteEventDate");
+  }finally{f.sql.close();}
+});

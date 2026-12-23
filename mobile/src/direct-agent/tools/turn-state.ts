@@ -202,7 +202,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
       id:string;revision:number;title:string;content:string;offset:number;
       totalChars:number;hasMore:boolean;nextOffset?:number;
       evidence:Record<string,unknown>;origin?:NoteReadOrigin;
-      noteCreatedAt?:unknown;versionRecordedAt?:unknown;
+      noteCreatedAt?:unknown;versionRecordedAt?:unknown;noteEventDate?:unknown;
     };
     trackNote(handle);
     articleCoverage.record(handle,{origin:verified.origin,offset:verified.offset,content:verified.content,
@@ -222,7 +222,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   // Only the two authorized selectors supply handles. Every individual read
   // has the same ACL, version, cancellation and evidence checks as a single note.
   async function verifiedBatch(chosen:{id:string;version:number}[],start:number,budget:number,
-    window?:{from:string;before:string}) {
+    {window,includeNoteTimes=false}:{window?:{from:string;before:string};includeNoteTimes?:boolean}={}) {
     const entries:Array<Record<string,unknown>>=[];
     for(const [localIndex,handle] of chosen.entries()){
       const selectedIndex=start+localIndex;
@@ -236,8 +236,12 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
           title:result.title.slice(0,160),content,origin:result.origin,...(result.linkAs?{linkAs:result.linkAs}:{}),
           totalChars:total,hasMore:result.hasMore,evidence,
           ...(window?{calendar:calendarMentions(result,window.from,window.before)}:{}),
-          ...(window && typeof result.noteCreatedAt==="string"?{noteCreatedAt:result.noteCreatedAt}:{}),
-          ...(window && typeof result.versionRecordedAt==="string"?{versionRecordedAt:result.versionRecordedAt}:{}),
+          ...(includeNoteTimes && typeof result.noteEventDate==="string"?{noteEventDate:result.noteEventDate}:{}),
+          ...(includeNoteTimes && typeof result.noteCreatedAt==="string"?{noteCreatedAt:result.noteCreatedAt}:{}),
+          // Do not duplicate an unchanged instant across a long list. Preserve
+          // both timestamps for existing period reads and every different version.
+          ...(includeNoteTimes && (window || result.versionRecordedAt!==result.noteCreatedAt) &&
+            typeof result.versionRecordedAt==="string"?{versionRecordedAt:result.versionRecordedAt}:{}),
           ...(result.hasMore?{nextOffset:result.nextOffset}:{})});
       }catch(e){
         if(options.signal?.aborted)throw e;

@@ -3,8 +3,8 @@ import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/r
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { contactExcerpt, contactIn, foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
-import { isRecordedInstant, observationTime } from "../local-memory/temporal-claims";
-import type { EventSource, MemoryRepository } from "../local-memory/types";
+import { isCalendarDate, isRecordedInstant, observationTime } from "../local-memory/temporal-claims";
+import type { EntityRecord, EventSource, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, memoryTextParts, normalizeAlias as normalizeName } from "../local-memory/search-index";
@@ -12,10 +12,16 @@ import { DEFAULT_SECTIONS, MAX_NOTE_BODY_CHARS, PROPOSABLE_KINDS, proposableSect
 import { noteReadOrigin, type NoteReadOrigin } from "./article-read-coverage";
 import type { MemorySection, NoteProposal } from "./fact-tool";
 
-type NoteTimes={noteCreatedAt?:string;versionRecordedAt?:string};
-function noteTimes(entity:{created_at:string;updated_at:string}):NoteTimes {
+type NoteTimes={noteCreatedAt?:string;versionRecordedAt?:string;noteEventDate?:string};
+function noteTimes(entity:EntityRecord, wholeNote:boolean):NoteTimes {
   if(!isRecordedInstant(entity.created_at))return {};
-  return {noteCreatedAt:entity.created_at,...(isRecordedInstant(entity.updated_at) && entity.updated_at>=entity.created_at
+  // Only the approved draft writer's original, complete note. Later edits may
+  // retain a stale payload.date. Never assign this day to a separate observation.
+  const day=entity.valid_from;
+  const dated=wholeNote && entity.record_version===1 && entity.source_kind==="user" &&
+    entity.source_ref==="device-approved-agent" && day && isCalendarDate(day) && entity.payload.date===day;
+  return {noteCreatedAt:entity.created_at,...(dated?{noteEventDate:day}:{}),
+    ...(isRecordedInstant(entity.updated_at) && entity.updated_at>=entity.created_at
     ? {versionRecordedAt:entity.updated_at}:{})};
 }
 
@@ -139,7 +145,7 @@ export async function searchApprovedNotes(
       const sourceOffset=!complete && text ? (range ? range.start+start : body.indexOf(text)) : -1;
       remaining-=text.length;
       snippets.push({
-        id:entity.id, ...noteTimes(entity), ...match,
+        id:entity.id, ...noteTimes(entity,complete && !match && range===undefined), ...match,
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
         title:range!==undefined || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0,160),
         body:text,
@@ -195,7 +201,7 @@ export async function readApprovedNote(
     const content = body.slice(offset, Math.min(range?.end??body.length,offset + count));
     const nextOffset = offset + content.length;
     return {
-      id: entity.id, revision: entity.record_version,...noteTimes(entity),
+      id: entity.id, revision: entity.record_version,...noteTimes(entity,offset===0 && nextOffset===body.length && range===undefined),
       title: range || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0, 160),
       origin, content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
