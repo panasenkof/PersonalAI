@@ -24,6 +24,7 @@ const save = () => {
 export class SqliteMemoryRepository {}
 export async function localMemoryRepository(_profile: string): Promise<any> {
   if (!(window as any).__qa.authorized) throw new Error("application_locked");
+  let lastTrash: {id:string; record_version:number}[] = [];
   const repo = {
     noteSourcesCurrent: async (refs:readonly NoteSource[]) => {
       const allowed=standardCollectionIds(collections);
@@ -108,8 +109,15 @@ export async function localMemoryRepository(_profile: string): Promise<any> {
         note.record_version += 1;
         note.updated_at = now;
       }
+      if (action === "trash") lastTrash = rows.map(({id,record_version}) => ({id,record_version}));
       save();
       return "notes:" + action + ":qa";
+    },
+    // The browser only exercises immediate undo of this viewer's trash action.
+    undoNotes: async (batch: string) => {
+      if (batch !== "notes:trash:qa" || !lastTrash.length) throw new Error("unsupported_browser_undo");
+      await repo.changeNotes("restore", lastTrash);
+      lastTrash = [];
     },
     observations: async (entityId: string) => events.filter(e => e.entity_id === entityId),
     relationsForEntity: async (id: string) => relations.filter(r => r.source_entity_id === id || r.target_entity_id === id),

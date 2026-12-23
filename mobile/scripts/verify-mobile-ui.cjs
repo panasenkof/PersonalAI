@@ -908,6 +908,31 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.clock.runFor(500);
       assert.equal(await page.getByLabel('Поиск по заметкам', { exact: true }).inputValue(), '', 'Clearing search returns to all records');
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
+      // Same viewer as the chat's source link. One whole record requires a
+      // separate confirmation. Cancel must not even bump its revision.
+      const currentNote = () => page.evaluate(() => JSON.parse(localStorage.getItem('qa.notes')).find(n => n.title === 'Индейка'));
+      const beforeTrash = await currentNote();
+      await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
+      const offerTrash = async () => {
+        await page.getByLabel('Меню записи', { exact: true }).click();
+        await page.getByLabel('Убрать открытую запись в корзину', { exact: true }).click();
+        await page.getByText('Убрать запись в корзину?', { exact: true }).waitFor();
+      };
+      await offerTrash();
+      await page.getByLabel('Оставить запись', { exact: true }).click();
+      assert.deepEqual(await currentNote(), beforeTrash);
+      await offerTrash();
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR, `note-trash-${width}.png`)});
+      await page.getByLabel('Переместить 1 запись в корзину', { exact: true }).click();
+      await page.getByLabel('Восстановить запись из корзины', { exact: true }).waitFor();
+      assert.equal((await currentNote()).record_status, 'trashed');
+      assert.equal(await page.getByLabel('Меню записи', { exact: true }).count(), 0);
+      await page.getByLabel('Восстановить запись из корзины', { exact: true }).click();
+      await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
+      const restored = await currentNote();
+      assert.deepEqual(restored.payload, beforeTrash.payload);
+      assert.equal(restored.record_version, beforeTrash.record_version + 2);
+      assert.equal(restored.record_status, beforeTrash.record_status);
       // Backup has one canonical entry in Settings → Data.
       await leaveLibrary();
       await page.getByRole('button', { name: 'Резервное копирование и восстановление', exact: true }).click();

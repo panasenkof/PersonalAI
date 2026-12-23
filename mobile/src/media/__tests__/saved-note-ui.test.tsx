@@ -1,5 +1,6 @@
 import React from "react";
 import {act,fireEvent,render,waitFor} from "@testing-library/react-native";
+import {MemoryConflictError} from "../../local-memory/types";
 import {MemoryNoteScreen} from "../../screens/MemoryNoteScreen";
 import {applyRecognitionCandidate} from "../attachments";
 import {pendingAttachmentText} from "../saved-text";
@@ -7,6 +8,7 @@ import {pendingAttachmentText} from "../saved-text";
 const mockNote={id:"n",record_version:1,record_status:"active",collection_id:"c",domain:"notes",
   title:"Бронь",kind:"note",sensitivity:"sensitive",payload:{body:"Отпуск",source_file:"бронь.txt",source_unread_files:[0]}};
 const mockRevise=jest.fn();
+const mockChange=jest.fn(),mockUndo=jest.fn(),mockBack=jest.fn();
 const mockParams:{entityId:string;edit?:boolean;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
 const mockCurrent=jest.fn();
 const mockSegment=jest.fn();
@@ -18,12 +20,13 @@ const mockObservation=jest.fn();
 const mockUnlocked=jest.fn(()=>true);
 let mockSession:(unlocked:boolean)=>void;
 const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
-jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:jest.fn()}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
+jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:mockBack}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
 jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:16})}));
 jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
+  changeNotes:mockChange,undoNotes:mockUndo,
   reviseEntity:mockRevise,observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:"sensitive"}],aliases:async()=>[],indexTerms:async()=>[]})}));
 jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
 jest.mock("../../local-memory/sections",()=>({SECTIONS:[],collectionTree:()=>[],ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:"sensitive"}]}));
@@ -85,6 +88,7 @@ test("a range from a chat opens at the checked version and never substitutes ano
     expect(await revoked.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
     expect(revoked.queryByText("Фрагмент из ответа · тпу")).toBeNull();
     expect(revoked.queryByTestId("note-edit-action")).toBeNull();
+    expect(revoked.queryByLabelText("Меню записи")).toBeNull();
     expect(revoked.queryByText(/Отпуск|Бронь/)).toBeNull();
   } finally {delete mockParams.eventSource;}
 });
@@ -199,4 +203,51 @@ test.each(["title","body"])("R1: manual %s edit does not normalize other fields 
     act(()=>mockSession(false));
     expect(guard.active()).toBe(false);
   }finally{screen.unmount();delete mockParams.edit;mockNote.payload=original;}
+});
+
+test("trash from a cited range offers undo without reopening the stale source",async()=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockParams.eventSource={id:"n",version:1,range:{startChar:1,endChar:4}};
+  mockCurrent.mockReset().mockResolvedValueOnce(true).mockResolvedValue(false);
+  mockChange.mockReset().mockResolvedValue("notes:trash:one");
+  mockUndo.mockReset().mockResolvedValue(undefined);
+  mockBack.mockClear();
+  try {
+    const screen=render(<MemoryNoteScreen/>);
+    await screen.findByText("Фрагмент из ответа · тпу");
+    fireEvent.press(screen.getByLabelText("Меню записи"));
+    fireEvent.press(screen.getByLabelText("Убрать открытую запись в корзину"));
+    expect(mockChange).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByLabelText("Переместить 1 запись в корзину"));
+    const undo=await screen.findByLabelText("Восстановить запись из корзины");
+    expect(mockChange).toHaveBeenCalledWith("trash",[{id:"n",record_version:1}]);
+    expect(mockCurrent).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Фрагмент|Отпуск|Бронь|Не сохранено/)).toBeNull();
+    expect(screen.queryByLabelText("Меню записи")).toBeNull();
+    expect(screen.queryByTestId("note-edit-action")).toBeNull();
+    fireEvent.press(undo);
+    await waitFor(()=>expect(mockBack).toHaveBeenCalled());
+    expect(mockUndo).toHaveBeenCalledWith("notes:trash:one");
+    expect(mockChange).toHaveBeenCalledTimes(1);
+  } finally {delete mockParams.eventSource;}
+});
+
+test("lock cancels the confirmation and a stale version never offers undo",async()=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockChange.mockReset().mockRejectedValueOnce(new MemoryConflictError("stale_memory_version"));
+  mockUndo.mockClear();
+  const screen=render(<MemoryNoteScreen/>);
+  const offer=async()=>{
+    fireEvent.press(await screen.findByLabelText("Меню записи"));
+    fireEvent.press(screen.getByLabelText("Убрать открытую запись в корзину"));
+  };
+  await offer();
+  act(()=>{mockSession(false);mockSession(true);});
+  expect(screen.queryByLabelText("Переместить 1 запись в корзину")).toBeNull();
+  expect(mockChange).not.toHaveBeenCalled();
+  await offer();
+  fireEvent.press(screen.getByLabelText("Переместить 1 запись в корзину"));
+  await screen.findByText(/Запись изменилась/);
+  expect(screen.queryByLabelText("Восстановить запись из корзины")).toBeNull();
+  expect(mockUndo).not.toHaveBeenCalled();
 });
