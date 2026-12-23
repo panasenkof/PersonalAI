@@ -1,4 +1,4 @@
-import { foldText, STOP_WORDS, wordStem } from "../local-memory/query";
+import { foldText, STOP_WORDS, fleetingStem, wordStem } from "../local-memory/query";
 import type { ConversationRepository, HistoryExcerpt, HistoryReadScope, HistorySource } from "./conversations";
 import type { DirectAgentOptions } from "./engine";
 import type { LiveConversation } from "./chat-store";
@@ -6,8 +6,9 @@ import { HistoryAccessError } from "./history-sources";
 import { historyGrantActive, type DirectAgentSettings } from "./settings";
 import { EXCERPT_CHARS, SEARCH_PAGE_CHARS, SEARCH_PAGE_SIZE, searchWindow } from "./search-window";
 
+const stem = (word:string) => fleetingStem(wordStem(word));
 const terms = (input:string) => new Set((foldText(input.toLowerCase()).match(/[\p{L}\p{N}]{3,}/gu) || [])
-  .filter(word=>!STOP_WORDS.has(word)).map(wordStem));
+  .filter(word=>!STOP_WORDS.has(word)).map(stem));
 
 /** One word shared with a caption cannot identify a previous item.
  * Explicit tool searches remain available for short names and follow-ups. */
@@ -55,7 +56,7 @@ function select(hits:HistoryExcerpt[], query:Set<string>, selected:Map<HistoryEx
     const reserve=Math.min(page.length-index-1,Math.floor((room-needed)/EXCERPT_CHARS));
     const {text,complete,start}=searchWindow(row.text,row.text,true,room,reserve,()=>{
       for (const match of foldText(row.text.toLowerCase()).matchAll(/[\p{L}\p{N}]{3,}/gu))
-        if (query.has(wordStem(match[0]))) return match.index;
+        if (query.has(stem(match[0]))) return match.index;
       return 0;
     });
     if (!text.trim()) continue;

@@ -29,6 +29,20 @@ export function wordStem(word: string): string {
   return w;
 }
 
+/** One key for a stem with a fleeting vowel: «котел» and «котл», «подарок» and
+ * «подарк». A regular noun only gets another key, equal for all its forms. */
+export function fleetingStem(stem: string): string {
+  const key = foldText(stem).replace(/([бвгджзклмнпрстфхцчшщ])[ео]([клнрц])$/u, "$1$2");
+  return key.length >= 4 ? key : stem;
+}
+/** Prefixes for the other form. An invented one («номр») matches no word. */
+function fleetingForms(stem: string): string[] {
+  const s = foldText(stem), short = fleetingStem(s);
+  if (short !== s) return [short];
+  return s.length >= 4 && /[бвгджзклмнпрстфхцчшщ][клнрц]$/u.test(s)
+    ? ["е", "о"].map(vowel => s.slice(0, -1) + vowel + s.slice(-1)) : [];
+}
+
 /** `column: "terms"` searches only index words and names: a short stem
  * («шеф» from «шефа») is too broad for the text but fine for chosen words. */
 export type MemorySearchStep = { term: string; prefix: boolean; weight: number; column?: "terms" | "source" };
@@ -136,6 +150,9 @@ export function searchSteps(query: string): MemorySearchStep[] {
     // ("мультиметра") without semantic guesses or a new search path.
     ...words.filter(w => /^[а-яё]{8,}$/u.test(w) && stemOf(w) === w).slice(0, 4)
       .map(w => ({ term: w, prefix: true, weight: 4 })),
+    // «котёл» must also find «котла», and the other way round.
+    ...words.filter(w => !names.has(w)).flatMap(w => fleetingForms(stemOf(w))).slice(0, 8)
+      .map(term => ({ term, prefix: true, weight: 1 })),
   ];
 }
 

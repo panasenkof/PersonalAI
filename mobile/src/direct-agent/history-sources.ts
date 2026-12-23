@@ -122,6 +122,8 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
         protect();
         return {evidence:page?.text,incomplete:incomplete||more,more};
       }
+      // Other words may still match. Only a repeated search closes the tool.
+      return {incomplete:true};
     }
     guarded.refineHistory=undefined;
     return {incomplete:true};

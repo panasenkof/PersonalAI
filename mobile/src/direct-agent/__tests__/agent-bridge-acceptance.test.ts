@@ -1166,7 +1166,10 @@ test("X017: the entire note result cannot expand the history budget, repeat a se
   await runDirectAgent(options);
   expect(approvedHistory).toHaveBeenCalledTimes(2);
   for(const n of notes)expect(transport.mock.calls[0][1].body).toContain(n.body);
-  expect(transport.mock.calls[2][1].body).toContain("tool_not_allowed");
+  // The new wording left the search open. Repeating it closes the tool without another scan.
+  const offered=(i:number)=>(JSON.parse(transport.mock.calls[i][1].body).tools??[]).map((t:any)=>t.name??t.function.name);
+  expect(offered(1)).toContain("search_conversation_history");
+  expect(offered(2)).not.toContain("search_conversation_history");
   expect(notify).not.toHaveBeenCalled();
   expect(transport.mock.calls[1][1].body).toContain("incomplete");
   const long="я".repeat(MAX_USER_PROMPT_CHARS);
