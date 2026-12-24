@@ -1,6 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import {
-  clearDirectApiKey, defaultDirectPreferences, loadDirectSettings,
+  clearDirectApiKey, clearDirectConnections, loadDirectConnections, newDirectConnection, saveDirectConnections, defaultDirectPreferences, loadDirectSettings,
   saveDirectApiKey, saveDirectPreferences, saveWebSearchKey, validateBaseUrl, validateModel,
 } from "../settings";
 import { resetSavedMemoryProfileForTests } from "../../security/active-profile";
@@ -9,6 +9,8 @@ jest.mock("expo-secure-store", () => ({
   getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(),
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: "this-device",
 }));
+let mockId = 0;
+jest.mock("expo-crypto", () => ({ randomUUID: () => "generation-" + (++mockId) }));
 const vault = new Map<string, string>();
 beforeEach(() => {
   vault.clear();
@@ -88,4 +90,32 @@ test("a fresh install and a former offline user both use the guest profile", asy
   vault.set("pia.tokens", JSON.stringify({ access_token: "a.b.c" }));
   expect(await savedMemoryProfile()).toBe("guest");
   expect(vault.has("pia.offlineMemoryMode")).toBe(false);
+});
+
+test("a reset removes every connection, key and permission, the older formats included", async () => {
+  await saveDirectPreferences("guest", defaultDirectPreferences);
+  await saveDirectApiKey("guest", "older-secret", defaultDirectPreferences);
+  await saveWebSearchKey("guest", "older-search");
+  vault.set("pia.direct.openai.key.v1", "oldest-secret");
+  const model = { ...newDirectConnection("openai", "one"), apiKey: "current-secret", searchKeys: { tavily: "search-secret" }, allowHistory: true };
+  await saveDirectConnections("guest", { activeId: "one", connections: [model] });
+  await saveDirectConnections("other", { activeId: "one", connections: [model] });
+  vault.set("pia.direct.connections.v3.guest.terms", "grant");
+  await clearDirectConnections("guest");
+  expect([...vault.keys()].filter(key => !key.startsWith("pia.direct.connections.v3.other"))).toEqual([]);
+  expect((await loadDirectConnections("other")).connections[0].apiKey).toBe("current-secret");
+  expect((await loadDirectConnections("guest")).connections.every(c => !c.apiKey && !c.allowHistory)).toBe(true);
+});
+test("an interrupted reset can be repeated and leaves no key without its manifest", async () => {
+  const model = { ...newDirectConnection("openai", "one"), apiKey: "current-secret" };
+  await saveDirectConnections("guest", { activeId: "one", connections: [model] });
+  (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (key: string) => {
+    if (key.endsWith(".search")) throw new Error("storage");
+    vault.delete(key);
+  });
+  await expect(clearDirectConnections("guest")).rejects.toThrow("storage");
+  expect((await loadDirectConnections("guest")).connections[0].apiKey).toBe("");
+  (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (key: string) => { vault.delete(key); });
+  await clearDirectConnections("guest");
+  expect([...vault.keys()]).toEqual([]);
 });

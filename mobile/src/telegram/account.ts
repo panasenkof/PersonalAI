@@ -2,7 +2,7 @@ import {requireOptionalNativeModule} from "expo-modules-core";
 import {Platform} from "react-native";
 import Constants from "expo-constants";
 import {localMemorySessionUnlocked} from "../local-memory/storage";
-import {loadTelegramApiCredentials,loadOrCreateTdlibDbKey,clearTelegramAuthorized} from "./settings";
+import {loadTelegramApiCredentials,loadOrCreateTdlibDbKey,clearTelegramAuthorized,wasTelegramAuthorized} from "./settings";
 import {bundledTelegramApiCredentials} from "./bundled-api";
 
 /** Narrow allowlist. Never expose TDLib's arbitrary request/sending API to JS. */
@@ -128,4 +128,35 @@ export function observeTelegramAccountState(onChange:(value:TelegramAccountState
     onChange(safeTelegramAccountState(event.state));
   });
   return ()=>subscription.remove();
+}
+
+/** Waits for the state the caller needs; an unanswered request is a failure. */
+function waitForState(wanted:(state:TelegramAccountState)=>boolean,timeoutMs=25_000):Promise<TelegramAccountState>{
+  return new Promise((resolve,reject)=>{
+    let unsubscribe=()=>{};
+    const timer=setTimeout(()=>{unsubscribe();reject(new Error("tdlib_request_timeout"));},timeoutMs);
+    const check=(state:TelegramAccountState)=>{
+      if(!wanted(state))return;
+      clearTimeout(timer);unsubscribe();resolve(state);
+    };
+    unsubscribe=observeTelegramAccountState(check);
+    check(tdlibAccountState());
+  });
+}
+const waitsForLogin=(state:TelegramAccountState)=>state.startsWith("authorizationStateWait") &&
+  state!=="authorizationStateWaitTdlibParameters";
+/** Logs out even when the session has not been opened since the app started.
+ * Resolves only after TDLib has removed its local data. */
+export async function forgetTelegramAccount(profile:string):Promise<void>{
+  const current=tdlibAccountState();
+  if(!await wasTelegramAuthorized(profile) && current!=="authorizationStateReady" && !waitsForLogin(current))return;
+  if(current!=="authorizationStateReady" && !waitsForLogin(current))await initializeTelegramAccount(profile);
+  const state=await waitForState(s=>s==="authorizationStateReady"||waitsForLogin(s)||
+    s==="authorizationStateClosed"||s==="tdlib_runtime_error");
+  // An earlier logout has just finished.
+  if(state==="authorizationStateClosed")return;
+  if(state==="tdlib_runtime_error")throw new Error(state);
+  if(state==="authorizationStateReady")await logOutTelegramAccount(profile);
+  else await cancelTelegramAuthorization(profile);
+  await waitForState(s=>s==="authorizationStateClosed");
 }

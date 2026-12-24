@@ -44,7 +44,7 @@ export function DeviceSettingsScreen(){
       ()=>n.navigate("SettingsDetail",{topic:"limits"})))}
     {group("Память и данные",row("Управление памятью","database","Память открыта",()=>n.navigate("LocalMemory")),
       item("memory"),item("backup"),
-      row("Очистить данные","trash-2","Диалоги, заметки или корзина",()=>openCleanup(true)))}
+      row("Очистить данные","trash-2","Диалоги, заметки, корзина или настройки",()=>openCleanup(true)))}
     {group("Голос и материалы",item("voice"),item("photos"),item("files"))}
     {group("Подключённые сервисы",item("telegram"))}
     {group("Приложение",

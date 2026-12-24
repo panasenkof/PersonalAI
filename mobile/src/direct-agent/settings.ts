@@ -271,6 +271,27 @@ function serializeWrite<T>(write:()=>Promise<T>):Promise<T> {
   writes=result.then(()=>{},()=>{});
   return result;
 }
+/** Removes every connection with its keys and permissions, the older formats
+ * included: without a manifest they would be read again. Keys go first and the
+ * manifest stays until they are gone, so a repeat finishes an interrupted reset. */
+export async function clearDirectConnections(profile:string):Promise<void> {
+  return serializeWrite(async()=>{
+    await SecureStore.deleteItemAsync(termsGrantKey(profile));
+    await clearDirectApiKey(profile);
+    await clearWebSearchKey(profile);
+    await SecureStore.deleteItemAsync(preferenceKey(profile));
+    const raw=await SecureStore.getItemAsync(manifestKey(profile));
+    if(!raw)return;
+    let records:string[]=[];
+    try{
+      const {generation,ids}=JSON.parse(raw) as {generation:string;ids:string[]};
+      if(validId(generation) && Array.isArray(ids))records=ids.filter(validId).map(id=>connectionKey(profile,generation,id));
+    }catch{ /* a corrupt manifest names no records */ }
+    for(const key of records)for(const suffix of [".api",".search"])await SecureStore.deleteItemAsync(key+suffix);
+    await SecureStore.deleteItemAsync(manifestKey(profile));
+    for(const key of records)await SecureStore.deleteItemAsync(key);
+  });
+}
 const revoking=new Map<string,number>();
 export const termsGrantKey=(profile:string)=>manifestKey(profile)+".terms";
 export async function writeTermsGrant(profile:string,target:DirectConnection|undefined,grant:string|null,current:()=>boolean){

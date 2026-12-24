@@ -15,7 +15,7 @@ import type * as SQLite from "expo-sqlite";
 import { LOCAL_MEMORY_SCHEMA_VERSION, withLocalMemoryDatabase } from "./storage";
 import { withUnlockedTransaction } from "./transaction";
 import { reindexAll } from "./search-index";
-import { validCollectionParents } from "./sections";
+import { OWN_MEMORY_COUNT_SQL, deleteSections, validCollectionParents } from "./sections";
 import { capturePortableBackupSettings, parsePortableBackupSettings, applyPortableBackupSettings, type PortableBackupSettings } from "./backup-settings";
 
 const CODE_PATTERN = /^[a-f0-9]{64}$/;
@@ -577,10 +577,10 @@ export async function restoreEncryptedBackup(
           if (version.user_version >= 19) await tx.execAsync("PRAGMA defer_foreign_keys=ON");
           const oldChats = verifiedCounts ? await tx.getFirstAsync<{ n: number }>(
             "SELECT count(*) AS n FROM direct_conversations") : null;
-          const existing = await tx.getFirstAsync<{ n: number }>(
-            "SELECT count(*) AS n FROM memory_collections",
-          );
+          const existing = await tx.getFirstAsync<{ n: number }>(OWN_MEMORY_COUNT_SQL);
           if (existing?.n !== 0) throw new Error("restore_requires_empty_memory");
+          // Empty built-in sections would collide with the archived ones.
+          await deleteSections(tx);
           const entityColumns = await tx.getAllAsync<{ name: string }>("PRAGMA pia_import.table_info(memory_entities)");
           const typed = entityColumns.some(c => c.name === "kind");
           for (const table of BACKUP_TABLES) {

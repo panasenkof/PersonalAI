@@ -245,3 +245,18 @@ test("MSG-6/BKP: a corrupted Share owner aborts before inserting memory",async()
   expect((destination!.prepare("SELECT count(*) AS n FROM memory_received_shares").get() as {n:number}).n)
     .toBe(0);
 });
+test("restore replaces empty built-in sections but never the owner's own section or record",async()=>{
+  const repo=new SqliteMemoryRepository(mockActiveDb as never);
+  await repo.createCollection({name:"Входящие",slug:"inbox",sensitivity:"standard"});
+  const notes=await repo.createCollection({name:"Заметки",slug:"notes",sensitivity:"standard"});
+  const own=await repo.createCollection({name:"Свой",slug:"own",sensitivity:"standard"});
+  const restore=()=>restoreEncryptedBackup("guest","file:///synthetic-archive.db",recoveryCode);
+  await expect(restore()).rejects.toThrow("restore_requires_empty_memory");
+  destination!.prepare("DELETE FROM memory_collections WHERE id=?").run(own.id);
+  const note=await repo.createEntity({collection_id:notes.id,domain:"notes",title:"Моя",payload:{body:"x"}});
+  await expect(restore()).rejects.toThrow("restore_requires_empty_memory");
+  await repo.changeNotes("trash",[note]);
+  await repo.purgeNotes((await repo.purgeSnapshot("trash")).items);
+  expect(await restore()).toMatchObject({collections:1,entities:2});
+  expect(destination!.prepare("SELECT id FROM memory_collections").all()).toEqual([{id:saved.sectionId}]);
+});

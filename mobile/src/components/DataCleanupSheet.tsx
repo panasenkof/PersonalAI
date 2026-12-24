@@ -11,13 +11,14 @@ import { localMemorySessionUnlocked } from "../local-memory/storage";
 import { purgeConfirmedTrash, trashPurgeCountLabel, type PurgeScope, type PurgeSnapshot } from "../local-memory/trash-clear";
 import { clearAttachmentPreviews } from "../media/attachments";
 import { useProfile } from "../profile/ProfileContext";
+import { resetSettings } from "../setup/reset";
 import { saveTelegramTargetId } from "../telegram/settings";
 import { useTheme } from "../theme";
 import { BottomSheet } from "./BottomSheet";
 import { NebulaConfirmSheet } from "./NebulaConfirmSheet";
 
-export type CleanupPart = "chats" | "notes" | "trash";
-type Plan = { chats: boolean; scope?: PurgeScope; snapshot?: PurgeSnapshot; message: string };
+export type CleanupPart = "chats" | "notes" | "trash" | "settings";
+type Plan = { chats: boolean; settings: boolean; scope?: PurgeScope; snapshot?: PurgeSnapshot; message: string };
 
 /** The only bulk deletion dialog: settings and the trash open the same one.
  * Available to the owner only; there is no agent tool for it. */
@@ -52,12 +53,12 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
     return () => { active = false; };
   }, [visible, initial, profile]);
 
-  const chats = chosen.includes("chats");
+  const chats = chosen.includes("chats"), settings = chosen.includes("settings");
   const scope: PurgeScope | undefined = chosen.includes("notes") ? "all" : chosen.includes("trash") ? "trash" : undefined;
   const chatCount = conversations.filter(hasConversationContent).length;
   const toggle = (part: CleanupPart) => { setError(""); choose(chosen.includes(part) ? chosen.filter(p => p !== part) : [...chosen, part]); };
-  /** A running answer or a draft being saved could write after the deletion. */
-  const checkChats = () => { if ((chats || scope === "all") && store.cleanupBlocked()) throw new Error("cleanup_chat_busy"); };
+  /** A running answer or a draft being saved could write after the deletion and uses the connection. */
+  const checkChats = () => { if ((chats || settings || scope === "all") && store.cleanupBlocked()) throw new Error("cleanup_chat_busy"); };
 
   async function review() {
     if (busy) return;
@@ -66,8 +67,9 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
       checkChats();
       const snapshot = scope ? await (await localMemoryRepository(profile)).purgeSnapshot(scope) : undefined;
       if (!live.current.mounted || live.current.profile !== profile) return;
-      if (!chats && scope === "trash" && !snapshot?.items.length) { setError("Корзина пуста. Удалять нечего."); return; }
-      const lines = ["Будет удалено безвозвратно:"];
+      if (!chats && !settings && scope === "trash" && !snapshot?.items.length) { setError("Корзина пуста. Удалять нечего."); return; }
+      const deletes = chats || Boolean(scope);
+      const lines = deletes ? ["Будет удалено безвозвратно:"] : [];
       if (chats) lines.push(`• Диалоги: ${chatCount}. Также удалятся черновики сообщений и журналы диагностики.`);
       if (snapshot) lines.push(
         `• ${scope === "all" ? "Все заметки, включая архив и корзину" : "Корзина"}: ${trashPurgeCountLabel(snapshot.items.length)}. ` +
@@ -76,8 +78,10 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
           : "Действующие заметки останутся, но потеряют связи с удалёнными."));
       if (chats && scope !== "all") lines.push("Сведения из диалогов, сохранённые в заметках, останутся.");
       if (scope && !chats) lines.push("Содержание удалённых заметок может остаться в диалогах. Помощник сможет узнать его оттуда.");
-      lines.push("Ранее сохранённые резервные копии, сообщения в Telegram и данные у поставщика модели не удаляются. Вернуть удалённое можно только из резервной копии.");
-      setPlan({ chats, scope, snapshot, message: lines.join("\n\n") });
+      if (settings) lines.push("Настройки вернутся к начальным. Удалятся подключения моделей, ключи и разрешения, отключится бот, выполнится выход из Telegram. " +
+        "Без подключения помощник не сможет отвечать. Блокировка приложения и загруженные модели останутся.");
+      lines.push(!deletes ? "Настройки и ключи можно вернуть из резервной копии или ввести заново." : "Ранее сохранённые резервные копии, сообщения в Telegram и данные у поставщика модели не удаляются. Вернуть удалённое можно только из резервной копии.");
+      setPlan({ chats, settings, scope, snapshot, message: lines.join("\n\n") });
     } catch (e) { if (live.current.mounted) setError(memoryErrorMessage(e)); }
     finally { if (live.current.mounted) setBusy(false); }
   }
@@ -115,6 +119,15 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
           lines.push("Память очищена.");
         }
       }
+      if (plan.settings) {
+        if (!allowed()) throw new Error("application_locked");
+        stage = "Настройки";
+        setProgress("Сбрасываю настройки…");
+        const failed = await resetSettings(profile);
+        lines.push(failed.length
+          ? `Настройки сброшены не полностью. Осталось: ${failed.join(", ")}. Проверьте соединение и запустите сброс ещё раз.`
+          : "Настройки сброшены.");
+      }
     } catch (e) {
       lines.push(`${stage ? stage + ": очистка не завершена. " : ""}${memoryErrorMessage(e)}`,
         "Остальное не удалялось. Проверьте данные и при необходимости запустите очистку ещё раз.");
@@ -148,15 +161,16 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
         {row("chats", "Диалоги", "Все беседы, черновики сообщений и журналы диагностики", chatCount)}
         {row("notes", "Все заметки, включая архив и корзину", "Записи, вложения, история изменений, связи и созданные вами разделы", totals?.all)}
         {row("trash", "Только корзина", "Записи в корзине вместе со всеми их связями", totals?.trash)}
-        <NebulaAction icon="check-square" size="compact" label="Выбрать всё" disabled={busy} onPress={() => choose(["chats", "notes"])} />
+        {row("settings", "Настройки", "Подключения моделей и ключи, разрешения, лимиты, голос, оформление, бот и вход в Telegram")}
+        <NebulaAction icon="check-square" size="compact" label="Выбрать всё" disabled={busy} onPress={() => choose(["chats", "notes", "settings"])} />
         <NebulaAction icon="shield" size="compact" label="Сначала сделать резервную копию" disabled={busy} onPress={() => { onClose(); onBackup(); }} />
         {error ? <Text accessibilityRole="alert" style={{ color: t.err, lineHeight: 21 }}>{error}</Text> : null}
         <NebulaAction icon="alert-triangle" variant="danger" label="Продолжить" accessibilityLabel="Продолжить к подтверждению очистки"
           disabled={busy || !chosen.length} onPress={() => void review()} />
       </>}
     </BottomSheet>
-    <NebulaConfirmSheet visible={visible && Boolean(plan)} title="Удалить навсегда?" message={plan?.message || ""}
-      confirmLabel={busy ? progress : "Удалить"} danger disabled={busy} delaySeconds={busy ? 0 : 5}
+    <NebulaConfirmSheet visible={visible && Boolean(plan)} title={plan && !plan.chats && !plan.scope ? "Сбросить настройки?" : "Удалить навсегда?"} message={plan?.message || ""}
+      confirmLabel={busy ? progress : plan && !plan.chats && !plan.scope ? "Сбросить" : "Удалить"} danger disabled={busy} delaySeconds={busy ? 0 : 5}
       onCancel={() => { if (!busy) setPlan(undefined); }} onConfirm={() => void run()} />
   </>;
 }

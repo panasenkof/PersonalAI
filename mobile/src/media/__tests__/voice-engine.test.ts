@@ -1,6 +1,7 @@
 const mockRead = jest.fn();
 const mockWrite = jest.fn();
-jest.mock("expo-secure-store", () => ({ getItemAsync: mockRead, setItemAsync: mockWrite }));
+const mockDelete = jest.fn();
+jest.mock("expo-secure-store", () => ({ getItemAsync: mockRead, setItemAsync: mockWrite, deleteItemAsync: mockDelete }));
 let engine: typeof import("../voice-engine");
 beforeEach(() => {
   jest.resetModules(); jest.clearAllMocks();
@@ -77,4 +78,11 @@ test("improve button is available for Whisper only, not Google or automatic syst
   expect(engine.showDraftImprove("whisper")).toBe(true);
   expect(engine.showDraftImprove("system")).toBe(false);
   expect(engine.showDraftImprove("auto")).toBe(false);
+});
+
+test("a revoked online consent is asked for again at once", async () => {
+  await engine.grantOnlineSpeechConsent();
+  await engine.revokeOnlineSpeechConsent();
+  expect(await engine.hasOnlineSpeechConsent()).toBe(false);
+  expect(mockDelete).toHaveBeenCalledWith("pia.voice.system-online-consent.v1");
 });

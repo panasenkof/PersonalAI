@@ -1,0 +1,64 @@
+import * as SecureStore from "expo-secure-store";
+import { resetSettings } from "../reset";
+import { loadModelCallLimit, saveModelCallLimit } from "../../direct-agent/agent-preferences";
+import { getDiagnosticSettings, setDiagnosticSettings } from "../../direct-agent/diagnostics";
+import { DEFAULT_MODEL_CALL_LIMIT } from "../../direct-agent/limits";
+import { loadDirectConnections, newDirectConnection, saveDirectConnections } from "../../direct-agent/settings";
+import { loadMediaPreferences, saveMediaPreferences } from "../../media/preferences";
+import { getVoiceEngine, grantOnlineSpeechConsent, hasOnlineSpeechConsent, setVoiceEngine } from "../../media/voice-engine";
+import { inspectTelegramBot, saveVerifiedBot } from "../../telegram/bot-settings";
+import { inspectTelegramApiCredentials, loadTelegramSyncMode, saveTelegramApiCredentials, saveTelegramSyncMode } from "../../telegram/settings";
+import { setupFlags, updateFlags } from "../preferences";
+
+const mockForget = jest.fn(async (_profile: string) => {});
+jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(), WHEN_UNLOCKED_THIS_DEVICE_ONLY: "device" }));
+jest.mock("../../telegram/account", () => ({ forgetTelegramAccount: (p: string) => mockForget(p) }));
+jest.mock("../../media/model-backup-recovery", () => ({ saveRecoveryModels: jest.fn(async () => {}) }));
+jest.mock("../../local-memory/repository", () => ({ localMemoryRepository: jest.fn() }));
+jest.mock("../../design/nebula/visualPreference", () => ({ readAppearance: async () => ({ mode: "static" }), writeAppearance: jest.fn(async () => {}) }));
+
+let mockId = 0;
+jest.mock("expo-crypto", () => ({ ...jest.requireActual("expo-crypto"), randomUUID: () => "generation-" + (++mockId) }));
+const vault = new Map<string, string>();
+// Keys that no reset may touch: the database key, the profile and downloaded models.
+const kept = { "pia.local-memory.sqlcipher.app-session.v3.guest": "db", "pia.profile.v1": "guest", "pia.whisper.model.v1": "{}" };
+beforeEach(async () => {
+  jest.clearAllMocks(); vault.clear();
+  for (const [key, value] of Object.entries(kept)) vault.set(key, value);
+  (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (key: string) => vault.get(key) ?? null);
+  (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (key: string, value: string) => { vault.set(key, value); });
+  (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (key: string) => { vault.delete(key); });
+  await saveDirectConnections("guest", { activeId: "one", connections: [{ ...newDirectConnection("openai", "one"), apiKey: "model-secret" }] });
+  await saveMediaPreferences("guest", { visionId: "one", speechId: "one", fileAsrMode: "online" });
+  await saveModelCallLimit("guest", DEFAULT_MODEL_CALL_LIMIT + 1);
+  await setDiagnosticSettings("guest", { enabled: true, includeContent: true });
+  await setVoiceEngine("whisper"); await grantOnlineSpeechConsent();
+  await updateFlags("guest", () => ({ intro: "done", seen: ["photo"] }));
+  await saveVerifiedBot("guest", "12345678:" + "a".repeat(35), { id: 12345678, username: "test_bot" });
+  await saveTelegramSyncMode("guest", "on_open");
+  await saveTelegramApiCredentials("guest", "12345", "a".repeat(32));
+});
+
+test("every owner returns to its first-launch value and nothing secret is left", async () => {
+  expect(await resetSettings("guest")).toEqual([]);
+  expect((await loadDirectConnections("guest")).connections.every(c => !c.apiKey)).toBe(true);
+  expect(await loadMediaPreferences("guest")).toEqual({ visionId: "", speechId: "", fileAsrMode: "device" });
+  expect(await loadModelCallLimit("guest")).toBe(DEFAULT_MODEL_CALL_LIMIT);
+  expect(await getDiagnosticSettings("guest")).toEqual({ enabled: false, includeContent: false });
+  expect(getVoiceEngine().preference).toBe("system");
+  expect(await hasOnlineSpeechConsent()).toBe(false);
+  expect(await setupFlags("guest")).toEqual({ intro: "done" });
+  expect((await inspectTelegramBot("guest")).configured).toBe(false);
+  expect(await loadTelegramSyncMode("guest")).toBe("manual");
+  expect((await inspectTelegramApiCredentials("guest")).configured).toBe(false);
+  expect(Object.fromEntries([...vault].filter(([key]) => key in kept))).toEqual(kept);
+  expect([...vault.values()].join()).not.toMatch(/model-secret|12345678:/);
+});
+test("an unconfirmed logout is reported, the rest is reset and the logout can be repeated", async () => {
+  mockForget.mockRejectedValueOnce(new Error("tdlib_request_timeout"));
+  expect(await resetSettings("guest")).toEqual(["вход в Telegram"]);
+  expect((await inspectTelegramBot("guest")).configured).toBe(false);
+  expect((await inspectTelegramApiCredentials("guest")).configured).toBe(true);
+  expect(await resetSettings("guest")).toEqual([]);
+  expect((await inspectTelegramApiCredentials("guest")).configured).toBe(false);
+});
