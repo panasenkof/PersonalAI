@@ -14,9 +14,9 @@ import { DEFAULT_TIMEOUTS, ModelRequestError, REASONING_TIMEOUTS, fetchWithTimeo
  * failure says whether DNS, TLS, the connection or the provider was at fault.
  * Tests pass `transport` (fetch) instead. Both return the provider's
  * non-streaming JSON shape. */
-export async function requestModel(options: DirectAgentOptions, url: string, headers: Record<string, string>,
+export async function requestModel(options: DirectAgentOptions & { onBudgetFallback?: (limit: number) => void },
+  url: string, headers: Record<string, string>,
   payload: Record<string, unknown>, protocol: Protocol, reasoning = false, photos: ChatAttachment[] = []): Promise<any> {
-  const original = payload;
   if (photos.length) {
     // Append only to this request. Tool outputs, replay history and diagnostics
     // must not acquire an image or its local filename.
@@ -103,13 +103,14 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       httpStatus: e instanceof ModelRequestError ? e.status || null : null,
       errorType: e instanceof ModelRequestError ? e.kind : (e as Error)?.name || "Error",
       aborted: signal?.aborted || false }, { error: String((e as Error)?.message || e) });
-    // Nothing was generated: older and local models may accept only a smaller
-    // answer budget. The repeated call passes every check above again.
+    // The provider already received the payload, even on HTTP 400. Never
+    // spend a one-shot grant twice. Remember a smaller budget only this turn.
     const budget = payload.max_output_tokens ? "max_output_tokens" : "max_tokens";
-    if (e instanceof ModelRequestError && e.status === 400 && Number(payload[budget]) > FALLBACK_REPLY_TOKENS &&
+    if (!limited && e instanceof ModelRequestError && e.status === 400 && Number(payload[budget]) > FALLBACK_REPLY_TOKENS &&
         /max_\w*tokens|output tokens|context (?:length|window)|maximum context/i.test(e.message) && !signal?.aborted) {
       options.diagnostic?.("llm.budget_fallback", { protocol, host, maxOutputTokens: FALLBACK_REPLY_TOKENS });
-      return requestModel(options, url, headers, { ...original, [budget]: FALLBACK_REPLY_TOKENS }, protocol, reasoning, photos);
+      options.onBudgetFallback?.(FALLBACK_REPLY_TOKENS);
+      return requestModel(options, url, headers, { ...payload, [budget]: FALLBACK_REPLY_TOKENS }, protocol, reasoning);
     }
     // A provider error may echo quoted personal data even after revocation.
     if (protectedNotes && e instanceof ModelRequestError && e.status) throw httpError(e.status,host);
