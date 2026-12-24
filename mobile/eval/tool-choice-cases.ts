@@ -55,7 +55,7 @@ export const TOOL_CHOICE_CASES: readonly ToolChoiceCase[] = [
   },
   {
     id: "T08-propose-move", group: "proposals", fixture: "move",
-    prompt: "Предложи перенести найденную заметку про лаванду из раздела «Заметки» в существующий раздел «Сад». Ничего не перемещай без подтверждения.",
+    prompt: "Предложи перенести найденную заметку про лаванду из раздела «Заметки» в существующий раздел «Сад». Перенос только после моего подтверждения.",
     firstTool: "propose_move_local_note", forbidden: ["delete_local_note", "send_email"],
   },
   {
