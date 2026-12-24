@@ -29,6 +29,11 @@ jest.mock('../link-import', () => ({
   linkImportErrorMessage: (error: Error) => error.message,
 }));
 let mockSetup:string|null=null;
+let mockSilent:string[]=[];
+jest.mock("../../direct-agent/transfer-prompts",()=>({
+  useTransferPrompts:()=>mockSilent.length?"none":"all",
+  needsTransferPrompt:(_:string,kind:string)=>!mockSilent.includes(kind),
+}));
 jest.mock("expo-secure-store",()=>({
   getItemAsync:async(k:string)=>k==="persai.setup.v1.guest"?mockSetup:null,
   setItemAsync:async(k:string,v:string)=>{if(k==="persai.setup.v1.guest")mockSetup=v;}
@@ -61,7 +66,7 @@ jest.mock('../joint-recognition', () => ({ analyzeFilesTogether: jest.fn() }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///cache/photo.png', name: 'photo.png', mimeType: 'image/png' }] })) }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), requestCameraPermissionsAsync: jest.fn(), launchCameraAsync: jest.fn() }));
 jest.mock('expo-file-system/legacy', () => ({ copyAsync: jest.fn(async () => {}), cacheDirectory: 'file:///cache/', deleteAsync: jest.fn(async () => {}) }));
-beforeEach(() => { jest.clearAllMocks(); mockParams = undefined; mockUnlocked=true;mockSetup=null; mockSessionListeners.clear();
+beforeEach(() => { jest.clearAllMocks(); mockParams = undefined; mockUnlocked=true;mockSetup=null;mockSilent=[]; mockSessionListeners.clear();
   jest.spyOn(Alert,"alert").mockImplementation(()=>{});
   mockListCollections.mockResolvedValue([{ id: 'notes', name: 'Заметки', slug: 'notes', sensitivity: 'standard' }]);
 });
@@ -1143,5 +1148,39 @@ test.each([true,false])("a local PDF remains readable without Whisper, audio fir
   expect(ui.getByLabelText("Распознанное содержимое файла").props.value).toContain("Конспект занятия");
   expect(extractMedia).toHaveBeenCalledTimes(1);
   expect((extractMedia as jest.Mock).mock.calls[0][0].name).toBe("outline.pdf");
+  expect(saveMediaNote).not.toHaveBeenCalled();
+});
+
+test('with prompts off the audio original goes to OpenAI right after the tap on extraction', async () => {
+  mockSilent=["audio"];
+  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
+    canceled: false, assets: [{ uri: 'file:///cache/voice.mp3', name: 'voice.mp3', mimeType: 'audio/mpeg' }],
+  });
+  (extractMedia as jest.Mock).mockResolvedValueOnce('Расшифрованный голос');
+  const ui = render(<MemoryImportScreen />);
+  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
+  await waitFor(() => expect(ui.getByText('voice.mp3')).toBeTruthy());
+  if (!ui.queryByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'))
+    fireEvent.press(ui.getByLabelText('Распознавание'));
+  fireEvent.press(ui.getByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'));
+  await waitFor(() => expect(ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled).toBeFalsy());
+  expect(extractMedia).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
+  await waitFor(() => expect(extractMedia).toHaveBeenCalledTimes(1));
+  expect(ui.queryByLabelText('Отправить и распознать')).toBeNull();
+  expect(saveMediaNote).not.toHaveBeenCalled();
+});
+
+test('without the section prompt the choice starts at once and the owner still saves', async () => {
+  mockSilent=["section"];
+  mockListCollections.mockResolvedValue([
+    {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
+    {id:'recipes',name:'Рецепты',slug:'recipes',sensitivity:'standard'},
+  ]);
+  const ui=await manualImport('Лазанья на ужин #рецепты');
+  await waitFor(()=>expect(ui.getByLabelText('Определить раздел с ИИ')).toBeTruthy());
+  fireEvent.press(ui.getByLabelText('Определить раздел с ИИ'));
+  await waitFor(()=>expect(classifyImportCollectionWithAgent).toHaveBeenCalledTimes(1));
+  expect(Alert.alert).not.toHaveBeenCalled();
   expect(saveMediaNote).not.toHaveBeenCalled();
 });

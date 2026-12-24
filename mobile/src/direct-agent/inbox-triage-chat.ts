@@ -47,7 +47,7 @@ export class InboxTriageChatAccess {
     return true;
   }
 
-  /** Only a REAL user click may call this; no method in the LLM catalog does. */
+  /** Only a user click, or the owner's saved choice not to be asked, may call this; no method in the LLM catalog does. */
   confirm(conversationId: string, rowId: string, approval: InboxTriageApproval): boolean {
     this.ensureAvailable();
     const grant = this.grants.get(conversationId);

@@ -19,6 +19,12 @@ test("asks before everything until another choice is saved, separately per profi
   expect(await api.loadTransferPrompts("other")).toBe("all");
   expect(api.needsTransferPrompt("other", "web")).toBe(true);
 });
+test("the sensitive mode asks before originals, documents and the inbox, not before excerpts or local reading", async () => {
+  await api.saveTransferPrompts("guest", "sensitive");
+  const asks = (["photo", "audio", "document", "original", "inbox", "web", "section", "reading"] as const)
+    .filter(kind => api.needsTransferPrompt("guest", kind));
+  expect(asks).toEqual(["photo", "audio", "document", "original", "inbox"]);
+});
 test("reads the saved choice after a restart", async () => {
   mockVault.set(KEY, "none");
   expect(api.needsTransferPrompt("guest", "photo")).toBe(true);

@@ -16,6 +16,7 @@ import { describeSourceProvenance, type SourceCoverage, type TelegramTextObserva
 import { SourceProvenanceCard } from "../design/nebula/SourceProvenanceCard";
 import { classifyImportCollectionWithAgent, classificationExcerpt, type ImportClassification } from "../media/import-llm-classifier";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
+import { needsTransferPrompt, useTransferPrompts } from "../direct-agent/transfer-prompts";
 import { pdfCoverageMessage } from "../media/pdf-pages";
 import { useRussianOcrStatus } from "../media/russian-ocr";
 import { RussianOcrControls } from "../media/RussianOcrControls";
@@ -317,6 +318,7 @@ export function MemoryImportScreen() {
   const collectionAllowsProvider = (collectionId
     ? collections.find(c => c.id === collectionId)?.sensitivity
     : incoming ? inboxCollection?.sensitivity : undefined) === "standard";
+  const prompts = useTransferPrompts(profile);
   const providerApproved = classification === "standard" && collectionAllowsProvider;
   const selected = connections.find(c => c.id === connectionId);
   const kind = file ? mediaKind(file) : null;
@@ -360,6 +362,7 @@ export function MemoryImportScreen() {
       setNotice("Сначала настройте подключение модели в настройках.");
       return;
     }
+    if (!needsTransferPrompt(profile, "section")) { void classifyWithModel(connection); return; }
     Alert.alert("Разрешить ИИ подобрать раздел?",
       "Модели будет отправлен только видимый текст подписи/распознавания (не более 6000 символов), заголовок и названия обычных разделов. "+
       "Оригиналы фото, документов и другие файлы не отправляются. Возможно до 2 платных обращений к модели. "+
@@ -557,9 +560,11 @@ export function MemoryImportScreen() {
       if (!speechSelected || !officialAudioProvider(speechSelected)) {
         setNotice("Для онлайн-распознавания аудиофайла выберите официальное подключение OpenAI."); return;
       }
-      setAudioApproval({ scope: replacementScope(), service: speechSelected.name,
-        model: speechSelected.transcriptionModel || "gpt-transcribe", index });
-      return;
+      if (needsTransferPrompt(profile, "audio")) {
+        setAudioApproval({ scope: replacementScope(), service: speechSelected.name,
+          model: speechSelected.transcriptionModel || "gpt-transcribe", index });
+        return;
+      }
     }
     const aborter = new AbortController(); controller.current = aborter; setBusy(true); setNotice("");
     try {
@@ -855,7 +860,7 @@ export function MemoryImportScreen() {
             ? <Text style={{ color: t.muted }}>Текст останется на телефоне независимо от настройки записи.</Text> : null}
         </View>
         {file ? <NoteEditorSection title="Распознавание" summary={missingWhisper ? "Нужен Whisper или онлайн-распознавание" : extractedText ? "Текст получен · можно повторить" : keepOriginal ? "После сохранения попробуем прочитать на телефоне" : "Можно прочитать до сохранения"} expanded={recognitionOpen} onToggle={() => setRecognitionOpen(v => !v)}>
-        <Text style={{ color: t.muted, fontSize: 12 }}>{kind === "video" ? "Речь и пять выборочных кадров обрабатываются отдельно. Максимум 10 минут; частичные результаты явно отмечены." : kind === "audio" ? (fileAsrMode === "device" ? "На телефоне · Whisper. Без сети и без автоматического переключения." : "Онлайн · только официальный OpenAI. Оригинал звука уйдёт провайдеру после подтверждения, возможна оплата.") : kind === "text" ? "Текстовый файл читается на телефоне, без отправки в интернет." : kind === "document" ? "PDF читается локально: Android 15+ или Android 12–14 с расширением S v13+. У сканов без текстового слоя страницы останутся непрочитанными; оригинал сохранится." : "Выбранная модель должна поддерживать изображения."}</Text>
+        <Text style={{ color: t.muted, fontSize: 12 }}>{kind === "video" ? "Речь и пять выборочных кадров обрабатываются отдельно. Максимум 10 минут; частичные результаты явно отмечены." : kind === "audio" ? (fileAsrMode === "device" ? "На телефоне · Whisper. Без сети и без автоматического переключения." : "Онлайн · только официальный OpenAI. Оригинал звука уйдёт провайдеру "+(prompts==="none"?"без дополнительного вопроса":"после подтверждения")+", возможна оплата.") : kind === "text" ? "Текстовый файл читается на телефоне, без отправки в интернет." : kind === "document" ? "PDF читается локально: Android 15+ или Android 12–14 с расширением S v13+. У сканов без текстового слоя страницы останутся непрочитанными; оригинал сохранится." : "Выбранная модель должна поддерживать изображения."}</Text>
         {files.some(item => mediaKind(item) === "image") ? <View style={{ gap: 6 }}>
           <Text style={{ color: t.text, fontWeight: "700" }}>Что сделать с фотографией</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Описать фотографию" accessibilityState={{ selected: imageExtractionMode === "describe" }} disabled={busy}
@@ -921,7 +926,7 @@ export function MemoryImportScreen() {
             accessibilityState={{ checked: fileAsrMode === id, disabled: busy }} disabled={busy} onPress={() => setFileAsrMode(id)}
             style={choiceStyle(fileAsrMode === id, busy)}><Text style={{ color: fileAsrMode === id ? t.secondary : t.text }}>{fileAsrMode === id ? "● " : "○ "}{label}</Text></Pressable>)}
           {fileAsrMode === "online" ? <>
-            <Text style={{ color: t.muted, fontSize: 12 }}>Будет отправлен исходный звук; требуется разрешение на каждый запрос. Для личных и закрытых записей отправка запрещена.</Text>
+            <Text style={{ color: t.muted, fontSize: 12 }}>Будет отправлен исходный звук{prompts==="none" ? ", без дополнительного вопроса" : "; требуется разрешение на каждый запрос"}. Для личных и закрытых записей отправка запрещена.</Text>
             <Text style={{ color: t.text }}>Подключение для распознавания</Text>
             {connections.filter(c => officialAudioProvider(c)).map(c => <Pressable key={c.id} accessibilityRole="radio" accessibilityLabel={"Аудио через " + c.name}
               accessibilityState={{ checked: c.id === speechConnectionId, disabled: busy }} disabled={busy}

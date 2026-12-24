@@ -23,6 +23,8 @@ const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
 jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:mockBack}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
 jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:16})}));
+let mockAsk=true;
+jest.mock("../../direct-agent/transfer-prompts",()=>({useTransferPrompts:()=>mockAsk?"all":"none",needsTransferPrompt:()=>mockAsk}));
 jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
@@ -250,4 +252,18 @@ test("lock cancels the confirmation and a stale version never offers undo",async
   await screen.findByText(/Запись изменилась/);
   expect(screen.queryByLabelText("Восстановить запись из корзины")).toBeNull();
   expect(mockUndo).not.toHaveBeenCalled();
+});
+
+test("with prompts off a repeated reading starts at once, replacing the text still needs acceptance",async()=>{
+  mockAsk=false;
+  (applyRecognitionCandidate as jest.Mock).mockClear();
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  try {
+    const screen=render(<MemoryNoteScreen/>);
+    fireEvent.press(await screen.findByText("Повторить"));
+    expect(await screen.findByText("Поезд 145")).toBeTruthy();
+    expect(screen.queryByText("Распознать")).toBeNull();
+    expect(applyRecognitionCandidate).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Применить новый текст")).toBeTruthy();
+  } finally {mockAsk=true;}
 });

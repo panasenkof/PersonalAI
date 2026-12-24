@@ -64,7 +64,7 @@ function Examples({connected,help}:{connected:boolean;help:boolean}){
 }
 
 function Privacy({facts}:{facts:SetupFacts}){
-  const asks=useTransferPrompts(useProfile())==="all";
+  const prompts=useTransferPrompts(useProfile());
   const n=useNavigation<SetupNav>();
   const action=(id:Feature)=><Link label={features[id].title} onPress={()=>features[id].open(n)}/>;
   return <>
@@ -77,9 +77,9 @@ function Privacy({facts}:{facts:SetupFacts}){
       <Copy>Прошлые беседы · {c.history?"Разрешён поиск по сообщениям":"Выключены"}</Copy>
       {c.active && <Copy>Автоматический подбор слов · {facts.terms===undefined?"Не удалось проверить":facts.terms?"Разрешены обычные записи, в том числе новые":"Выключен"}</Copy>}
       {action("memory")}
-      <Copy>Поисковая фраза и возможное чтение страниц {asks?"после согласия":"без вопроса"} · {c.web}</Copy>
+      <Copy>Поисковая фраза и возможное чтение страниц {prompts==="all"?"после согласия":"без вопроса"} · {c.web}</Copy>
       {action("web")}
-      {(c.vision||c.speech) && <Copy>После подтверждения · {c.vision?"изображения и сканы ":""}{c.speech&&facts.online?"аудиофайлы":""}</Copy>}
+      {(c.vision||c.speech) && <Copy>{prompts==="none"?"Без вопроса":"После подтверждения"} · {c.vision?"изображения и сканы ":""}{c.speech&&facts.online?"аудиофайлы":""}</Copy>}
     </Card>)}
     <Card icon="mic" title="Речь и файлы">
       <Copy>{facts.system?"Системная диктовка может передать речь внешней службе.":"Whisper обрабатывает речь на телефоне."} Доступ к микрофону · {facts.mic===undefined?"Не удалось проверить":facts.mic?"разрешён":"не выдан"}.</Copy>
