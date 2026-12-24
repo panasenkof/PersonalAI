@@ -88,6 +88,12 @@ const suites={smoke:10,core:54,full:NATURAL_DIALOGUES.length} as const;
 type Suite=keyof typeof suites;
 function chosenSuite():EvaluationDialogue[]{
   const suite=process.env.PERSAI_EVAL_LLM_SUITE||"smoke";
+  if(suite==="recheck"){
+    const ids=["NATURAL-car-oil-23", "NATURAL-car-oil-25", "NATURAL-car-receipt", "NATURAL-car-battery", "NATURAL-car-inspection", "NATURAL-recipe-sauce", "NATURAL-home-sparekeys", "NATURAL-med-me-echo", "NATURAL-med-dmitry-glucose", "NATURAL-med-dmitry-us", "EXTRA-CAR-LAST-OIL", "EXTRA-RECIPE-TWO"];
+    const selected=NATURAL_DIALOGUES.filter(d=>ids.includes(d.id));
+    if(selected.length!==ids.length)throw Error("INCOMPLETE_DIAGNOSTIC_SAMPLE");
+    return selected;
+  }
   if(!(suite in suites))throw Error("Unknown suite; allowed: smoke, core, full");
   if(suite==="smoke"){
     const chosen=["NATURAL-car-oil-25","NATURAL-recipe-pancakes",
@@ -269,7 +275,20 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
              target.pathname!==base.pathname.replace(/\/$/,"")+"/chat/completions")
             throw Error("UNEXPECTED_LLM_API_ENDPOINT");
           totalPaidCalls++;requests++;
-          return realHttpsTransport(input,{...init,body:JSON.stringify(payload)});
+          return realHttpsTransport(input,{...init,body:JSON.stringify(payload)}).then(async response=>{
+            if(response.ok && process.env.PERSAI_EVAL_LLM_SUITE==="recheck"){
+              const data=await response.json();
+              const choice=data?.choices?.[0], msg=choice?.message;
+              process.stdout.write("RECHECK_COMPLETION "+JSON.stringify({
+                id:scenario.id,turn:index,number:requests,finish:choice?.finish_reason,
+                chars:msg?.content?.length??0,tools:msg?.tool_calls?.length??0,
+                completionTokens:data?.usage?.completion_tokens,
+                reasoningTokens:data?.usage?.completion_tokens_details?.reasoning_tokens,
+              })+"\n");
+              return {...response,json:async()=>data} as Response;
+            }
+            return response;
+          });
         }) as typeof fetch;
         try{
           const result=await runDirectAgent({

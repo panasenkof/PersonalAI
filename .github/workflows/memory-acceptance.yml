@@ -9,10 +9,10 @@ on:
         type: boolean
         default: false
       suite:
-        description: "LLM size: recent=5 (up to 20 calls), smoke=10, core=54, full=77. Only used with live_llm=true."
+        description: "LLM size: recheck=12 (13 turns), recent=5 (up to 20 calls), smoke=10, core=54, full=77. Only used with live_llm=true."
         required: false
         type: choice
-        options: [smoke, core, full, recent]
+        options: [smoke, core, full, recent, recheck]
         default: smoke
 
 permissions:
