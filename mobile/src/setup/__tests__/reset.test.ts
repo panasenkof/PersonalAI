@@ -12,7 +12,7 @@ import { setupFlags, updateFlags } from "../preferences";
 
 const mockForget = jest.fn(async (_profile: string) => {});
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(), WHEN_UNLOCKED_THIS_DEVICE_ONLY: "device" }));
-jest.mock("../../telegram/account", () => ({ forgetTelegramAccount: (p: string) => mockForget(p) }));
+jest.mock("../../telegram/account", () => ({ forgetTelegramAccount: (p: string, _guard: () => void) => mockForget(p) }));
 jest.mock("../../media/model-backup-recovery", () => ({ saveRecoveryModels: jest.fn(async () => {}) }));
 jest.mock("../../local-memory/repository", () => ({ localMemoryRepository: jest.fn() }));
 jest.mock("../../design/nebula/visualPreference", () => ({ readAppearance: async () => ({ mode: "static" }), writeAppearance: jest.fn(async () => {}) }));
@@ -40,7 +40,7 @@ beforeEach(async () => {
 });
 
 test("every owner returns to its first-launch value and nothing secret is left", async () => {
-  expect(await resetSettings("guest")).toEqual([]);
+  expect(await resetSettings("guest", () => {})).toEqual([]);
   expect((await loadDirectConnections("guest")).connections.every(c => !c.apiKey)).toBe(true);
   expect(await loadMediaPreferences("guest")).toEqual({ visionId: "", speechId: "", fileAsrMode: "device" });
   expect(await loadModelCallLimit("guest")).toBe(DEFAULT_MODEL_CALL_LIMIT);
@@ -56,9 +56,17 @@ test("every owner returns to its first-launch value and nothing secret is left",
 });
 test("an unconfirmed logout is reported, the rest is reset and the logout can be repeated", async () => {
   mockForget.mockRejectedValueOnce(new Error("tdlib_request_timeout"));
-  expect(await resetSettings("guest")).toEqual(["вход в Telegram"]);
+  expect(await resetSettings("guest", () => {})).toEqual(["вход в Telegram"]);
   expect((await inspectTelegramBot("guest")).configured).toBe(false);
   expect((await inspectTelegramApiCredentials("guest")).configured).toBe(true);
-  expect(await resetSettings("guest")).toEqual([]);
+  expect(await resetSettings("guest", () => {})).toEqual([]);
   expect((await inspectTelegramApiCredentials("guest")).configured).toBe(false);
+});
+
+test("a lock during Telegram logout preserves credentials and stops the reset", async () => {
+  let active = true;
+  mockForget.mockImplementationOnce(async () => { active = false; });
+  await expect(resetSettings("guest", () => { if (!active) throw new Error("application_locked"); }))
+    .rejects.toThrow("application_locked");
+  expect((await inspectTelegramApiCredentials("guest")).configured).toBe(true);
 });

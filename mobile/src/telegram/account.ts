@@ -59,8 +59,9 @@ export function tdlibAccountState():TelegramAccountState{
   catch{return "offline";}
 }
 /** Only explicit user action may trigger initialization/network. */
-export async function initializeTelegramAccount(profile:string):Promise<TelegramAccountState>{
+export async function initializeTelegramAccount(profile:string,assertActive?:()=>void):Promise<TelegramAccountState>{
   unlocked();
+  assertActive?.();
   const native=getNative();
   if(!native?.isAvailable())throw new Error("telegram_tdlib_binary_missing");
   // The official PersAI app identity takes precedence; legacy per-profile
@@ -69,6 +70,7 @@ export async function initializeTelegramAccount(profile:string):Promise<Telegram
   if(!credentials)throw new Error("telegram_tdlib_api_credentials_missing");
   const dbKey=await loadOrCreateTdlibDbKey(profile);
   unlocked();
+  assertActive?.();
   const version=Constants.expoConfig?.version ?? "0";
   const appVersion=/^[0-9A-Za-z.-]{1,32}$/.test(version)?version:"0";
   return safeTelegramAccountState(await native.initialize(profile,credentials.apiId,credentials.apiHash,dbKey,appVersion));
@@ -96,22 +98,23 @@ export async function completeTelegramAuthorization(step:Step,value:string):Prom
   }
   return safeTelegramAccountState(state);
 }
-export async function cancelTelegramAuthorization(profile:string):Promise<TelegramAccountState>{
+async function requestLogout(action:"logOut"|"cancelAuthorization"):Promise<TelegramAccountState>{
   unlocked();
   const native=getNative();
   if(!native?.isAvailable())throw new Error("telegram_tdlib_binary_missing");
-  const next=await native.cancelAuthorization();
-  await clearTelegramAuthorized(profile);
+  const next=await native[action]();
   // Native logOut may acknowledge before the asynchronous auth-state event.
   return next==="authorizationStateReady" ? "authorizationStateLoggingOut" : safeTelegramAccountState(next);
 }
-export async function logOutTelegramAccount(profile:string):Promise<TelegramAccountState>{
-  unlocked();
-  const native=getNative();
-  if(!native?.isAvailable())throw new Error("telegram_tdlib_binary_missing");
-  const next=await native.logOut();
+export async function cancelTelegramAuthorization(profile:string):Promise<TelegramAccountState>{
+  const next=await requestLogout("cancelAuthorization");
   await clearTelegramAuthorized(profile);
-  return next==="authorizationStateReady" ? "authorizationStateLoggingOut" : safeTelegramAccountState(next);
+  return next;
+}
+export async function logOutTelegramAccount(profile:string):Promise<TelegramAccountState>{
+  const next=await requestLogout("logOut");
+  await clearTelegramAuthorized(profile);
+  return next;
 }
 export async function closeTelegramAccount():Promise<TelegramAccountState>{
   const native=getNative();
@@ -147,16 +150,29 @@ const waitsForLogin=(state:TelegramAccountState)=>state.startsWith("authorizatio
   state!=="authorizationStateWaitTdlibParameters";
 /** Logs out even when the session has not been opened since the app started.
  * Resolves only after TDLib has removed its local data. */
-export async function forgetTelegramAccount(profile:string):Promise<void>{
+export async function forgetTelegramAccount(profile:string,assertActive?:()=>void):Promise<void>{
+  unlocked();
+  assertActive?.();
+  const saved=await wasTelegramAuthorized(profile);
+  unlocked();
+  assertActive?.();
   const current=tdlibAccountState();
-  if(!await wasTelegramAuthorized(profile) && current!=="authorizationStateReady" && !waitsForLogin(current))return;
-  if(current!=="authorizationStateReady" && !waitsForLogin(current))await initializeTelegramAccount(profile);
+  if(current==="offline"||current==="authorizationStateClosed"){
+    if(!saved)return;
+    await initializeTelegramAccount(profile,assertActive);
+  }else if(current==="tdlib_runtime_error")await initializeTelegramAccount(profile,assertActive);
   const state=await waitForState(s=>s==="authorizationStateReady"||waitsForLogin(s)||
-    s==="authorizationStateClosed"||s==="tdlib_runtime_error");
-  // An earlier logout has just finished.
-  if(state==="authorizationStateClosed")return;
+    s==="authorizationStateLoggingOut"||s==="authorizationStateClosed"||s==="tdlib_runtime_error");
+  // AppLock can close a client without logging out. A close observed before a
+  // logout request or LoggingOut is not evidence that the session was removed.
+  if(state==="authorizationStateClosed")throw new Error("tdlib_logout_unconfirmed");
   if(state==="tdlib_runtime_error")throw new Error(state);
-  if(state==="authorizationStateReady")await logOutTelegramAccount(profile);
-  else await cancelTelegramAuthorization(profile);
+  assertActive?.();
+  if(state!=="authorizationStateLoggingOut")
+    await requestLogout(state==="authorizationStateReady"?"logOut":"cancelAuthorization");
+  // Keep the marker until TDLib confirms closure so a timed-out reset can be retried.
   await waitForState(s=>s==="authorizationStateClosed");
+  unlocked();
+  assertActive?.();
+  await clearTelegramAuthorized(profile);
 }

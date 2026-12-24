@@ -2199,3 +2199,23 @@ test("equivalent FTS steps reuse one query, retain both weights and never cache 
   await repo.setEntityStatus(note.id,note.record_version,"archived");
   expect(await search()).toEqual([]);
 });
+
+test("an interrupted purge rolls back the batch including the text index", async () => {
+  const db = new FakeSqlite();
+  const repo = new SqliteMemoryRepository(db as never);
+  const col = await repo.createCollection({ name: "Заметки", slug: "notes", sensitivity: "standard" });
+  const note = await repo.createEntity({ collection_id: col.id, domain: "notes", payload: { body: "Кентавр" } });
+  const snapshot = await repo.purgeSnapshot("all");
+  const run = db.runAsync.bind(db);
+  let interrupted = false;
+  jest.spyOn(db, "runAsync").mockImplementation(async (sql, params) => {
+    const result = await run(sql, params);
+    if (sql.startsWith("DELETE FROM memory_entities")) interrupted = true;
+    return result;
+  });
+  await expect(repo.purgeNotes(snapshot.items, "all", () => {
+    if (interrupted) throw new Error("application_locked");
+  })).rejects.toThrow("application_locked");
+  expect(db.transactionStatements.at(-1)).toBe("ROLLBACK");
+  expect((await repo.searchNotes("Кентавр")).map(row => row.id)).toEqual([note.id]);
+});

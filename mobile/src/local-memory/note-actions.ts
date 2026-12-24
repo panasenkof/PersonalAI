@@ -512,7 +512,7 @@ const UNCONFIRMED = "SELECT gone.relation_id FROM memory_relation_evidence gone 
 
 /** Irreversible, explicit second confirmation in the UI; takes active
  * notes only for the owner's explicit "all" scope. Relations never outlive their notes. */
-export async function purgeNotes(db: SQL, selection: NoteSelection[], scope: PurgeScope = 'trash'): Promise<void> {
+export async function purgeNotes(db: SQL, selection: NoteSelection[], scope: PurgeScope = 'trash', assertActive?: () => void): Promise<void> {
   if (!selection.length || selection.length > 100 || new Set(selection.map(s=>s.id)).size !== selection.length ||
       selection.some(s=>!s.id || !Number.isSafeInteger(s.record_version) || s.record_version < 1))
     throw new Error('Выберите от 1 до 100 разных записей.');
@@ -524,6 +524,7 @@ export async function purgeNotes(db: SQL, selection: NoteSelection[], scope: Pur
         throw new MemoryConflictError('stale_memory_version');
     }
     for (const selected of selection) {
+      assertActive?.();
       // SQLCipher v13's immutable review history contains undo -> retract
       // references with ON DELETE RESTRICT. Cascading entity -> relation ->
       // witness -> review rows in an arbitrary order can fail FK validation.
@@ -553,6 +554,8 @@ export async function purgeNotes(db: SQL, selection: NoteSelection[], scope: Pur
       await tx.runAsync('DELETE FROM memory_search_fts WHERE entity_id=?', [selected.id]);
       await tx.runAsync('DELETE FROM memory_entities WHERE id=?', [selected.id]);
     }
+    // Roll back the entire batch if access changed during the last native write.
+    assertActive?.();
   });
 }
 
