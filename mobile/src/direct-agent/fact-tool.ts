@@ -90,32 +90,45 @@ export function factProposal(args: Record<string, unknown>): NoteProposal {
   return { title, body, ...optional(args) };
 }
 
-/** Every place the quoted words occur. Models often change line breaks, so any
- * whitespace matches; every other character must be the owner's own. */
-function places(source: string, quote: string) {
-  const words = quote.replace(/^[\s…]+|[\s…]+$/g, "").split(/\s+/).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return words[0] ? [...source.matchAll(new RegExp(words.join("\\s+"), "gu"))].map(m => ({ start: m.index, end: m.index + m[0].length })) : [];
+/** Two matches suffice to reject an ambiguous boundary. A lookahead also
+ * catches overlapping quotes. Only whitespace can vary, never punctuation. */
+function places(source: string, quote: string, minEnd = 0) {
+  const words = quote.trim().split(/\s+/).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const found: { start: number; end: number }[] = [];
+  for (const match of source.matchAll(new RegExp("(?=(" + words.join("\\s+") + "))", "gu"))) {
+    const end = match.index + match[1].length;
+    if (end < minEnd) continue;
+    found.push({ start: match.index, end });
+    if (found.length === 2) break;
+  }
+  return found;
 }
 
-/** The model points at the text, the app copies it. `sources` go from the
- * current message to older ones; the first that contains the start is used. */
+/** A quoted title can occur in the request and in several files. Resolve
+ * both boundaries in one source and never use order to break a tie. */
 export function copiedBody(args: Record<string, unknown>, sources: readonly string[]):
   { body: string } | { error: string; hint: string } | undefined {
   const { copyFrom, copyTo } = args;
-  if (typeof copyFrom !== "string" || !copyFrom.trim()) return;
+  const missingStart = { error: "copy_start_not_found", hint: "Укажи в copyFrom первые слова фрагмента точно как в сообщении пользователя." };
+  const missingEnd = { error: "copy_end_not_found", hint: "Укажи в copyTo последние слова фрагмента точно как в исходном тексте или null, если нужен текст до конца." };
+  if (typeof copyFrom !== "string" || !copyFrom.trim())
+    return (copyFrom == null || typeof copyFrom === "string") && (copyTo == null || copyTo === "") ? undefined : missingStart;
+  if (copyTo != null && typeof copyTo !== "string") return missingEnd;
   if (typeof args.body === "string" && args.body.trim())
     return { error: "body_and_copy", hint: "Заполни что-то одно: copyFrom для копирования или body для своего текста." };
+  let sawStart = false;
+  let body: string | undefined;
   for (const source of sources) {
     const starts = places(source, copyFrom);
     if (!starts.length) continue;
-    if (starts.length > 1) return { error: "copy_start_not_unique", hint: "Эти слова встречаются несколько раз. Укажи в copyFrom больше слов подряд." };
-    if (typeof copyTo !== "string" || !copyTo.trim()) return { body: source.slice(starts[0].start).trim() };
-    const ends = places(source, copyTo).filter(p => p.end >= starts[0].end);
-    if (!ends.length) return { error: "copy_end_not_found", hint: "Укажи в copyTo последние слова фрагмента точно как в исходном тексте или null, если нужен текст до конца." };
-    if (ends.length > 1) return { error: "copy_end_not_unique", hint: "Эти слова встречаются несколько раз. Укажи в copyTo больше слов подряд." };
-    return { body: source.slice(starts[0].start, ends[0].end).trim() };
+    sawStart = true;
+    const ends = copyTo?.trim() ? places(source, copyTo, starts[0].end) : undefined;
+    if (ends && !ends.length) continue;
+    if (body !== undefined || starts.length > 1) return { error: "copy_start_not_unique", hint: "Эти слова встречаются несколько раз. Укажи больше слов в copyFrom или уточни конец в copyTo." };
+    if (ends && ends.length > 1) return { error: "copy_end_not_unique", hint: "Эти слова встречаются несколько раз. Укажи в copyTo больше слов подряд." };
+    body = source.slice(starts[0].start, ends?.[0].end).trim();
   }
-  return { error: "copy_start_not_found", hint: "Укажи в copyFrom первые слова фрагмента точно как в сообщении пользователя." };
+  return body !== undefined ? { body } : sawStart ? missingEnd : missingStart;
 }
 
 /** Keep legacy destinations local. Unknown ones require protected storage. */

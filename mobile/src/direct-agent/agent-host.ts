@@ -259,7 +259,7 @@ export function prepareTurnHistory(
         !n.originRowId || recent.some(o=>o.id===n.originRowId)))
       .map(r => {
         const role = r.role as "user" | "assistant";
-        if (r.inboxTriageResult) return {role, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
+        if (r.inboxTriageResult) return {role, ownerTextChars:0, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
         // Legacy encrypted rows keep their images for the owner. A new turn
         // never inherits permission, even on the same vision-capable endpoint.
         const attachments = restricted ? undefined : r.attachments?.filter(f => f.kind === "text");
@@ -270,7 +270,8 @@ export function prepareTurnHistory(
         // later removes this row there is no fallback to another list.
         const report=!restricted && r===current.rows.at(-1) && role==="assistant" &&
           noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
-        return { role, content, ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
+        return { role, content, ...(role==="user" ? {ownerTextChars:content.startsWith(r.text) ? r.text.length : 0} : {}),
+          ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
           ...(r.historySources ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
           ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });

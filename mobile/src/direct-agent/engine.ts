@@ -33,7 +33,10 @@ import type { ContextCandidate, ConversationContext } from "./conversation-conte
 
 
 type HistoryReply = {rowId:string; sources:HistorySource[]};
-export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[] };
+export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
+  /** End of the owner's words, before any local notices appended for the model. */
+  ownerTextChars?: number;
+};
 /** `notice` is shown to the user before the answer, e.g. why web search failed. */
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;

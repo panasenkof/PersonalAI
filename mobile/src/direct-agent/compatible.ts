@@ -140,10 +140,14 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       for (const call of calls) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
         if (!call.id || typeof call.function?.name !== "string") throw new Error("Некорректный вызов инструмента");
-        // The catalog answers null with the reason, so the model can repeat the call.
+        // A server can close partial JSON syntactically at the output limit.
+        // Chat Completions gives no per-call completion status.
+        const cut = data.choices?.[0]?.finish_reason === "length";
         let args: Record<string, unknown> | null = null;
-        try { args = toolArguments(call.function.arguments); } catch { /* returned to the model */ }
-        const toolResult = await catalog.run(call.function.name, args, data.choices?.[0]?.finish_reason === "length");
+        if (!cut) {
+          try { args = toolArguments(call.function.arguments); } catch { /* returned to the model */ }
+        }
+        const toolResult = await catalog.run(call.function.name, args, cut);
         options.diagnostic?.("llm.tool_result", { name: call.function.name, failed: "error" in toolResult,
           chars: JSON.stringify(toolResult).length }, diagnosticToolResultContent(call.function.name, toolResult));
         messages.push({ role: "tool", tool_call_id: call.id,
