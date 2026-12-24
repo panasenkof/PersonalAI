@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "./note-limits";
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from "expo-crypto";
 /** Cloud-visible *metadata* catalogue. The native SQLCipher lease is owned by
@@ -423,12 +424,12 @@ export async function findAllowedDuplicateCandidates(
   for(let offset=0;offset<scan.length;offset+=25){
     const batch=await Promise.all(scan.slice(offset,offset+25).map(async row=>{
       const metadata=checkedDuplicateRow(row);
-      if(!metadata || typeof row.payload_json!=="string" || row.payload_json.length>65_536)
+      if(!metadata || typeof row.payload_json!=="string" || row.payload_json.length>MAX_NOTE_BODY_CHARS*2)
         return null;
       let normalized:string;
       try {normalized=normalizedDuplicateText(JSON.parse(row.payload_json));}
       catch {return null;}
-      if(!normalized || normalized.length>60_000)return null;
+      if(!normalized || normalized.length>MAX_NOTE_BODY_CHARS)return null;
       return {fingerprint:await FINGERPRINT("text:"+normalized),metadata};
     }));
     for(const item of batch){

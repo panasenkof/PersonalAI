@@ -261,7 +261,7 @@ export function prepareAgentDraft(input: DraftInputs) {
       return;
     }
     if (prompt.length > MAX_USER_PROMPT_CHARS) {
-      report({ error: "Сообщение длиннее 24 000 символов. Разделите его на части: текст не отправлен и не обрезан." });
+      report({ error: "Сообщение длиннее 100 000 символов. Разделите его на части: текст не отправлен и не обрезан." });
       return;
     }
 

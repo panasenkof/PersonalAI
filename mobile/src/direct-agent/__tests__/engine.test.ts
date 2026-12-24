@@ -41,7 +41,7 @@ test("serverless requests always provide memory tools and keep web off until ena
   expect(body.store).toBe(false);
   // gpt-4.1-mini is not a reasoning model: OpenAI rejects reasoning.encrypted_content for it.
   expect(body.include).not.toContain("reasoning.encrypted_content");
-  expect(body.max_output_tokens).toBe(4000);
+  expect(body.max_output_tokens).toBe(16_000);
   expect(body.tools.map((tool: any) => tool.name)).toEqual(["search_local_notes", "draft_memory_fact", "update_task_state"]);
   expect(request.mock.calls[0][1].headers.Authorization).toBe("Bearer test-key-only");
   expect(JSON.stringify(body)).not.toContain("test-key-only");
@@ -150,7 +150,7 @@ test("OpenAI-compatible API uses Chat Completions, not proprietary Responses too
   expect(result.text).toBe("Привет");
   expect(response.mock.calls[0][0]).toBe("https://llm.example.net/v1/chat/completions");
   const body = JSON.parse(response.mock.calls[0][1].body);
-  expect(body).toMatchObject({ model: "vendor/my-model", max_tokens: 4000 });
+  expect(body).toMatchObject({ model: "vendor/my-model", max_tokens: 16_000 });
   expect(body).not.toHaveProperty("include");
   expect(body).not.toHaveProperty("store");
   expect(body.tools).toContainEqual(expect.objectContaining({ type: "function" }));
@@ -325,7 +325,7 @@ test("reasoning models keep encrypted reasoning state and a larger budget", asyn
   await start({ model: "gpt-5-mini" }, request);
   const body = JSON.parse(request.mock.calls[0][1].body);
   expect(body.include).toContain("reasoning.encrypted_content");
-  expect(body.max_output_tokens).toBe(8000);
+  expect(body.max_output_tokens).toBe(32_000);
 });
 
 test("an answer cut by the output limit is kept with a note instead of an error", async () => {
@@ -388,7 +388,7 @@ test("legacy tool names still work, model-selected destinations are ignored", as
   await start({}, request, { propose });
   expect(propose).toHaveBeenCalledWith({ title: "Аня", body: "Сестра, день рождения 3 мая" });
   const tool = JSON.parse(request.mock.calls[0][1].body).tools.find((t: any) => t.name === "draft_memory_fact");
-  expect(tool.parameters.required).toEqual(["title", "body", "kind", "person", "date"]);
+  expect(tool.parameters.required).toEqual(["title", "body", "copyFrom", "copyTo", "kind", "person", "date"]);
   expect(tool.parameters.properties.kind.enum).not.toContain("document");
   expect(tool.parameters.properties.section).toBeUndefined();
   const system = JSON.parse(request.mock.calls[0][1].body).input[0].content;

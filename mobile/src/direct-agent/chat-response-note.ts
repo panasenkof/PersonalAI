@@ -30,7 +30,7 @@ export function prepareAssistantReplyNote(
   if (answer.text.includes(TRUNCATED_NOTE))
     throw new Error("Ответ ИИ обрезан лимитом модели. Сначала запросите продолжение, чтобы не сохранять его как полный.");
   if (answer.text.length > MAX_NOTE_BODY_CHARS)
-    throw new Error("Ответ длиннее 60 000 символов. Сохранение без обрезания пока недоступно.");
+    throw new Error("Ответ длиннее 200 000 символов. Сохранение без обрезания пока недоступно.");
   const conversationTitle = conversation.title.replace(/[\r\n\t]+/g, " ").trim();
   return {
     title: ((answer.dialogueSummary ? "Итог диалога · " : "Ответ ИИ · ") + (conversationTitle || "Диалог")).slice(0, 160),

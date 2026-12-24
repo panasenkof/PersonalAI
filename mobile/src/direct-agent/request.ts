@@ -1,3 +1,4 @@
+import { FALLBACK_REPLY_TOKENS } from "./limits";
 import { HistoryAccessError } from "./history-sources";
 import { requestEvidence, usageEvidence } from "./diagnostic-evidence";
 import { chatContent, type ChatAttachment } from "./chat-attachments";
@@ -15,6 +16,7 @@ import { DEFAULT_TIMEOUTS, ModelRequestError, REASONING_TIMEOUTS, fetchWithTimeo
  * non-streaming JSON shape. */
 export async function requestModel(options: DirectAgentOptions, url: string, headers: Record<string, string>,
   payload: Record<string, unknown>, protocol: Protocol, reasoning = false, photos: ChatAttachment[] = []): Promise<any> {
+  const original = payload;
   if (photos.length) {
     // Append only to this request. Tool outputs, replay history and diagnostics
     // must not acquire an image or its local filename.
@@ -100,6 +102,14 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
       httpStatus: e instanceof ModelRequestError ? e.status || null : null,
       errorType: e instanceof ModelRequestError ? e.kind : (e as Error)?.name || "Error",
       aborted: signal?.aborted || false }, { error: String((e as Error)?.message || e) });
+    // Nothing was generated: older and local models may accept only a smaller
+    // answer budget. The repeated call passes every check above again.
+    const budget = payload.max_output_tokens ? "max_output_tokens" : "max_tokens";
+    if (e instanceof ModelRequestError && e.status === 400 && Number(payload[budget]) > FALLBACK_REPLY_TOKENS &&
+        /max_\w*tokens|output tokens|context (?:length|window)|maximum context/i.test(e.message) && !signal?.aborted) {
+      options.diagnostic?.("llm.budget_fallback", { protocol, host, maxOutputTokens: FALLBACK_REPLY_TOKENS });
+      return requestModel(options, url, headers, { ...original, [budget]: FALLBACK_REPLY_TOKENS }, protocol, reasoning, photos);
+    }
     // A provider error may echo quoted personal data even after revocation.
     if (protectedNotes && e instanceof ModelRequestError && e.status) throw httpError(e.status,host);
     if (options.verifyHistory && !(e instanceof HistoryAccessError)) {

@@ -367,7 +367,7 @@ export function parseConversation(json: string): SavedConversation | null {
 // Local read ceiling, not a provider context allowance. Reject oversized
 // snapshots inside SQLite before they can cross the device bridge.
 const HISTORY_PAGE_SIZE = 4;
-const HISTORY_SNAPSHOT_BYTES = 512 * 1024;
+const HISTORY_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 const DIGEST_BATCH_SIZE = 24;
 type HistorySnapshot = {id:string; updated_at:string; snapshot:string|null};
 

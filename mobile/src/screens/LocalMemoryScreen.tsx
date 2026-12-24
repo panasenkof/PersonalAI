@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Feather from "@expo/vector-icons/Feather";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
@@ -1012,8 +1013,8 @@ export function LocalMemoryScreen() {
         Противоречия не исправляются автоматически.
       </Text>
       {error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text> : null}
-      <Text style={{ color: mergePreview.length > 60000 ? t.err : t.muted, fontSize: 13 }}>
-        Текст: {mergePreview.length.toLocaleString("ru-RU")} / 60 000 символов
+      <Text style={{ color: mergePreview.length > MAX_NOTE_BODY_CHARS ? t.err : t.muted, fontSize: 13 }}>
+        Текст: {mergePreview.length.toLocaleString("ru-RU")} / 200 000 символов
       </Text>
       {mergeExpanded ? <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled>
         <Text selectable style={{ color: t.text, lineHeight: 21 }}>{mergePreview}</Text>
@@ -1022,7 +1023,7 @@ export function LocalMemoryScreen() {
         label={mergeExpanded ? "Свернуть предпросмотр" : "Проверить полный текст"}
         onPress={() => setMergeExpanded(value => !value)} />
       <NebulaAction icon="check" label="Подтвердить объединение" variant="primary"
-        disabled={busy || selectedNotes.length < 2 || mergePreview.length > 60000}
+        disabled={busy || selectedNotes.length < 2 || mergePreview.length > MAX_NOTE_BODY_CHARS}
         onPress={() => void act("merge")} />
       <NebulaAction icon="x" label="Отмена" disabled={busy}
         onPress={() => { setMergeOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); }} />

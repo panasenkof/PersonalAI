@@ -1,4 +1,5 @@
 import { MAX_USER_PROMPT_CHARS } from "./limits";
+import { SEARCH_PAGE_CHARS } from "./search-window";
 import { isCalendarDate, isRecordedInstant } from "../local-memory/temporal-claims";
 import { attachmentMatch } from "./history-search";
 import { SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "./search-window";
@@ -99,8 +100,8 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     check();
   }
   // Reserve the existing inline text budget for the new request first.
-  const room=MAX_USER_PROMPT_CHARS-options.prompt.length-
-    (options.attachments||[]).reduce((n,f)=>n+(f.kind==="text"?f.data.length:0),0);
+  const room=Math.min(SEARCH_PAGE_CHARS,MAX_USER_PROMPT_CHARS-options.prompt.length-
+    (options.attachments||[]).reduce((n,f)=>n+(f.kind==="text"?f.data.length:0),0));
   const evidence = !restricted && !options.skipLocalMemory && !options.contextOnly && !options.listInboxForTriage &&
     options.approvedHistory ? await readApprovedHistory(options,room,!priorList) : undefined;
   check();

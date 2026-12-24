@@ -27,10 +27,10 @@ test("H-SAVE1a: do not treat an unfinished stream, info or user text as a finish
   }
   expect(()=>prepareAssistantReplyNote([] , location)).toThrow("Завершённый ответ");
 });
-test("H-SAVE1a: incomplete model responses and over-60k source must not be silently saved as complete",()=>{
+test("H-SAVE1a: incomplete model responses and over-limit source must not be silently saved as complete",()=>{
   expect(()=>prepareAssistantReplyNote([chat("Начало"+TRUNCATED_NOTE)],location)).toThrow("обрезан");
-  expect(()=>prepareAssistantReplyNote([chat("А".repeat(60_001))],location)).toThrow("60 000");
-  expect(prepareAssistantReplyNote([chat("A".repeat(60_000))],location).body).toHaveLength(60_000);
+  expect(()=>prepareAssistantReplyNote([chat("А".repeat(200_001))],location)).toThrow("200 000");
+  expect(prepareAssistantReplyNote([chat("A".repeat(200_000))],location).body).toHaveLength(200_000);
 });
 test("H-SAVE1a: no network, storage write, attachments or synthetic evidence in prepared body",()=>{
   const source=chat("Только ответ модели");

@@ -366,7 +366,7 @@ export class DirectChatStore {
     if (!this.snapshot.ready || this.disposed || !current || id !== this.snapshot.activeId) throw new Error("Текущий диалог недоступен.");
     if (current.busy || current.deleting) throw new Error("Дождитесь завершения работы в текущем диалоге.");
     const question = [current.question, text].filter(Boolean).join("\n\n");
-    if (question.length > MAX_USER_PROMPT_CHARS) throw new Error("Вместе с черновиком получится больше 24 000 символов.");
+    if (question.length > MAX_USER_PROMPT_CHARS) throw new Error("Вместе с черновиком получится больше 100 000 символов.");
     return {question, attachments:this.validateDraftAttachments(current, [...(current.attachments || []), ...files])};
   }
   appendSharedDraft(id: string, text: string, files: ChatAttachment[]) {

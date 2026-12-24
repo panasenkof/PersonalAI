@@ -275,7 +275,7 @@ test("X017: historical excerpts are bounded and access is rechecked after SQLite
   const db=new DatabaseSync(":memory:"); db.exec(SCHEMA_SQL);
   const insert=db.prepare("INSERT INTO direct_conversations VALUES (?,?,?,?,?)");
   for (const id of ["large","many"]) insert.run(id,id,JSON.stringify({id,createdAt:"old",updatedAt:"old",
-    rows:Array.from({length:25},(_,i)=>({id:String(i),role:"user",text:"я".repeat(id==="large"?12000:481)})),
+    rows:Array.from({length:25},(_,i)=>({id:String(i),role:"user",text:"я".repeat(id==="large"?48000:481)})),
   }),"old","old");
   const controller=new AbortController();
   const scope={currentId:"current",conversationIds:["large","many"],signal:controller.signal,canRead:()=>allowed};

@@ -44,7 +44,7 @@ export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
 /** Serialized arguments of one call, the same limit for every provider.
  * Tools apply their own narrower limits (a note body: MAX_NOTE_BODY_CHARS). */
 export function toolArguments(value: unknown): Record<string, unknown> {
-  if (typeof value !== "string" || value.length > 120_000) throw new Error("Некорректные аргументы инструмента");
+  if (typeof value !== "string" || value.length > 400_000) throw new Error("Некорректные аргументы инструмента");
   const obj: unknown = JSON.parse(value);
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Некорректные аргументы инструмента");
   return obj as Record<string, unknown>;
@@ -252,7 +252,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   emit();
   if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject:"", excerpt:"" });
   if (sources.length) observe({ tool: "search_web", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: sources.join("\n").slice(0, 600) });
-  async function run(name: string, raw: unknown): Promise<Record<string, unknown>> {
+  /** `cut`: the provider stopped at the output limit before the arguments ended. */
+  async function run(name: string, raw: unknown, cut=false): Promise<Record<string, unknown>> {
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
     if (options.verifyHistory) await options.verifyHistory();
     if (options.noteSources?.length) await options.verifyNotes!(options.noteSources);
@@ -265,7 +266,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     try {
       if (!spec || !offered.includes(spec) || !permitted(spec))
         result = spec?.unavailable?.() ?? {error:"tool_not_allowed"};
-      else if (!args) result = { error: "invalid_tool_args" };
+      else if (!args) result = cut ? { error: "output_limit_reached", hint: "Вызов не выполнен: ответ достиг предела длины. " +
+        (canonical===FACT_TOOL_NAME ? "Готовый текст пользователя сохрани одной заметкой через copyFrom, body оставь пустым." : "Повтори с более короткими аргументами.") } :
+        { error: "invalid_tool_args" };
       else if(canonical==="read_local_note" && (args.shown!=null || args.totals!=null) &&
         (draftAttempted || facts().draft || facts().otherPreview))result={error:"selection_requires_separate_turn"};
       else {

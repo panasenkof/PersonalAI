@@ -318,7 +318,7 @@ export async function saveApprovedNote(
     throw new Error("Некорректная дата события. Проверьте число, месяц и год.");
   const title = proposal.title.trim().slice(0, 160);
   const body = proposal.body.trim();
-  if (body.length > MAX_NOTE_BODY_CHARS) throw new Error("Заметка слишком длинная (максимум 60 000 символов). Разделите её на части.");
+  if (body.length > MAX_NOTE_BODY_CHARS) throw new Error("Заметка слишком длинная (максимум 200 000 символов). Разделите её на части.");
   if (!title && !body) throw new Error("Пустую заметку сохранить нельзя");
   const repo = repository || await localMemoryRepository(profile);
   const initial = await ensureSections(repo);
