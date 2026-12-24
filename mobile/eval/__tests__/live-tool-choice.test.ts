@@ -2,8 +2,8 @@
  * ARCH-11 paid, opt-in acceptance: ONE real provider call per scenario.
  *
  * Calls the actual runDirectAgent/provider adapters and canonical catalog.
- * maxRequests=1 intentionally prevents executing any proposed mutation. The
- * first model tool decision is captured from the provider response; the
+ * The opening turn has its normal tools. The transport captures the first
+ * decision and stops BEFORE the agent can execute it or request more. The
  * expected names never enter the model input. No personal memory is loaded.
  *
  * Cost guard: at most 15 HTTPS calls, 512 output tokens per case, only after
@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 import {TOOL_CHOICE_CASES, type ToolChoiceCase} from "../tool-choice-cases";
 import {realHttpsTransport} from "../real-https-transport";
 import {runDirectAgent, type DirectAgentOptions} from "../../src/direct-agent/engine";
-import {createToolCatalog} from "../../src/direct-agent/tool-catalog";
+import {ModelRequestError} from "../../src/direct-agent/net";
 
 jest.mock("expo-crypto", () => ({
   randomUUID: () => require("node:crypto").randomUUID(),
@@ -79,7 +79,12 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
       { slug: "temporary", name: "Временное" },
     ],
     rewrite: false,
-    maxRequests: 1,
+    // A one-request turn is the closing step and advertises no tools.
+    maxRequests: 2,
+    verifyNotes: async refs => {
+      if (refs.some(r => r.id !== syntheticNote.id || r.version !== syntheticNote.version || r.event || r.segment))
+        throw Error("ARCH3_UNEXPECTED_SOURCE");
+    },
   };
   if (item.fixture === "read" || item.fixture === "move") {
     opts.read = async () => ({ id: syntheticNote.id, revision: 3,
@@ -93,7 +98,6 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
     opts.list = async () => ({ records: [], hasMore: false, contentIncluded: false });
     opts.count = async () => ({ count: 0 });
     opts.read = async () => ({ content: "Синтетический текст", hasMore: false });
-    opts.verifyNotes = async () => {};
   }
   if (item.fixture === "continue") opts.history = shownArticles;
   if (item.fixture === "photos") {
@@ -166,56 +170,107 @@ test("ARCH-11 evaluator rejects invented handles, missing or forbidden first too
     ["read_local_note"])).toEqual([]);
 });
 
+// Capture the catalog produced for the actual turn, after prefetch and
+// permissions. An empty-context catalog differs on protected notes.
+async function firstDecision(c: ToolChoiceCase, config: ReturnType<typeof providerConfig>,
+  send: typeof realHttpsTransport, budget: {calls:number}) {
+  const opts = optionsFor(c, config);
+  let advertised: string[] = [], sentTools: string[] = [], promptChars = 0;
+  let attempted = false;
+  let calls: CapturedTool[] | undefined;
+  // fetchWithTimeout preserves ModelRequestError identity. No HTTP status,
+  // so this private sentinel cannot trigger a provider budget retry.
+  const captured = new ModelRequestError("network", "ARCH3_DECISION_CAPTURED", config.origin);
+  const transport: typeof fetch = async (input, init) => {
+    if (attempted || budget.calls >= MAX_CALLS) throw Error("ARCH3_PAID_CALL_BUDGET_EXCEEDED");
+    attempted = true;
+    const url = new URL(String(input));
+    const expectedPath = config.path + (config.provider === "openai" ? "/responses" :
+      config.provider === "anthropic" ? "/messages" : "/chat/completions");
+    if (url.origin !== config.origin || url.pathname !== expectedPath)
+      throw Error("ARCH3_MODEL_ENDPOINT_MISMATCH");
+    const raw = String(init?.body || "");
+    if (raw.length > MAX_INPUT_CHARS) throw Error("ARCH3_INPUT_BUDGET_EXCEEDED");
+    const body = JSON.parse(raw);
+    promptChars = bodySystem(body, config.provider).length;
+    sentTools = bodyTools(body, config.provider);
+    if (!advertised.length || (c.firstTool && !advertised.includes(c.firstTool)))
+      throw Error("ARCH3_FIXTURE_DID_NOT_ADVERTISE_REQUIRED_TOOL:" + c.id);
+    if (JSON.stringify(advertised) !== JSON.stringify(sentTools))
+      throw Error("provider_advertised_catalog_mismatch");
+    const limit = config.provider === "openai" ? "max_output_tokens" : "max_tokens";
+    if (body.stream || !Number.isSafeInteger(body[limit]) || body[limit] < 1)
+      throw Error("ARCH3_INVALID_REQUEST_BUDGET");
+    body[limit] = Math.min(body[limit], MAX_OUTPUT_TOKENS);
+    budget.calls++;
+    const response = await send(input, {...init,body:JSON.stringify(body)});
+    if (!response.ok) throw Error("ARCH3_PROVIDER_HTTP_ERROR");
+    const reply = JSON.parse(await response.text());
+    if (!reply || reply.error || reply.status === "failed") throw Error("ARCH3_PROVIDER_ERROR");
+    calls = parseCalls(reply, config.provider);
+    throw captured;
+  };
+  try {
+    await runDirectAgent({...opts, transport, diagnostic(event, fields) {
+      if (event === "llm.tool_requested") throw Error("ARCH3_UNEXPECTED_TOOL_EXECUTION");
+      if (event === "agent.tools_available" && Array.isArray(fields?.names))
+        advertised = fields.names;
+    }});
+  } catch (e) {
+    if (e !== captured) throw e;
+  }
+  if (!calls) throw Error("ARCH3_NO_DECISION_CAPTURED");
+  return {calls, sentTools, promptChars};
+}
+
+test.each(["openai", "openai-compatible", "anthropic"] as const)(
+  "ARCH-11 offline: all 15 first requests advertise the real tools and stop before execution (%s)", async provider => {
+    const origin = provider === "anthropic" ? "https://api.anthropic.com" :
+      provider === "openai" ? "https://api.openai.com" : "https://model.example.invalid";
+    const config = {provider, origin, path:"/v1", baseUrl:origin+"/v1", apiKey:"synthetic", model:"fixture"};
+    const budget = {calls:0};
+    for (const c of TOOL_CHOICE_CASES) {
+      const name = "search_local_notes", args = {query:"лаванда"};
+      const decision = {name,arguments:JSON.stringify(args)};
+      const reply = provider === "openai" ? {output:[{type:"function_call",call_id:"t",...decision}]} :
+        provider === "anthropic" ? {content:[{type:"tool_use",id:"t",name,input:args}]} :
+        {choices:[{message:{tool_calls:[{id:"t",type:"function",function:decision}]}}]};
+      const send = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        ({ok:true,text:async()=>JSON.stringify(reply)}) as Response);
+      const result = await firstDecision(c, config, send, budget);
+      expect(send).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(String(send.mock.calls[0][1]?.body));
+      expect(body.stream).toBeFalsy();
+      expect(body.max_output_tokens ?? body.max_tokens).toBe(MAX_OUTPUT_TOKENS);
+      expect(JSON.stringify(body.input ?? body.messages)).toContain(c.prompt);
+      if (c.fixture === "read" || c.fixture === "move")
+        expect(JSON.stringify(body.input ?? body.messages)).toContain(syntheticNote.id);
+      if (c.firstTool) expect(result.sentTools).toContain(c.firstTool);
+      expect(result.promptChars).toBeGreaterThan(0);
+      expect(result.calls).toEqual([{name,args}]);
+    }
+    expect(budget.calls).toBe(MAX_CALLS);
+    const overBudget = jest.fn();
+    await expect(firstDecision(TOOL_CHOICE_CASES[0], config, overBudget, budget)).rejects.toThrow();
+    expect(overBudget).not.toHaveBeenCalled();
+  });
+
 paidTest("ARCH-11 LIVE: 15 blind first-tool decisions on ONE explicitly chosen provider", async () => {
   const config = providerConfig();
   const rows: Array<{ id:string; expected:string|null; actual:string|null;
     issues:string[]; advertised:number; promptChars:number; calls:number }> = [];
-  let totalCalls = 0;
+  const budget = {calls:0};
   let networkError: string | undefined;
   for (const c of TOOL_CHOICE_CASES) {
-    const opts = optionsFor(c, config);
-    const catalog = createToolCatalog(opts, [], [], []);
-    const advertised = catalog.definitions.map(x => x.name);
-    if (c.firstTool && !advertised.includes(c.firstTool)) {
-      throw Error("ARCH3_FIXTURE_DID_NOT_ADVERTISE_REQUIRED_TOOL:" + c.id);
-    }
-    let reply: any;
-    let promptChars = 0, sentTools: string[] = [];
-    const transport = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (++totalCalls > MAX_CALLS) throw Error("ARCH3_PAID_CALL_BUDGET_EXCEEDED");
-      const url = new URL(String(input));
-      const expectedPath = config.path + (config.provider === "openai" ? "/responses" :
-        config.provider === "anthropic" ? "/messages" : "/chat/completions");
-      if (url.origin !== config.origin || url.pathname !== expectedPath)
-        throw Error("ARCH3_MODEL_ENDPOINT_MISMATCH");
-      const raw = String(init?.body || "");
-      if (raw.length > MAX_INPUT_CHARS) throw Error("ARCH3_INPUT_BUDGET_EXCEEDED");
-      const body = JSON.parse(raw);
-      promptChars = bodySystem(body, config.provider).length;
-      sentTools = bodyTools(body, config.provider);
-      if (typeof body.max_output_tokens === "number") body.max_output_tokens = Math.min(body.max_output_tokens, MAX_OUTPUT_TOKENS);
-      if (typeof body.max_tokens === "number") body.max_tokens = Math.min(body.max_tokens, MAX_OUTPUT_TOKENS);
-      const response = await realHttpsTransport(input, {...init,body:JSON.stringify(body)});
-      const responseText = await response.text();
-      if (response.ok) reply = JSON.parse(responseText);
-      return {ok: response.ok,status: response.status,
-        text: async()=>responseText,json:async()=>JSON.parse(responseText)} as Response;
-    }) as typeof fetch;
+    let result;
     try {
-      await runDirectAgent({...opts,transport});
+      result = await firstDecision(c, config, realHttpsTransport, budget);
     } catch (e) {
-      // A selected first tool is deliberately NOT executed. This is the
-      // production guard triggered by maxRequests=1, not a provider failure.
-      const msg = String((e as Error)?.message || e);
-      if (!(reply && /Достигнут лимит обращений к LLM/.test(msg))) {
-        networkError = (e as Error)?.name || "ProviderError";
-      }
+      networkError = (e as Error)?.name || "ProviderError";
+      break;
     }
-    if (networkError || !reply) break;
-    const calls = parseCalls(reply, config.provider);
+    const {calls, sentTools, promptChars} = result;
     const issues = evaluateChoice(c,calls,sentTools);
-    if (JSON.stringify(advertised) !== JSON.stringify(sentTools))
-      issues.push("provider_advertised_catalog_mismatch");
     rows.push({id:c.id,expected:c.firstTool,actual:calls[0]?.name || null,
       issues,advertised:sentTools.length,promptChars,calls:1});
     process.stdout.write("ARCH3_LIVE_CASE " + JSON.stringify({
@@ -225,7 +280,7 @@ paidTest("ARCH-11 LIVE: 15 blind first-tool decisions on ONE explicitly chosen p
   const report = {
     suite:"ARCH-11",provider:config.provider,model:config.model,
     casesExpected:TOOL_CHOICE_CASES.length,executed:rows.length,
-    paidCalls:totalCalls,complete:rows.length===TOOL_CHOICE_CASES.length,
+    paidCalls:budget.calls,complete:rows.length===TOOL_CHOICE_CASES.length,
     passed:rows.filter(x=>!x.issues.length).length,
     failed:rows.filter(x=>x.issues.length).length,
     networkError:networkError || null,rows,
