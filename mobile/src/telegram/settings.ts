@@ -166,6 +166,15 @@ export async function saveLastTelegramAutoSync(profile:string,value:TelegramAuto
 }
 
 
+/** Everything about Telegram except the login itself and the device key of its
+ * encrypted database: the key is useless without a session and is reused by the next one. */
+export async function clearTelegramSettings(profile:string):Promise<void>{
+  await saveTelegramSyncMode(profile,"manual");
+  for(const channel of ["saved","bot"] as const)await saveTelegramTargetId(profile,channel,"");
+  for(const key of [savedWatermarkKey(profile),lastAutoSyncKey(profile),historyKey(profile)])
+    await SecureStore.deleteItemAsync(key);
+}
+
 /** Only the user's explicit per-channel import target is stored. Empty = private Inbox. */
 export type TelegramImportChannel="saved"|"bot";
 const targetKey=(profile:string,channel:TelegramImportChannel)=>

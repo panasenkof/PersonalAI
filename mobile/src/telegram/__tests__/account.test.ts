@@ -3,16 +3,16 @@ import {requireOptionalNativeModule} from "expo-modules-core";
 import {
   tdlibAvailable,tdlibAccountState,initializeTelegramAccount,
   completeTelegramAuthorization,logOutTelegramAccount,cancelTelegramAuthorization,normalizeTelegramPhone,
-  safeTelegramAccountState,closeTelegramAccount,
+  safeTelegramAccountState,closeTelegramAccount,forgetTelegramAccount,
 } from "../account";
 import {localMemorySessionUnlocked} from "../../local-memory/storage";
-import {loadTelegramApiCredentials,loadOrCreateTdlibDbKey,clearTelegramAuthorized} from "../settings";
+import {loadTelegramApiCredentials,loadOrCreateTdlibDbKey,clearTelegramAuthorized,wasTelegramAuthorized} from "../settings";
 import {bundledTelegramApiCredentials} from "../bundled-api";
 jest.mock("expo-modules-core",()=>({...jest.requireActual("expo-modules-core"),requireOptionalNativeModule:jest.fn()}));
 jest.mock("../../local-memory/storage",()=>({localMemorySessionUnlocked:jest.fn()}));
 jest.mock("../bundled-api",()=>({bundledTelegramApiCredentials:jest.fn()}));
 jest.mock("../settings",()=>({
-  loadTelegramApiCredentials:jest.fn(),loadOrCreateTdlibDbKey:jest.fn(),clearTelegramAuthorized:jest.fn(),
+  loadTelegramApiCredentials:jest.fn(),loadOrCreateTdlibDbKey:jest.fn(),clearTelegramAuthorized:jest.fn(),wasTelegramAuthorized:jest.fn(),
 }));
 const native={
   isAvailable:jest.fn(),authorizationState:jest.fn(),initialize:jest.fn(),
@@ -103,4 +103,46 @@ test("shared PersAI app identity takes priority over legacy per-profile API, no 
   expect(native.initialize).toHaveBeenCalledWith(
     "guest",987654,"b".repeat(32),"k".repeat(44),expect.any(String));
   expect(loadTelegramApiCredentials).not.toHaveBeenCalled();
+});
+
+describe("forgetting the account",()=>{
+  let state:string,emit:(state:string)=>void;
+  beforeEach(()=>{
+    const listeners=new Set<(v:{state:string})=>void>();
+    (native as any).addListener=(_event:string,fn:(v:{state:string})=>void)=>{listeners.add(fn);return {remove:()=>listeners.delete(fn)};};
+    state="offline";
+    emit=next=>{state=next;listeners.forEach(fn=>fn({state:next}));};
+    native.authorizationState.mockImplementation(()=>state);
+    native.initialize.mockImplementation(async()=>{state="starting";setTimeout(()=>emit("authorizationStateReady"),5);return state;});
+    native.logOut.mockImplementation(async()=>{setTimeout(()=>emit("authorizationStateClosed"),5);return "authorizationStateLoggingOut";});
+  });
+  afterEach(()=>{delete (native as any).addListener;jest.useRealTimers();});
+  test("a device that never logged in needs no network",async()=>{
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(false);
+    await forgetTelegramAccount("guest");
+    expect(native.initialize).not.toHaveBeenCalled();
+  });
+  test("a saved session is opened, logged out and awaited until it is closed",async()=>{
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(true);
+    await forgetTelegramAccount("guest");
+    expect(native.logOut).toHaveBeenCalledTimes(1);
+    expect(state).toBe("authorizationStateClosed");
+  });
+  test("an unfinished login is cancelled",async()=>{
+    state="authorizationStateWaitCode";
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(false);
+    native.cancelAuthorization.mockImplementation(async()=>{emit("authorizationStateClosed");return state;});
+    await forgetTelegramAccount("guest");
+    expect(native.cancelAuthorization).toHaveBeenCalledTimes(1);
+    expect(native.logOut).not.toHaveBeenCalled();
+  });
+  test("without an answer the logout is a failure and the login marker stays",async()=>{
+    jest.useFakeTimers();
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(true);
+    native.initialize.mockResolvedValue("starting");
+    const result=expect(forgetTelegramAccount("guest")).rejects.toThrow("tdlib_request_timeout");
+    await jest.advanceTimersByTimeAsync(25_000);
+    await result;
+    expect(clearTelegramAuthorized).not.toHaveBeenCalled();
+  });
 });

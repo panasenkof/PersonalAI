@@ -18,7 +18,7 @@ function Choice({proceed,cancel,replace}:{proceed:()=>void;cancel:()=>void;repla
   const n=useNavigation<SetupNav>(),profile=useProfile();
   const [failed,fail]=useState(false);
   return <Card title="Перенести данные с другого телефона?">
-    <Copy>Восстановление возможно только в пустую память. После создания разделов или первой записи перенести копию сюда не получится.</Copy>
+    <Copy>Восстановление возможно только в пустую память. После первой записи или создания своего раздела перенести копию сюда не получится.</Copy>
     {failed && <Copy alert>Не удалось сохранить выбор. Повторите попытку.</Copy>}
     <NebulaAction label="Восстановить копию" onPress={()=>{if(replace)n.replace("MemoryBackup",{restore:true});else{cancel();n.push("MemoryBackup",{restore:true});}}}/>
     <NebulaAction label="Продолжить без восстановления" onPress={()=>void updateFlags(profile,f=>({...f,beforeWrite:false}))
@@ -27,7 +27,7 @@ function Choice({proceed,cancel,replace}:{proceed:()=>void;cancel:()=>void;repla
   </Card>;
 }
 
-/** Mounting these existing screens calls ensureSections, so guard the mount. */
+/** Offer the restore before the memory is used for the first time. */
 export function BeforeSections({children}:React.PropsWithChildren){
   const n=useNavigation<SetupNav>(),profile=useProfile();
   const [wait,set]=useState<boolean>();

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ChatAppearance } from "./visualMode";
+import { defaultAppearance, type ChatAppearance } from "./visualMode";
 import { readAppearance, writeAppearance } from "./visualPreference";
 
 type Snapshot = {
@@ -55,4 +55,10 @@ export function changeAppearance(change: Partial<ChatAppearance>) {
     }
   });
   return writes;
+}
+
+export async function resetAppearance() {
+  await loadAppearance();
+  await changeAppearance(defaultAppearance);
+  if (!snapshot.value || snapshot.error) throw new Error("appearance_reset_failed");
 }

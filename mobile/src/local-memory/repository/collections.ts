@@ -3,6 +3,7 @@
 import type { CollectionRecord } from "../types";
 import { MemoryAccessError, MemoryConflictError } from "../types";
 import { withUnlockedTransaction } from "../transaction";
+import { BUILT_IN_SLUGS, deleteSections } from "../sections";
 import { now, uid, TEXT, type SQL, type Row } from "./shared";
 
 export async function collectionNoteCounts(db: SQL): Promise<Record<string, number>> {
@@ -90,7 +91,7 @@ export async function deleteEmptyCollection(db: SQL, id: string, expectedCreated
         throw new MemoryConflictError("stale_collection");
       // Built-in sections are foundations, not user-created folders.
       if (row.sensitivity!=="standard" ||
-          ["about","people","projects","preferences","dates","documents","notes","inbox"].includes(String(row.slug)))
+          BUILT_IN_SLUGS.includes(String(row.slug)))
         throw new MemoryAccessError("collection_delete_protected");
       const visited=new Set<string>([id]);
       let ancestorId=TEXT(row.parent_id);
@@ -124,10 +125,7 @@ export async function clearEmptyMemory(db: SQL): Promise<void> {
   await withUnlockedTransaction(db, async tx => {
     const left = await tx.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM memory_entities");
     if (left?.n !== 0) throw new MemoryConflictError("cleanup_new_records");
-    await tx.runAsync("DELETE FROM memory_profile_self");
-    // parent_id is ON DELETE RESTRICT: detach the tree before deleting it.
-    await tx.runAsync("UPDATE memory_collections SET parent_id=NULL WHERE parent_id IS NOT NULL");
-    await tx.runAsync("DELETE FROM memory_collections");
+    await deleteSections(tx);
   });
   // Returns the space of deleted originals; failure leaves only free encrypted pages.
   try { await db.execAsync("VACUUM"); } catch { /* the deletion is already committed */ }

@@ -1,3 +1,4 @@
+import { OWN_MEMORY_COUNT_SQL } from "../sections";
 import * as Crypto from "expo-crypto";
 import * as FS from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
@@ -66,6 +67,7 @@ beforeEach(() => {
     if (sql === "COMMIT") mockRestored = true;
   });
   mockDb.getFirstAsync.mockImplementation(async (sql: string): Promise<Record<string, string | number | undefined> | null> => {
+    if (sql === OWN_MEMORY_COUNT_SQL) return { n: mockAlreadyContainsMemory ? 1 : 0 };
     if (sql === "SELECT count(*) AS n FROM memory_entities") return { n: 2 };
     if (sql === "PRAGMA page_count") return { page_count: 20 };
     if (sql === "PRAGMA page_size") return { page_size: 4096 };
@@ -533,6 +535,7 @@ test("v4 archives with receipts preserve fingerprints and originals", async () =
 test("verified SQLCipher archive with over 100k records restores after manifest verification", async () => {
   const prior = mockDb.getFirstAsync.getMockImplementation()!;
   mockDb.getFirstAsync.mockImplementation(async sql =>
+    sql === OWN_MEMORY_COUNT_SQL ? { n: 0 } :
     sql === "PRAGMA pia_import.user_version" ? { user_version: 7 } :
     sql === "SELECT * FROM pia_import.persai_backup_manifest" ?
       { format_version: 1, schema_version: 7, entities: 100001, collections: 1,
@@ -552,6 +555,7 @@ test("verified SQLCipher archive with over 100k records restores after manifest 
 test("verified restore checks row-count symmetry inside transaction before COMMIT", async () => {
   const before = mockDb.getFirstAsync.getMockImplementation()!;
   mockDb.getFirstAsync.mockImplementation(async sql => {
+    if (sql === OWN_MEMORY_COUNT_SQL) return { n: 0 };
     if (sql === "PRAGMA pia_import.user_version") return { user_version: 7 };
     if (sql === "SELECT * FROM pia_import.persai_backup_manifest") return {
       format_version: 1, schema_version: 7, entities: 2, collections: 1,

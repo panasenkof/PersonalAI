@@ -1,3 +1,4 @@
+import type { SQL } from "./repository/shared";
 import type { CollectionRecord, MemoryRepository, MemorySensitivity } from "./types";
 
 /** The built-in sections memory is organised into. Each is an ordinary
@@ -30,6 +31,19 @@ export const SECTIONS: SectionDefinition[] = [
 export const SECTION_SLUGS = SECTIONS.map(s => s.slug);
 export const isSectionSlug = (value: unknown): value is SectionSlug =>
   typeof value === "string" && (SECTION_SLUGS as string[]).includes(value);
+/** Sections the app creates by itself. Without records they hold nothing of the owner's. */
+export const BUILT_IN_SLUGS: readonly string[] = [...SECTION_SLUGS, "inbox"];
+/** Zero for a new profile and after a full cleanup, also once the empty sections
+ * have been created again. Only app-owned constants enter this SQL. */
+export const OWN_MEMORY_COUNT_SQL = "SELECT (SELECT count(*) FROM memory_entities)+(SELECT count(*) FROM memory_collections " +
+  "WHERE slug IS NULL OR slug NOT IN ('" + BUILT_IN_SLUGS.join("','") + "')) AS n";
+/** Call inside a transaction and only when no records are left. */
+export async function deleteSections(tx: Pick<SQL, "runAsync">): Promise<void> {
+  await tx.runAsync("DELETE FROM memory_profile_self");
+  // parent_id is ON DELETE RESTRICT: detach the tree before deleting it.
+  await tx.runAsync("UPDATE memory_collections SET parent_id=NULL WHERE parent_id IS NOT NULL");
+  await tx.runAsync("DELETE FROM memory_collections");
+}
 export const sectionBySlug = (slug: string) => SECTIONS.find(s => s.slug === slug);
 
 // Only app-owned constants enter this SQL. The same reserved sections and

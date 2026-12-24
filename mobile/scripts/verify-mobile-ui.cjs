@@ -1097,6 +1097,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await trashChoice.waitFor();
       assert.equal(await trashChoice.getAttribute('aria-checked'), 'true', 'The trash opens with only the trash selected');
       assert.equal(await page.getByLabel('Диалоги', { exact: true }).getAttribute('aria-checked'), 'false');
+      assert.equal(await page.getByTestId('cleanup-settings').getAttribute('aria-checked'), 'false');
       await page.waitForTimeout(450);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({
         path: path.join(process.env.SCREENSHOT_DIR, `cleanup-choice-${width}.png`),

@@ -4,6 +4,7 @@ import * as SQLite from "expo-sqlite";
 import * as FileSystem from "expo-file-system/legacy";
 
 import { waitForUnlockedTransaction, withUnlockedTransaction } from "./transaction";
+import { OWN_MEMORY_COUNT_SQL } from "./sections";
 import { withBiometricPrompt } from "./authentication";
 import { MEMORY_KINDS, indexEntity, LEGACY_MIXED_TERMS, reindexAll } from "./search-index";
 
@@ -753,5 +754,5 @@ export async function closeLocalMemory(): Promise<void> {
 /** Cheap projection only. The import transaction repeats the authoritative check. */
 export async function emptyForRestore(profile:string):Promise<boolean>{
   return withLocalMemoryDatabase(profile,async db=>
-    (await db.getFirstAsync<{n:number}>("SELECT count(*) AS n FROM memory_collections"))?.n===0);
+    (await db.getFirstAsync<{n:number}>(OWN_MEMORY_COUNT_SQL))?.n===0);
 }

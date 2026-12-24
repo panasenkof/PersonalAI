@@ -71,3 +71,7 @@ export async function grantOnlineSpeechConsent(): Promise<void> {
   await SecureStore.setItemAsync(ONLINE_CONSENT_KEY, "true");
   onlineConsent = true;
 }
+export async function revokeOnlineSpeechConsent(): Promise<void> {
+  onlineConsent = false;
+  await SecureStore.deleteItemAsync(ONLINE_CONSENT_KEY);
+}
