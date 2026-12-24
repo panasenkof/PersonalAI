@@ -124,3 +124,43 @@ test("a links filter combines with dates, reads text only within bounds and reje
     expect(await c.run("list_local_notes",bad)).toHaveProperty("error","invalid_catalog_arguments");
   expect(list).toHaveBeenCalledTimes(calls);
 });
+
+test("a rejected list names one cause, unused fields do not reject it, and phrases stay out of the log",async()=>{
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[],hasMore:false,
+    metadataCoverage:"complete_for_filter",contentIncluded:false});
+  const count=jest.fn().mockResolvedValue({count:0,scope:"standard_active_notes"}),diagnostic=jest.fn();
+  const c=createToolCatalog({settings,prompt:"Покажи",history:[],lookup:jest.fn(),propose:jest.fn(),
+    list,count,read:jest.fn(),verifyNotes:jest.fn(),diagnostic},[],[],[]);
+  const day={savedFrom:"2026-12-01",savedBefore:"2026-12-08"};
+  for(const [args,reason] of [
+    [{topic:"СЕКРЕТ"},"unknown_field"],
+    [{query:"СЕКРЕТ",queryTerms:["СЕКРЕТ"]},"query_or_terms"],
+    [{queryTerms:["Я"]},"query_or_terms"],
+    [{linksOnly:"да"},"flag_type"],[{readPage:"да"},"flag_type"],
+    [{includeDescendants:true,collectionId:""},"section_missing"],
+    [{linksOnly:true,knownBefore:"2026-12-01"},"links_with_known"],
+    [{...day,knownBefore:"2026-12-01"},"one_date_filter"],
+    [{savedFrom:"2026-12-01"},"date_range"],[{savedFrom:day.savedBefore,savedBefore:day.savedFrom},"date_range"],
+    [{query:"СЕКРЕТ",periodFrom:"2026-12-01"},"date_range"],
+    [{query:"СЕКРЕТ",limit:51},"limit_range"],
+    [{readPage:true},"text_needs_filter"],
+    [{readPage:true,knownBefore:"2026-12-01"},"text_with_known"],
+    [{...day,query:"СЕКРЕТ",periodFrom:"2026-12-01",periodBefore:"2026-12-08"},"review_conflict"],
+  ] as const)expect(await c.run("list_local_notes",args))
+    .toMatchObject({error:"invalid_catalog_arguments",reason,hint:expect.any(String)});
+  expect(await c.run("list_local_notes",{query:"СЕКРЕТ",beforeId:"x",beforeUpdatedAt:"y"}))
+    .toMatchObject({error:"invalid_catalog_cursor",reason:"cursor"});
+  expect(list).not.toHaveBeenCalled();
+  expect(await c.run("count_local_notes",{savedFrom:"2026-12-01"})).toMatchObject({reason:"date_range"});
+  expect(diagnostic.mock.calls.filter(([e])=>e==="tool.outcome_verified").every(([,d])=>typeof d.reason==="string")).toBe(true);
+  // The third argument is written only when the owner has allowed content in diagnostics.
+  expect(JSON.stringify(diagnostic.mock.calls.map(([event,data])=>[event,data]))).not.toContain("СЕКРЕТ");
+  // Unused fields as "" or null mean "no filter".
+  const unused={query:"",queryTerms:null,collectionId:"",includeDescendants:null,knownBefore:"",savedFrom:"",savedBefore:null,
+    publicationFrom:"",publicationBefore:"",linksOnly:null,unknownPublicationOnly:null};
+  expect(await c.run("list_local_notes",{...unused,periodFrom:"",periodBefore:"",readPage:null,limit:null,
+    beforeId:"",beforeUpdatedAt:"",beforeCreatedAt:""})).toHaveProperty("records");
+  expect(list).toHaveBeenLastCalledWith({},undefined);
+  expect(await c.run("count_local_notes",unused)).toHaveProperty("count",0);
+  expect(count).toHaveBeenLastCalledWith({});
+});
