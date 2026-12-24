@@ -43,3 +43,48 @@ name: PersAI mandatory minimal native smoke
 - back
 - assertVisible: "Smoke draft"
 - takeScreenshot: minimal-home
+# Only disposable emulator data from the fresh launch above. Check that Back
+# cancels a reviewed deletion and that the second confirmation clears the draft.
+- tapOn: "Открыть настройки"
+- scrollUntilVisible:
+    element: "Очистить данные"
+    direction: DOWN
+- tapOn: "Очистить данные"
+- tapOn: "Диалоги"
+- scrollUntilVisible:
+    element: "Продолжить к подтверждению очистки"
+    direction: DOWN
+- tapOn: "Продолжить к подтверждению очистки"
+- assertVisible: "Удалить навсегда?"
+- takeScreenshot: cleanup-review
+- back
+- assertVisible: "Очистить данные"
+- back
+- assertVisible: "Управление памятью"
+- back
+- assertVisible: "Smoke draft"
+- tapOn: "Открыть настройки"
+- scrollUntilVisible:
+    element: "Очистить данные"
+    direction: DOWN
+- tapOn: "Очистить данные"
+- tapOn: "Диалоги"
+- scrollUntilVisible:
+    element: "Продолжить к подтверждению очистки"
+    direction: DOWN
+- tapOn: "Продолжить к подтверждению очистки"
+- extendedWaitUntil:
+    visible: "Удалить"
+    timeout: 15000
+- tapOn: "Удалить"
+- extendedWaitUntil:
+    visible: "Итог очистки"
+    timeout: 15000
+- assertVisible: "Диалоги удалены."
+- assertVisible: "Журналы диагностики удалены."
+- takeScreenshot: cleanup-result
+- tapOn: "Закрыть итог очистки"
+- back
+- assertVisible: "Сообщение ассистенту"
+- assertNotVisible: "Smoke draft"
+- takeScreenshot: cleanup-empty
