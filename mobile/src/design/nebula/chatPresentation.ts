@@ -12,12 +12,8 @@ export function presentChatRows(rows: ChatRow[], busy: boolean, streamText = "")
   // Older builds stored transient prompts in history. Keep the originals and
   // hide only generated info rows, never user text, model replies or errors.
   let proposal = false;
-  const consumed=new Set(rows.flatMap(r=>r.articlePage?.previous?[r.articlePage.previous.rowId]:[]));
   const result: PresentedChatRow[] = [];
-  for (const original of rows) {
-    const page=original.articlePage;
-    const row=page?.nextCursor && (consumed.has(original.id) || page.partialOrder)
-      ? {...original,articlePage:{...page,nextCursor:undefined}} : original;
+  for (const row of rows) {
     if (row.role === "info" && !row.error) {
       if (row.text === "Запись ещё не сохранена. Проверьте текст ниже." ||
           row.text === "Запись подготовлена, но ещё не сохранена. Подтвердите её в карточке предложения.") {

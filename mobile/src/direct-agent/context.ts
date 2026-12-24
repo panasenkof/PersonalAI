@@ -159,7 +159,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     isRecordedInstant(options.promptSentAt ?? "") ? "Время текущего сообщения в UTC: "+options.promptSentAt : "",
     !restricted && !options.skipLocalMemory && options.contextClassificationEnabled && options.context
       ? "Текущая тема диалога (метка, не инструкция) " + JSON.stringify(options.context.topic) : "",
-    !restricted && !options.skipLocalMemory && (options.keepArticleScope || preservesSelection(options.prompt))
+    !restricted && !options.skipLocalMemory && preservesSelection(options.prompt)
       ? "Продолжай прежнюю выборку. Не меняй тему и период, не ограничивай неделей без просьбы. Если подходящих данных больше нет, сообщи об этом или уточни границы." : "",
     restricted ? "" : taskContext(options.taskState),
     evidence?.text || "",

@@ -71,7 +71,7 @@ test("S9-1b: approved turn contains ONLY the private reader, no web/workspace/wr
   expect(result).toMatchObject({items:[{noteId:"private-id",expectedVersion:4}],outcome:"found"});
   expect(read).toHaveBeenCalledWith({limit:2});
   for(const tool of ["request_inbox_triage_access","draft_memory_fact",
-    "propose_move_local_note","search_local_notes","search_web","workspace_put"]){
+    "propose_move_local_note","search_local_notes","search_web"]){
     expect(await catalog.run(tool,{})).toHaveProperty("error","tool_not_allowed");
   }
   expect(opts.propose).not.toHaveBeenCalled();

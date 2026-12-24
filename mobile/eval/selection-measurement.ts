@@ -2,7 +2,7 @@
  * Exercise the shipped readers, turn registry and provider adapters unchanged.
  * Report gaps, never require them to persist as regression expectations. */
 import {writeFileSync} from "node:fs";
-import {calendarMentions} from "../src/local-memory/temporal-claims";
+import {calendarMentions,localDay} from "../src/local-memory/temporal-claims";
 import {NodeSqlite} from "./evaluate";
 import {clock, corpus, expected, ids, probes, wrongReplies, year} from "./selection-fixture";
 import {SCHEMA_SQL} from "../src/local-memory/storage";
@@ -14,10 +14,9 @@ import {createToolCatalog} from "../src/direct-agent/tool-catalog";
 import {readApprovedHistory,HistoryAccessError} from "../src/direct-agent/history-sources";
 import {runDirectAgent,type DirectAgentOptions} from "../src/direct-agent/engine";
 import {defaultDirectPreferences,defaultBaseUrl} from "../src/direct-agent/settings";
-import {selectSavedAiArticles,savedArticleToolIntent} from "../src/direct-agent/article-selection";
 import {resolveArticleCitation} from "../src/direct-agent/article-citations";
 import {assistantRowFromResult} from "../src/direct-agent/agent-result";
-import {articleOrder,parseConversation} from "../src/direct-agent/conversations";
+import {parseConversation} from "../src/direct-agent/conversations";
 
 jest.mock("expo-crypto",()=>({
   randomUUID:()=>require("node:crypto").randomUUID(),
@@ -47,7 +46,6 @@ function rows(value:unknown){
   return value as Row[];
 }
 const params={query:null,collectionId:null,limit:20,beforeUpdatedAt:null,beforeId:null};
-const request={topic:"Питание",period:"last7days",dateMode:"saved",beforeCreatedAt:null,beforeId:null};
 
 const answerPairs=[
   [0,"Риф",ids("P",7),"Подтверждено 13 100 ₽ и 25 €. Залог и предварительный заказ не включены."],
@@ -78,7 +76,6 @@ async function measure(db:NodeSqlite) {
     lookup:q=>searchApprovedNotes("eval",q,repo),verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
     read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
     list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
-    selectArticles:(intent,cursor)=>selectSavedAiArticles("eval",intent,sql,cursor),
   };
   const turn=(extra:Partial<DirectAgentOptions>={})=>createToolCatalog({...options,...extra},[],[],[]);
   const probesReport=[];
@@ -242,7 +239,7 @@ async function measure(db:NodeSqlite) {
   const shown=ordinary.finish();
   const restored=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
     {role:"assistant",id:"r",text:"Грядки",...shown}]}))!.rows[0];
-  const selected=await articles(turn,sql);
+  const selected=await articles(turn);
   // The injected false generalization must remain observable as an error.
   expect(selected.incorrectWithCitation).toBe(true);
   expect(selected.valid).toBe("A02");
@@ -303,11 +300,11 @@ async function measure(db:NodeSqlite) {
   const readReplies=await protocolReadChecks(options);
   const equalAmounts=await checkEqualAmounts(turn);
   let granted=true;
-  const history=await readApprovedHistory({...options,transferAvailable:()=>granted,
-    approvedHistory:async()=>({incomplete:true,rows:[
+  const history=await readApprovedHistory({...options,
+    approvedHistory:async()=>{if(!granted)throw new Error("revoked");return {incomplete:true,rows:[
       {conversationId:"old",rowId:"r2",version:"b".repeat(64),role:"assistant",text:"Возможно, 300 ₽ оплачены."},
       {conversationId:"old",rowId:"r1",version:"a".repeat(64),role:"user",text:"Риф, это только заказ Т6."},
-    ]})},2000);
+    ]};}},2000);
   expect(history?.links.map(n=>n.role)).toEqual(["assistant","user"]);
   const guarded=history!.protect();
   await guarded.verifyHistory!();
@@ -335,74 +332,53 @@ async function measure(db:NodeSqlite) {
 }
 
 type Factory=(extra?:Partial<DirectAgentOptions>)=>ReturnType<typeof createToolCatalog>;
-async function articles(turn:Factory,sql:CatalogDb){
-  const intent=savedArticleToolIntent("Питание","last7days","published",new Date(clock))!;
-  const published:CatalogHandle[]=[];
-  let pos:Parameters<typeof selectSavedAiArticles>[3],unknown=0;
-  for(let i=0;i<5;i++){
-    const p=await selectSavedAiArticles("eval",intent,sql,pos);
-    published.push(...p.records.map(({id,version})=>({id,version})));
-    unknown=p.unknownPublicationCount??0;
-    if(!p.nextCursor)break;
-    pos={...p.nextCursor,previous:published};
-  }
-  expect(keys(published).sort()).toEqual(expected.published);
-  const c=turn({prompt:"Собери мои статьи про питание за неделю"}),all:string[]=[];
-  let cursor={};
-  for(let i=0;i<3;i++){
-    const r=await c.run("select_local_articles",{...request,...cursor});
-    all.push(...keys(rows(r.records)));cursor=r.nextCursor as object;
-  }
-  const old=c.finish().articlePage!;
-  expect(old.selected?.length).toBe(24);
-  const follow=turn({prompt:"Покажи ещё",articleContinuation:old,articleSelection:old,
-    articleAnchor:{conversationId:"c",rowId:"first",prefix:old.selected!}});
-  const last=await follow.run("continue_local_articles",{});
-  all.push(...keys(rows(last.records)));
-  expect([...all].sort()).toEqual(ids("A",25));
-  const page=follow.finish().articlePage!;
-  expect(page.savedFrom).toBe(old.savedFrom);
-  expect(keys(page.selected!)).toEqual(["A01"]);
-  const reopened=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[
-    {role:"assistant",id:"first",text:"Подборка",articlePage:old},
-    {role:"assistant",id:"next",text:"Продолжение",articlePage:page},
-  ]}))!;
-  const order=articleOrder(reopened,reopened.rows[1])!;
-  expect(keys(order.prefix)).toEqual(all);
-  const selected=order.first.selected!;
-  const second=await turn({articleSelection:order.first}).run("read_selected_local_articles",
-    {startIndex:1,count:1,charsPerNote:500});
-  expect(keys(rows(second.entries))).toEqual(["A24"]);
-  const use=turn({prompt:"Сравни последние материалы",articleSelection:order.first});
-  const r=await use.run("read_selected_local_articles",{startIndex:22,count:2,charsPerNote:500});
-  expect(r.outcome).toBe("read");
-  const saved=use.finish();
-  expect(saved.articlePage?.nextCursor).toBeUndefined();
-  expect(saved.articlePage?.readOnly).toBe(true);
-  const report=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,
-    rows:[{role:"assistant",id:"r",text:"Сравнение",...saved}]}))!.rows[0].articleReadReport!;
-  const target=(id:string,endChar:number)=>resolveArticleCitation(report,
-    {index:selected.findIndex(n=>n.id===id)+1,startChar:0,endChar})?.id??null;
-  const marker="[[S"+(selected.findIndex(n=>n.id==="A02")+1)+":0-10]]";
+/** Saved articles go through the ordinary list and reader, across two turns. */
+async function articles(turn:Factory){
+  const day=(shift:number)=>localDay(new Date(new Date(clock).getTime()+shift*86_400_000));
+  const filter={queryTerms:["питание"],linksOnly:true};
+  const listed=async(c:ReturnType<Factory>,args:object)=>{
+    const all:string[]=[];
+    let next={},coverage:unknown;
+    for(let i=0;i<5;i++){
+      const r=await c.run("list_local_notes",{...args,limit:8,...next});
+      all.push(...keys(rows(r.records)));
+      coverage=r.metadataCoverage;
+      if(!r.hasMore)break;
+      next=r.nextCursor as object;
+    }
+    return {all,coverage};
+  };
+  const published=await listed(turn(),{...filter,publicationFrom:day(-6),publicationBefore:day(1)});
+  expect([...published.all].sort()).toEqual(expected.published);
+  const unknown=await listed(turn(),{...filter,unknownPublicationOnly:true});
+  expect(unknown.all).toEqual(expected.unknownPublication);
+  const window={...filter,savedFrom:day(-6),savedBefore:day(1)};
+  const first=turn({prompt:"Собери мои статьи про питание за неделю"});
+  const page=await first.run("list_local_notes",{...window,limit:8});
+  const follow=turn({prompt:"Покажи ещё"});
+  expect(await follow.run("list_local_notes",{...window,limit:8,...page.nextCursor as object})).toHaveProperty("error");
+  const whole=await listed(follow,window);
+  expect([...whole.all].sort()).toEqual(ids("A",25));
+  const use=turn({prompt:"Сравни последние материалы"});
+  const texts=await use.run("list_local_notes",{...window,limit:50,readPage:true});
+  const entries=texts.records as Array<{id:string;citeAs?:string;status:string;content:string}>;
+  const label=(id:string)=>entries.find(n=>n.id===id)!.citeAs!;
+  const answer=(text:string)=>use.finalReply(text)!;
+  const marker="[["+label("A02")+":0-10]]";
   const incorrect="Все исследования подтверждают эффект. "+marker;
-  const difference=use.finalReply("А — эффект обнаружен. "+marker+" Б — эффекта нет. [[S23:0-10]]")!;
-  expect(difference).toContain("эффекта нет");
+  const report=()=>use.finish().articleReadReport!;
+  answer("А — эффект обнаружен. "+marker+" Б — эффекта нет. [["+label("A03")+":0-10]]");
+  const compared=report();
+  const target=(id:string,endChar:number)=>resolveArticleCitation(compared,
+    {index:keys(compared.entries).indexOf(id)+1,startChar:0,endChar})?.id??null;
   expect(target("A03",10)).toBe("A03");
-  expect(rows(r.entries).map(n=>n.id)).toEqual(["A03","A02"]);
-  const address=corpus.find(n=>n.id==="A01")!.body;
-  const tail=turn({articleSelection:page});
-  const single=await tail.run("read_selected_local_articles",{startIndex:0,count:1,charsPerNote:500});
-  const urlResult=rows(single.entries).find(n=>n.id==="A01") as {content:string;status:string}|undefined;
-  const urlReport=tail.finish().articleReadReport!;
-  expect(urlResult?.content).toContain(address);
-  const chunk=await turn({articleSelection:page}).run("read_selected_article_chunk",{
-    selectedIndex:0,offset:0,budget:500});
-  return {chunkStatus:chunk.status??chunk.error,published:published.length,unknown,listed:all.length,retained:order.prefix.length,
-    previousSecond:old.selected![1].id,newSecond:selected[1].id,coverage:last.metadataCoverage,
-    urlStatus:urlResult?.status,urlOccurrences:urlResult!.content.split(address).length-1,
-    statuses:[...report.entries.slice(-2),...urlReport.entries].map(e=>[e.id,e.status]),valid:target("A02",10),
-    outOfRange:target("A02",999),urlCitation:resolveArticleCitation(urlReport,{index:1,startChar:0,endChar:10})?.id??null,
-    incorrectWithCitation:use.finalReply(incorrect)===incorrect};
+  const url=entries.find(n=>n.id==="A01")!,address=corpus.find(n=>n.id==="A01")!.body;
+  expect(url.content).toContain(address);
+  return {published:published.all.length,unknown:unknown.all.length,listed:whole.all.length,coverage:whole.coverage,
+    urlStatus:url.status,urlOccurrences:url.content.split(address).length-1,
+    statuses:compared.entries.map(e=>[e.id,e.status]),valid:target("A02",10),outOfRange:target("A02",999),
+    urlCitation:url.citeAs??null,
+    incorrectWithCitation:answer(incorrect).startsWith("Все исследования подтверждают эффект.")};
 }
 
 // Two distinct tickets cost 1,600 each. P02 really is a copy of the hotel.

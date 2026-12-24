@@ -4,32 +4,6 @@ import type { ChatArticleReadReport } from "./conversations";
 /** Model-side notation is never an authorization. A click becomes possible only
  * for one bounded range actually delivered by the canonical note reader in
  * this assistant turn. Numbers are UTF-16 offsets in the saved note text. */
-export const ARTICLE_CITATION_GUIDE =
-  "При выжимке выбранных сохранённых статей ставь после каждого фактического вывода " +
-  "ссылку вида [[S1:0-250]]: S1 — первый элемент выбранной подборки (selectedIndex=0), S2 — второй (selectedIndex=1); 0-250 — " +
-  "точный диапазон startChar-endChar из фактически прочитанного evidence. " +
-  "Для другого материала используй S2, S3 и так далее; диапазоны не угадывай, " +
-  "не ссылайся на unread, устаревшие, пустые и link-only материалы. " +
-  "Если не нашлось проверенного прочитанного диапазона, прямо укажи, что вывод без источника. " +
-  "Ссылка подтверждает только чтение диапазона сохранённой заметки, не проверку " +
-  "содержания вывода и не чтение оригинальной веб-страницы. ";
-
-/** Shared across Responses, Anthropic and OpenAI-compatible providers;
- * this changes instruction quality, not source authorization. */
-export const ARTICLE_SYNTHESIS_GUIDE =
-  "При сравнении нескольких сохранённых материалов сначала раздели согласующиеся " +
-  "и противоречащие друг другу утверждения: не выдавай мнение одного источника " +
-  "за общий факт и не усредняй противоречия без основания. Отдельно показывай " +
-  "разные позиции и ссылки на реально прочитанные фрагменты каждого источника. " +
-  "В origin учитывай пропуски оригинала и границы textRanges. comment — комментарий к ссылке, не текст сайта. " +
-  "Если часть выбранных материалов не прочитана, доступ отозван, сохранена лишь " +
-  "ссылка без текста или исчерпан лимит запросов, считай сводку ЧАСТИЧНОЙ и " +
-  "укажи количество и тип пропусков из selected_article_read_coverage. " +
-  "Число выбранных статей не равно количеству прочитанных и не равно общему числу " +
-  "найденных; не заявляй, что прочитаны все, пока coverage этого не подтверждает. " +
-  "При уточнении темы продолжай исходную зафиксированную подборку, но перечитывай " +
-  "актуальные версии заметок; краткий workspace — черновик, не свидетельство. ";
-
 export type ArticleCitationPointer = {
   index:number; startChar:number; endChar:number;
 };
@@ -74,8 +48,7 @@ export function articleCitationCounts(text:string,report:ChatArticleReadReport){
   return {valid,invalid};
 }
 
-/** Ordinary reads get temporary N labels to prevent collisions with the
- * selected-article numbering. Persist only the references in the final reply,
+/** Ordinary reads get temporary N labels in the model's working order. Persist only the references in the final reply,
  * in first appearance order. The existing renderer validates them again. */
 export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
   {text:string;report?:ChatArticleReadReport} {

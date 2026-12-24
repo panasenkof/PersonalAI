@@ -21,11 +21,11 @@ export const sectionToolError = (error:unknown) => {
   return SECTION_TOOL_ERRORS.has(code) ? code : "section_action_unavailable";
 };
 
-/** Validate before exposing rows or updating either catalogue's cursor.
+/** Validate before exposing rows or updating the catalogue cursor.
  * Never replace a previously issued version or infer an order from retrieval scores. */
 export function checkedPage<T extends {id:string;version:number}>(
   previous:readonly {id:string;version:number}[], rows:readonly T[], hasMore:boolean,
-  nextId?:string, allowOverlap=false,
+  nextId?:string,
 ) {
   const versions=new Map(previous.map(n=>[n.id,n.version]));
   if(versions.size!==previous.length || typeof hasMore!=="boolean")return;
@@ -33,10 +33,7 @@ export function checkedPage<T extends {id:string;version:number}>(
   for(const n of rows){
     if(!n || typeof n.id!=="string" || !/^[A-Za-z0-9:_-]{1,128}$/.test(n.id) ||
         !Number.isSafeInteger(n.version) || n.version<1)return;
-    if(versions.has(n.id)){
-      if(!allowOverlap || versions.get(n.id)!==n.version)return;
-      continue;
-    }
+    if(versions.has(n.id))return;
     fresh.push(n);
     versions.set(n.id,n.version);
   }

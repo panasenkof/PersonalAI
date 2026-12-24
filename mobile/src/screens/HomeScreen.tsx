@@ -439,7 +439,6 @@ function NebulaHomeContent() {
         onConfirmProposal={(rowId,target,ids) => { void store.confirmProposal(rowId,settings || undefined,ids,target); }}
         onDismissProposal={(rowId,target) => store.dismissProposal(rowId,target)}
         onUndoProposal={(rowId,target) => { void store.undoProposal(rowId,target); }}
-        onContinueArticles={rowId => { if (settings) void store.continueArticlesWithAgent(settings,rowId); }}
         onOpenHistory={source=>{void store.openSource(source);}}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}
       />}

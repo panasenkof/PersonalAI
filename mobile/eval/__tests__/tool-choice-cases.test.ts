@@ -7,7 +7,7 @@ test("ARCH-11 corpus: 15 distinct blind tool-selection tasks with the required g
   expect(new Set(TOOL_CHOICE_CASES.map(c => c.id)).size).toBe(15);
   expect(new Set(TOOL_CHOICE_CASES.map(c => c.group))).toEqual(new Set([
     "memory", "articles", "photos", "proposals", "dialogue",
-    "workspace", "general", "unavailable",
+    "task", "general", "unavailable",
   ]));
   expect(TOOL_CHOICE_CASES.filter(c => c.firstTool === null)).toHaveLength(2);
   for (const c of TOOL_CHOICE_CASES) {
@@ -23,11 +23,11 @@ test("ARCH-11 corpus: 15 distinct blind tool-selection tasks with the required g
 test("ARCH-11 suite covers all required first-tool decisions without exposing expected calls to prompts", () => {
   expect(TOOL_CHOICE_CASES.map(c => c.firstTool).filter(Boolean)).toEqual([
     "search_local_notes", "read_local_note", "count_local_notes",
-    "select_local_articles", "continue_local_articles",
-    "read_selected_local_articles", "search_local_photos",
+    "list_local_notes", "list_local_notes",
+    "list_local_notes", "search_local_photos",
     "propose_move_local_note", "propose_create_memory_section",
     "propose_delete_memory_section", "draft_memory_fact",
-    "set_conversation_context", "workspace_put",
+    "set_conversation_context", "update_task_state",
   ]);
   for (const c of TOOL_CHOICE_CASES) {
     expect(c.prompt).not.toContain(c.firstTool || "no_tool");

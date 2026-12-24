@@ -1,4 +1,3 @@
-import { selectSavedAiArticles,savedArticleToolIntent } from "../../direct-agent/article-selection";
 import * as calendar from "../temporal-claims";
 import { standardCollectionIds } from "../sections";
 import { countAllowedNotes, listAllowedNotes, createCatalogGuard } from "../agent-catalog";
@@ -444,10 +443,11 @@ test("GAP-1: unchanged pages reuse the check, a fresh connection with equal coun
   } finally {db.sqlite.close();other.sqlite.close();}
 });
 
-test("GAP-1: the saved article adapter also protects the unknown publication group",async()=>{
+test("GAP-1: a dated link list also protects the unknown publication group",async()=>{
   const db=new Db();
   try {
-    const guard=createCatalogGuard(),intent=savedArticleToolIntent("Груша","last7days","published",new Date(2026,3,7))!;
+    const guard=createCatalogGuard();
+    const links={queryTerms:["Груша"],linkedOnly:true,sortBySaved:true};
     const link=(id:string,date:string)=>{
       db.add(id,"c-standard","active","standard","Груша","2026-04-04T10:00:00.000Z");
       db.sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify({
@@ -455,8 +455,9 @@ test("GAP-1: the saved article adapter also protects the unknown publication gro
         source_publication_evidence:"html_meta",source_publication_attribute:"datePublished"}),id);
     };
     link("p","2026-04-05");
-    const page=await selectSavedAiArticles("guest",intent,db as never,undefined,guard);
-    expect(page).toMatchObject({count:1,unknownPublicationCount:0,records:[{id:"p"}]});
+    const page=await listAllowedNotes(db as never,{...links,publicationFrom:"2026-04-01",publicationBefore:"2026-04-08"},undefined,guard);
+    expect(page.records.map(n=>n.id)).toEqual(["p"]);
+    expect((await countAllowedNotes(db as never,{...links,unknownPublicationOnly:true},guard)).count).toBe(0);
     link("q","2026-01-03");
     await guard.verify(db as never);
     link("r","unknown");

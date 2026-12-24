@@ -1,7 +1,5 @@
 import type { PickedOriginal } from "../media/pickChatAttachments";
 import { MAX_MODEL_CALL_LIMIT } from "./limits";
-import { historyGrantActive } from "./settings";
-import { HistoryAccessError, protectHistoryTurn } from "./history-sources";
 import { historyForTurn } from "./history-search";
 import { dropsPreviousAttachment, visibleMessageText } from "./dialogue";
 import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
@@ -33,7 +31,7 @@ import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt, targetsInbox } from "./proposals";
 import { expireCorrection } from "./note-correction";
-import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, articleTurnContext, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
+import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
@@ -401,20 +399,6 @@ export class DirectChatStore {
     this.writes = work;
     try { await work; } catch { this.update(id, { deleting: false }); this.publish({ error: "Не удалось удалить диалог." }); }
   }
-  /** Follow the pinned article cursor through the LLM's existing
-   * continue_local_articles tool; never do a hidden local chat reply. */
-  async continueArticlesWithAgent(settings:DirectAgentSettings,sourceRowId:string):Promise<void>{
-    const id=this.snapshot.activeId;
-    const current=this.snapshot.conversations.find(c=>c.id===id);
-    if(!id||!current||current.busy||current.deleting||this.disposed||
-      !articleTurnContext(current,sourceRowId).articleContinuation ||
-      !current.rows.some(r=>r.id===sourceRowId&&Boolean(r.articlePage?.nextCursor)))return;
-    await this.send(settings,undefined,false,{
-      prompt:"Покажи ещё сохранённые статьи из этой подборки",
-      articleRowId:sourceRowId,conversationId:id,preserveDraft:true,
-    });
-  }
-
   /** All ordinary and conversational sends pass the same preflight. */
   async send(settings: DirectAgentSettings, approval?:string | {approvalKey:string; calls:number}, rerun = false, intent?:AgentSendIntent) {
     const documentApprovalKey=typeof approval==="string" ? approval : approval?.approvalKey;
@@ -464,7 +448,7 @@ export class DirectChatStore {
     // the app or the chat ends one-shot grants, never a turn already running.
     const turnActive = () => !this.disposed && !aborter.signal.aborted && this.requests.get(id) === aborter &&
       localMemorySessionUnlocked() && this.snapshot.conversations.some(c => c.id === id && !c.deleting);
-    const ordinaryTurn=!documentPlan && !intent?.inboxApprovalRowId && !intent?.articleRowId;
+    const ordinaryTurn=!documentPlan && !intent?.inboxApprovalRowId;
     const { previousSources, history, taskState } = prepareTurnHistory(
       submitted, prompt, ordinaryTurn && settings.allowHistory===true,
     );
@@ -509,7 +493,6 @@ export class DirectChatStore {
       if (!accepted || this.disposed) return;
       trace("turn.question_persisted");
       if (aborter.signal.aborted) throw new Error("aborted");
-      const { articleSelection, articleContinuation, articleAnchor, pinned } = articleTurnContext(submitted, intent?.articleRowId);
       if (intent?.inboxApprovalRowId) {
         if (!this.inboxTriage.beginTurn(id,intent.inboxApprovalRowId,inboxTurnId))
           throw new Error("Разрешение на разбор «Входящих» истекло. Запросите его снова.");
@@ -530,7 +513,7 @@ export class DirectChatStore {
         transferAvailable: currentTransfer, history, previousSources, taskState, localPhotos,
         pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
-        articleContinuation, articleSelection, signal: aborter.signal,
+        signal: aborter.signal,
         inboxTriage: {
           requestInboxTriageApproval: limit => {
             if(aborter.signal.aborted || this.disposed || this.snapshot.activeId !== id)
@@ -552,17 +535,6 @@ export class DirectChatStore {
       // A retry reuses the original question, including its timestamp.
       const question=submittedTurn.rows?.at(-1);
       if(question?.role==="user" && question.sentAt) agentOptions.promptSentAt=question.sentAt;
-      if(articleAnchor)agentOptions.articleAnchor=articleAnchor;
-      if (pinned?.historySources) {
-        agentOptions.articleSources=pinned.historySources;
-        agentOptions.verifyHistory=async()=>{
-          if (!currentTransfer() || !await historyGrantActive(this.profile,settings)) throw new HistoryAccessError();
-          await this.checkReplySources({conversationId:id,rowId:pinned.id},true);
-          if (!currentTransfer()) throw new HistoryAccessError();
-        };
-        await agentOptions.verifyHistory();
-        protectHistoryTurn(agentOptions,{...agentOptions});
-      }
       if (ordinaryTurn)
         Object.assign(agentOptions,historyForTurn({
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
@@ -570,7 +542,6 @@ export class DirectChatStore {
           active:turnActive,conversations:()=>this.snapshot.conversations,
         }));
       const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
-      if (pinned) agentOptions.keepArticleScope=true;
       if (reply) agentOptions.previousPhotos=true;
       else if (localPhotos.length && !rerun)
         agentOptions.replacedPhotoCount=[...current.rows].reverse().find(r=>r.role==="user")?.photoCount;

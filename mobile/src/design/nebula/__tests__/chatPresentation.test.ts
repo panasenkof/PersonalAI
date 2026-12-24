@@ -57,16 +57,3 @@ it("old provisional notices disappear without hiding errors or changing stored m
   expect(history).toHaveLength(7);
   expect(answer.memoryProposal).toBeUndefined();
 });
-
-it("hides consumed and damaged cursors without rewriting the encrypted history",()=>{
-  const first:ChatRow={...answer,articlePage:{kind:"saved_ai_links",savedFrom:"a",savedBefore:"b",
-    startLocal:"a",endLocal:"b",nextCursor:{beforeId:"n",beforeCreatedAt:"t"}}};
-  const next:ChatRow={...answer,id:"next",articlePage:{...first.articlePage!,
-    previous:{version:1,conversationId:"c",rowId:first.id,offset:1}}};
-  const shown=presentChatRows([user,first,next],false);
-  expect(shown[1].articlePage?.nextCursor).toBeUndefined();
-  expect(shown[2].articlePage?.nextCursor).toEqual(first.articlePage?.nextCursor);
-  expect(first.articlePage?.nextCursor?.beforeId).toBe("n");
-  expect(presentChatRows([{...first,articlePage:{...first.articlePage!,partialOrder:true}}],false)[0]
-    .articlePage?.nextCursor).toBeUndefined();
-});

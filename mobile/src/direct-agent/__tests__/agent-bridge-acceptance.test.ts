@@ -299,7 +299,7 @@ test("Inbox consent limits the next wire request before prefetch, history and ta
   await store.confirmProposal(card.id,settings);
   const body=JSON.parse(transport.mock.calls[2][1].body);
   expect(body.tools.map((t:any)=>t.name)).toEqual(["list_inbox_for_triage","propose_inbox_triage"]);
-  expect(JSON.stringify(body)).not.toMatch(/ФИАЛКИ|бешамель|workspace_get|update_task_state|note-lasagna/);
+  expect(JSON.stringify(body)).not.toMatch(/ФИАЛКИ|бешамель|update_task_state|note-lasagna/);
   expect(searchApprovedNotes).not.toHaveBeenCalled();
   store.dispose();
 });
@@ -936,7 +936,7 @@ test.each(connections)("X010/X012/X017 %s: a revoked original cannot reach a fir
       transport:transport as unknown as typeof fetch})).rejects.toThrow("Доступ к исходным");
     expect(transport).toHaveBeenCalledTimes(phase==="before" || phase==="duringSelection" ? 0 : 1);
     expect(lookup).toHaveBeenCalledTimes(phase==="repeat" ? 2 : 1);
-    expect(JSON.stringify(transport.mock.calls)).not.toMatch(/draft_memory_fact|search_web|workspace_put|propose_move_note/);
+    expect(JSON.stringify(transport.mock.calls)).not.toMatch(/draft_memory_fact|search_web|propose_move_note/);
     for(const action of [onText,onTaskState,propose,confirmWeb]) expect(action).not.toHaveBeenCalled();
     expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/Старая сумма|мастерская|Готово/);
   }
@@ -946,7 +946,7 @@ test("X017: a protected note is staged until the answer and rechecks the origina
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const note={title:"Ремонт",body:"За ремонт заплатил 1870 рублей.",kind:"note",date:null,person:null};
   const {store,repo,records,transport,diagnostic}=fixture([
-    tool("workspace_put",{key:"amount",kind:"finding",content:note.body},"private"),
+    tool("update_task_state",{goal:note.body,selection:"",openQuestions:[]},"private"),
     tool("propose_move_local_note",moveArgs,"move"),
     tool("draft_memory_fact",note,"d"),answer("Проверьте запись."),
   ]);
@@ -1826,7 +1826,6 @@ test.each(connections)("GAP-1 %s: batch payload binds the same request and redac
     expect(row?.text).toBe("1. Север переехал 1 мая [[S1:0-5]]\n2. Юг переехал 2 мая [[S2:0-6]]");
     expect(row?.articleReadReport).toMatchObject({kind:"cited_note_reads",selectedCount:2,
       entries:[{id:notes[0].id,version:4},{id:notes[1].id,version:4}]});
-    expect(row?.articlePage).toBeUndefined();
     expect(row?.memory?.map(n=>n.id).sort()).toEqual(notes.slice(0,2).map(n=>n.id));
     expect(JSON.stringify(transport.mock.calls)).not.toContain("Сосед");
     expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
@@ -1980,7 +1979,6 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
     const saved=parseConversation(JSON.stringify(records.get(id)))!;
     expect(saved.rows.at(-1)?.text).toContain("0,3 €");
     expect(saved.rows.at(-1)?.articleReadReport?.entries[0]).toMatchObject(ref);
-    expect(saved.rows.at(-1)?.articlePage).toBeUndefined();
     expect(transport.mock.calls[1][1].body).toContain("quantities");
     expect(transport.mock.calls[0][1].body).not.toContain("\"totals\"");
     expect(transport.mock.calls[1][1].body).toContain("\"totals\"");

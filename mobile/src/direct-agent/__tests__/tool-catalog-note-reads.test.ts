@@ -198,7 +198,6 @@ test("GAP-1: bounded note batches accept only current handles and preserve each 
   expect(read.mock.calls).toEqual(keys.slice(0,3).map(k=>[k.id,k.version,0,400]));
   catalog.finalReply("Две записи. [[M1]][[M2]]");
   expect(catalog.memory().map(n=>n.id).sort()).toEqual(["ref0","ref2"]);
-  expect(catalog.finish().articlePage).toBeUndefined();
   read.mockClear().mockRejectedValue(new Error("memory_read_not_available"));
   expect(await catalog.run("read_local_note",{...args,additional:keys.slice(1,6),budget:null}))
     .toMatchObject({outcome:"empty",checked:6,unavailableCount:6,readTextCount:0});
@@ -246,7 +245,6 @@ test.each([false,true])("X008: a list in a different visible order excludes its 
     expect(text).not.toContain(dropped.text+" [[");
     const saved=catalog.finish();
     expect(saved.articleReadReport?.entries.map(e=>e.id)).toEqual(remain.map(l=>"plot-"+l.n));
-    expect(saved.articlePage).toBeUndefined();
     return {text,report:saved.articleReadReport};
   };
   const page=await run(initial,articleReadReport,[2]);
