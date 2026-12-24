@@ -5,6 +5,7 @@ import { DataCleanupSheet } from "../DataCleanupSheet";
 const mockSnapshots: Record<string, any> = {};
 const mockCalls: string[] = [];
 let mockUnlocked = true;
+let mockSession: (active: boolean) => void = () => {};
 const mockDb = {
   purgeSnapshot: jest.fn(async (scope: string) => mockSnapshots[scope]),
   purgeNotes: jest.fn(async (batch: unknown[], scope: string) => { mockCalls.push(`notes:${scope}:${batch.length}`); }),
@@ -18,7 +19,11 @@ const mockLogs = jest.fn(async (_profile: string) => { mockCalls.push("logs"); }
 const mockReset = jest.fn(async (_profile: string): Promise<string[]> => { mockCalls.push("settings"); return []; });
 const mockTarget = jest.fn(async (..._args: string[]) => {});
 jest.mock("../../local-memory/repository", () => ({ localMemoryRepository: async () => mockDb }));
-jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => mockUnlocked }));
+jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => mockUnlocked,
+  onLocalMemorySessionChange: (listener: typeof mockSession) => {
+    mockSession = listener;
+    return () => { mockSession = () => {}; };
+  } }));
 jest.mock("../../direct-agent/ChatContext", () => ({ useDirectChat: () => ({ store: mockStore, conversations: [{ content: true }, { content: false }] }) }));
 jest.mock("../../direct-agent/chat-store", () => ({ hasConversationContent: (c: any) => c.content }));
 jest.mock("../../direct-agent/diagnostics", () => ({ deleteDiagnosticFiles: (p: string) => mockLogs(p) }));
@@ -124,4 +129,28 @@ test("settings stay when deleting the notes failed, so nothing is lost silently"
   await press(ui, "Выбрать всё");
   await confirm(ui);
   expect(mockReset).not.toHaveBeenCalled();
+});
+
+test("locking after chat deletion preserves logs and reports the committed deletion", async () => {
+  mockStore.removeAll.mockImplementationOnce(async () => { mockCalls.push("chats"); mockUnlocked = false; });
+  const { ui } = await open();
+  await press(ui, "Выбрать всё");
+  await confirm(ui);
+  expect(mockCalls).toEqual(["chats"]);
+  expect(ui.getByText("Диалоги удалены.")).toBeTruthy();
+  expect(ui.getByText(/Журналы диагностики: очистка не завершена/)).toBeTruthy();
+});
+
+test("a lock during the final batch prevents deleting sections even after unlock", async () => {
+  const { ui } = await open();
+  mockSnapshots.all.items = items(1);
+  mockDb.purgeNotes.mockImplementationOnce(async () => {
+    mockCalls.push("last"); mockSession(false); mockSession(true);
+  });
+  await press(ui, "Выбрать всё");
+  await confirm(ui);
+  expect(mockCalls).toEqual(["chats", "logs", "last"]);
+  expect(ui.getByText("Заметки: удалено 1 из 1.")).toBeTruthy();
+  expect(ui.getByText(/Заметки: очистка не завершена/)).toBeTruthy();
+  expect(mockTarget).not.toHaveBeenCalled();
 });

@@ -1027,3 +1027,19 @@ test("a failed removal of all chats keeps them usable", async () => {
   expect(repo.save).toHaveBeenCalled();
   store.dispose();
 });
+
+test("unlocking never resumes a bulk deletion queued before the lock", async () => {
+  const { repo } = repository();
+  repo.removeAll = jest.fn(async () => {});
+  const store = new DirectChatStore("guest", repo, jest.fn()); await store.initialize();
+  store.setQuestion("Оставить черновик");
+  const session = require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0];
+  const pending = store.removeAll();
+  session(false);
+  session(true);
+  await expect(pending).rejects.toThrow("application_locked");
+  expect(repo.removeAll).not.toHaveBeenCalled();
+  expect(store.getSnapshot().conversations[0].question).toBe("Оставить черновик");
+  expect(store.cleanupBlocked()).toBe(false);
+  store.dispose();
+});

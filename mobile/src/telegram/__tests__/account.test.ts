@@ -53,6 +53,7 @@ test("AppLock prevents all authorization network and secret handling",async()=>{
   await expect(completeTelegramAuthorization("code","12345")).rejects.toThrow("telegram_app_locked");
   await expect(logOutTelegramAccount("guest")).rejects.toThrow("telegram_app_locked");
   await expect(cancelTelegramAuthorization("guest")).rejects.toThrow("telegram_app_locked");
+  await expect(forgetTelegramAccount("guest")).rejects.toThrow("telegram_app_locked");
   expect(native.initialize).not.toHaveBeenCalled();
   expect(native.submitCode).not.toHaveBeenCalled();
 });
@@ -143,6 +144,51 @@ describe("forgetting the account",()=>{
     const result=expect(forgetTelegramAccount("guest")).rejects.toThrow("tdlib_request_timeout");
     await jest.advanceTimersByTimeAsync(25_000);
     await result;
+    expect(clearTelegramAuthorized).not.toHaveBeenCalled();
+  });
+  test("a logout acknowledgement without Closed cannot make the next reset report success",async()=>{
+    jest.useFakeTimers();
+    state="authorizationStateReady";
+    let marked=true;
+    (wasTelegramAuthorized as jest.Mock).mockImplementation(async()=>marked);
+    (clearTelegramAuthorized as jest.Mock).mockImplementation(async()=>{marked=false;});
+    native.logOut.mockImplementation(async()=>{emit("authorizationStateLoggingOut");return state;});
+    for(let i=0;i<2;i++){
+      const result=expect(forgetTelegramAccount("guest")).rejects.toThrow("tdlib_request_timeout");
+      await jest.advanceTimersByTimeAsync(25_000);
+      await result;
+    }
+    expect(marked).toBe(true);
+    const retry=forgetTelegramAccount("guest");
+    await jest.advanceTimersByTimeAsync(10);
+    emit("authorizationStateClosed");
+    await retry;
+    expect(marked).toBe(false);
+    expect(native.logOut).toHaveBeenCalledTimes(1);
+  });
+  test("closing a suspended account on lock does not prove that it logged out",async()=>{
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(true);
+    native.initialize.mockImplementation(async()=>{emit("authorizationStateClosed");return state;});
+    await expect(forgetTelegramAccount("guest")).rejects.toThrow("tdlib_logout_unconfirmed");
+    expect(clearTelegramAuthorized).not.toHaveBeenCalled();
+  });
+  test("an unfinished login still starting without a marker must also be cancelled",async()=>{
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(false);
+    state="starting";
+    setTimeout(()=>emit("authorizationStateWaitCode"),5);
+    native.cancelAuthorization.mockImplementation(async()=>{emit("authorizationStateClosed");return state;});
+    await forgetTelegramAccount("guest");
+    expect(native.cancelAuthorization).toHaveBeenCalledTimes(1);
+    expect(native.initialize).not.toHaveBeenCalled();
+  });
+  test("unlocking again during startup cannot renew an interrupted reset",async()=>{
+    (wasTelegramAuthorized as jest.Mock).mockResolvedValue(true);
+    let active=true;
+    native.initialize.mockImplementation(async()=>{active=false;emit("authorizationStateReady");return state;});
+    await expect(forgetTelegramAccount("guest",()=>{
+      if(!active)throw new Error("application_locked");
+    })).rejects.toThrow("application_locked");
+    expect(native.logOut).not.toHaveBeenCalled();
     expect(clearTelegramAuthorized).not.toHaveBeenCalled();
   });
 });

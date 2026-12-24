@@ -155,11 +155,13 @@ export class SqliteMemoryRepository implements MemoryRepository {
   /** M1/№79а: read-only review and persistent user exceptions; no automatic deletes. */
   hygiene() { return new MemoryHygieneService(this.db); }
   changeNotes(action: NoteAction, selection: NoteSelection[], collectionId?: string, hygiene?: NoteHygieneGuard) { return changeNotes(this.db, action, selection, collectionId, hygiene); }
-  purgeNotes(selection: NoteSelection[], scope?: PurgeScope) { return purgeNotes(this.db, selection, scope); }
+  purgeNotes(selection: NoteSelection[], scope?: PurgeScope, assertActive?: () => void) {
+    return purgeNotes(this.db, selection, scope, assertActive);
+  }
   /** Identities/versions to delete, from one unlocked SQLCipher snapshot. */
   purgeSnapshot(scope: PurgeScope) { return readPurgeSnapshot(this.db, scope); }
   /** Finishes a full cleanup: refuses while any record remains. */
-  clearEmptyMemory() { return clearEmptyMemory(this.db); }
+  clearEmptyMemory(assertActive?: () => void) { return clearEmptyMemory(this.db, assertActive); }
   /** The toolbar count is independent of the currently loaded 50-note page. */
   trashNoteCount(): Promise<number> { return trashNoteCount(this.db); }
   lastNoteOperation(): Promise<string> { return lastNoteOperation(this.db); }

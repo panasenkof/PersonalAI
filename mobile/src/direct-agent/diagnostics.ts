@@ -202,9 +202,10 @@ export async function shareDiagnosticFile(profile: string, name: string): Promis
   if (!await Sharing.isAvailableAsync()) throw new Error("На устройстве недоступна передача файлов");
   await Sharing.shareAsync(file.uri, { mimeType: "application/x-ndjson", dialogTitle: "Передать диагностический журнал PersAI" });
 }
-export async function deleteDiagnosticFiles(profile: string): Promise<void> {
+export async function deleteDiagnosticFiles(profile: string, assertActive?: () => void): Promise<void> {
   await enqueue(async () => {
     const dir = await directory(profile);
+    assertActive?.();
     for (const file of files(dir)) file.delete();
   });
 }

@@ -7,7 +7,7 @@ import { hasConversationContent } from "../direct-agent/chat-store";
 import { deleteDiagnosticFiles } from "../direct-agent/diagnostics";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { localMemoryRepository } from "../local-memory/repository";
-import { localMemorySessionUnlocked } from "../local-memory/storage";
+import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
 import { purgeConfirmedTrash, trashPurgeCountLabel, type PurgeScope, type PurgeSnapshot } from "../local-memory/trash-clear";
 import { clearAttachmentPreviews } from "../media/attachments";
 import { useProfile } from "../profile/ProfileContext";
@@ -89,30 +89,41 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
   async function run() {
     if (!plan || running.current) return;
     running.current = true; setBusy(true); setProgress("Удаляю…");
-    const allowed = () => live.current.mounted && live.current.profile === profile && localMemorySessionUnlocked();
+    // A later unlock cannot renew consent to this irreversible operation.
+    let interrupted = false;
+    const unsubscribe = onLocalMemorySessionChange(unlocked => { if (!unlocked) interrupted = true; });
+    const allowed = () => !interrupted && live.current.mounted && live.current.profile === profile && localMemorySessionUnlocked();
+    const assertActive = () => { if (!allowed()) throw new Error("application_locked"); };
     const lines: string[] = [];
     let stage = "";
     try {
+      assertActive();
       checkChats();
       if (plan.chats) {
         stage = "Диалоги";
-        await store.removeAll();
-        stage = "Журналы диагностики";
-        await deleteDiagnosticFiles(profile);
+        await store.removeAll(assertActive);
         lines.push("Диалоги удалены.");
+        stage = "Журналы диагностики";
+        assertActive();
+        await deleteDiagnosticFiles(profile, assertActive);
+        lines.push("Журналы диагностики удалены.");
       }
       if (plan.scope && plan.snapshot) {
         stage = plan.scope === "all" ? "Заметки" : "Корзина";
+        assertActive();
         const target = plan.scope, total = plan.snapshot.items.length;
         const db = await localMemoryRepository(profile);
-        const outcome = await purgeConfirmedTrash(plan.snapshot.items, batch => db.purgeNotes(batch, target), allowed,
+        const outcome = await purgeConfirmedTrash(plan.snapshot.items, batch => db.purgeNotes(batch, target, assertActive), allowed,
           count => { if (allowed()) setProgress(`Удалено ${count} из ${total}…`); });
         if (outcome.confirmed) lines.push(`${stage}: удалено ${outcome.confirmed} из ${total}.`);
         if (outcome.error) throw outcome.error;
         if (target === "all") {
-          await db.clearEmptyMemory();
+          assertActive();
+          await db.clearEmptyMemory(assertActive);
           // The chosen import sections no longer exist; imports go to the Inbox.
+          assertActive();
           await saveTelegramTargetId(profile, "saved", "");
+          assertActive();
           await saveTelegramTargetId(profile, "bot", "");
           // Disposable decrypted previews; the app also clears them at start.
           try { clearAttachmentPreviews(); } catch { /* next start */ }
@@ -120,10 +131,10 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
         }
       }
       if (plan.settings) {
-        if (!allowed()) throw new Error("application_locked");
         stage = "Настройки";
+        assertActive();
         setProgress("Сбрасываю настройки…");
-        const failed = await resetSettings(profile);
+        const failed = await resetSettings(profile, assertActive);
         lines.push(failed.length
           ? `Настройки сброшены не полностью. Осталось: ${failed.join(", ")}. Проверьте соединение и запустите сброс ещё раз.`
           : "Настройки сброшены.");
@@ -132,6 +143,7 @@ export function DataCleanupSheet({ visible, initial, onClose, onChanged, onBacku
       lines.push(`${stage ? stage + ": очистка не завершена. " : ""}${memoryErrorMessage(e)}`,
         "Остальное не удалялось. Проверьте данные и при необходимости запустите очистку ещё раз.");
     } finally {
+      unsubscribe();
       running.current = false;
       if (live.current.mounted) { setBusy(false); setProgress(""); setPlan(undefined); setReport(lines); onChanged?.(); }
     }

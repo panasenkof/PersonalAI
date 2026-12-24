@@ -404,7 +404,7 @@ export class DirectChatStore {
     return !this.snapshot.ready || this.requests.size>0 ||
       this.snapshot.conversations.some(c=>c.busy || c.accepting || c.savingDraft || c.deleting);
   }
-  async removeAll() {
+  async removeAll(assertActive?: () => void) {
     const removeAll=this.repository.removeAll;
     if (!removeAll || this.disposed || this.cleanupBlocked()) throw new Error("cleanup_chat_busy");
     this.clearDraftTimer();
@@ -413,10 +413,16 @@ export class DirectChatStore {
     this.inboxTriage.revokeAll();
     const setDeleting=(deleting:boolean)=>this.publish({conversations:this.snapshot.conversations.map(c=>({...c,deleting}))});
     setDeleting(true);
-    const work=this.writes.catch(()=>{}).then(async()=>{
-      await waitForApplicationSession(this.lifetime.signal);
+    // Unlike ordinary checkpoints, destructive work must never wait for a new session.
+    const epoch=this.transferEpoch;
+    const check=()=>{
       if (this.disposed) throw new Error("session_disposed");
-      await removeAll();
+      if (epoch!==this.transferEpoch || !localMemorySessionUnlocked()) throw new Error("application_locked");
+      assertActive?.();
+    };
+    const work=this.writes.catch(()=>{}).then(async()=>{
+      check();
+      await removeAll(check);
       this.notePhotos.release();
       this.documents.clear();
       this.skipped=0;

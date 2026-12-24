@@ -121,11 +121,13 @@ export async function deleteEmptyCollection(db: SQL, id: string, expectedCreated
 
 /** After every record is gone: leave the same empty state as a new profile, so
  * a backup can be restored. Built-in sections are created again on first use. */
-export async function clearEmptyMemory(db: SQL): Promise<void> {
+export async function clearEmptyMemory(db: SQL, assertActive?: () => void): Promise<void> {
   await withUnlockedTransaction(db, async tx => {
     const left = await tx.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM memory_entities");
     if (left?.n !== 0) throw new MemoryConflictError("cleanup_new_records");
+    assertActive?.();
     await deleteSections(tx);
+    assertActive?.();
   });
   // Returns the space of deleted originals; failure leaves only free encrypted pages.
   try { await db.execAsync("VACUUM"); } catch { /* the deletion is already committed */ }
