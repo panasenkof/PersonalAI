@@ -6,7 +6,7 @@ import { withUnlockedTransaction } from './transaction';
 import { localMemorySessionUnlocked } from './storage';
 import { indexEntity, memoryText } from './search-index';
 import { MemoryConflictError } from './types';
-import { BULK_PURGE_NEEDS_REVIEW_SQL } from './bulk-purge-eligibility';
+import type { PurgeScope } from './trash-clear';
 import { noteTagsFromPayload, MAX_NOTE_TAGS } from './note-tags';
 
 type SQL = Pick<SQLiteDatabase, 'getFirstAsync' | 'getAllAsync' | 'runAsync' | 'execAsync'>;
@@ -504,25 +504,24 @@ export async function undoNotes(db: SQL, batch: string, moveGuard?: ChatMoveGuar
   });
 }
 
-/** Irreversible, explicit second confirmation in the UI; never operates on active notes. */
-export async function purgeNotes(db: SQL, selection: NoteSelection[], options?: { protectReferences?: boolean }): Promise<void> {
+/** Relations between other records whose every confirmation comes from this note. */
+const UNCONFIRMED = "SELECT gone.relation_id FROM memory_relation_evidence gone " +
+  "WHERE gone.evidence_entity_id=? AND gone.state='confirmed' AND NOT EXISTS (" +
+  "SELECT 1 FROM memory_relation_evidence kept WHERE kept.relation_id=gone.relation_id " +
+  "AND kept.state='confirmed' AND kept.evidence_entity_id<>?)";
+
+/** Irreversible, explicit second confirmation in the UI; takes active
+ * notes only for the owner's explicit "all" scope. Relations never outlive their notes. */
+export async function purgeNotes(db: SQL, selection: NoteSelection[], scope: PurgeScope = 'trash'): Promise<void> {
   if (!selection.length || selection.length > 100 || new Set(selection.map(s=>s.id)).size !== selection.length ||
       selection.some(s=>!s.id || !Number.isSafeInteger(s.record_version) || s.record_version < 1))
     throw new Error('Выберите от 1 до 100 разных записей.');
   await withUnlockedTransaction(db, async tx => {
     for (const selected of selection) {
       const current = await snapshot(tx, selected.id);
-      if (current.record_version !== selected.record_version || current.record_status !== 'trashed' || current.domain !== 'notes')
+      if (current.record_version !== selected.record_version ||
+          (scope !== 'all' && (current.record_status !== 'trashed' || current.domain !== 'notes')))
         throw new MemoryConflictError('stale_memory_version');
-      if (options?.protectReferences) {
-        // Preview eligibility can change without incrementing record_version
-        // when another record links to this source. Recheck atomically within
-        // the SAME canonical writer, before deleting ANY item in this batch.
-        const linked = await tx.getFirstAsync<{ id: string }>(
-          "SELECT e.id FROM memory_entities e WHERE e.id=? AND (" +
-          BULK_PURGE_NEEDS_REVIEW_SQL + ")", [selected.id]);
-        if (linked) throw new MemoryConflictError('trash_references_changed_repeat_preview');
-      }
     }
     for (const selected of selection) {
       // SQLCipher v13's immutable review history contains undo -> retract
@@ -533,22 +532,24 @@ export async function purgeNotes(db: SQL, selection: NoteSelection[], options?: 
       // Archiving/trashing/ordinary edits NEVER erase history or proof.
       const affectedWitnesses = "SELECT w.id FROM memory_relation_evidence w " +
         "JOIN memory_relations r ON r.id=w.relation_id " +
-        "WHERE r.source_entity_id=? OR r.target_entity_id=? OR w.evidence_entity_id=?";
-      const selectedIds = [selected.id,selected.id,selected.id];
+        "WHERE r.source_entity_id=? OR r.target_entity_id=? OR w.evidence_entity_id=? OR r.id IN (" + UNCONFIRMED + ")";
+      const selectedIds = [selected.id,selected.id,selected.id,selected.id,selected.id];
       const affectedProposals = "SELECT id FROM memory_review_proposals " +
         "WHERE source_entity_id=? OR target_entity_id=? OR evidence_entity_id=?";
+      const actionIds = [...selectedIds,selected.id,selected.id,selected.id];
       // v15 keeps the SAME immutable journal for all relation-candidate
       // actions. Its undo FK must be released before an entity cascade.
       await tx.runAsync(
         "DELETE FROM memory_review_actions WHERE action='undo' AND (" +
         "relation_evidence_id IN (" + affectedWitnesses + ") OR " +
         "review_proposal_id IN (" + affectedProposals + "))",
-        [...selectedIds,...selectedIds]);
+        actionIds);
       await tx.runAsync(
         "DELETE FROM memory_review_actions WHERE " +
         "relation_evidence_id IN (" + affectedWitnesses + ") OR " +
         "review_proposal_id IN (" + affectedProposals + ")",
-        [...selectedIds,...selectedIds]);
+        actionIds);
+      await tx.runAsync("DELETE FROM memory_relations WHERE id IN (" + UNCONFIRMED + ")", [selected.id,selected.id]);
       await tx.runAsync('DELETE FROM memory_search_fts WHERE entity_id=?', [selected.id]);
       await tx.runAsync('DELETE FROM memory_entities WHERE id=?', [selected.id]);
     }

@@ -399,6 +399,33 @@ export class DirectChatStore {
     this.writes = work;
     try { await work; } catch { this.update(id, { deleting: false }); this.publish({ error: "Не удалось удалить диалог." }); }
   }
+  /** An answer or a note being saved could write after the deletion. */
+  cleanupBlocked() {
+    return !this.snapshot.ready || this.requests.size>0 ||
+      this.snapshot.conversations.some(c=>c.busy || c.accepting || c.savingDraft || c.deleting);
+  }
+  async removeAll() {
+    const removeAll=this.repository.removeAll;
+    if (!removeAll || this.disposed || this.cleanupBlocked()) throw new Error("cleanup_chat_busy");
+    this.clearDraftTimer();
+    this.example=undefined;
+    this.dismissPrivateOverlays();
+    this.inboxTriage.revokeAll();
+    const setDeleting=(deleting:boolean)=>this.publish({conversations:this.snapshot.conversations.map(c=>({...c,deleting}))});
+    setDeleting(true);
+    const work=this.writes.catch(()=>{}).then(async()=>{
+      await waitForApplicationSession(this.lifetime.signal);
+      if (this.disposed) throw new Error("session_disposed");
+      await removeAll();
+      this.notePhotos.release();
+      this.documents.clear();
+      this.skipped=0;
+      this.publish({conversations:[],activeId:null,error:"",notice:""});
+      this.create();
+    });
+    this.writes=work;
+    try { await work; } catch (e) { setDeleting(false); throw e; }
+  }
   /** All ordinary and conversational sends pass the same preflight. */
   async send(settings: DirectAgentSettings, approval?:string | {approvalKey:string; calls:number}, rerun = false, intent?:AgentSendIntent) {
     const documentApprovalKey=typeof approval==="string" ? approval : approval?.approvalKey;

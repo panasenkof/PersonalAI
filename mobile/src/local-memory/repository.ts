@@ -2,7 +2,7 @@ import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import type { NoteSource } from "./types";
 import { fingerprintExtractionSource } from "./extractions";
 import { changeNotes, undoNotes, purgeNotes, type NoteAction, type NoteSelection, type NoteHygieneGuard } from "./note-actions";
-import { readTrashPurgeSnapshot } from "./trash-clear";
+import { readPurgeSnapshot, type PurgeScope } from "./trash-clear";
 import { MemoryHygieneService } from "./hygiene";
 import { chooseProfileSelfIdentity, readProfileSelfIdentity } from "./self-identity";
 import type { ChooseProfileSelfIdentity } from "./self-identity";
@@ -12,7 +12,7 @@ import type * as SQLite from "expo-sqlite";
 import { openLocalMemory, withLocalMemoryDatabase } from "./storage";
 import { withUnlockedTransaction } from "./transaction";
 import { temporalCandidatesAtDate, trashNoteCount, lastNoteOperation } from "./repository/misc";
-import { collectionNoteCounts, listCollections, createCollection, moveCollection, deleteEmptyCollection } from "./repository/collections";
+import { collectionNoteCounts, listCollections, createCollection, moveCollection, deleteEmptyCollection, clearEmptyMemory } from "./repository/collections";
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
@@ -155,9 +155,11 @@ export class SqliteMemoryRepository implements MemoryRepository {
   /** M1/№79а: read-only review and persistent user exceptions; no automatic deletes. */
   hygiene() { return new MemoryHygieneService(this.db); }
   changeNotes(action: NoteAction, selection: NoteSelection[], collectionId?: string, hygiene?: NoteHygieneGuard) { return changeNotes(this.db, action, selection, collectionId, hygiene); }
-  purgeNotes(selection: NoteSelection[], options?: { protectReferences?: boolean }) { return purgeNotes(this.db, selection, options); }
-  /** All trashed note identities/versions, from one unlocked SQLCipher snapshot. */
-  trashPurgeSnapshot() { return readTrashPurgeSnapshot(this.db); }
+  purgeNotes(selection: NoteSelection[], scope?: PurgeScope) { return purgeNotes(this.db, selection, scope); }
+  /** Identities/versions to delete, from one unlocked SQLCipher snapshot. */
+  purgeSnapshot(scope: PurgeScope) { return readPurgeSnapshot(this.db, scope); }
+  /** Finishes a full cleanup: refuses while any record remains. */
+  clearEmptyMemory() { return clearEmptyMemory(this.db); }
   /** The toolbar count is independent of the currently loaded 50-note page. */
   trashNoteCount(): Promise<number> { return trashNoteCount(this.db); }
   lastNoteOperation(): Promise<string> { return lastNoteOperation(this.db); }

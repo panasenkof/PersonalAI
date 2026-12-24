@@ -1,9 +1,10 @@
-import React from "react";
+import React,{useState} from "react";
 import {ScrollView,Text,Pressable,View} from "react-native";
 import {useNavigation} from "@react-navigation/native";
 import {useSafeAreaInsets} from "react-native-safe-area-context";
 import Constants from "expo-constants";
 import Feather from "@expo/vector-icons/Feather";
+import {DataCleanupSheet} from "../components/DataCleanupSheet";
 import {SetupOrb} from "../setup/SetupOrb";
 import {NebulaSurface,NebulaAction} from "../design/nebula/components";
 import {useTheme} from "../theme";
@@ -14,6 +15,7 @@ import {useSetup} from "../setup/useSetup";
 export function DeviceSettingsScreen(){
   const n=useNavigation<SetupNav>(),t=useTheme(),insets=useSafeAreaInsets();
   const {data,failed,refresh}=useSetup();
+  const [cleanup,openCleanup]=useState(false);
   const pending=failed?"Не удалось проверить":"Проверяем…";
   const row=(title:string,icon:Icon,summary:string,onPress:()=>void,entry=false)=>
     <Pressable key={title} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={summary}
@@ -41,7 +43,8 @@ export function DeviceSettingsScreen(){
       data?.limit?"До "+data.limit+" обращений на сообщение":data?"Не удалось проверить":pending,
       ()=>n.navigate("SettingsDetail",{topic:"limits"})))}
     {group("Память и данные",row("Управление памятью","database","Память открыта",()=>n.navigate("LocalMemory")),
-      item("memory"),item("backup"))}
+      item("memory"),item("backup"),
+      row("Очистить данные","trash-2","Диалоги, заметки или корзина",()=>openCleanup(true)))}
     {group("Голос и материалы",item("voice"),item("photos"),item("files"))}
     {group("Подключённые сервисы",item("telegram"))}
     {group("Приложение",
@@ -52,5 +55,7 @@ export function DeviceSettingsScreen(){
       row("Помощь и примеры","book-open","Примеры сообщений и подсказки",()=>openSetup(n,"help")),
       row("Диагностика","activity","Отчёты на устройстве",()=>n.navigate("DiagnosticLogs")),
       row("О приложении","info","PersAI · "+(Constants.expoConfig?.version||"Версия неизвестна"),()=>openSetup(n,"about")))}
+    <DataCleanupSheet visible={cleanup} onClose={()=>openCleanup(false)} onChanged={refresh}
+      onBackup={()=>n.navigate("MemoryBackup")}/>
   </ScrollView>;
 }

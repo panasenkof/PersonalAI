@@ -128,6 +128,8 @@ export interface ConversationRepository {
   load(): Promise<SavedConversation[]>;
   save(conversation: SavedConversation): Promise<void>;
   remove(id: string): Promise<void>;
+  /** Includes unreadable chats, which have no id in the interface. */
+  removeAll?(): Promise<void>;
 }
 
 const ROLES = new Set(["user", "assistant", "info"]);
@@ -460,6 +462,9 @@ export function conversationRepository(profile: string, onSkipped?: (count: numb
     }),
     remove: id => withLocalMemoryDatabase(profile, async db => {
       await db.runAsync("DELETE FROM direct_conversations WHERE id=?", [id]);
+    }),
+    removeAll: () => withLocalMemoryDatabase(profile, async db => {
+      await db.runAsync("DELETE FROM direct_conversations");
     }),
   } satisfies ConversationRepository;
 }

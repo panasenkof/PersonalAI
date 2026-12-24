@@ -1093,15 +1093,25 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           'The full-trash action stays inside the viewport');
       }
       await page.getByLabel('Очистить всю корзину', { exact: true }).click();
-      await page.getByLabel('Проверить последствия очистки корзины', { exact: true }).waitFor();
-      assert.equal(await page.getByLabel('Подтвердить очистку всей корзины', { exact: true }).count(), 0,
-        'Preview never exposes the irreversible action before the extra review step');
-      await page.getByLabel('Проверить последствия очистки корзины', { exact: true }).click();
-      await page.getByLabel('Подтвердить очистку всей корзины', { exact: true }).waitFor();
+      const trashChoice = page.getByLabel('Только корзина', { exact: true });
+      await trashChoice.waitFor();
+      assert.equal(await trashChoice.getAttribute('aria-checked'), 'true', 'The trash opens with only the trash selected');
+      assert.equal(await page.getByLabel('Диалоги', { exact: true }).getAttribute('aria-checked'), 'false');
+      await page.waitForTimeout(450);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({
-        path: path.join(process.env.SCREENSHOT_DIR, `trash-preview-${width}.png`),
+        path: path.join(process.env.SCREENSHOT_DIR, `cleanup-choice-${width}.png`),
       });
-      await page.getByLabel('Отменить очистку корзины', { exact: true }).click();
+      await page.getByLabel('Продолжить к подтверждению очистки', { exact: true }).click();
+      const wait = page.getByLabel(/^Удалить через \d…$/);
+      await wait.waitFor();
+      assert.equal(await wait.getAttribute('aria-disabled'), 'true', 'Deletion stays disabled during the countdown');
+      assert.equal(await page.getByLabel('Удалить', { exact: true }).count(), 0);
+      await page.waitForTimeout(450);
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({
+        path: path.join(process.env.SCREENSHOT_DIR, `cleanup-confirm-${width}.png`),
+      });
+      await page.getByLabel('Отмена', { exact: true }).click();
+      await page.getByLabel('Закрыть панель Очистить данные', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
       await page.getByLabel('Восстановить запись из корзины', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Редактировать запись', { exact: true }).count(), 0,
