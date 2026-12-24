@@ -53,7 +53,7 @@ export type WebRequest =
 export type DirectAgentOptions = {
   readSetup?:(feature:import("./tools/setup").SetupDestination)=>Promise<readonly {feature:string;state:string}[]>;
   /** Recheck a pending transfer against the same active, unlocked turn. */
-  transferAvailable?: () => boolean;
+  transferAvailable?: (kind?: import("./transfer-prompts").TransferKind) => boolean;
   /** One local decision for the exact external operation, never model arguments. */
   confirmWeb?: (request: WebRequest) => Promise<boolean>;
   settings: DirectAgentSettings;
@@ -283,7 +283,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
-    if (options.transferAvailable?.() === false) publicQuery=undefined;
+    if (options.transferAvailable?.("web") === false) publicQuery=undefined;
     const photos = catalog.takePhotos();
     const {guidance,definitions,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
     const tools: object[] = definitions.map(t => ({ type:"function", ...t, strict:true }));

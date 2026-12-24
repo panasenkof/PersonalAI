@@ -3,6 +3,7 @@ import {
 } from "../backup-settings";
 import { loadDirectConnections, saveDirectConnections } from "../../direct-agent/settings";
 import { loadModelCallLimit, saveModelCallLimit } from "../../direct-agent/agent-preferences";
+import { saveTransferPrompts } from "../../direct-agent/transfer-prompts";
 import { loadMediaPreferences, saveMediaPreferences } from "../../media/preferences";
 import { loadPhotoResultCount, savePhotoResultCount } from "../../media/photo-result-preferences";
 import { getVoiceEngine, initVoiceEngine, setVoiceEngine } from "../../media/voice-engine";
@@ -51,6 +52,7 @@ jest.mock("../../direct-agent/settings", () => ({
 jest.mock("../../direct-agent/agent-preferences", () => ({
   loadModelCallLimit: jest.fn(), saveModelCallLimit: jest.fn(),
 }));
+jest.mock("../../direct-agent/transfer-prompts", () => ({ saveTransferPrompts: jest.fn(async () => {}) }));
 jest.mock("../../direct-agent/limits", () => ({
   validateModelCallLimit: jest.fn((v: number) => {
     if (!Number.isInteger(v) || v < 1 || v > 20) throw new Error("invalid_limit");
@@ -115,6 +117,8 @@ test("captures every connection, provider, API/search key and selected portable 
   await applyPortableBackupSettings("guest", parsed);
   expect(saveDirectConnections).toHaveBeenCalledWith("guest", parsed.connections);
   expect(saveModelCallLimit).toHaveBeenCalledWith("guest", 9);
+  expect(raw).not.toContain("transfer");
+  expect(saveTransferPrompts).toHaveBeenCalledWith("guest", "all");
   expect(saveMediaPreferences).toHaveBeenCalledWith("guest", parsed.media);
   expect(setVoiceEngine).toHaveBeenCalledWith("whisper");
   expect(setIndexTermsEnabled).toHaveBeenCalledWith(false);

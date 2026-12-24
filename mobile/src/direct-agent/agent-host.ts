@@ -41,7 +41,7 @@ export type AgentHostInput = {
   confirmWeb?: AgentOptions["confirmWeb"];
   prompt: string;
   attachments: ChatAttachment[];
-  transferAvailable: () => boolean;
+  transferAvailable: NonNullable<AgentOptions["transferAvailable"]>;
   history: AgentOptions["history"];
   previousSources: string[];
   taskState: NonNullable<AgentOptions["taskState"]>;
@@ -184,7 +184,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       const c = getConversation();
       if (c && !signal.aborted) {
         const draftId = Crypto.randomUUID();
-        if (localPhotos.length && !transferAvailable()) throw new Error("photo_grant_expired");
+        if (localPhotos.length && !transferAvailable("photo")) throw new Error("photo_grant_expired");
         const selected=selectedPhotos(localPhotos,numbers);
         const photos=selected.length ? input.bindPhotos(draftId,selected) : undefined;
         if (selected.length && !photos) throw new Error("photo_already_in_draft");
@@ -403,7 +403,7 @@ export const newConversation = (): LiveConversation => {
   return { id: Crypto.randomUUID(), title: "Новый диалог", createdAt: timestamp, updatedAt: timestamp,
     rows: [], drafts: [], question: "", busy: false, progress: "" };
 };
-export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, setup, ...conversation }: LiveConversation): SavedConversation =>
+export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, setup, webSent, ...conversation }: LiveConversation): SavedConversation =>
   ({ ...conversation, interrupted: busy && !accepting,
     rows:conversation.rows.map(expireCorrection) });
 

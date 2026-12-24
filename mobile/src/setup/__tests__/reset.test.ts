@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import { resetSettings } from "../reset";
 import { loadModelCallLimit, saveModelCallLimit } from "../../direct-agent/agent-preferences";
+import { saveTransferPrompts, transferPrompts } from "../../direct-agent/transfer-prompts";
 import { getDiagnosticSettings, setDiagnosticSettings } from "../../direct-agent/diagnostics";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../../direct-agent/limits";
 import { loadDirectConnections, newDirectConnection, saveDirectConnections } from "../../direct-agent/settings";
@@ -31,6 +32,7 @@ beforeEach(async () => {
   await saveDirectConnections("guest", { activeId: "one", connections: [{ ...newDirectConnection("openai", "one"), apiKey: "model-secret" }] });
   await saveMediaPreferences("guest", { visionId: "one", speechId: "one", fileAsrMode: "online" });
   await saveModelCallLimit("guest", DEFAULT_MODEL_CALL_LIMIT + 1);
+  await saveTransferPrompts("guest", "none");
   await setDiagnosticSettings("guest", { enabled: true, includeContent: true });
   await setVoiceEngine("whisper"); await grantOnlineSpeechConsent();
   await updateFlags("guest", () => ({ intro: "done", seen: ["photo"] }));
@@ -44,6 +46,7 @@ test("every owner returns to its first-launch value and nothing secret is left",
   expect((await loadDirectConnections("guest")).connections.every(c => !c.apiKey)).toBe(true);
   expect(await loadMediaPreferences("guest")).toEqual({ visionId: "", speechId: "", fileAsrMode: "device" });
   expect(await loadModelCallLimit("guest")).toBe(DEFAULT_MODEL_CALL_LIMIT);
+  expect(transferPrompts("guest")).toBe("all");
   expect(await getDiagnosticSettings("guest")).toEqual({ enabled: false, includeContent: false });
   expect(getVoiceEngine().preference).toBe("system");
   expect(await hasOnlineSpeechConsent()).toBe(false);

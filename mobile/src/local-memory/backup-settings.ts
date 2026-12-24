@@ -12,6 +12,7 @@ import {
   type DirectConnections, type SearchKeys,
 } from "../direct-agent/settings";
 import { loadModelCallLimit, saveModelCallLimit } from "../direct-agent/agent-preferences";
+import { saveTransferPrompts } from "../direct-agent/transfer-prompts";
 import { validateModelCallLimit } from "../direct-agent/limits";
 import { getEnrichState, loadIndexTermsPreference, setIndexTermsEnabled } from "../direct-agent/enrich-runner";
 import { loadMediaPreferences, saveMediaPreferences, type MediaPreferences } from "../media/preferences";
@@ -146,6 +147,8 @@ export async function capturePortableBackupSettings(profile: string): Promise<st
 
 /** Apply only after the memory import transaction has committed. */
 export async function applyPortableBackupSettings(profile: string, snapshot: PortableBackupSettings): Promise<void> {
+  // The restored connections are other recipients: ask again before sending.
+  await saveTransferPrompts(profile, "all");
   await saveModelCallLimit(profile, snapshot.modelCallLimit);
   await savePhotoResultCount(profile, snapshot.photoResultCount);
   await setVoiceEngine(snapshot.voiceEngine);

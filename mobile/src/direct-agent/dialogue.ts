@@ -94,7 +94,7 @@ export function webPreference(options: Pick<DirectAgentOptions, "prompt" | "hist
   return allowed ? "allow" : "deny";
 }
 export function webAllowed(options: DirectAgentOptions): boolean {
-  return options.transferAvailable?.() !== false && options.settings.allowWeb && Boolean(options.confirmWeb) &&
+  return options.transferAvailable?.("web") !== false && options.settings.allowWeb && Boolean(options.confirmWeb) &&
     !options.contextOnly && !options.listInboxForTriage && !currentChatOnly(options.prompt) && webPreference(options) === "allow";
 }
 

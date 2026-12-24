@@ -10,6 +10,8 @@ import {SetupOrb as Orb} from "../setup/SetupOrb";
 import {NebulaSurface,NebulaSettingRow as Row,NebulaAction} from "../design/nebula/components";
 import {SmartSearchCard} from "../components/SmartSearchCard";
 import {BottomSheet} from "../components/BottomSheet";
+import {TransferPromptsCard} from "../components/TransferPromptsCard";
+import {useTransferPrompts} from "../direct-agent/transfer-prompts";
 import {Card,Copy,Link} from "../setup/Surface";
 import {features,featureIds,options,openSetup,type Feature,type SetupNav} from "../setup/features";
 import {inFirstRun,updateFlags} from "../setup/preferences";
@@ -62,10 +64,12 @@ function Examples({connected,help}:{connected:boolean;help:boolean}){
 }
 
 function Privacy({facts}:{facts:SetupFacts}){
+  const asks=useTransferPrompts(useProfile())==="all";
   const n=useNavigation<SetupNav>();
   const action=(id:Feature)=><Link label={features[id].title} onPress={()=>features[id].open(n)}/>;
   return <>
     <Copy>Что может покинуть телефон и кто это увидит. Разрешение само по себе не означает, что данные уже передавались.</Copy>
+    <TransferPromptsCard/>
     {!facts.recipients ? <Copy alert>Не удалось проверить получателей</Copy>:
       !facts.recipients.length && <Copy>Нет подключённых моделей</Copy>}
     {facts.recipients?.map((c,i)=><Card key={i} title={c.label} icon="cpu">
@@ -73,7 +77,7 @@ function Privacy({facts}:{facts:SetupFacts}){
       <Copy>Прошлые беседы · {c.history?"Разрешён поиск по сообщениям":"Выключены"}</Copy>
       {c.active && <Copy>Автоматический подбор слов · {facts.terms===undefined?"Не удалось проверить":facts.terms?"Разрешены обычные записи, в том числе новые":"Выключен"}</Copy>}
       {action("memory")}
-      <Copy>Поисковая фраза и возможное чтение страниц после согласия · {c.web}</Copy>
+      <Copy>Поисковая фраза и возможное чтение страниц {asks?"после согласия":"без вопроса"} · {c.web}</Copy>
       {action("web")}
       {(c.vision||c.speech) && <Copy>После подтверждения · {c.vision?"изображения и сканы ":""}{c.speech&&facts.online?"аудиофайлы":""}</Copy>}
     </Card>)}

@@ -7,6 +7,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
 import { PROVIDER_PRESETS, apiTypeOf, isDeepSeekApi, connectionFromPreset, defaultBaseUrl, loadDirectConnections, newDirectConnection, providerFor, saveDirectConnections, searchKeyOf } from "../direct-agent/settings";
+import { useTransferPrompts } from "../direct-agent/transfer-prompts";
+import { TRANSFER_MODES } from "../components/TransferPromptsCard";
 import { checkConnection, checkWebSearch } from "../direct-agent/check";
 import type { ConnectionCheck, SearchCheck } from "../direct-agent/check";
 import type { ApiType, DirectConnection, DirectConnections, KeyedSearch, ProviderPreset, SearchKeys, SearchProvider } from "../direct-agent/settings";
@@ -41,6 +43,7 @@ export function DirectAgentSettingsScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const route = useRoute<RouteProp<RootStackParams, "ModelConnections">>();
   const presetId = route.params?.presetId;
+  const prompts = useTransferPrompts(profile);
   const guided=route.params?.guided,web=route.params?.web;
   const [advanced,expand]=useState(!guided||presetId==="local");
   const [guide,showGuide]=useState(!!route.params?.help);
@@ -308,6 +311,7 @@ export function DirectAgentSettingsScreen() {
         </View>
         <Card icon="shield" title="Что увидит сервис">
           <Copy>Только короткий запрос для проверки. Без ваших записей, диалогов и файлов. Запрос может стоить денег.</Copy>
+          {prompts !== "all" && <Copy>В чате действует режим «{TRANSFER_MODES.find(m=>m.id===prompts)!.title}». Он относится и к новому подключению.</Copy>}
         </Card>
         <NebulaAction label={checking?"Проверяем…":"Проверить подключение"} variant="primary" disabled={busy||checking}
           onPress={()=>ask("model")}/>
@@ -328,7 +332,7 @@ export function DirectAgentSettingsScreen() {
                 <Text style={{ color: search === o.id ? t.secondary : t.text, fontWeight: search === o.id ? "700" : "400" }}>{search === o.id ? "● " : "○ "}{o.name}</Text>
               </Pressable>)}
             </View>
-            <Text style={small}>{search === "builtin"
+            <Text style={small}>{prompts !== "all" ? "Поиск идёт без вопроса, отправленный текст виден в чате. Это задано в разделе «Конфиденциальность и безопасность»." : search === "builtin"
               ? "Перед поиском вы увидите текст для OpenAI и сможете разрешить поиск один раз или отказаться. OpenAI сам составит поисковые запросы по этому тексту."
               : "Перед каждой отправкой вы увидите поисковый запрос или ссылку и сможете отказаться."}</Text>
             <Text style={small}>{SEARCH_OPTIONS.find(o => o.id === search)!.hint} Ключи сервисов сохраняются раздельно.</Text>
