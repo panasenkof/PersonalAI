@@ -166,7 +166,7 @@ test("X017: a restriction in the current request stops prefetch, rewriting, seco
     expect(prepared.context).not.toContain("private.example");
     const catalog=createToolCatalog(input,[],prepared.notes,prepared.used);
     expect(catalog.definitions.map(d=>d.name)).toEqual(["update_task_state"]);
-    for(const name of ["read_local_note","search_local_notes","search_local_photos","workspace_list","search_web"])
+    for(const name of ["read_local_note","search_local_notes","search_local_photos","search_web"])
       expect(await catalog.run(name,{query:"секрет"})).toEqual({error:"tool_not_allowed"});
     for(const fn of [lookup,transport,confirmWeb,readNote,searchPhotos,approvedHistory]) expect(fn).not.toHaveBeenCalled();
   }

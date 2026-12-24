@@ -58,14 +58,10 @@ const syntheticNote = {
   body: "Сажать на солнечном месте с дренажом. Текст обрезан.",
   section: "Заметки", version: 3, excerptOnly: true,
 };
-const selectedPage = {
-  kind: "saved_ai_links" as const,
-  savedFrom: "2026-11-01T00:00:00.000Z",
-  savedBefore: "2026-11-08T00:00:00.000Z",
-  startLocal: "2026-11-01", endLocal: "2026-11-07",
-  nextCursor: { beforeCreatedAt: "2026-11-03T12:00:00.000Z", beforeId: "article-1" },
-  selected: [{ id: "article-1", version: 2 }],
-};
+const shownArticles = [
+  { role: "user" as const, content: "Покажи статьи про нейросети, сохранённые с 1 по 7 ноября 2026 года" },
+  { role: "assistant" as const, content: "1. Обзор малых моделей\n2. Нейросети на телефоне\nЕсть ещё статьи по этим условиям." },
+];
 
 function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConfig>): DirectAgentOptions {
   const opts: DirectAgentOptions = {
@@ -93,14 +89,13 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
   if (item.fixture === "count") {
     opts.count = async () => ({ count: 3 });
   }
-  if (["articles","continue","selected"].includes(item.fixture)) {
-    opts.selectArticles = async () => ({ items: [], hasMore: false }) as any;
-  }
-  if (item.fixture === "continue") opts.articleContinuation = selectedPage;
-  if (item.fixture === "selected") {
-    opts.articleSelection = selectedPage;
+  if (item.fixture === "articles" || item.fixture === "continue") {
+    opts.list = async () => ({ records: [], hasMore: false, contentIncluded: false });
+    opts.count = async () => ({ count: 0 });
     opts.read = async () => ({ content: "Синтетический текст", hasMore: false });
+    opts.verifyNotes = async () => {};
   }
+  if (item.fixture === "continue") opts.history = shownArticles;
   if (item.fixture === "photos") {
     opts.searchPhotos = async () => ({ text: "Синтетический результат", memory: [] });
   }
@@ -113,10 +108,6 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
   }
   if (item.fixture === "context") {
     opts.contextClassificationEnabled = true;
-  }
-  if (item.fixture === "workspace") {
-    opts.workspaceAvailable = () => true;
-    opts.saveWorkspace = async () => {};
   }
   return opts;
 }

@@ -14,6 +14,3 @@ export function conversationRepository(profile: string): ConversationRepository 
     remove: async id => { localStorage.setItem(key, JSON.stringify(all().filter(c => c.id !== id))); },
   };
 }
-
-// Replace persistence only. Exercise the production page-order checks in the browser.
-export { articleOrder } from "../src/direct-agent/conversations";

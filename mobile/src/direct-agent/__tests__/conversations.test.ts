@@ -75,7 +75,7 @@ test("photo search turn retains up to 20 distinct originals across reopen",()=>{
   expect(c?.rows[0].memory?.map(m=>m.photoAttachmentId)).toEqual(memory.map(m=>m.photoAttachmentId));
 });
 
-test("9B: article selection handles survive encrypted conversation reopen and reject unsafe IDs",()=>{
+test("an answer saved with an old article shortlist keeps only its checked handles",()=>{
   const page={kind:"saved_topic_links",topic:"космос",queryTerms:["космос"],
     savedFrom:"2026-10-31T00:00:00.000Z",savedBefore:"2026-11-07T00:00:00.000Z",
     startLocal:"2026-10-31",endLocal:"2026-11-06",
@@ -84,15 +84,14 @@ test("9B: article selection handles survive encrypted conversation reopen and re
   const chat={id:"articles",title:"Подборка",createdAt:"2026-11-06",updatedAt:"2026-11-06",
     question:"",drafts:[],rows:[{id:"answer",role:"assistant",text:"Две статьи",articlePage:page}]};
   const restored=parseConversation(JSON.stringify(chat));
-  expect(restored?.rows[0].articlePage).toMatchObject(page);
+  expect(restored?.rows[0].articlePage).toEqual({selected:page.selected});
   const altered=JSON.parse(JSON.stringify(chat));
   altered.rows[0].articlePage.selected=[{id:"article-01",version:3},{id:"../sensitive",version:1}];
   const unsafe=parseConversation(JSON.stringify(altered));
-  expect(unsafe?.rows[0].articlePage?.selected).toBeUndefined();
-  expect(unsafe?.rows[0].articlePage?.topic).toBe("космос");
+  expect(unsafe?.rows[0].articlePage).toEqual({selected:[]});
   const repeated=JSON.parse(JSON.stringify(chat));
   repeated.rows[0].articlePage.selected=[{id:"article-01",version:3},{id:"article-01",version:4}];
-  expect(parseConversation(JSON.stringify(repeated))?.rows[0].articlePage?.selected).toBeUndefined();
+  expect(parseConversation(JSON.stringify(repeated))?.rows[0].articlePage).toEqual({selected:[]});
 });
 
 
@@ -275,7 +274,7 @@ test("X017: historical excerpts are bounded and access is rechecked after SQLite
   const db=new DatabaseSync(":memory:"); db.exec(SCHEMA_SQL);
   const insert=db.prepare("INSERT INTO direct_conversations VALUES (?,?,?,?,?)");
   for (const id of ["large","many"]) insert.run(id,id,JSON.stringify({id,createdAt:"old",updatedAt:"old",
-    rows:Array.from({length:25},(_,i)=>({id:String(i),role:"user",text:"я".repeat(id==="large"?12000:481)})),
+    rows:Array.from({length:25},(_,i)=>({id:String(i),role:"user",text:"я".repeat(id==="large"?48000:481)})),
   }),"old","old");
   const controller=new AbortController();
   const scope={currentId:"current",conversationIds:["large","many"],signal:controller.signal,canRead:()=>allowed};

@@ -15,10 +15,8 @@ import { inspectCorrection, expireCorrection } from "./note-correction";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
-import { selectSavedAiArticles } from "./article-selection";
 import type { ChatAttachment } from "./chat-attachments";
-import { articleOrder } from "./conversations";
-import type { ChatArticlePage, ChatDraft, SavedConversation } from "./conversations";
+import type { ChatDraft, SavedConversation } from "./conversations";
 import type { LiveConversation } from "./chat-store";
 import { checkedChatAttachments } from "./chat-attachments";
 import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-synthesis";
@@ -51,8 +49,6 @@ export type AgentHostInput = {
   pendingPhotoDraft?: string;
   bindPhotos: (draftId:string, photos:ChatAttachment[]) => ChatDraft["photos"];
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
-  articleContinuation?: ChatArticlePage;
-  articleSelection?: ChatArticlePage;
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
   trace: NonNullable<AgentOptions["diagnostic"]>;
@@ -71,8 +67,7 @@ export type AgentHostInput = {
 export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runDirectAgent>[0] {
   const {
     profile, id, current, settings, maxRequests, prompt, attachments, transferAvailable,
-    history, previousSources, taskState, localPhotos, articleContinuation,
-    articleSelection, signal, onText, trace, host, disposed,
+    history, previousSources, taskState, localPhotos, signal, onText, trace, host, disposed,
     getConversation, getWritableConversation, update, persist, inboxTriage,
   } = input;
   // Ordinary memory follows the unlocked profile, independently of any
@@ -105,27 +100,6 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
       d.historyAnswerId===undefined && (localPhotos.length ? d.id===input.pendingPhotoDraft : !d.photos)),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
-    ...(articleContinuation ? {articleContinuation} : {}),
-    ...(articleSelection ? {articleSelection} : {}),
-    // Scratchpad belongs to this unlocked conversation and is serialized by
-    // the existing SQLCipher conversation writer, not the personal-note writer.
-    workspaceAvailable: () => !signal.aborted && localMemorySessionUnlocked() &&
-      !disposed() && Boolean(getWritableConversation()),
-    saveWorkspace: async next => {
-      if (signal.aborted || !localMemorySessionUnlocked() || disposed())
-        throw new Error("workspace_locked");
-      const active=getWritableConversation();
-      if(!active)throw new Error("workspace_conversation_unavailable");
-      const state=mergeTaskReceipts(next,active.taskState);
-      // Reuse the serialized SQLCipher conversation writer. An in-memory
-      // update is NOT a successful workspace tool receipt.
-      await persist({...active,taskState:state});
-      if(signal.aborted || !localMemorySessionUnlocked() || disposed())
-        throw new Error("workspace_locked");
-      const latest=getWritableConversation();
-      if(!latest)throw new Error("workspace_conversation_unavailable");
-      update({taskState:mergeTaskReceipts(state,latest.taskState)});
-    },
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
@@ -192,7 +166,6 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
          !getWritableConversation())throw new Error("application_locked");
       return page;
     },
-    selectArticles: (intent,cursor)=>checkedRead(()=>selectSavedAiArticles(profile,intent,undefined,cursor,catalog)),
     notify: text => {
       trace("turn.notice", { chars: text.length }, { notice: text });
       const c = getConversation();
@@ -228,7 +201,6 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
 export type AgentSendIntent = {
   prompt: string;
   inboxApprovalRowId?: string;
-  articleRowId?: string;
   conversationId: string;
   preserveDraft: true;
 };
@@ -261,7 +233,7 @@ export function prepareAgentDraft(input: DraftInputs) {
       return;
     }
     if (prompt.length > MAX_USER_PROMPT_CHARS) {
-      report({ error: "Сообщение длиннее 24 000 символов. Разделите его на части: текст не отправлен и не обрезан." });
+      report({ error: "Сообщение длиннее 100 000 символов. Разделите его на части: текст не отправлен и не обрезан." });
       return;
     }
 
@@ -339,28 +311,6 @@ export function pendingTurnPatch(input: {
     // Supersede only the retried error, after the new request is durable.
     rows:row ? [...current.rows,row] : (current.rows.at(-1)?.error || current.rows.at(-1)?.photoAction) ? current.rows.slice(0,-1) : current.rows,
   });
-}
-
-/** Prefer the explicit cursor pinned to the clicked article page; never
- * resurrect an exhausted selection from an older page. */
-export function articleTurnContext(current: LiveConversation, articleRowId?: string) {
-  const pages=[...current.rows].reverse().filter(row=>row.role==="assistant" && row.articlePage && !row.articlePage.readOnly);
-  const pinned=articleRowId ? pages.find(row=>row.id===articleRowId && row.articlePage?.nextCursor) : undefined;
-  const latest=pinned ?? pages[0];
-  // Never replay protected filters implicitly or fall back to an older cursor.
-  const page=latest?.articlePage;
-  const order=page && (pinned || !latest.historySources) ? articleOrder(current,latest) : undefined;
-  const extended=pages.some(r=>r.articlePage?.previous?.rowId===latest?.id);
-  const allowed=(pinned || !latest?.historySources) && !extended && !page?.partialOrder &&
-    (!page?.previous && !page?.selected?.length || order);
-  const continuation=allowed && page?.nextCursor ? page : undefined;
-  return {
-    articleSelection:order ? order.first : undefined,
-    articleContinuation:continuation,
-    articleAnchor:continuation && order && !latest.historySources ?
-      {conversationId:current.id,rowId:latest.id,prefix:order.prefix}:undefined,
-    pinned,
-  };
 }
 
 /** Identical H-SAVE1b workflow over the same serialized chat writer.

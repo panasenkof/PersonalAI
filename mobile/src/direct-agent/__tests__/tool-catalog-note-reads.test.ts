@@ -198,7 +198,6 @@ test("GAP-1: bounded note batches accept only current handles and preserve each 
   expect(read.mock.calls).toEqual(keys.slice(0,3).map(k=>[k.id,k.version,0,400]));
   catalog.finalReply("Две записи. [[M1]][[M2]]");
   expect(catalog.memory().map(n=>n.id).sort()).toEqual(["ref0","ref2"]);
-  expect(catalog.finish().articlePage).toBeUndefined();
   read.mockClear().mockRejectedValue(new Error("memory_read_not_available"));
   expect(await catalog.run("read_local_note",{...args,additional:keys.slice(1,6),budget:null}))
     .toMatchObject({outcome:"empty",checked:6,unavailableCount:6,readTextCount:0});
@@ -246,7 +245,6 @@ test.each([false,true])("X008: a list in a different visible order excludes its 
     expect(text).not.toContain(dropped.text+" [[");
     const saved=catalog.finish();
     expect(saved.articleReadReport?.entries.map(e=>e.id)).toEqual(remain.map(l=>"plot-"+l.n));
-    expect(saved.articlePage).toBeUndefined();
     return {text,report:saved.articleReadReport};
   };
   const page=await run(initial,articleReadReport,[2]);
@@ -348,7 +346,7 @@ test("GAP-4: extraction with unknown total and partial reading never implies an 
 });
 
 test("GAP-4: local completion checks all active guards after the call batch and stops on a late cancellation",async()=>{
-  for(const reason of ["allowed","notes","history","catalog","aborted","profile"]){
+  for(const reason of ["allowed","notes","history","catalog","aborted","left_app"]){
     const ref={id:"price",version:2},content="105 ₽",controller=new AbortController();
     const read=jest.fn().mockResolvedValue({...ref,title:"Счёт",revision:2,content,offset:0,totalChars:content.length,
       hasMore:false,evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
@@ -359,7 +357,7 @@ test("GAP-4: local completion checks all active guards after the call batch and 
     };
     const cat=createToolCatalog({settings,prompt:"Сложи",history:[],lookup:jest.fn(),read,
       signal:controller.signal,verifyNotes:()=>guard("notes"),verifyCatalog:()=>guard("catalog"),
-      verifyHistory:()=>guard("history"),transferAvailable:()=>!finished || reason!=="profile",
+      verifyHistory:()=>guard("history"),transferAvailable:()=>!finished || reason!=="left_app",
       propose:jest.fn()},[],[],[]);
     await cat.run("read_local_note",ref);
     expect(await cat.checkedResult(1,undefined)).toBeUndefined();
@@ -367,7 +365,7 @@ test("GAP-4: local completion checks all active guards after the call batch and 
       .toHaveProperty("scope","checked_note_quantities");
     finished=true;
     const result=cat.checkedResult(2,undefined);
-    if(reason==="allowed")await expect(result).resolves.toMatchObject({
+    if(reason==="allowed" || reason==="left_app")await expect(result).resolves.toMatchObject({
       text:expect.stringContaining("105 ₽"),requests:2,noteSources:[expect.objectContaining(ref)]});
     else await expect(result).rejects.toThrow(/revoked|остановлен/);
   }

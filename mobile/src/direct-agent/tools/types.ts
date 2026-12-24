@@ -14,6 +14,6 @@ export type ToolSpec = {
 };
 
 /** ARCH-2: one isolated state per createToolCatalog invocation; all mutable
- * counters, proposals, source handles and model workspace live here.
+ * counters, proposals, and source handles live here.
  */
 export type TurnState = ReturnType<typeof import("./turn-state").createTurnState>;

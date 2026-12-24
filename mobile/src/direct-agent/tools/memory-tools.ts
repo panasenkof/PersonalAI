@@ -22,6 +22,7 @@ const filterFields={
   savedBefore:{...optionalText,description:"До местного дня YYYY-MM-DD исключительно. Укажи обе границы."},
   publicationFrom:{...optionalText,description:"Для ссылок с заявленной датой публикации. День YYYY-MM-DD включительно, отдельно от сохранения."},
   publicationBefore:{...optionalText,description:"Конечный день публикации YYYY-MM-DD исключительно."},
+  linksOnly:{type:"boolean",description:"Только сохранённые статьи и другие записи со ссылкой, новые первыми. Сочетается с темой и датами, кроме knownBefore."},
   unknownPublicationOnly:{type:"boolean",description:"Только ссылки без надёжной даты публикации, без других дат."},
 };
 const reviewFields={
@@ -38,15 +39,17 @@ const pageFields={...reviewFields,
 type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore"|"knownBefore">>;
 function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
   if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return;
-  const {query,queryTerms,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly}=args;
+  const {query,queryTerms,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly,linksOnly}=args;
   if((query!=null && (typeof query!=="string" || !query.trim() || query.length>200)) ||
     (queryTerms!=null && (!validPhraseSet(queryTerms) || query!=null || knownBefore!=null)) ||
     (collectionId!=null && (typeof collectionId!=="string" || !collectionId)) ||
     (includeDescendants!==undefined && typeof includeDescendants!=="boolean") ||
     (includeDescendants && !collectionId) ||
-    (unknownPublicationOnly!==undefined && typeof unknownPublicationOnly!=="boolean"))return;
+    (unknownPublicationOnly!==undefined && typeof unknownPublicationOnly!=="boolean") ||
+    (linksOnly!==undefined && typeof linksOnly!=="boolean") || (linksOnly && knownBefore!=null))return;
   const base:NoteFilter={...(validPhraseSet(queryTerms)?{queryTerms:[...new Set(queryTerms.map(t=>t.trim()))].sort()}:{}),...(typeof query==="string"?{query:query.trim()}:{}),
-    ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{})};
+    ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{}),
+    ...(linksOnly?{linkedOnly:true,sortBySaved:true}:{})};
   const saved=savedFrom!=null || savedBefore!=null,published=publicationFrom!=null || publicationBefore!=null;
   if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)+Number(knownBefore!=null)>1)return;
   if(knownBefore!=null){
@@ -159,7 +162,7 @@ export function memoryTools(
   function coverageReply(raw:string){
     const fail="Не удалось проверить охват исходного материала.";
     const markers=[...raw.matchAll(/\[\[coverage:N([1-9]\d*)\]\]/g)];
-    if(markers.length!==1 || turn.usedSelectedArticleTool || turn.mixedArticleFilters)return fail;
+    if(markers.length!==1)return fail;
     const index=Number(markers[0][1]),handle=citations[index-1];
     if(!handle || !turn.readNotes.has(handle.id))return fail;
     const entry=turn.articleCoverage.summary([handle]).entries[0];
@@ -182,7 +185,7 @@ export function memoryTools(
   const last=options.history.at(-1);
   const report=options.verifyNotes && last?.role==="assistant" &&
     last.noteSources?.length ? last.articleReadReport:undefined;
-  const canCite=()=>citations.length>0 && !turn.usedSelectedArticleTool && !turn.mixedArticleFilters;
+  const canCite=()=>citations.length>0;
   function readRange(at:unknown,observed:Parameters<typeof resolveArticleCitation>[0]){
     const m=typeof at==="string" && /^N([1-9]\d*):(0|[1-9]\d{0,6})-([1-9]\d{0,6})$/.exec(at);
     if(!m)return;
@@ -252,7 +255,7 @@ export function memoryTools(
     const fail={error:"ambiguous_or_invalid_selection"};
     shownReply="Уточните, какой список и какие строки использовать.";
     const choice=args.shown as {exclude?:unknown;format?:unknown};
-    if(!report || !last || turn.usedSelectedArticleTool || turn.persistedArticle || Object.keys(args).some(k=>
+    if(!report || !last || Object.keys(args).some(k=>
         !["totals","shown","id","version","offset","budget","periodFrom","periodBefore","additional"].includes(k)) ||
         Object.keys(args).some(k=>k!=="shown" && args[k]!=null) ||
         !choice || Object.keys(choice).length!==2 ||
@@ -360,7 +363,7 @@ export function memoryTools(
     ...(options.read ? [{
       get definition(){
         const offerTotal=canTotal();
-        return { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.", parameters: {
+        return { name: "read_local_note", description: "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]].", parameters: {
         type: "object", properties: {
           id: { type: options.verifyNotes?["string","null"]:"string" }, version: { type: options.verifyNotes?["integer","null"]:"integer" },
           ...(offerTotal?{totals:totalsField}:{}),
@@ -499,7 +502,7 @@ export function memoryTools(
         const review=periodFrom!=null || periodBefore!=null;
         const withText=review || readPage===true;
         if(withText && (!options.read || !options.verifyNotes ||
-            !(scope.query || scope.queryTerms || (readPage===true && (review || scope.collectionId))) ||
+            !(scope.query || scope.queryTerms || (readPage===true && (review || scope.collectionId || scope.savedFrom || scope.publicationFrom))) ||
             scope.knownBefore))return {error:"invalid_catalog_arguments"};
         if(review && (scope.sortBySaved || scope.unknownPublicationOnly ||
             typeof periodFrom!=="string" || typeof periodBefore!=="string" ||

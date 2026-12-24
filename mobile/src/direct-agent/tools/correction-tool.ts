@@ -39,7 +39,7 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState, notes
     definition:{name:CORRECT_NOTE,
       description:"Предложи правку найденной заметки по id и version. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно со временем и пунктуацией, без соседних просьб. Прежнее значение сохранится. Нужна проверка владельцем.",
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
-    availability:()=>delivered && !proposal && !turn.usedSelectedArticleTool && !turn.mixedArticleFilters
+    availability:()=>delivered && !proposal
       ? "available" : "unavailable",
     async execute(args) {
       const fail={error:"unverified_correction",hint:"Проверь источник и точную уникальную цитату. При неоднозначности уточни у владельца."};

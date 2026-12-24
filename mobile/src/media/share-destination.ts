@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import type { SharePayload } from 'expo-sharing';
 import * as Crypto from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
@@ -22,7 +23,7 @@ export function inspectSharedMaterial(payloads: SharePayload[]): SharedMaterial 
     if (isText(p)) {
       if (!p.value.trim()) throw new Error("Получен пустой текст.");
       texts.push(p.value);names.push(p.shareType === 'url' ? 'Ссылка' : 'Текст');
-      if (p.value.length > 60000) memoryError='Входящий текст длиннее 60 000 символов.';
+      if (p.value.length > MAX_NOTE_BODY_CHARS) memoryError='Входящий текст длиннее 200 000 символов.';
       continue;
     }
     if (!['file','image','audio','video'].includes(p.shareType) || !/^(content|file):\/\//.test(p.value)) throw new Error('Не удалось получить локальный файл. Поделитесь им ещё раз.');

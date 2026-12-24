@@ -58,23 +58,22 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
     read: jest.fn(), list: jest.fn(), count: jest.fn(),
     searchSources: jest.fn(), listSources: jest.fn(), readSource: jest.fn(),
     previewMove: jest.fn(), previewSectionAction: jest.fn(),
-    selectArticles: jest.fn(), searchPhotos: jest.fn(), localPhotoCount: 1, requestPhotoAccess: jest.fn(),
-    workspaceAvailable: jest.fn(() => true), saveWorkspace: jest.fn(),
+    searchPhotos: jest.fn(), localPhotoCount: 1, requestPhotoAccess: jest.fn(),
   };
   const responses = await request("openai", common);
   const compatible = await request("openai-compatible", common);
   const anthropic = await request("anthropic", common);
   expect(responses.system).toBe(compatible.system);
   expect(compatible.system).toBe(anthropic.system);
-  expect(responses.system).toContain("selected_article_read_coverage");
+  expect(responses.system).toContain("list_local_notes");
   expect(responses.system).not.toContain("Личные заметки");
   for (const request of [responses, compatible, anthropic]) {
     expect(JSON.stringify(request.body.input ?? request.body.messages)).toContain("Личные заметки");
   }
   const expectedNames = responses.body.tools.map((tool: any) => tool.name);
-  // Tool count depends on article cursor / enabled host adapters. Assert
+  // Tool count depends on enabled host adapters. Assert
   // the actual advertised registry, not a fragile hard-coded fixture size.
-  expect(expectedNames).toContain("selected_article_read_coverage");
+  expect(expectedNames).toContain("list_local_notes");
   expect(expectedNames).toContain("request_photo_access");
   for (const item of [responses, compatible, anthropic]) {
     const names = item.body.tools.map((tool: any) => tool.function?.name || tool.name);
@@ -93,14 +92,14 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
     const ordinary = await request(provider);
     expect(ordinary.system).toContain("search_local_notes");
     for (const absent of [
-      "search_local_photos", "read_selected_local_articles", "read_web_page",
-      "propose_move_local_note", "workspace_put", "web_search",
+      "search_local_photos", "read_local_note", "read_web_page",
+      "propose_move_local_note", "web_search",
     ]) expect(ordinary.system).not.toContain(absent);
 
     const contextOnly = await request(provider, { contextOnly: true });
     expect(contextOnly.system).toContain("set_conversation_context");
     expect(contextOnly.system).not.toContain("search_local_notes");
-    expect(contextOnly.system).not.toContain("read_selected_local_articles");
+    expect(contextOnly.system).not.toContain("read_local_note");
     expect(contextOnly.system).not.toContain("draft_memory_fact");
     expect(contextOnly.body.tools).toHaveLength(1);
 

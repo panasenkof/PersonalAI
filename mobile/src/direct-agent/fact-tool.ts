@@ -1,6 +1,7 @@
 /** The assistant's only memory-writing tool: it proposes one record, which is
  * saved only after the user confirms it. Pure: no storage imports. */
 import { SECTIONS, sectionBySlug, collectionPath } from "../local-memory/sections";
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import { isMemoryKind } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import type { CollectionRecord } from "../local-memory/types";
@@ -20,10 +21,11 @@ export const KIND_NAMES: Record<MemoryKind, string> = {
   fact: "Факт", person: "Человек", event: "Событие", preference: "Предпочтение", document: "Документ", note: "Заметка",
 };
 export const FACT_TOOL_NAME = "draft_memory_fact";
-/** Same size as text imported through the mobile memory screen. Never silently trim a proposed note. */
-export const MAX_NOTE_BODY_CHARS = 60_000;
+/** Never silently trim a proposed note. */
+export { MAX_NOTE_BODY_CHARS };
 export const FACT_TOOL_DESCRIPTION = "Создать редактируемый черновик одной заметки или записи в памяти. " +
-  "Для просьб сохранить, записать или запомнить. Запись сохраняется после подтверждения пользователя.";
+  "Для просьб сохранить, записать или запомнить. Один материал — одна заметка, разделяй только по явной просьбе. " +
+  "Готовый текст копируй через copyFrom, не переписывай в body. Запись сохраняется после подтверждения пользователя.";
 
 /** Built-in sections without «Документы»: used before the user's list is known. */
 export const DEFAULT_SECTIONS: MemorySection[] = SECTIONS.filter(s => s.slug !== "documents")
@@ -55,12 +57,14 @@ export const FACT_TOOL_PARAMETERS = {
   type: "object",
   properties: {
       title: { type: "string", description: "Коротко, о чём запись" },
-      body: { type: "string", description: "Содержание записи или короткая подпись пользователя" },
+      body: { type: "string", description: "Содержание записи, составленное тобой, или короткая подпись пользователя. При копировании — пустая строка" },
+      copyFrom: { type: ["string", "null"], description: "Чтобы сохранить готовый текст пользователя без изменений: первые 3–10 слов нужного фрагмента дословно, без самой просьбы. Приложение скопирует оригинал из сообщения или текстового вложения. Иначе null" },
+      copyTo: { type: ["string", "null"], description: "Последние 3–10 слов копируемого фрагмента дословно. null — до конца сообщения или файла" },
       kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
       person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
       date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
   },
-  required: ["title", "body", "kind", "person", "date"], additionalProperties: false,
+  required: ["title", "body", "copyFrom", "copyTo", "kind", "person", "date"], additionalProperties: false,
 };
 
 export const validDate = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -84,6 +88,34 @@ export function factProposal(args: Record<string, unknown>): NoteProposal {
   if (body.length > MAX_NOTE_BODY_CHARS) throw new Error("note_body_too_long");
   if (!title && !body) throw new Error("empty_note");
   return { title, body, ...optional(args) };
+}
+
+/** Every place the quoted words occur. Models often change line breaks, so any
+ * whitespace matches; every other character must be the owner's own. */
+function places(source: string, quote: string) {
+  const words = quote.replace(/^[\s…]+|[\s…]+$/g, "").split(/\s+/).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return words[0] ? [...source.matchAll(new RegExp(words.join("\\s+"), "gu"))].map(m => ({ start: m.index, end: m.index + m[0].length })) : [];
+}
+
+/** The model points at the text, the app copies it. `sources` go from the
+ * current message to older ones; the first that contains the start is used. */
+export function copiedBody(args: Record<string, unknown>, sources: readonly string[]):
+  { body: string } | { error: string; hint: string } | undefined {
+  const { copyFrom, copyTo } = args;
+  if (typeof copyFrom !== "string" || !copyFrom.trim()) return;
+  if (typeof args.body === "string" && args.body.trim())
+    return { error: "body_and_copy", hint: "Заполни что-то одно: copyFrom для копирования или body для своего текста." };
+  for (const source of sources) {
+    const starts = places(source, copyFrom);
+    if (!starts.length) continue;
+    if (starts.length > 1) return { error: "copy_start_not_unique", hint: "Эти слова встречаются несколько раз. Укажи в copyFrom больше слов подряд." };
+    if (typeof copyTo !== "string" || !copyTo.trim()) return { body: source.slice(starts[0].start).trim() };
+    const ends = places(source, copyTo).filter(p => p.end >= starts[0].end);
+    if (!ends.length) return { error: "copy_end_not_found", hint: "Укажи в copyTo последние слова фрагмента точно как в исходном тексте или null, если нужен текст до конца." };
+    if (ends.length > 1) return { error: "copy_end_not_unique", hint: "Эти слова встречаются несколько раз. Укажи в copyTo больше слов подряд." };
+    return { body: source.slice(starts[0].start, ends[0].end).trim() };
+  }
+  return { error: "copy_start_not_found", hint: "Укажи в copyFrom первые слова фрагмента точно как в сообщении пользователя." };
 }
 
 /** Keep legacy destinations local. Unknown ones require protected storage. */

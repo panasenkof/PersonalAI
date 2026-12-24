@@ -60,20 +60,9 @@ export type DialogueSummaryOrigin = {
   omittedAttachments: number; sourceChars: number; parts: number;
   firstRowId: string; lastRowId: string; model: string; provider: string; createdAt: string;
 };
-/** Lightweight saved-link shortlist continuation; content stays in existing SQLCipher notes. */
-export type ChatArticlePage = {
-  kind: "saved_ai_links" | "saved_topic_links"; dateMode?: "saved" | "published"; topic?: string; queryTerms?: string[]; savedFrom: string; savedBefore: string;
-  startLocal: string; endLocal: string;
-  nextCursor?: {beforeCreatedAt:string;beforeId:string};
-  /** A bounded continuation links to the answer it extended. No prior text or grants. */
-  previous?:{version:1;conversationId:string;rowId:string;offset:number};
-  /** A lost or damaged prefix is never silently treated as a new first page. */
-  partialOrder?:true;
-  /** Coverage annotation only. It must not reissue an older cursor. */
-  readOnly?:true;
-  /** Actual IDs and revisions displayed by the canonical article reader; no copied article text. */
-  selected?: Array<{id:string;version:number}>;
-};
+/** Read compatibility only: builds up to 884 stored a separate article shortlist.
+ * Its handles still number the S references of those saved answers. */
+export type ChatArticlePage = { selected: Array<{id:string;version:number}> };
 /** Historical snapshot of canonical reads in one answer, NOT proof of current access.
  * Source text remains in versioned SQLCipher notes; links recheck ACL on opening. */
 export type ChatArticleReadReport = {
@@ -172,45 +161,14 @@ export function parseConversation(json: string): SavedConversation | null {
           ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(eventLink(m.event)?{event:eventLink(m.event)}:noteRange(m.range)?{range:noteRange(m.range)}:{})} : {}),
           ...(m.segment ? {segment:segmentSource(m.segment)} : {}),
           ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
-    const ap = r.articlePage;
-    const iso = (v:unknown) => typeof v === "string" &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v) &&
-      Number.isFinite(Date.parse(v));
-    const day = (v:unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
-    const cur = ap?.nextCursor;
-    const validCursor = cur === undefined || (cur && iso(cur.beforeCreatedAt) &&
-      typeof cur.beforeId === "string" && /^[A-Za-z0-9:_-]{1,128}$/.test(cur.beforeId));
-    const topicOk = ap?.kind === "saved_ai_links" || (ap?.kind === "saved_topic_links" &&
-      typeof ap.topic === "string" && ap.topic.length >= 2 && ap.topic.length <= 70 &&
-      /^[а-яёa-z0-9][а-яёa-z0-9\s+.#-]*$/iu.test(ap.topic) &&
-      Array.isArray(ap.queryTerms) && ap.queryTerms.length === 1 && ap.queryTerms[0] === ap.topic);
-    const articlePage: ChatArticlePage | undefined = r.role === "assistant" &&
-      (ap?.dateMode===undefined || ap.dateMode==="saved" || ap.dateMode==="published") && topicOk &&
-      (ap?.kind === "saved_ai_links" || ap?.kind === "saved_topic_links") && iso(ap.savedFrom) && iso(ap.savedBefore) &&
-      ap.savedFrom < ap.savedBefore && day(ap.startLocal) && day(ap.endLocal) &&
-      validCursor ? {kind:ap.kind,savedFrom:ap.savedFrom,savedBefore:ap.savedBefore,
-        startLocal:ap.startLocal,endLocal:ap.endLocal,
-        ...(ap.dateMode==="published" ? {dateMode:"published" as const} : {}),
-        ...(ap.kind === "saved_topic_links" ? {topic:ap.topic,queryTerms:[ap.topic]} : {}),
-        ...(cur ? {nextCursor:{beforeCreatedAt:cur.beforeCreatedAt,beforeId:cur.beforeId}} : {})} : undefined;
-    const selected=Array.isArray(ap?.selected) && ap.selected.length<=24 &&
-      ap.selected.every((n:any)=>n && typeof n.id==="string" && /^[A-Za-z0-9:_-]{1,128}$/.test(n.id) &&
-        Number.isSafeInteger(n.version) && n.version>0) &&
-      new Set(ap.selected.map((n:any)=>n.id)).size===ap.selected.length
-      ? (ap.selected as Array<{id:string;version:number}>).map(n=>({id:n.id,version:n.version})) : undefined;
-    if(articlePage && selected?.length)articlePage.selected=selected;
-    if(articlePage){
-      if(ap.readOnly===true){articlePage.readOnly=true;delete articlePage.nextCursor;}
-      const p=ap.previous;
-      if(ap.partialOrder!==undefined || (ap.selected!==undefined && !selected))articlePage.partialOrder=true;
-      else if(p!==undefined){
-        if(p?.version===1 && p.conversationId===value.id && typeof p.rowId==="string" &&
-           /^[A-Za-z0-9:_-]{1,128}$/.test(p.rowId) && p.rowId!==r.id &&
-           Number.isSafeInteger(p.offset) && p.offset>0 && selected?.length)
-          articlePage.previous={version:1,conversationId:value.id,rowId:p.rowId,offset:p.offset};
-        else articlePage.partialOrder=true;
-      }
-    }
+    const selected=r.articlePage?.selected;
+    const articlePage: ChatArticlePage | undefined = r.role==="assistant" && r.articlePage ? {
+      selected:Array.isArray(selected) && selected.length<=24 &&
+        selected.every((n:any)=>n && typeof n.id==="string" && /^[A-Za-z0-9:_-]{1,128}$/.test(n.id) &&
+          Number.isSafeInteger(n.version) && n.version>0) &&
+        new Set(selected.map((n:any)=>n.id)).size===selected.length
+        ? selected.map((n:any)=>({id:n.id,version:n.version})) : [],
+    } : undefined;
     // Do not trust serialized report pointers/counts. A report is valid only if
     // it maps one-to-one onto the same assistant row's validated selection.
     const rr = r.articleReadReport;
@@ -367,7 +325,7 @@ export function parseConversation(json: string): SavedConversation | null {
 // Local read ceiling, not a provider context allowance. Reject oversized
 // snapshots inside SQLite before they can cross the device bridge.
 const HISTORY_PAGE_SIZE = 4;
-const HISTORY_SNAPSHOT_BYTES = 512 * 1024;
+const HISTORY_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 const DIGEST_BATCH_SIZE = 24;
 type HistorySnapshot = {id:string; updated_at:string; snapshot:string|null};
 
@@ -504,39 +462,4 @@ export function conversationRepository(profile: string, onSkipped?: (count: numb
       await db.runAsync("DELETE FROM direct_conversations WHERE id=?", [id]);
     }),
   } satisfies ConversationRepository;
-}
-
-/** Traverse earlier rows of this conversation only. A pointer is not a permission.
- * A fresh catalogue lookup verifies the whole prefix in one ACL snapshot.
- * Explicitly pinned protected pages are authorized separately by the host. */
-export function articleOrder(current:Pick<SavedConversation,"id"|"rows">, row:ChatRow) {
-  const page=row.articlePage;
-  if(!page || page.partialOrder || page.readOnly || !page.selected?.length)return;
-  const scope=(p:ChatArticlePage)=>JSON.stringify([p.kind,p.topic,p.dateMode||"saved",
-    p.savedFrom,p.savedBefore,p.startLocal,p.endLocal]);
-  const byId=new Map<string,number>();
-  for(const [i,r] of current.rows.entries()){
-    if(byId.has(r.id))return;
-    byId.set(r.id,i);
-  }
-  let index=byId.get(row.id);
-  if(index===undefined || current.rows[index]!==row)return;
-  const parts=[page];
-  let child=page;
-  while(child.previous){
-    const link=child.previous;
-    const pos=byId.get(link.rowId);
-    if(link.version!==1 || link.conversationId!==current.id || pos===undefined || pos>=index)return;
-    const prior=current.rows[pos],parent=prior.articlePage;
-    if(prior.role!=="assistant" || prior.historySources || !parent || parent.partialOrder ||
-        !parent.selected?.length || !parent.nextCursor || scope(parent)!==scope(page) ||
-        parent.nextCursor.beforeId!==parent.selected.at(-1)?.id ||
-        (parent.previous?.offset??0)+parent.selected.length!==link.offset)return;
-    parts.push(parent);
-    child=parent;
-    index=pos;
-  }
-  const prefix=parts.reverse().flatMap(p=>p.selected!);
-  if(new Set(prefix.map(n=>n.id)).size!==prefix.length)return;
-  return {first:parts[0],prefix};
 }

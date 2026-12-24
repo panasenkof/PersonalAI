@@ -16,7 +16,7 @@ import { requestModel } from "./request";
 
 
 
-import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
+import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_REPLY_CHARS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
 const MAX_OUTPUT_TOKENS = MAX_DIRECT_REPLY_TOKENS;
 
 const safe = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
@@ -98,7 +98,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       const calls = blocks.filter(block => block.type === "tool_use");
       options.diagnostic?.("llm.response", { protocol: "anthropic", attempt, stopReason: data.stop_reason || null,
         contentBlocks: blocks.length, toolCalls: calls.length });
-      const raw = blocks.filter(block => block.type === "text").map(block => safe(block.text, 24000)).join("\n").trim();
+      const raw = blocks.filter(block => block.type === "text").map(block => safe(block.text, MAX_REPLY_CHARS)).join("\n").trim();
       if (!calls.length || malformedToolText(raw)) {
         if (!raw) throw new Error("Модель не вернула текст ответа");
         const answer=catalog.finalReply(raw);
@@ -111,7 +111,9 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       for (const call of calls) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
         if (!call.id || typeof call.id !== "string") throw new Error("Некорректный вызов инструмента");
-        const toolResult = await catalog.run(call.name, call.input);
+        // Only the last block can be unfinished. Its partial input must never run.
+        const cut = data.stop_reason === "max_tokens" && call === blocks.at(-1);
+        const toolResult = await catalog.run(call.name, cut ? null : call.input, cut);
         options.diagnostic?.("llm.tool_result", { name: call.name, failed: "error" in toolResult,
           chars: JSON.stringify(toolResult).length }, diagnosticToolResultContent(call.name, toolResult));
         results.push({ type: "tool_result", tool_use_id: call.id,
@@ -125,7 +127,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       options.diagnostic?.("llm.response", { protocol: "chat", attempt,
         finishReason: data.choices?.[0]?.finish_reason || null, toolCalls: calls.length,
         answerChars: typeof message.content === "string" ? message.content.length : 0 });
-      const raw = safe(message.content, 24000).trim();
+      const raw = safe(message.content, MAX_REPLY_CHARS).trim();
       if (!calls.length || malformedToolText(raw)) {
         if (!raw) throw new Error("Модель не вернула текст ответа");
         const answer=catalog.finalReply(raw);
@@ -137,10 +139,10 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       for (const call of calls) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
         if (!call.id || typeof call.function?.name !== "string") throw new Error("Некорректный вызов инструмента");
-        // The catalog answers null with invalid_tool_args, so the model can repeat the call.
+        // The catalog answers null with the reason, so the model can repeat the call.
         let args: Record<string, unknown> | null = null;
         try { args = toolArguments(call.function.arguments); } catch { /* returned to the model */ }
-        const toolResult = await catalog.run(call.function.name, args);
+        const toolResult = await catalog.run(call.function.name, args, data.choices?.[0]?.finish_reason === "length");
         options.diagnostic?.("llm.tool_result", { name: call.function.name, failed: "error" in toolResult,
           chars: JSON.stringify(toolResult).length }, diagnosticToolResultContent(call.function.name, toolResult));
         messages.push({ role: "tool", tool_call_id: call.id,

@@ -32,7 +32,21 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             },
             "body": {
               "type": "string",
-              "description": "Содержание записи или короткая подпись пользователя"
+              "description": "Содержание записи, составленное тобой, или короткая подпись пользователя. При копировании — пустая строка"
+            },
+            "copyFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Чтобы сохранить готовый текст пользователя без изменений: первые 3–10 слов нужного фрагмента дословно, без самой просьбы. Приложение скопирует оригинал из сообщения или текстового вложения. Иначе null"
+            },
+            "copyTo": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Последние 3–10 слов копируемого фрагмента дословно. null — до конца сообщения или файла"
             },
             "kind": {
               "type": "string",
@@ -63,13 +77,15 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "title",
             "body",
+            "copyFrom",
+            "copyTo",
             "kind",
             "person",
             "date"
           ],
           "additionalProperties": false
         },
-        "description": "Создать редактируемый черновик одной заметки или записи в памяти. Для просьб сохранить, записать или запомнить. Запись сохраняется после подтверждения пользователя."
+        "description": "Создать редактируемый черновик одной заметки или записи в памяти. Для просьб сохранить, записать или запомнить. Один материал — одна заметка, разделяй только по явной просьбе. Готовый текст копируй через copyFrom, не переписывай в body. Запись сохраняется после подтверждения пользователя."
       },
       {
         "name": "update_task_state",
@@ -186,7 +202,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
       },
       {
         "name": "read_local_note",
-        "description": "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]]. Не смешивай N со ссылками S подборки статей.",
+        "description": "Дочитать разрешённую заметку по id/version из поиска или каталога. Полный текст НЕ ограничен начальным контекстом 24 000 символов. readCoverage относится к заметке. noteCreatedAt — сохранение, versionRecordedAt — запись текущей версии. Для событий проверяй сами утверждения, учитывай и более поздние поправки. Для вопроса об известном тогда используй knownBefore в списке. Учитывай пропуски origin.original и origin.source_pdf_coverage, origin.source_unread_files. comment — слова в заметке, не текст сайта. Читай до hasMore=false с offset=nextOffset; если бюджет вызовов кончился, явно говори о частичном охвате. Каждый вызов максимум 6000 символов; версия/ACL проверяются заново. Для списка укажи в каждой строке проверенные места из этого хода по citeAs, например [[N1:0-20]].",
         "parameters": {
           "type": "object",
           "properties": {
@@ -431,6 +447,10 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
               ],
               "description": "Конечный день публикации YYYY-MM-DD исключительно."
             },
+            "linksOnly": {
+              "type": "boolean",
+              "description": "Только сохранённые статьи и другие записи со ссылкой, новые первыми. Сочетается с темой и датами, кроме knownBefore."
+            },
             "unknownPublicationOnly": {
               "type": "boolean",
               "description": "Только ссылки без надёжной даты публикации, без других дат."
@@ -491,6 +511,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "savedBefore",
             "publicationFrom",
             "publicationBefore",
+            "linksOnly",
             "unknownPublicationOnly",
             "periodFrom",
             "periodBefore",
@@ -571,6 +592,10 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
               ],
               "description": "Конечный день публикации YYYY-MM-DD исключительно."
             },
+            "linksOnly": {
+              "type": "boolean",
+              "description": "Только сохранённые статьи и другие записи со ссылкой, новые первыми. Сочетается с темой и датами, кроме knownBefore."
+            },
             "unknownPublicationOnly": {
               "type": "boolean",
               "description": "Только ссылки без надёжной даты публикации, без других дат."
@@ -586,138 +611,9 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "savedBefore",
             "publicationFrom",
             "publicationBefore",
+            "linksOnly",
             "unknownPublicationOnly"
           ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "select_local_articles",
-        "description": "Постранично выбрать СОХРАНЁННЫЕ ссылки на статьи по теме и календарной неделе из разрешённых стандартных заметок. Дата по умолчанию — сохранение; published = только дата, указанная самим сайтом, не независимо проверенная. Результат — МЕТАДАННЫЕ, не прочитанный текст. Для выжимки дочитай read_local_note по id/version. Не путай count с числом прочитанных материалов. Максимум 3 страницы за сообщение.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "topic": {
-              "type": "string"
-            },
-            "period": {
-              "type": "string",
-              "enum": [
-                "last7days",
-                "thisweek"
-              ]
-            },
-            "dateMode": {
-              "type": "string",
-              "enum": [
-                "saved",
-                "published"
-              ]
-            },
-            "beforeCreatedAt": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "beforeId": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "topic",
-            "period",
-            "dateMode",
-            "beforeCreatedAt",
-            "beforeId"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "continue_local_articles",
-        "description": "Продолжить прежнюю сохранённую подборку статей: ИСХОДНАЯ тема, режим дат и зафиксированное календарное окно из зашифрованного диалога. Не пересчитывать неделю и не начинать с первой страницы. Только метаданные, полный текст дочитывать отдельно.",
-        "parameters": {
-          "type": "object",
-          "properties": {},
-          "required": [],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "read_selected_local_articles",
-        "description": "9B: читать именно ранее показанные в этом чате сохранённые статьи (до 24 id/version) через проверяемый локальный reader. Каждый элемент вернёт свой абсолютный selectedIndex для цитат S1=0, S2=1 и так далее (номер S = selectedIndex+1), даже если запись недоступна. Модель НЕ передаёт ID. Фильтр и список остаются в SQLCipher истории; на каждом чтении ACL/версия проверяются заново. Читай следующие страницы с nextIndex, пока hasMore=false или не исчерпан бюджет. complete_note_text НЕ значит прочитанная оригинальная веб-страница; link_only не источник фактов статьи.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "startIndex": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "count": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "charsPerNote": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "startIndex",
-            "count",
-            "charsPerNote"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "read_selected_article_chunk",
-        "description": "9B: дочитать ОДНУ длинную заметку из сохранённой подборки по selectedIndex, НЕ по ID модели. offset=nextOffset предыдущего фрагмента; до 6000 символов. Версия, права, AppLock и доказательства диапазона перепроверяются. Прочтение последнего фрагмента НЕ означает, что прочитаны все предыдущие или оригинальная веб-страница. При неполном охвате сообщи это явно.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "selectedIndex": {
-              "type": "integer"
-            },
-            "offset": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "budget": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "maximum": 6000
-            }
-          },
-          "required": [
-            "selectedIndex",
-            "offset",
-            "budget"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "selected_article_read_coverage",
-        "description": "Проверить ФАКТИЧЕСКИЙ охват выбранных статей за текущий ход агента. Только диапазоны из проверенных ACL/version source-read, не черновики workspace и не результаты прошлых ходов. Вернёт полностью/частично/не прочитано, link-only, недоступно, границы и nextUnreadOffset; количество выбранных записей НЕ равно общему числу найденных. Полная сохранённая заметка НЕ является оригинальной веб-страницей.",
-        "parameters": {
-          "type": "object",
-          "properties": {},
-          "required": [],
           "additionalProperties": false
         }
       },
@@ -824,7 +720,21 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             },
             "body": {
               "type": "string",
-              "description": "Содержание записи или короткая подпись пользователя"
+              "description": "Содержание записи, составленное тобой, или короткая подпись пользователя. При копировании — пустая строка"
+            },
+            "copyFrom": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Чтобы сохранить готовый текст пользователя без изменений: первые 3–10 слов нужного фрагмента дословно, без самой просьбы. Приложение скопирует оригинал из сообщения или текстового вложения. Иначе null"
+            },
+            "copyTo": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Последние 3–10 слов копируемого фрагмента дословно. null — до конца сообщения или файла"
             },
             "kind": {
               "type": "string",
@@ -855,13 +765,15 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "required": [
             "title",
             "body",
+            "copyFrom",
+            "copyTo",
             "kind",
             "person",
             "date"
           ],
           "additionalProperties": false
         },
-        "description": "Создать редактируемый черновик одной заметки или записи в памяти. Для просьб сохранить, записать или запомнить. Запись сохраняется после подтверждения пользователя. Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»."
+        "description": "Создать редактируемый черновик одной заметки или записи в памяти. Для просьб сохранить, записать или запомнить. Один материал — одна заметка, разделяй только по явной просьбе. Готовый текст копируй через copyFrom, не переписывай в body. Запись сохраняется после подтверждения пользователя. Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»."
       },
       {
         "name": "update_task_state",
@@ -891,76 +803,6 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "selection",
             "openQuestions"
           ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "workspace_put",
-        "description": "Сохранить ОДИН промежуточный черновик, задачу или сравнение в рабочей области ЭТОЙ задачи и зашифрованного диалога. Не личная память; не факт и не источник доказательства. Не копируй полный текст статей. До 16 ключей, по 1200 символов. Один и тот же key заменяется.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "key": {
-              "type": "string",
-              "maxLength": 32,
-              "pattern": "^[a-z][a-z0-9_-]*$"
-            },
-            "kind": {
-              "type": "string",
-              "enum": [
-                "finding",
-                "todo",
-                "question",
-                "comparison"
-              ]
-            },
-            "content": {
-              "type": "string",
-              "maxLength": 1200
-            }
-          },
-          "required": [
-            "key",
-            "kind",
-            "content"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "workspace_list",
-        "description": "Список коротких ключей рабочей области ТЕКУЩЕЙ задачи. Содержимое и оригиналы тут НЕ возвращаются; для них workspace_get/доказательный source-read.",
-        "parameters": {
-          "type": "object",
-          "properties": {},
-          "required": [],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "workspace_get",
-        "description": "Прочитать ОДИН промежуточный черновик модели по ключу, не оригинал. Прежде чем приводить факты, перечитай исходный документ с версионированным source reader.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "key": {
-              "type": "string",
-              "maxLength": 32
-            }
-          },
-          "required": [
-            "key"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "workspace_clear",
-        "description": "Очистить ТОЛЬКО рабочие черновики текущего диалога (например, при смене задачи). Оригинальные заметки, документы, подтверждённые действия и историю чата не трогает.",
-        "parameters": {
-          "type": "object",
-          "properties": {},
-          "required": [],
           "additionalProperties": false
         }
       }

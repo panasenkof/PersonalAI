@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "./note-limits";
 import { STANDARD_COLLECTIONS_SQL } from "./sections";
 import * as Crypto from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -143,8 +144,8 @@ export async function changeNotes(db: SQL, action: NoteAction, selection: NoteSe
     const mergedSensitivity = effective.some(v => v.includes('secret') || v.includes('unclassified')) ? 'secret' : effective.some(v => v.includes('sensitive')) ? 'sensitive' : 'standard';
     const combined = action === 'merge' ? mergeText(rows.map(r => ({ title: r.title, payload: JSON.parse(r.payload_json) }))) : '';
     if (action === 'merge') {
-      if (rows.length < 2 || combined.length > 60_000)
-        throw new Error('Для объединения нужны 2–100 записей общим объёмом до 60 000 символов.');
+      if (rows.length < 2 || combined.length > MAX_NOTE_BODY_CHARS)
+        throw new Error('Для объединения нужны 2–100 записей общим объёмом до 200 000 символов.');
       if (rows.some(r => r.domain !== 'notes'))
         throw new MemoryConflictError('merge_only_notes');
       // A superseded source loses its active search/identity. Never silently

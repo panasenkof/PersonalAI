@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import { useBeforeWrite } from "../setup/FirstWrite";
 import { useOptionalChatStore } from "../direct-agent/ChatContext";
 import { useNavigation, useRoute, usePreventRemove } from "@react-navigation/native";
@@ -213,7 +214,7 @@ export function MemoryImportScreen() {
         for (const item of incoming!) {
           if (cancelled) { cleanup(); return; }
           const isText = item.shareType === "text" || item.shareType === "url";
-          if (!item.value || (isText && item.value.length > 60_000))
+          if (!item.value || (isText && item.value.length > MAX_NOTE_BODY_CHARS))
             throw new Error("Пустой или слишком длинный входящий материал.");
           if (isText) { captions.push(item.value); continue; }
           if (!["file", "image", "audio", "video"].includes(item.shareType) ||
@@ -239,7 +240,7 @@ export function MemoryImportScreen() {
           assets.push(asset);
         }
         const caption = captions.join("\n\n");
-        if (caption.length > 60_000) throw new Error("Общая подпись длиннее 60 000 символов.");
+        if (caption.length > MAX_NOTE_BODY_CHARS) throw new Error("Общая подпись длиннее 200 000 символов.");
         if (cancelled) { cleanup(); return; }
         // Do not mark any URL within the caption as verified source metadata
         // for every file in the album. It remains ordinary user-provided text.
@@ -252,7 +253,7 @@ export function MemoryImportScreen() {
         return;
       }
       const text = payload.shareType === "text" || payload.shareType === "url";
-      if (!payload.value || (text && payload.value.length > 60_000)) throw new Error("Пустой или слишком длинный материал.");
+      if (!payload.value || (text && payload.value.length > MAX_NOTE_BODY_CHARS)) throw new Error("Пустой или слишком длинный материал.");
       if (text) {
         // MSG-0/1: inspect ONLY the actual Share payload. Never fetch, infer
         // author/date, read another URL from a multi-link message or save.
@@ -810,7 +811,7 @@ export function MemoryImportScreen() {
             setTitle(captionTitle(value));
           setBody(value);
           setModelCollectionHint(null);
-        }} maxLength={60_000} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
+        }} maxLength={MAX_NOTE_BODY_CHARS} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
         {body.trim() ? <NebulaAction icon="zap" label="Улучшить подпись с ИИ" size="compact" disabled={busy} onPress={() => setAiField("body")} /> : null}
         {manual ? <>
         <Pressable accessibilityRole="button" accessibilityLabel="Выбрать коллекцию" disabled={busy} onPress={() => { Keyboard.dismiss(); setSectionOpen(true); }} style={{ ...button, backgroundColor: t.panel, alignItems: "flex-start" }}><Text style={{ color: t.text }}>Коллекция: {collections.find(c => c.id === collectionId)?.name || "Заметки"} · Изменить</Text></Pressable>

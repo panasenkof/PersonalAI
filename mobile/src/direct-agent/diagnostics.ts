@@ -75,6 +75,8 @@ export function redactDiagnostic(value: string): string {
     .replace(/\b(?:sk-|sk_projd_|sk-ant-)[a-z0-9_-]{8,}\b/gi, "[REDACTED]")
     .replace(/([?&](?:api_key|key|token|secret|password)=)[^&#\s]+/gi, "$1[REDACTED]");
 }
+/** The whole tool catalog must stay visible in a log. */
+const MAX_ITEMS = 60;
 type Cuts = { chars: number; items: number; fields: number; nested: number };
 function clean(value: unknown, cuts: Cuts, depth = 0): unknown {
   if (typeof value === "string") {
@@ -85,8 +87,8 @@ function clean(value: unknown, cuts: Cuts, depth = 0): unknown {
   if (typeof value === "boolean" || value === null) return value;
   if (Array.isArray(value)) {
     if (depth > 2) { cuts.nested++; return "[array]"; }
-    cuts.items += Math.max(0, value.length - 20);
-    return value.slice(0, 20).map(v => clean(v, cuts, depth + 1));
+    cuts.items += Math.max(0, value.length - MAX_ITEMS);
+    return value.slice(0, MAX_ITEMS).map(v => clean(v, cuts, depth + 1));
   }
   if (value && typeof value === "object") {
     if (depth > 2) { cuts.nested++; return "[object]"; }

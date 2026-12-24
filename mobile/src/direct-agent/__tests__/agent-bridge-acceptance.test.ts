@@ -299,7 +299,7 @@ test("Inbox consent limits the next wire request before prefetch, history and ta
   await store.confirmProposal(card.id,settings);
   const body=JSON.parse(transport.mock.calls[2][1].body);
   expect(body.tools.map((t:any)=>t.name)).toEqual(["list_inbox_for_triage","propose_inbox_triage"]);
-  expect(JSON.stringify(body)).not.toMatch(/ФИАЛКИ|бешамель|workspace_get|update_task_state|note-lasagna/);
+  expect(JSON.stringify(body)).not.toMatch(/ФИАЛКИ|бешамель|update_task_state|note-lasagna/);
   expect(searchApprovedNotes).not.toHaveBeenCalled();
   store.dispose();
 });
@@ -936,7 +936,7 @@ test.each(connections)("X010/X012/X017 %s: a revoked original cannot reach a fir
       transport:transport as unknown as typeof fetch})).rejects.toThrow("Доступ к исходным");
     expect(transport).toHaveBeenCalledTimes(phase==="before" || phase==="duringSelection" ? 0 : 1);
     expect(lookup).toHaveBeenCalledTimes(phase==="repeat" ? 2 : 1);
-    expect(JSON.stringify(transport.mock.calls)).not.toMatch(/draft_memory_fact|search_web|workspace_put|propose_move_note/);
+    expect(JSON.stringify(transport.mock.calls)).not.toMatch(/draft_memory_fact|search_web|propose_move_note/);
     for(const action of [onText,onTaskState,propose,confirmWeb]) expect(action).not.toHaveBeenCalled();
     expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/Старая сумма|мастерская|Готово/);
   }
@@ -946,7 +946,7 @@ test("X017: a protected note is staged until the answer and rechecks the origina
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const note={title:"Ремонт",body:"За ремонт заплатил 1870 рублей.",kind:"note",date:null,person:null};
   const {store,repo,records,transport,diagnostic}=fixture([
-    tool("workspace_put",{key:"amount",kind:"finding",content:note.body},"private"),
+    tool("update_task_state",{goal:note.body,selection:"",openQuestions:[]},"private"),
     tool("propose_move_local_note",moveArgs,"move"),
     tool("draft_memory_fact",note,"d"),answer("Проверьте запись."),
   ]);
@@ -1263,6 +1263,39 @@ test.each(connections)("X017 %s: history pages keep distinct messages, stable ci
     expect(saved.historyCitations).toEqual([13]);
     expect(diagnostic).toHaveBeenCalledWith("history.search",expect.objectContaining({
       messages:13,conversations:1,pageMessages:1,more:false,incomplete:true}));
+  } finally {store.dispose();grant.mockRestore();}
+});
+
+test.each(["leave_app","switch_chat","exclude","delete"])("X017: an answer from past conversations survives leaving the app, not a revoked source (%s)",async mode=>{
+  const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
+  const {store,repo,records,transport}=fixture([
+    step("openai","search_conversation_history",{query:"велосипед",nextPage:false}),
+    step("openai",undefined,{},"Купили за 900. [[H1]]"),
+  ]);
+  const quote={role:"user" as const,conversationId:"old",rowId:"m",text:"Велосипед купили за 900",version:"a".repeat(64)};
+  records.set("old",{id:"old",title:"Вчера",createdAt:"now",updatedAt:"now",drafts:[],question:"",
+    rows:[{id:quote.rowId,role:quote.role,text:quote.text}]});
+  repo.readHistory=jest.fn(async function*(){yield {excerpts:[quote],incomplete:false};});
+  repo.readHistorySource=jest.fn(async()=>quote);
+  const reply=transport.getMockImplementation()!;
+  transport.mockImplementation(async(...args:any[])=>{
+    if(mode==="leave_app")store.dismissPrivateOverlays();
+    if(mode==="switch_chat")store.select("old");
+    if(mode==="exclude")await store.toggleHistoryExclusion("old");
+    if(mode==="delete")await store.remove("old");
+    return (reply as any)(...args);
+  });
+  try {
+    await store.initialize();
+    store.create();
+    const id=store.getSnapshot().activeId!;
+    store.setQuestion("За сколько купили велосипед?");
+    await store.send({...settings,allowHistory:true,id:"chosen"});
+    const last=store.getSnapshot().conversations.find(c=>c.id===id)!.rows.at(-1)!;
+    if(mode==="leave_app" || mode==="switch_chat") {
+      expect(last).toMatchObject({role:"assistant",text:expect.stringContaining("900")});
+      expect(last.historySources?.map(r=>r.rowId)).toEqual(["m"]);
+    } else expect(last).toMatchObject({role:"info",error:true});
   } finally {store.dispose();grant.mockRestore();}
 });
 
@@ -1793,7 +1826,6 @@ test.each(connections)("GAP-1 %s: batch payload binds the same request and redac
     expect(row?.text).toBe("1. Север переехал 1 мая [[S1:0-5]]\n2. Юг переехал 2 мая [[S2:0-6]]");
     expect(row?.articleReadReport).toMatchObject({kind:"cited_note_reads",selectedCount:2,
       entries:[{id:notes[0].id,version:4},{id:notes[1].id,version:4}]});
-    expect(row?.articlePage).toBeUndefined();
     expect(row?.memory?.map(n=>n.id).sort()).toEqual(notes.slice(0,2).map(n=>n.id));
     expect(JSON.stringify(transport.mock.calls)).not.toContain("Сосед");
     expect(JSON.stringify([transport.mock.calls,records.get(id),diagnostic.mock.calls])).not.toContain(marker);
@@ -1947,7 +1979,6 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
     const saved=parseConversation(JSON.stringify(records.get(id)))!;
     expect(saved.rows.at(-1)?.text).toContain("0,3 €");
     expect(saved.rows.at(-1)?.articleReadReport?.entries[0]).toMatchObject(ref);
-    expect(saved.rows.at(-1)?.articlePage).toBeUndefined();
     expect(transport.mock.calls[1][1].body).toContain("quantities");
     expect(transport.mock.calls[0][1].body).not.toContain("\"totals\"");
     expect(transport.mock.calls[1][1].body).toContain("\"totals\"");

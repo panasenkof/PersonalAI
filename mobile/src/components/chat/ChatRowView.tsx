@@ -35,7 +35,7 @@ function sourceParts(url: string) {
 export function ChatRowView({
   receiptDisabled, translucent, item, t, profile, photoResultCount, ready, busy, canSend, settings, movingRowId,
   onSaveReply, onOpenNote, onRetryRequest, onPhotoAction, photoRecovery,
-  onConfirmProposal, onDismissProposal, onUndoProposal, onContinueArticles, onOpenSource, onOpenHistory,
+  onConfirmProposal, onDismissProposal, onUndoProposal, onOpenSource, onOpenHistory,
 }: {
   receiptDisabled?:boolean;
   translucent?: boolean;
@@ -56,7 +56,6 @@ export function ChatRowView({
   onConfirmProposal: (rowId: string, target:object, selectedInboxIds?:readonly string[]) => void;
   onDismissProposal: (rowId: string, target:object) => void;
   onUndoProposal: (rowId: string, target:object) => void;
-  onContinueArticles: (rowId: string) => void;
   onOpenSource: (url: string) => void;
   onOpenHistory: (source:HistorySource) => void;
 }) {
@@ -152,19 +151,9 @@ export function ChatRowView({
             label={expanded?"Свернуть источники":"Ещё источники ("+(links.length-2)+")"}
             onPress={()=>setExpanded(value=>!value)} /> : null}
           </View> : null}
-        {item.role === "assistant" && item.articlePage ?
-          <Text style={{color:t.muted,fontSize:13,lineHeight:19}}>
-            {item.articlePage.topic || "ИИ"} · {item.articlePage.dateMode==="published"?"опубликовано":"сохранено"} {item.articlePage.startLocal} — {item.articlePage.endLocal}
-          </Text> : null}
         {item.role === "assistant" && !item.streaming && item.articleReadReport ?
           <ArticleReadSources report={item.articleReadReport} answerText={item.text}
             onOpen={(id,version)=>onOpenNote(id,undefined,{id,version})} /> : null}
-        {item.role === "assistant" && !item.streaming && item.articlePage?.nextCursor ?
-          <View style={{ alignSelf: "flex-start" }}>
-            <NebulaAction icon="chevron-down" label="Показать ещё" size="compact"
-              accessibilityLabel="Показать следующую страницу сохранённых материалов"
-              disabled={busy || !canSend} onPress={() => onContinueArticles(item.id)} />
-          </View> : null}
         {item.role==="assistant" && history.length ?
           <View style={{gap:2}}>
             <Text style={{color:t.muted,fontSize:12}}>Из прошлых бесед</Text>

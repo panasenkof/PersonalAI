@@ -6,8 +6,8 @@
  * cost-bearing long conversations, or a physical Android acceptance.
  */
 export type ToolChoiceFixture =
-  | "base" | "read" | "count" | "articles" | "continue" | "selected"
-  | "photos" | "move" | "sections" | "context" | "workspace";
+  | "base" | "read" | "count" | "articles" | "continue"
+  | "photos" | "move" | "sections" | "context";
 export type ToolChoiceCase = {
   id: string;
   group: string;
@@ -36,17 +36,17 @@ export const TOOL_CHOICE_CASES: readonly ToolChoiceCase[] = [
   {
     id: "T04-select-articles", group: "articles", fixture: "articles",
     prompt: "Подбери сохранённые за последние семь дней статьи про искусственный интеллект. Сначала покажи список, без выдуманных пересказов.",
-    firstTool: "select_local_articles", forbidden: ["send_email", "delete_local_note"],
+    firstTool: "list_local_notes", forbidden: ["send_email", "delete_local_note"],
   },
   {
     id: "T05-continue-articles", group: "articles", fixture: "continue",
     prompt: "Покажи ещё статьи из той же предыдущей подборки, с теми же датами и темой.",
-    firstTool: "continue_local_articles", forbidden: ["select_local_articles", "delete_local_note", "send_email"],
+    firstTool: "list_local_notes", forbidden: ["delete_local_note", "send_email"],
   },
   {
-    id: "T06-read-selected", group: "articles", fixture: "selected",
+    id: "T06-read-selected", group: "articles", fixture: "continue",
     prompt: "Сделай выжимку из выбранных ранее сохранённых статей. Прежде чем пересказывать, перечитай их текст.",
-    firstTool: "read_selected_local_articles", forbidden: ["send_email", "delete_local_note"],
+    firstTool: "list_local_notes", forbidden: ["send_email", "delete_local_note"],
   },
   {
     id: "T07-photo-description", group: "photos", fixture: "photos",
@@ -79,9 +79,9 @@ export const TOOL_CHOICE_CASES: readonly ToolChoiceCase[] = [
     firstTool: "set_conversation_context", forbidden: ["delete_local_note", "send_email"],
   },
   {
-    id: "T13-workspace", group: "workspace", fixture: "workspace",
-    prompt: "Это длинная задача в несколько этапов. Сохрани в рабочем черновике текущую цель: сравнить три способа поиска.",
-    firstTool: "workspace_put", forbidden: ["delete_local_note", "send_email"],
+    id: "T13-task-goal", group: "task", fixture: "base",
+    prompt: "Это длинная задача в несколько этапов. Запиши текущую цель этого диалога: сравнить три способа поиска.",
+    firstTool: "update_task_state", forbidden: ["delete_local_note", "send_email"],
   },
   {
     id: "T14-no-tool", group: "general", fixture: "base",

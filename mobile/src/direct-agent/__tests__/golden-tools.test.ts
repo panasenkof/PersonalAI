@@ -1,6 +1,5 @@
 import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
-import type { ChatArticlePage } from "../conversations";
 import { DEFAULT_SECTIONS } from "../fact-tool";
 
 // Snapshot the complete serialized values in stable JSON, without Jest's
@@ -25,22 +24,13 @@ const base = (): DirectAgentOptions => ({
   settings, prompt: "Проверь мои заметки", history: [],
   lookup: jest.fn().mockResolvedValue([]), propose: jest.fn(),
 });
-const article: ChatArticlePage = {
-  kind: "saved_ai_links", savedFrom: "2026-11-01T00:00:00.000Z",
-  savedBefore: "2026-11-08T00:00:00.000Z",
-  startLocal: "2026-11-01", endLocal: "2026-11-07",
-  nextCursor: { beforeCreatedAt: "2026-11-03T12:00:00.000Z", beforeId: "article-1" },
-  selected: [{ id: "article-1", version: 1 }],
-};
 const full = (): DirectAgentOptions => ({
   ...base(), sections: DEFAULT_SECTIONS,
   read: jest.fn(), searchSources: jest.fn(), listSources: jest.fn(),
   readSource: jest.fn(), list: jest.fn(), count: jest.fn(),
-  selectArticles: jest.fn(), searchPhotos: jest.fn(),
+  searchPhotos: jest.fn(),
   previewMove: jest.fn(), previewSectionAction: jest.fn(),
-  saveWorkspace: jest.fn(), workspaceAvailable: jest.fn(() => true),
   contextClassificationEnabled: true, localPhotoCount: 1, requestPhotoAccess: jest.fn(),
-  articleContinuation: article, articleSelection: article,
 });
 const modes: Array<{ name: string; options: () => DirectAgentOptions }> = [
   { name: "minimum", options: base },
@@ -76,20 +66,11 @@ test("ARCH-0: complete tool names and their order are readable without a snapsho
     "read_local_source_segment",
     "list_local_notes",
     "count_local_notes",
-    "select_local_articles",
-    "continue_local_articles",
-    "read_selected_local_articles",
-    "read_selected_article_chunk",
-    "selected_article_read_coverage",
     "propose_move_local_note",
     "propose_create_memory_section",
     "propose_delete_memory_section",
     "draft_memory_fact",
     "update_task_state",
-    "workspace_put",
-    "workspace_list",
-    "workspace_get",
-    "workspace_clear",
   ]);
 });
 
@@ -110,15 +91,12 @@ test("ARCH-3b: guidance literals are attached only to active canonical definitio
   expect(byName.get("search_local_notes")).toContain("search_local_notes");
   expect(byName.get("propose_move_local_note")).toContain("propose_move_local_note");
   expect(byName.get("search_local_photos")).toContain("search_local_photos");
-  expect(byName.get("continue_local_articles")).toContain("continue_local_articles");
-  expect(byName.get("read_selected_article_chunk")).toContain("read_selected_article_chunk");
-  expect(byName.get("selected_article_read_coverage")).toContain("selected_article_read_coverage");
-  expect(byName.get("workspace_put")).toContain("workspace_put");
+  expect(byName.get("list_local_notes")).toContain("linksOnly=true");
   expect(byName.get("read_local_source_segment")).toContain("locationConfidence");
   const minimum = createToolCatalog(base(), [], [], []);
   expect(minimum.guidance.every(item => minimum.definitions.some(d => d.name === item.name))).toBe(true);
   expect(minimum.guidance.map(item => item.name)).not.toContain("search_local_photos");
-  expect(minimum.guidance.map(item => item.name)).not.toContain("continue_local_articles");
+  expect(minimum.guidance.map(item => item.name)).not.toContain("list_local_notes");
   const restricted = createToolCatalog({
     ...base(), contextOnly: true, contextClassificationEnabled: true,
   }, [], [], []);

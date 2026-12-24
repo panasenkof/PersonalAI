@@ -1,15 +1,13 @@
-import { checkedPage } from "./helpers";
 import { calendarMentions } from "../../local-memory/temporal-claims";
 import type { DirectAgentOptions } from "../engine";
 import { sourceLabel, type UsedNote } from "../context";
 import type { MemorySnippet } from "../memory";
-import type { ChatNoteSource, ChatArticlePage, ChatMemoryRef } from "../conversations";
+import type { ChatNoteSource, ChatMemoryRef } from "../conversations";
 import type { ChatMoveProposal } from "../move-proposal";
 import type { ChatSectionProposal } from "../section-actions";
 import type { DuplicateCandidateGroup } from "../../local-memory/agent-catalog";
 import type { VerifiedDuplicateMergeRequest } from "../duplicate-merge-gate";
 import type { ContextCandidate } from "../conversation-context";
-import type { SavedArticleIntent } from "../article-selection";
 import { createArticleReadCoverage, type NoteReadOrigin } from "../article-read-coverage";
 import { createWebTools } from "../web-tools";
 import { beginTask,recordEvidence } from "../task-state";
@@ -93,86 +91,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   const fingerprint = (p: { title: string; body: string; section?: string; newSection?: string; kind?: string; person?: string; date?: string }) => JSON.stringify([p.title, p.body, p.section, p.newSection, p.kind, p.person, p.date]);
   const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n), n.id as string | undefined]));
   const proposalIds = new Set<string>();
-  // 9T1: one request/turn uses a fixed local calendar anchor; never an extra agent runtime.
-  const articleClock = new Date();
-  const articleRequests = new Set<string>();
-  // Retain the checked window and cursor in the encrypted conversation.
-  let persistedArticle: ChatArticlePage | undefined;
-  let articleFilterKey: string | undefined;
-  let articlePrefix:{id:string;version:number}[]|undefined;
-  let mixedArticleFilters = false;
-  let usedSelectedArticleTool = false;
-  async function readArticleSelection(
-    intent: SavedArticleIntent, cursor?: {beforeCreatedAt:string;beforeId:string},
-  ): Promise<Record<string, unknown>> {
-    const key = JSON.stringify([intent.topic,intent.dateMode,intent.savedFrom,intent.savedBefore,
-      cursor?.beforeCreatedAt??null,cursor?.beforeId??null]);
-    if (articleRequests.has(key)) return { error:"article_page_already_requested" };
-    articleRequests.add(key);
-    options.status?.("Выбираю сохранённые статьи");
-    const filterKey=JSON.stringify([intent.topic,intent.dateMode,intent.savedFrom,intent.savedBefore]);
-    const prior=persistedArticle || options.articleContinuation;
-    if(cursor && (!prior || !prior.nextCursor || prior.nextCursor.beforeId!==cursor.beforeId ||
-        prior.nextCursor.beforeCreatedAt!==cursor.beforeCreatedAt ||
-        JSON.stringify([prior.topic||"ai",prior.dateMode||"saved",prior.savedFrom,prior.savedBefore])!==filterKey))
-      return {error:"invalid_article_cursor"};
-    const anchor=cursor && !persistedArticle ? options.articleAnchor : undefined;
-    const initialPrefix=anchor?.prefix ?? (prior?.previous || prior?.partialOrder ? undefined : prior?.selected);
-    const previous=cursor ? (persistedArticle ? articlePrefix : initialPrefix) : undefined;
-    const page=await options.selectArticles!(intent,cursor && previous?.length ? {...cursor,previous}:cursor);
-    if(page.scope!=="standard_active_saved_links" || !Array.isArray(page.records) ||
-       page.records.length>8 || !Number.isSafeInteger(page.count) || page.count<page.records.length)
-      return {error:"invalid_article_reader_result"};
-    const checked=checkedPage(previous||[],page.records,page.hasMore,page.nextCursor?.beforeId,true);
-    if(!checked || (page.hasMore && page.nextCursor?.beforeCreatedAt!==checked.fresh.at(-1)?.createdAt))
-      return {error:"invalid_article_page_order"};
-    checked.added.forEach(trackNote);
-    const partialOrder=cursor && (persistedArticle ? persistedArticle.partialOrder : !anchor);
-    articlePrefix=partialOrder ? undefined : checked.records;
-    if (articleFilterKey !== undefined && articleFilterKey !== filterKey) mixedArticleFilters=true;
-    articleFilterKey=filterKey;
-    if (!mixedArticleFilters) {
-      persistedArticle={
-        kind:intent.topic==="ai" ? "saved_ai_links" : "saved_topic_links",
-        ...(intent.dateMode==="published" ? {dateMode:"published" as const} : {}),
-        ...(intent.topic==="ai" ? {} : {topic:intent.topic,queryTerms:intent.queryTerms}),
-        savedFrom:intent.savedFrom,savedBefore:intent.savedBefore,
-        startLocal:intent.startLocal,endLocal:intent.endLocal,
-        ...(page.nextCursor ? {nextCursor:page.nextCursor} : {}),
-        ...(partialOrder?{partialOrder:true as const}:anchor?{
-          previous:{version:1 as const,conversationId:anchor.conversationId,rowId:anchor.rowId,offset:anchor.prefix.length}
-        }:cursor && persistedArticle?.previous?{previous:persistedArticle.previous}:{}),
-        selected:cursor && persistedArticle?.selected ? [...persistedArticle.selected,...checked.added] : checked.added,
-      };
-    } else persistedArticle=undefined;
-    return {scope:page.scope,matchMode:page.matchMode,count:page.count,metadataCoverage:partialOrder || checked.fresh.length!==page.records.length ? "partial" : page.metadataCoverage||"partial",
-      records:checked.fresh.map(n=>({
-        id:n.id,version:n.version,title:n.title.slice(0,160),
-        section:n.section.slice(0,80),createdAt:n.createdAt,
-        ...(n.publicationDay ? {publicationDay:n.publicationDay} : {}),
-        ...(n.duplicateCount!==undefined ? {duplicateCount:n.duplicateCount} : {}),
-      })),
-      hasMore:page.hasMore,...(page.nextCursor ? {nextCursor:page.nextCursor} : {}),
-      ...(page.unknownPublicationCount!==undefined
-        ? {unknownPublicationCount:page.unknownPublicationCount} : {}),
-      selection:{topic:intent.topic,dateMode:intent.dateMode,fromLocal:intent.startLocal,
-        throughLocal:intent.endLocal,dateEvidence:intent.dateMode==="published"
-          ? "html_meta_source_claim" : "local_save_time"},
-      contentIncluded:false};
-  }
-
-  // Selection handles are already persisted by the encrypted conversation writer.
-  // Never accept a record ID supplied by the model for selection-specific tools.
-  const selectedArticleHandles = () => {
-    const selected=persistedArticle ? (persistedArticle.selected||[]) :
-      (options.articleSelection?.selected||[]);
-    if(!selected.length || selected.length>24 || selected.some(n=>!n ||
-        !/^[A-Za-z0-9:_-]{1,128}$/.test(n.id) ||
-        !Number.isSafeInteger(n.version) || n.version<1 ||
-        selected.filter(m=>m.id===n.id).length!==1)) return undefined;
-    return selected;
-  };
-  // Ordinary notes, batch selection and later chunks share the versioned reader
+  // Single notes, batches and later chunks share the versioned reader
   // and evidence contract. A chunk at the end is NOT proof earlier chunks were read.
   const verifiedNoteRead = async (
     handle:{id:string;version:number}, offset:number, budget:number,
@@ -219,7 +138,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     }
     return {...verified,readCoverage,...(linkAs?{linkAs}:{})};
   };
-  // Only the two authorized selectors supply handles. Every individual read
+  // Only the authorized list and search supply handles. Every individual read
   // has the same ACL, version, cancellation and evidence checks as a single note.
   async function verifiedBatch(chosen:{id:string;version:number}[],start:number,budget:number,
     {window,includeNoteTimes=false}:{window?:{from:string;before:string};includeNoteTimes?:boolean}={}) {
@@ -266,7 +185,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
     askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
-    articleClock,articleRequests,readArticleSelection,selectedArticleHandles,verifiedNoteRead,
+    verifiedNoteRead,
     get duplicateMergePreview(){return duplicateMergePreview;},
     set duplicateMergePreview(v:VerifiedDuplicateMergeRequest|undefined){duplicateMergePreview=v;},
     get movePreview(){return movePreview;},
@@ -281,10 +200,5 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
     set photoLookups(v:number){photoLookups=v;},
     get state(){return state;},
     set state(v:TaskState){state=v;},
-    get persistedArticle(){return persistedArticle;},
-    get mixedArticleFilters(){return mixedArticleFilters;},
-    set mixedArticleFilters(v:boolean){mixedArticleFilters=v;},
-    get usedSelectedArticleTool(){return usedSelectedArticleTool;},
-    set usedSelectedArticleTool(v:boolean){usedSelectedArticleTool=v;},
   };
 }

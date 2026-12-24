@@ -67,7 +67,7 @@ export class HistoryAccessError extends Error {
 export async function readApprovedHistory(options:DirectAgentOptions,room:number,prefetch=true) {
   const {provider,model,baseUrl,apiKey}=options.settings;
   const read=options.approvedHistory;
-  const current=()=>!options.signal?.aborted && options.transferAvailable?.()===true &&
+  const current=()=>!options.signal?.aborted &&
     options.settings.provider===provider && options.settings.model===model &&
     options.settings.baseUrl===baseUrl && options.settings.apiKey===apiKey;
   if (!read || !current()) return;
@@ -135,9 +135,9 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   return {text:(evidence?.text ?? "")+limit,links,protect:()=>guarded};
 }
 
-/** Pinned article continuations carry the authorization but no copied quote. */
+/** Every request of a turn with past conversations rechecks them. */
 export function protectHistoryTurn(guarded:DirectAgentOptions,options:DirectAgentOptions) {
-  // A revoked answer must not leave partial text, tool arguments or a durable scratchpad.
+  // A revoked answer must not leave partial text, tool arguments or a stored task goal.
   guarded.onText=undefined;
   guarded.onTaskState=undefined;
   guarded.confirmWeb=options.confirmWeb && (async request=>{

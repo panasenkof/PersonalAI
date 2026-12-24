@@ -2,7 +2,7 @@ import type { ChatArticleReadReport } from "./conversations";
 import { MAX_ORIGINALS_PER_NOTE } from "../media/kinds";
 
 /** 9B: Derived evidence for ONE agent turn. No new persistence, RAG or user memory.
- * A new turn must re-read canonical sources; workspace drafts do not certify reads. */
+ * A new turn must re-read canonical sources. */
 export type ArticleSelectionHandle = { id:string; version:number };
 export type VerifiedArticleSpan = { startChar:number; endChar:number };
 type PdfCoverage = {

@@ -41,7 +41,7 @@ test("serverless requests always provide memory tools and keep web off until ena
   expect(body.store).toBe(false);
   // gpt-4.1-mini is not a reasoning model: OpenAI rejects reasoning.encrypted_content for it.
   expect(body.include).not.toContain("reasoning.encrypted_content");
-  expect(body.max_output_tokens).toBe(4000);
+  expect(body.max_output_tokens).toBe(16_000);
   expect(body.tools.map((tool: any) => tool.name)).toEqual(["search_local_notes", "draft_memory_fact", "update_task_state"]);
   expect(request.mock.calls[0][1].headers.Authorization).toBe("Bearer test-key-only");
   expect(JSON.stringify(body)).not.toContain("test-key-only");
@@ -150,7 +150,7 @@ test("OpenAI-compatible API uses Chat Completions, not proprietary Responses too
   expect(result.text).toBe("Привет");
   expect(response.mock.calls[0][0]).toBe("https://llm.example.net/v1/chat/completions");
   const body = JSON.parse(response.mock.calls[0][1].body);
-  expect(body).toMatchObject({ model: "vendor/my-model", max_tokens: 4000 });
+  expect(body).toMatchObject({ model: "vendor/my-model", max_tokens: 16_000 });
   expect(body).not.toHaveProperty("include");
   expect(body).not.toHaveProperty("store");
   expect(body.tools).toContainEqual(expect.objectContaining({ type: "function" }));
@@ -325,7 +325,7 @@ test("reasoning models keep encrypted reasoning state and a larger budget", asyn
   await start({ model: "gpt-5-mini" }, request);
   const body = JSON.parse(request.mock.calls[0][1].body);
   expect(body.include).toContain("reasoning.encrypted_content");
-  expect(body.max_output_tokens).toBe(8000);
+  expect(body.max_output_tokens).toBe(32_000);
 });
 
 test("an answer cut by the output limit is kept with a note instead of an error", async () => {
@@ -388,7 +388,7 @@ test("legacy tool names still work, model-selected destinations are ignored", as
   await start({}, request, { propose });
   expect(propose).toHaveBeenCalledWith({ title: "Аня", body: "Сестра, день рождения 3 мая" });
   const tool = JSON.parse(request.mock.calls[0][1].body).tools.find((t: any) => t.name === "draft_memory_fact");
-  expect(tool.parameters.required).toEqual(["title", "body", "kind", "person", "date"]);
+  expect(tool.parameters.required).toEqual(["title", "body", "copyFrom", "copyTo", "kind", "person", "date"]);
   expect(tool.parameters.properties.kind.enum).not.toContain("document");
   expect(tool.parameters.properties.section).toBeUndefined();
   const system = JSON.parse(request.mock.calls[0][1].body).input[0].content;
@@ -521,7 +521,7 @@ test("list/count schemas are strict OpenAI functions with nullable optional filt
   const counts = tools.find((x: any) => x.name === "count_local_notes");
   const lists = tools.find((x: any) => x.name === "list_local_notes");
   const filter=["query","collectionId","queryTerms","includeDescendants","knownBefore","savedFrom","savedBefore",
-    "publicationFrom","publicationBefore","unknownPublicationOnly"];
+    "publicationFrom","publicationBefore","linksOnly","unknownPublicationOnly"];
   expect(counts.parameters.required).toEqual(filter);
   expect(lists.parameters.required).toEqual([...filter,"periodFrom","periodBefore","readPage","limit","beforeUpdatedAt","beforeCreatedAt","beforeId"]);
   expect(lists.parameters.properties.readPage.type).toEqual(["boolean","null"]);
@@ -541,16 +541,11 @@ test("list/count schemas are strict OpenAI functions with nullable optional filt
 
 test("9C: model tool loop returns host-verified read provenance with its answer",async()=>{
   const transport=jest.fn()
-    .mockResolvedValueOnce(toolResponse("read_selected_local_articles",
-      {startIndex:0,count:2,charsPerNote:1000},"read_1"))
-    .mockResolvedValueOnce(toolResponse("selected_article_read_coverage",{},"coverage_1"))
-    .mockResolvedValueOnce(final("Первый материал [[S1:0-10]], второй — только ссылка [[S2:0-10]]."));
-  const articleSelection={
-    kind:"saved_topic_links",topic:"космос",queryTerms:["космос"],
-    savedFrom:"2026-10-31T00:00:00.000Z",savedBefore:"2026-11-07T00:00:00.000Z",
-    startLocal:"2026-10-31",endLocal:"2026-11-06",
-    selected:[{id:"source-a",version:2},{id:"source-b",version:3}],
-  };
+    .mockResolvedValueOnce(toolResponse("list_local_notes",{query:"космос",linksOnly:true,readPage:true},"read_1"))
+    .mockResolvedValueOnce(final("Первый материал [[N1:0-10]], второй сохранён только ссылкой."));
+  const records=[{id:"source-a",version:2,createdAt:"2026-11-06"},{id:"source-b",version:3,createdAt:"2026-11-05"}];
+  const list=jest.fn(async()=>({scope:"standard_active_notes",records,hasMore:false,contentIncluded:false,
+    metadataCoverage:"complete_for_filter"}));
   const read=jest.fn(async(id:string,version:number,offset=0,budget=1000)=>{
     const body=id==="source-b"?"https://example.org/original":"Статья с сохранёнными фактами";
     const content=body.slice(offset,offset+budget),end=offset+content.length;
@@ -558,34 +553,15 @@ test("9C: model tool loop returns host-verified read provenance with its answer"
       offset,totalChars:body.length,hasMore:end<body.length,
       evidence:{recordId:id,recordVersion:version,startChar:offset,endChar:end,coverage:"complete"}};
   });
-  const result=await start({},transport,{
-    prompt:"Сделай выжимку из выбранных статей",
-    articleSelection,selectArticles:jest.fn(),read,
-  });
-  expect(result.text).toBe("Первый материал [[S1:0-10]], второй — только ссылка [[S2:0-10]].");
+  const result=await start({},transport,{prompt:"Сделай выжимку из сохранённых статей",list,read,verifyNotes:jest.fn()});
+  expect(result.text).toBe("Первый материал [[S1:0-10]], второй сохранён только ссылкой.");
   expect(read).toHaveBeenCalledTimes(2);
-  expect(result.articleReadReport).toMatchObject({
-    kind:"selected_saved_note_reads",selectedCount:2,
-    entries:[
-      {id:"source-a",version:2,status:"complete_saved_note_text",
-        title:"Первый материал",
-        ranges:[{startChar:0,endChar:"Статья с сохранёнными фактами".length}]},
-      {id:"source-b",version:3,status:"link_only",title:"Ссылка",
-        ranges:[{startChar:0,endChar:"https://example.org/original".length}]},
-    ],
-  });
-  expect(result.articlePage?.selected).toEqual(articleSelection.selected);
-  const {articleCitationCounts}=require("../article-citations");
-  expect(articleCitationCounts(result.text,result.articleReadReport)).toEqual({
-    valid:1,invalid:1,
-  });
-  const next=JSON.parse(transport.mock.calls[2][1].body);
-  expect(next.input).toContainEqual(expect.objectContaining({
-    type:"function_call_output",call_id:"coverage_1",
-    output:expect.stringContaining('"linkOnlyCount":1'),
-  }));
-  expect(result.taskState?.evidence?.some(e=>e.tool==="selected_article_read_coverage"))
-    .toBe(false);
+  expect(result.articleReadReport).toMatchObject({kind:"cited_note_reads",selectedCount:1,entries:[
+    {id:"source-a",version:2,status:"complete_saved_note_text",title:"Первый материал",
+      ranges:[{startChar:0,endChar:"Статья с сохранёнными фактами".length}]}]});
+  const next=JSON.parse(transport.mock.calls[1][1].body);
+  expect(next.input).toContainEqual(expect.objectContaining({type:"function_call_output",call_id:"read_1",
+    output:expect.stringContaining('"linkOnlyCount":1')}));
 });
 
 test("model tool call proposes dialogue context without extra classifier or memory write",async()=>{

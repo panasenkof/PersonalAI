@@ -21,9 +21,8 @@ import type { DiagnosticTrace } from "./diagnostics";
 import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_TOKENS, MAX_USER_PROMPT_CHARS, TRUNCATED_NOTE, isReasoningModel, validateModelCallLimit } from "./limits";
 import type { MemorySnippet, NoteProposal } from "./memory";
 
-import type { SavedArticleIntent, SavedArticleShortlist } from "./article-selection";
 import type { MemorySection } from "./fact-tool";
-import type { ChatNoteSource, ChatArticlePage, ChatArticleReadReport, ChatMemoryRef, HistoryExcerpt, HistorySource } from "./conversations";
+import type { ChatNoteSource, ChatArticleReadReport, ChatMemoryRef, HistoryExcerpt, HistorySource } from "./conversations";
 import type { ChatMoveProposal, MoveRequest } from "./move-proposal";
 import type { InboxTriageApproval, InboxTriagePage } from "./inbox-triage";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
@@ -41,7 +40,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   historySources?: HistorySource[]; historyCitations?: number[]; noteSources?:ChatNoteSource[];
   awaitingClarification?: boolean;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
-  taskState?: TaskState; proposalIds?: string[]; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+  taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposal?: import("./note-correction").CorrectionProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
@@ -69,17 +68,11 @@ export type DirectAgentOptions = {
   /** Undefined result until a count or page (including an empty one) is used. */
   verifyCatalog?: ()=>Promise<void>|undefined;
   noteSources?: ChatNoteSource[];
-  /** Only the explicitly selected, reauthorized article page may supply these. */
-  articleSources?: HistorySource[];
   attachments?: ChatAttachment[];
   /** Restricted imports and document synthesis skip personal-memory prefetch. */
   skipLocalMemory?: boolean;
   taskState?: TaskState;
   onTaskState?: (state: TaskState) => void;
-  /** Host confirms local active profile is unlocked; workspace never bypasses AppLock. */
-  workspaceAvailable?: () => boolean;
-  /** Durable serialized commit through the current conversation SQLCipher writer. */
-  saveWorkspace?: (state: TaskState) => Promise<void>;
   pendingNotes?: Array<NoteProposal & { id: string }>;
   /** Links of the sources shown under earlier answers of this conversation,
    * newest answer first: «открой первую ссылку» means the first of them. */
@@ -130,15 +123,6 @@ export type DirectAgentOptions = {
     extractionId: string, segmentId: string, offset?: number, budget?: number) => Promise<Record<string, unknown>>;
   list?: (options: NotePageOptions, previous?:CatalogHandle[]) => Promise<Record<string, unknown>>;
   count?: (options: NoteFilter) => Promise<Record<string, unknown>>;
-  /** Persisted authorized article cursor from this conversation, not model text. */
-  keepArticleScope?:boolean;
-  articleContinuation?: ChatArticlePage;
-  /** Host-only link and verified row order. Never accepted from model arguments. */
-  articleAnchor?:{conversationId:string;rowId:string;prefix:CatalogHandle[]};
-  /** Selected source handles from the preceding article list; raw text is never copied to chat state. */
-  articleSelection?: ChatArticlePage;
-  /** 9T1: read-only selection via existing SQLCipher article reader, scoped by the host. */
-  selectArticles?: (intent: SavedArticleIntent, cursor?: { beforeCreatedAt: string; beforeId: string; previous?:CatalogHandle[] }) => Promise<SavedArticleShortlist>;
   propose: (note: NoteProposal, photoNumbers?: number[]) => string | void;
   /** Stage locally until a source-checked reply, without publishing or writing. */
   stageHistoryDraft?: (note:NoteProposal, photoNumbers?:number[])=>string;

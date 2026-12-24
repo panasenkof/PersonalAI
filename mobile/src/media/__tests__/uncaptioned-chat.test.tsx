@@ -65,7 +65,7 @@ test("X016: the user bubble shows the attachment without an empty line or a subs
     t,item:{id:"row",viewKey:"row",role:"user",text:"",attachments},
     profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
     onSaveReply:noop,onOpenNote:noop,onRetryRequest:noop,onPhotoAction:noop,
-    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onOpenSource:noop,onOpenHistory:noop,
   };
   const ui=render(<ChatRowView {...props}/>);
   expect(ui.getByLabelText("Вложения сообщения")).toBeTruthy();
@@ -159,7 +159,7 @@ test("D04: a parent report keeps the event link and every checked version on nav
         entries:[{id:"n",selectedIndex:0,title:"Рассада",version:3,status:"complete_saved_note_text",verifiedChars:6}]}},
     profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
     onSaveReply:noop,onOpenNote:open,onRetryRequest:noop,onPhotoAction:noop,
-    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onOpenSource:noop,onOpenHistory:noop,
   };
   const ui=render(<ChatRowView {...props}/>);
   fireEvent.press(ui.getByLabelText("Открыть запись Окно"));
@@ -183,7 +183,7 @@ test("opened attachment ranges keep distinct locators when they share the same p
     t,item:{id:"row",viewKey:"row",role:"assistant",text:"Два фрагмента",memory:links},
     profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
     onSaveReply:noop,onOpenNote:open,onRetryRequest:noop,onPhotoAction:noop,
-    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:noop,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onOpenSource:noop,onOpenHistory:noop,
   };
   const ui=render(<ChatRowView {...props}/>);
   links.forEach(({id,version,segment,range},index)=>{
@@ -203,7 +203,7 @@ test("X017: only cited messages open their own originals. Suppress empty groups 
         entries:[{id:"n",selectedIndex:0,title:"Окно",version:3,status:"complete_saved_note_text",verifiedChars:6}]}},
     profile:"guest",photoResultCount:1,ready:true,busy:false,canSend:true,settings:null,
     onSaveReply:noop,onOpenNote:noop,onRetryRequest:noop,onPhotoAction:noop,
-    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onContinueArticles:noop,onOpenSource:noop,onOpenHistory:open,
+    onConfirmProposal:noop,onDismissProposal:noop,onUndoProposal:noop,onOpenSource:noop,onOpenHistory:open,
   };
   const ui=render(<ChatRowView {...props}/>);
   expect(ui.queryByText("Из памяти")).toBeNull();

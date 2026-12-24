@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 ﻿import { AppendNoteAttachments } from "../media/AppendNoteAttachments";
 import { Hint } from "../setup/Hint";
 import { useNavigation, usePreventRemove, useRoute } from "@react-navigation/native";
@@ -614,7 +615,7 @@ const [termsOpen, setTermsOpen] = useState(false);
         {!body && extractedText ? <NebulaAction icon="file-text" label="Вставить распознанный текст" size="compact"
           onPress={() => setBody(extractedText)} /> : null}
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: nebulaSpacing.sm }}>
-          <VoiceInput value={body} onChange={value => { setBeforeAi(null); setBody(value); }} maxLength={60000}
+          <VoiceInput value={body} onChange={value => { setBeforeAi(null); setBody(value); }} maxLength={MAX_NOTE_BODY_CHARS}
             disabled={busy || aiOpen} onActiveChange={setVoiceActive} onError={setError} />
           <Text style={{ color: t.muted, marginRight: nebulaSpacing.sm }}>Диктовка</Text>
           <Pressable testID="note-ai-edit-action" accessibilityRole="button" accessibilityLabel="Изменить заметку с ИИ"

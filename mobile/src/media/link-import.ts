@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import { fetch as nativeFetch } from 'expo/fetch';
 import { File, Directory, Paths, FileMode } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
@@ -278,7 +279,7 @@ export async function importLink(raw: string, signal?: AbortSignal): Promise<{ f
         if (failure) throw new Error(failure);
       }
       const content = page ? page.text : rawText;
-      if (!content.trim() || content.length > 60_000) throw new Error('Текст пуст или длиннее 60 000 символов. Сохраните нужный фрагмент вручную.');
+      if (!content.trim() || content.length > MAX_NOTE_BODY_CHARS) throw new Error('Текст пуст или длиннее 200 000 символов. Сохраните нужный фрагмент вручную.');
       // Page-level metadata must never be attributed to an individual
       // Telegram post. No guessed source author/date. Media in the post is
       // NOT downloaded; public HTML extraction is always partial coverage.

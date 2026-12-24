@@ -131,7 +131,7 @@ test("ordered trace identifies build, missing content, redaction and truncation"
   const trace=diagnosticTrace("alpha","chat","turn");
   trace("turn.start",{maxOutputTokens:4000,accessToken:123,outputTokens:"SECRET"},
     {prompt:'{"api_key":"HIDDEN","password":"one more HIDDEN"} '+ "а".repeat(6000)});
-  trace("agent.tools_available",{names:Array(25).fill("safe")});
+  trace("agent.tools_available",{names:Array(65).fill("safe")});
   trace("turn.completed",{answerPolicy:"protected"},{answer:"HIDDEN"});
   const [file]=await listDiagnosticFiles("alpha");
   const raw=mockFileContents.get(path(file.name))!;

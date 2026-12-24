@@ -1,5 +1,5 @@
 import type { DirectAgentOptions } from "../engine";
-import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, factProposal } from "../fact-tool";
+import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, copiedBody, factProposal } from "../fact-tool";
 import { validMoveProposal } from "../move-proposal";
 import { verifyDuplicateMergeRequest } from "../duplicate-merge-gate";
 import { validSectionProposal, type ChatSectionProposal } from "../section-actions";
@@ -158,6 +158,10 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
     }},
     required:[...FACT_TOOL_PARAMETERS.required,"photoNumbers"],
   } : FACT_TOOL_PARAMETERS;
+  // Only what the owner sent in this chat: typed text and text files, latest first.
+  const ownerTexts=()=>[{content:options.prompt,attachments:options.attachments},
+    ...options.history.filter(t=>t.role==="user").reverse()].flatMap(t=>
+      [t.content,...(t.attachments||[]).filter(f=>f.kind==="text").map(f=>f.data)]);
   const draft:ToolSpec={
     definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
       (count ? " Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»." : "") +
@@ -170,7 +174,9 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
           numbers.length>count || (!numbers.length && count && !options.previousPhotos) ||
           numbers.some(n=>!Number.isInteger(n) || !all.includes(n)) || new Set(numbers).size!==numbers.length)
         return {error:"invalid_photo_selection"};
-      const proposal=factProposal(args);
+      const copied=copiedBody(args,ownerTexts());
+      if (copied && "error" in copied) return copied;
+      const proposal=factProposal(copied ? {...args,...copied} : args);
       const subset=numbers.length!==count || numbers.some((n,i)=>n!==i+1);
       const key=turn.fingerprint(proposal)+(subset ? JSON.stringify(numbers) : "");
       const duplicate=turn.pending.has(key);
@@ -188,6 +194,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       if (proposalId) turn.proposalIds.add(proposalId);
       return {status:"awaiting_user_confirmation",saved:false,...(duplicate?{duplicate:true}:{}),
         ...(proposalId?{proposalId}:{}),...(textSource?{file:"text_only"}:{}),
+        ...(copied ? {copied:{chars:proposal.body.length,start:proposal.body.slice(0,80),end:proposal.body.slice(-80)}} : {}),
         ...(numbers.length?{photos:"owner_opt_in",photoNumbers:numbers}:{})};
     },
     verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false ? "pending_confirmation" : "failed",

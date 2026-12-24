@@ -318,11 +318,11 @@ test("a checkpoint across multiple chats cannot overwrite a reply completed whil
 test("an overlong pasted note is rejected before sending and the unsent text stays editable", async () => {
   const { repo } = repository(); const runner = jest.fn(); const store = new DirectChatStore("guest", repo, runner);
   await store.initialize();
-  const prompt = "Рецепт ".repeat(3500);
+  const prompt = "Рецепт ".repeat(15_000);
   store.setQuestion(prompt);
   await store.send(settings);
   expect(runner).not.toHaveBeenCalled();
-  expect(store.getSnapshot().error).toContain("24 000");
+  expect(store.getSnapshot().error).toContain("100 000");
   expect(store.getSnapshot().conversations[0].question).toBe(prompt);
   expect(store.getSnapshot().conversations[0].rows).toHaveLength(0);
   store.dispose();
@@ -505,7 +505,7 @@ test('external Share appends atomically to the current draft without model invoc
   const file={id:'share',name:'x.txt',kind:'text' as const,mime:'text/plain',data:'File',size:12};store.setQuestion('Мой черновик');
   store.sharedDraft(id,'https://example.org',[file]);expect(store.getSnapshot().conversations[0].question).toBe('Мой черновик');
   store.appendSharedDraft(id,'https://example.org',[file]);await store.checkpoint();expect(records.get(id)?.question).toBe('Мой черновик\n\nhttps://example.org');expect(records.get(id)?.attachments).toHaveLength(1);expect(runner).not.toHaveBeenCalled();expect(saveApprovedNote).not.toHaveBeenCalled();
-  const before=JSON.stringify(store.getSnapshot());expect(()=>store.appendSharedDraft(id,'x'.repeat(24000),[])).toThrow('24 000');expect(()=>store.appendSharedDraft(id,'new',Array(3).fill(file))).toThrow('3 файлов');expect(JSON.stringify(store.getSnapshot())).toBe(before);
+  const before=JSON.stringify(store.getSnapshot());expect(()=>store.appendSharedDraft(id,'x'.repeat(100_000),[])).toThrow("100 000");expect(()=>store.appendSharedDraft(id,'new',Array(3).fill(file))).toThrow('3 файлов');expect(JSON.stringify(store.getSnapshot())).toBe(before);
   store.create();expect(()=>store.appendSharedDraft(id,'late',[])).toThrow('недоступен');store.dispose();
 });
 

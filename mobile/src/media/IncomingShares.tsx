@@ -1,3 +1,4 @@
+import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import { memoryErrorMessage } from "../local-memory/errors";
 import React, { useEffect, useRef } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
@@ -18,7 +19,7 @@ export async function receiveShares(profile: string, payloads: Sharing.SharePayl
   for (const payload of payloads) {
     if (signal?.aborted || !localMemorySessionUnlocked()) throw new Error('Разблокируйте приложение для завершения приёма.');
     const text = payload.shareType === 'text' || payload.shareType === 'url';
-    if (!payload.value || (text && payload.value.length > 60_000)) throw new Error('Пустой или слишком длинный входящий текст (максимум 60 000 символов).');
+    if (!payload.value || (text && payload.value.length > MAX_NOTE_BODY_CHARS)) throw new Error('Пустой или слишком длинный входящий текст (максимум 200 000 символов).');
     let stage = 'SHARE-HASH';
     let staged: File | undefined;
     try {

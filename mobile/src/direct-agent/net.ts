@@ -21,9 +21,9 @@ export type Timeouts = {
   /** The whole call. */
   totalMs: number;
 };
-export const DEFAULT_TIMEOUTS: Timeouts = { connectMs: 25_000, idleMs: 60_000, totalMs: 240_000 };
+export const DEFAULT_TIMEOUTS: Timeouts = { connectMs: 25_000, idleMs: 60_000, totalMs: 480_000 };
 /** Reasoning models may stay silent for minutes before the first token. */
-export const REASONING_TIMEOUTS: Timeouts = { connectMs: 25_000, idleMs: 180_000, totalMs: 360_000 };
+export const REASONING_TIMEOUTS: Timeouts = { connectMs: 25_000, idleMs: 180_000, totalMs: 600_000 };
 /** Web search and other short helper requests. */
 export const SHORT_TIMEOUTS: Timeouts = { connectMs: 12_000, idleMs: 12_000, totalMs: 12_000 };
 
