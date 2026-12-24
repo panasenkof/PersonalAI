@@ -77,18 +77,22 @@ test("R1: only authored text can be proposed, all supporting versions must still
     const note=await create("юг");
     const other=await create("резерв");
     const sources=[{id:note.id,version:1},{id:other.id,version:1}];
-    const req={...sources[0],startChar:0,endChar:2,original:"юг",replacement:"север"};
-    for(const delta of [{version:2},{startChar:4,endChar:6},{original:"Юг"},{replacement:"юг"},
+    const req={startChar:0,endChar:2,original:"юг",replacement:"север"};
+    const ask=(passage:object,extra:object={},from=sources)=>inspectCorrection(repo,{...from[0],passage,...extra},from);
+    expect(await ask(req,{version:2})).toEqual({rejected:"not_editable"});
+    expect(await ask({...req,replacement:"юг"})).toEqual({rejected:"nothing_changed"});
+    for(const delta of [{startChar:4,endChar:6},{original:"Юг"},
       {replacement:"  "},{replacement:"юг\u202eзапад"},{replacement:"a".repeat(401)}])
-      expect(await inspectCorrection(repo,{...req,...delta},sources)).toBeUndefined();
+      expect(await ask({...req,...delta})).toEqual({rejected:"not_editable"});
     const imported=await create("юг","telegram-saved");
     const repeated=await create("ф".repeat(90));
     const url=await create("https://example.org/юг");
     const ambiguous=await create("А — юг. Б — юг.");
-    for(const [record,original,startChar] of [[imported,"юг",0],[repeated,"фф",34],[url,"юг",20],[ambiguous,"юг",4]] as const)
-      expect(await inspectCorrection(repo,{...req,id:record.id,original,startChar,endChar:startChar+2},
-        [{id:record.id,version:1}])).toBeUndefined();
-    const preview=await inspectCorrection(repo,req,sources);
+    for(const [record,original,startChar,rejected] of [[imported,"юг",0,"not_editable"],[repeated,"фф",34,"quote_repeated"],
+      [url,"юг",20,"not_editable"],[ambiguous,"юг",4,"quote_repeated"]] as const)
+      expect(await ask({...req,original,startChar,endChar:startChar+2},{},[{id:record.id,version:1}])).toEqual({rejected});
+    expect(await inspectCorrection(repo,{...sources[0],newTitle:"Север"},sources)).toEqual({rejected:"no_title"});
+    const preview=await ask(req);
     expect(preview.change).toMatchObject(req);
     await repo.reviseEntity(other.id,1,{body:"новый резерв"},"Изменено основание");
     await expect(repo.correctNote(preview.change,()=>true,preview.sources)).rejects.toThrow();
@@ -147,5 +151,42 @@ test.each([["17","19"],["19","17"]])("X005: first approved hour %s wins across c
     await expect(reopened.correctNote({...change,replacement:late},()=>true)).rejects.toThrow();
     expect(await reopened.entity(item.id)).toMatchObject({record_version:2,payload:{body:"Время "+first+":00"}});
     expect(await reopened.revisions("entity",item.id)).toHaveLength(1);
+  }finally{db.close();}
+});
+
+test.each([
+  ["ТО Шкоды — 12 400 ₽","В мае заплатил 12 400 ₽","12 400","14 200","ТО Шкоды — 14 200 ₽",true],
+  ["Резина у Олега","Летняя резина лежит у Олега","у Олега","в гараже","Резина в гараже",false],
+])("title and text change together, one undo restores both after reopening (%s)",async(title,body,original,replacement,after,mirrored)=>{
+  const {inspectCorrection}=require("../../direct-agent/note-correction");
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const payload={...(mirrored?{title}:{}),body,custom:1};
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",title,source_kind:"user",source_ref:"device",payload});
+    const source={id:item.id,version:1},startChar=body.indexOf(original);
+    const passage={startChar,endChar:startChar+original.length,original,replacement};
+    const preview=await inspectCorrection(repo,{...source,passage,newTitle:" "+after+" "},[source]);
+    expect(preview.change.title).toEqual({before:title,after});
+    for(const bad of [{before:"другой",after},{before:title,after:title},{before:title,after:""},{before:title,after:"я".repeat(161)}])
+      await expect(repo.correctNote({...preview.change,title:bad},()=>true)).rejects.toThrow();
+    expect(await repo.revisions("entity",item.id)).toHaveLength(0);
+    const saved=await repo.correctNote(preview.change,()=>true,preview.sources);
+    const next=body.replace(original,replacement);
+    expect(await repo.entity(item.id)).toMatchObject({title:after,record_version:2,
+      payload:{...payload,...(mirrored?{title:after}:{}),body:next}});
+    const reopened=new SqliteMemoryRepository(db as never);
+    expect(await reopened.revisions("entity",item.id)).toHaveLength(1);
+    await reopened.correctNote({id:item.id,collectionId:c.id,version:2,undoRevision:saved.revisionId},()=>true);
+    expect(await reopened.entity(item.id)).toMatchObject({title,record_version:3,payload});
+    // The stale value may remain in the title alone.
+    const now={id:item.id,version:3};
+    expect(await inspectCorrection(reopened,{...now,newTitle:title},[now])).toEqual({rejected:"nothing_changed"});
+    const only=await inspectCorrection(reopened,{...now,newTitle:after},[now]);
+    const second=await reopened.correctNote(only.change,()=>true,only.sources);
+    expect(await reopened.entity(item.id)).toMatchObject({title:after,record_version:4,payload:{body}});
+    await expect(reopened.correctNote(only.change,()=>true)).rejects.toThrow("stale_memory_version");
+    await reopened.correctNote({id:item.id,collectionId:c.id,version:4,undoRevision:second.revisionId},()=>true);
+    expect(await reopened.entity(item.id)).toMatchObject({title,record_version:5,payload});
   }finally{db.close();}
 });
