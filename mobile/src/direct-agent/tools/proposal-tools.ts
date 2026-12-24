@@ -158,10 +158,10 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
     }},
     required:[...FACT_TOOL_PARAMETERS.required,"photoNumbers"],
   } : FACT_TOOL_PARAMETERS;
-  // Only what the owner sent in this chat: typed text and text files, latest first.
-  const ownerTexts=()=>[{content:options.prompt,attachments:options.attachments},
-    ...options.history.filter(t=>t.role==="user").reverse()].flatMap(t=>
-      [t.content,...(t.attachments||[]).filter(f=>f.kind==="text").map(f=>f.data)]);
+  // Only the owner's original text, never host notices or assistant replies.
+  const ownerTexts=()=>[{content:options.prompt,attachments:options.attachments,ownerTextChars:undefined},
+    ...options.history.filter(t=>t.role==="user")].flatMap(t=>
+      [t.content.slice(0,t.ownerTextChars),...(t.attachments||[]).filter(f=>f.kind==="text").map(f=>f.data)]);
   const draft:ToolSpec={
     definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
       (count ? " Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»." : "") +
