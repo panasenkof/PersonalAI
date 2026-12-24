@@ -28,6 +28,7 @@ import { useDirectChat } from "../direct-agent/ChatContext";
 import { canRetryTurn, hasConversationContent } from "../direct-agent/chat-store";
 import { anonymousLocalAllowed, loadDirectConnections } from "../direct-agent/settings";
 import type { DirectAgentSettings } from "../direct-agent/settings";
+import { useTransferPrompts } from "../direct-agent/transfer-prompts";
 import type { RootStackParams } from "../navigation";
 import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals";
 import { DialogueLight } from "../design/nebula/DialogueLight";
@@ -49,6 +50,8 @@ import { NebulaHomeThemeProvider, useTheme } from "../theme";
 import { useDraftNormalization } from "../direct-agent/use-draft-normalization";
 import { prepareAssistantReplyNote } from "../direct-agent/chat-response-note";
 import { planDialogueSummary, type DialogueSummaryScope } from "../direct-agent/dialogue-summary";
+const SEARCH_SERVICE = {deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"};
+
 export function HomeScreen() {
   return <NebulaHomeThemeProvider><NebulaHomeContent /></NebulaHomeThemeProvider>;
 }
@@ -158,6 +161,7 @@ function NebulaHomeContent() {
   }, [profile, store]));
   const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
   const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && !needsSetup);
+  const photoPrompt = useTransferPrompts(profile || "") !== "none";
   const draftImageSupport = settings ? imageCapability(settings,active?.attachments || []) : "no-images";
   const example=store.exampleText?.();
   const question = example ?? active?.question ?? "";
@@ -442,8 +446,14 @@ function NebulaHomeContent() {
         onOpenHistory={source=>{void store.openSource(source);}}
         onOpenSource={url => { void Linking.openURL(url).catch(() => setNotice("Не удалось открыть ссылку.")); }}
       />}
-      ListFooterComponent={compactDraft || editing.length ? null :
-        <ChatDraftFooter drafts={drafts} {...draftActions} onEdit={id => setEditingIds([id])} />}
+      ListFooterComponent={<>
+        {active?.webSent?.map((sent,i) => <Text key={i} selectable accessibilityLiveRegion="polite"
+          style={{color:t.muted,fontSize:13,lineHeight:19}}>
+          {(sent.kind === "read" ? "Страница открыта через " : "Запрос отправлен в ") + SEARCH_SERVICE[sent.provider] + ": " + sent.value}
+        </Text>)}
+        {compactDraft || editing.length ? null :
+          <ChatDraftFooter drafts={drafts} {...draftActions} onEdit={id => setEditingIds([id])} />}
+      </>}
     />
     {viewport.showJumpToLatest ? <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, bottom: nebulaSpacing.sm, zIndex: 4, alignItems: "center" }}>
       <Pressable testID="chat-jump-to-latest" accessibilityRole="button"
@@ -473,7 +483,7 @@ function NebulaHomeContent() {
           : transferApproval.kind === "builtin"
           ? "Разрешить OpenAI поиск для этого ответа? Передадим только текст ниже. Сервис сам составит поисковые запросы. Проверьте, нет ли в тексте личных данных."
           : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
-            " в " + ({deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"})[transferApproval.provider] + "?"}
+            " в " + SEARCH_SERVICE[transferApproval.provider] + "?"}
       </Text>
       <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
         {transferApproval.value}
@@ -520,7 +530,7 @@ function NebulaHomeContent() {
     {firstWrite.sheet}
     <ChatComposer t={t}
       pickingAttachment={pickingAttachment} audioPreparing={audioPreparing}
-      draftImageSupport={draftImageSupport} failedFiles={failedFiles}
+      draftImageSupport={draftImageSupport} photoPrompt={photoPrompt} failedFiles={failedFiles}
       ready={ready} busy={busy} dictating={dictating} cameraBusy={cameraBusy}
       attachments={active?.attachments}
       question={question} example={isFocused && !!example} activeId={active?.id} voiceReset={voiceReset}

@@ -5,12 +5,14 @@ import { defaultDirectPreferences } from "../settings";
 import { saveApprovedNote } from "../memory";
 import { waitForApplicationSession } from "../../local-memory/storage";
 import { loadModelCallLimit } from "../agent-preferences";
+import { saveTransferPrompts } from "../transfer-prompts";
 import { planDocumentSynthesis } from "../document-synthesis";
 import { planDialogueSummary } from "../dialogue-summary";
 
 jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => true, waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
 jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(async () => "note") }));
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
+jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(async () => null), setItemAsync: jest.fn(async () => {}) }));
 jest.mock("../agent-preferences", () => ({ loadModelCallLimit: jest.fn(async () => 4) }));
 const settings = { ...defaultDirectPreferences, apiKey: "secret-key", webSearchKey: "search-secret" };
 function repository() {
@@ -864,6 +866,74 @@ test("X017: owner opens the original locally, returns to the same draft and igno
   expect(repo.save).not.toHaveBeenCalled();
   expect(runner).not.toHaveBeenCalled();
   store.dispose();
+});
+
+describe("standing transfer choice", () => {
+  afterEach(() => saveTransferPrompts("guest", "all"));
+  const lock = (open: boolean) => require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0](open);
+  async function run(runner: (o: any, store: DirectChatStore) => Promise<void>) {
+    const {repo,records}=repository();
+    const store: DirectChatStore=new DirectChatStore("guest",repo,async (o:any)=>{
+      await runner(o,store);
+      return {text:"Готово",sources:[],requests:1};
+    });
+    await store.initialize();
+    const id=store.getSnapshot().activeId!;
+    store.setAttachments(id,[tinyImage]);
+    store.setQuestion("Что это?");
+    await store.send({...settings,allowWeb:true});
+    const chat=store.getSnapshot().conversations.find(c=>c.id===id)!;
+    expect(chat.rows.at(-1)?.text).toBe("Готово");
+    store.dispose();
+    return {chat,records};
+  }
+  const query={kind:"search",provider:"tavily",value:"цена красок"};
+
+  test("«Не спрашивать» sends a photo and a query without a sheet, also after leaving the app", async () => {
+    await saveTransferPrompts("guest","none");
+    const {chat,records}=await run(async (o,store)=>{
+      const take=await o.requestPhotoAccess();
+      store.dismissPrivateOverlays();
+      expect(take()).toHaveLength(1);
+      expect(await o.confirmWeb(query)).toBe(true);
+      expect([o.transferAvailable("photo"),o.transferAvailable("web")]).toEqual([true,true]);
+      expect(store.getSnapshot().transferApproval).toBeUndefined();
+    });
+    expect(chat.webSent).toEqual([query]);
+    expect(JSON.stringify([...records.values()])).not.toContain("цена красок");
+  });
+  test("«Только чувствительное» still asks about the photo, and leaving ends that grant alone", async () => {
+    await saveTransferPrompts("guest","sensitive");
+    await run(async (o,store)=>{
+      const permission=o.requestPhotoAccess();
+      store.getSnapshot().transferApproval!.decide(true);
+      const take=await permission;
+      expect(await o.confirmWeb(query)).toBe(true);
+      store.dismissPrivateOverlays();
+      expect(take()).toEqual([]);
+      expect([o.transferAvailable("photo"),o.transferAvailable("web")]).toEqual([false,true]);
+    });
+  });
+  test("a lock ends the standing choice for the running turn, even after unlocking", async () => {
+    await saveTransferPrompts("guest","none");
+    await run(async o=>{
+      const take=await o.requestPhotoAccess();
+      lock(false); lock(true);
+      expect(take()).toEqual([]);
+      expect(await o.confirmWeb(query)).toBe(false);
+      expect(o.transferAvailable("web")).toBe(false);
+    });
+  });
+  test("returning to questions applies to the next transfer of the same turn", async () => {
+    await saveTransferPrompts("guest","none");
+    await run(async (o,store)=>{
+      expect(await o.confirmWeb(query)).toBe(true);
+      await saveTransferPrompts("guest","all");
+      const second=o.confirmWeb(query);
+      store.getSnapshot().transferApproval!.decide(false);
+      expect(await second).toBe(false);
+    });
+  });
 });
 
 test("every additional public query has a distinct numbered decision within that message",async()=>{

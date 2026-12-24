@@ -15,7 +15,7 @@ import { NebulaAction } from "../../design/nebula/components";
 /** Existing composer view only. All state, mutations and navigation remain
  * owned by HomeScreen and pass through the same callbacks as before ARCH-6b. */
 export function ChatComposer({
-  t, pickingAttachment, audioPreparing, draftImageSupport, failedFiles,
+  t, pickingAttachment, audioPreparing, draftImageSupport, photoPrompt = true, failedFiles,
   ready, busy, dictating, cameraBusy, attachments,
   example,question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
@@ -28,6 +28,7 @@ export function ChatComposer({
   pickingAttachment: boolean;
   audioPreparing: boolean;
   draftImageSupport: string;
+  photoPrompt?: boolean;
   failedFiles: ChatFileFailure[];
   ready: boolean;
   busy: boolean;
@@ -75,7 +76,8 @@ export function ChatComposer({
       {draftImageSupport !== "no-images" ? <Text accessibilityLiveRegion="polite"
         style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
         {draftImageSupport === "unsupported" ? "Модель не принимает фото. Доступен поиск на телефоне."
-          : "Фото останутся на телефоне, пока вы не разрешите передачу модели."}
+          : photoPrompt ? "Фото останутся на телефоне, пока вы не разрешите передачу модели."
+          : "Модель получит фото без вопроса, если оно нужно для ответа."}
       </Text> : null}
       {failedFiles.length ? <ChatAttachmentIssues issues={failedFiles}
         disabled={!ready || busy || cameraBusy || pickingAttachment || dictating}

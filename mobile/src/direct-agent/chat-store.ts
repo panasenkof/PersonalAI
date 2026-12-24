@@ -16,6 +16,7 @@ import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
 import { historyEvidence } from "./diagnostic-evidence";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
+import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
 import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
 import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
@@ -39,6 +40,8 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 export type LiveConversation = SavedConversation & {
   setup?:{rowId:string;feature:import("./tools/setup").SetupDestination};
   turnPhotos?: {rowId:string; files:ChatAttachment[]; awaitingReply?:boolean};
+  /** What this turn sent to web search without asking. Shown, never persisted. */
+  webSent?: WebRequest[];
   /** Composer ownership ends only after the user row is durably saved. */
   accepting?: "original" | "edited";
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
@@ -69,6 +72,7 @@ export class DirectChatStore {
   private listeners = new Set<() => void>();
   private requests = new Map<string, AbortController>();
   private transferEpoch = 0;
+  private locks = 0;
   closeSource() {
     if (this.snapshot.sourcePreview) this.publish({sourcePreview:undefined});
   }
@@ -171,6 +175,7 @@ export class DirectChatStore {
     this.inboxTriage = new InboxTriageChatAccess(profile, () => !this.disposed);
     this.stopInboxSessionWatch = typeof onLocalMemorySessionChange === "function"
       ? onLocalMemorySessionChange(unlocked => { if (!unlocked) {
+          this.locks++;
           this.dismissPrivateOverlays();
           this.notePhotos.release();
           this.documents.clear();
@@ -481,12 +486,17 @@ export class DirectChatStore {
     // the app or the chat ends one-shot grants, never a turn already running.
     const turnActive = () => !this.disposed && !aborter.signal.aborted && this.requests.get(id) === aborter &&
       localMemorySessionUnlocked() && this.snapshot.conversations.some(c => c.id === id && !c.deleting);
+    // A standing choice not to ask is like the past-chat setting: it survives
+    // leaving the app. A lock ends it for this turn, even after unlocking.
+    const locks = this.locks;
+    const standing = (kind: TransferKind) => !needsTransferPrompt(this.profile, kind) && this.locks === locks && turnActive();
+    const transferAvailable = (kind?: TransferKind) => currentTransfer() || (kind !== undefined && standing(kind));
     const ordinaryTurn=!documentPlan && !intent?.inboxApprovalRowId;
     const { previousSources, history, taskState } = prepareTurnHistory(
       submitted, prompt, ordinaryTurn && settings.allowHistory===true,
     );
     this.publish({ error: "" });
-    this.update(id,{busy:true,accepting:"original",progress:"Проверяю лимит обращений…"});
+    this.update(id,{busy:true,webSent:undefined,accepting:"original",progress:"Проверяю лимит обращений…"});
     let accepted = false;
     let admissionError = "Не удалось прочитать лимит обращений к LLM. Откройте Настройки → Работа ИИ и сохраните лимит.";
     const host = hostOf(settings.baseUrl || "https://api.openai.com/v1");
@@ -498,7 +508,7 @@ export class DirectChatStore {
       aborter.signal, text => this.update(id, { streamText: text }),
     );
     try {
-      const configured = await loadModelCallLimit(this.profile);
+      const [configured] = await Promise.all([loadModelCallLimit(this.profile), loadTransferPrompts(this.profile)]);
       // A one-time exception belongs only to the exact reviewed document
       // plan. It cannot change the profile or enlarge a normal chat budget.
       const maxRequests = documentPlan && typeof approval==="object" && approval.calls===documentPlan.calls &&
@@ -534,16 +544,21 @@ export class DirectChatStore {
       let searchNumber=0;
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments:textFiles,
-        confirmWeb: request => this.requestTransferApproval(currentTransfer, aborter.signal, request,
-          request.kind==="search" ? ++searchNumber : undefined),
+        confirmWeb: async request => {
+          const number = request.kind==="search" ? ++searchNumber : undefined;
+          if (!standing("web")) return this.requestTransferApproval(currentTransfer, aborter.signal, request, number);
+          const sent = this.snapshot.conversations.find(c => c.id === id)?.webSent ?? [];
+          this.update(id, {webSent:[...sent, request]});
+          return true;
+        },
         requestPhotoAccess: localPhotos.length && imageCapability(settings,localPhotos) !== "unsupported"
           ? async () => {
-            const granted = await this.requestTransferApproval(currentTransfer, aborter.signal, {
+            const granted = standing("photo") || await this.requestTransferApproval(currentTransfer, aborter.signal, {
               kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + localPhotos.length,
             });
-            return granted ? () => currentTransfer() ? localPhotos : [] : undefined;
+            return granted ? () => transferAvailable("photo") ? localPhotos : [] : undefined;
           } : undefined,
-        transferAvailable: currentTransfer, history, previousSources, taskState, localPhotos,
+        transferAvailable, history, previousSources, taskState, localPhotos,
         pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
         signal: aborter.signal,

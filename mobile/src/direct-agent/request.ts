@@ -38,10 +38,11 @@ export async function requestModel(options: DirectAgentOptions & { onBudgetFallb
   // A paused or superseded turn cannot reuse a granted operation even on
   // a transport fallback. A normal text reply may continue in the background.
   // Protected notes and past conversations are rechecked by their own readers.
-  const limited = photos.length > 0 || (Array.isArray(payload.tools) &&
-    payload.tools.some(tool=>tool.type === "web_search"));
+  const web = Array.isArray(payload.tools) && payload.tools.some(tool=>tool.type === "web_search");
+  const limited = photos.length > 0 || web;
   function checkTransfer() {
-    if (limited && options.transferAvailable?.() === false)
+    if ((photos.length > 0 && options.transferAvailable?.("photo") === false) ||
+        (web && options.transferAvailable?.("web") === false))
       throw new Error("Разрешение на передачу истекло. Повторите запрос.");
   }
   try {
