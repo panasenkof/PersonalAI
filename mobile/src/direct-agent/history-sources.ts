@@ -67,7 +67,7 @@ export class HistoryAccessError extends Error {
 export async function readApprovedHistory(options:DirectAgentOptions,room:number,prefetch=true) {
   const {provider,model,baseUrl,apiKey}=options.settings;
   const read=options.approvedHistory;
-  const current=()=>!options.signal?.aborted && options.transferAvailable?.()===true &&
+  const current=()=>!options.signal?.aborted &&
     options.settings.provider===provider && options.settings.model===model &&
     options.settings.baseUrl===baseUrl && options.settings.apiKey===apiKey;
   if (!read || !current()) return;

@@ -37,7 +37,8 @@ export async function requestModel(options: DirectAgentOptions, url: string, hea
     connectTimeoutMs: timeouts.connectMs, idleTimeoutMs: timeouts.idleMs, totalTimeoutMs: timeouts.totalMs });
   // A paused or superseded turn cannot reuse a granted operation even on
   // a transport fallback. A normal text reply may continue in the background.
-  const limited = Boolean(options.verifyHistory) || photos.length > 0 || (Array.isArray(payload.tools) &&
+  // Protected notes and past conversations are rechecked by their own readers.
+  const limited = photos.length > 0 || (Array.isArray(payload.tools) &&
     payload.tools.some(tool=>tool.type === "web_search"));
   function checkTransfer() {
     if (limited && options.transferAvailable?.() === false)

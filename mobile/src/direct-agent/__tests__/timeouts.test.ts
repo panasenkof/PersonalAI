@@ -90,7 +90,7 @@ test("X017: native transport with a quoted source withholds tokens and rejects a
   const run=runDirectAgent({
     settings:{provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",apiKey:"k",webSearchKey:"",allowWeb:false},
     prompt:"Сколько стоил ремонт?",history:[],lookup:async()=>[],propose:()=>undefined,
-    transferAvailable:()=>granted,approvedHistory:async()=>({rows:[original]}),onText:text,
+    approvedHistory:async()=>{if(!granted)throw new Error("revoked");return {rows:[original]};},onText:text,
     streamXhr:()=>{
       const xhr=scripted([[1,"headers"],[1,"data",response],[1,"load"]])();
       const send=xhr.send;

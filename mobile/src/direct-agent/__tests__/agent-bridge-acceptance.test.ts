@@ -1266,6 +1266,39 @@ test.each(connections)("X017 %s: history pages keep distinct messages, stable ci
   } finally {store.dispose();grant.mockRestore();}
 });
 
+test.each(["leave_app","switch_chat","exclude","delete"])("X017: an answer from past conversations survives leaving the app, not a revoked source (%s)",async mode=>{
+  const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
+  const {store,repo,records,transport}=fixture([
+    step("openai","search_conversation_history",{query:"велосипед",nextPage:false}),
+    step("openai",undefined,{},"Купили за 900. [[H1]]"),
+  ]);
+  const quote={role:"user" as const,conversationId:"old",rowId:"m",text:"Велосипед купили за 900",version:"a".repeat(64)};
+  records.set("old",{id:"old",title:"Вчера",createdAt:"now",updatedAt:"now",drafts:[],question:"",
+    rows:[{id:quote.rowId,role:quote.role,text:quote.text}]});
+  repo.readHistory=jest.fn(async function*(){yield {excerpts:[quote],incomplete:false};});
+  repo.readHistorySource=jest.fn(async()=>quote);
+  const reply=transport.getMockImplementation()!;
+  transport.mockImplementation(async(...args:any[])=>{
+    if(mode==="leave_app")store.dismissPrivateOverlays();
+    if(mode==="switch_chat")store.select("old");
+    if(mode==="exclude")await store.toggleHistoryExclusion("old");
+    if(mode==="delete")await store.remove("old");
+    return (reply as any)(...args);
+  });
+  try {
+    await store.initialize();
+    store.create();
+    const id=store.getSnapshot().activeId!;
+    store.setQuestion("За сколько купили велосипед?");
+    await store.send({...settings,allowHistory:true,id:"chosen"});
+    const last=store.getSnapshot().conversations.find(c=>c.id===id)!.rows.at(-1)!;
+    if(mode==="leave_app" || mode==="switch_chat") {
+      expect(last).toMatchObject({role:"assistant",text:expect.stringContaining("900")});
+      expect(last.historySources?.map(r=>r.rowId)).toEqual(["m"]);
+    } else expect(last).toMatchObject({role:"info",error:true});
+  } finally {store.dispose();grant.mockRestore();}
+});
+
 test("X017: a slow scan still finds matches while room and cancellation are respected",async()=>{
   const grant=jest.spyOn(connectionsSettings,"historyGrantActive").mockResolvedValue(true);
   const clock=jest.spyOn(Date,"now").mockReturnValue(0);

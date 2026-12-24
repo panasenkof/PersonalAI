@@ -460,6 +460,10 @@ export class DirectChatStore {
     this.requests.set(id, aborter);
     const currentTransfer = () => !this.disposed && !aborter.signal.aborted && this.snapshot.activeId === id &&
       this.transferEpoch === transferEpoch && this.requests.get(id) === aborter && localMemorySessionUnlocked();
+    // Past conversations are a standing setting, like ordinary memory. Leaving
+    // the app or the chat ends one-shot grants, never a turn already running.
+    const turnActive = () => !this.disposed && !aborter.signal.aborted && this.requests.get(id) === aborter &&
+      localMemorySessionUnlocked() && this.snapshot.conversations.some(c => c.id === id && !c.deleting);
     const ordinaryTurn=!documentPlan && !intent?.inboxApprovalRowId && !intent?.articleRowId;
     const { previousSources, history, taskState } = prepareTurnHistory(
       submitted, prompt, ordinaryTurn && settings.allowHistory===true,
@@ -563,7 +567,7 @@ export class DirectChatStore {
         Object.assign(agentOptions,historyForTurn({
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
           attachmentCaption:localPhotos.length || textFiles.length ? prompt : undefined,
-          active:currentTransfer,conversations:()=>this.snapshot.conversations,
+          active:turnActive,conversations:()=>this.snapshot.conversations,
         }));
       const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
       if (pinned) agentOptions.keepArticleScope=true;
@@ -596,7 +600,7 @@ export class DirectChatStore {
       if(result.noteSources?.length) await agentOptions.verifyNotes!(result.noteSources);
       const verifySelection=agentOptions.verifyCatalog?.();
       if(verifySelection)await verifySelection;
-      if (result.historySources?.length && !currentTransfer()) throw new Error("Доступ к беседе изменился.");
+      if (result.historySources?.length && !turnActive()) throw new Error("Доступ к беседе изменился.");
       const c = this.snapshot.conversations.find(c => c.id === id);
       if (!c || this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
@@ -607,7 +611,7 @@ export class DirectChatStore {
       // Protected proposals live only in this turn until the verified answer.
       // Publish together so a cancellation cannot leave an orphaned draft.
       if (staged.length) {
-        if (!protectedResult || (result.historySources?.length && !currentTransfer())) throw new Error("Доступ к беседе изменился.");
+        if (!protectedResult || (result.historySources?.length && !turnActive())) throw new Error("Доступ к беседе изменился.");
         for (const {draft,selected} of staged) {
           draft.historyAnswerId=answerRowId;
           if (textFiles.length) draft.textSource=true;

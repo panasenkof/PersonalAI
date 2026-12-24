@@ -369,7 +369,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(options.verifyHistory)await options.verifyHistory();
     if(options.noteSources?.length)await options.verifyNotes!(options.noteSources);
     await options.verifyCatalog?.();
-    if(options.signal?.aborted || options.transferAvailable?.()===false)
+    if(options.signal?.aborted)
       throw new Error("Запрос остановлен");
     const text=finalReply(memory.shownReply);
     if(!text)throw new Error("Не удалось проверить результат.");

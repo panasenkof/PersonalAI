@@ -348,7 +348,7 @@ test("GAP-4: extraction with unknown total and partial reading never implies an 
 });
 
 test("GAP-4: local completion checks all active guards after the call batch and stops on a late cancellation",async()=>{
-  for(const reason of ["allowed","notes","history","catalog","aborted","profile"]){
+  for(const reason of ["allowed","notes","history","catalog","aborted","left_app"]){
     const ref={id:"price",version:2},content="105 ₽",controller=new AbortController();
     const read=jest.fn().mockResolvedValue({...ref,title:"Счёт",revision:2,content,offset:0,totalChars:content.length,
       hasMore:false,evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
@@ -359,7 +359,7 @@ test("GAP-4: local completion checks all active guards after the call batch and 
     };
     const cat=createToolCatalog({settings,prompt:"Сложи",history:[],lookup:jest.fn(),read,
       signal:controller.signal,verifyNotes:()=>guard("notes"),verifyCatalog:()=>guard("catalog"),
-      verifyHistory:()=>guard("history"),transferAvailable:()=>!finished || reason!=="profile",
+      verifyHistory:()=>guard("history"),transferAvailable:()=>!finished || reason!=="left_app",
       propose:jest.fn()},[],[],[]);
     await cat.run("read_local_note",ref);
     expect(await cat.checkedResult(1,undefined)).toBeUndefined();
@@ -367,7 +367,7 @@ test("GAP-4: local completion checks all active guards after the call batch and 
       .toHaveProperty("scope","checked_note_quantities");
     finished=true;
     const result=cat.checkedResult(2,undefined);
-    if(reason==="allowed")await expect(result).resolves.toMatchObject({
+    if(reason==="allowed" || reason==="left_app")await expect(result).resolves.toMatchObject({
       text:expect.stringContaining("105 ₽"),requests:2,noteSources:[expect.objectContaining(ref)]});
     else await expect(result).rejects.toThrow(/revoked|остановлен/);
   }
