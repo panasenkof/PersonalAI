@@ -17,7 +17,6 @@ import { requestModel } from "./request";
 
 
 import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_REPLY_CHARS, TRUNCATED_NOTE, validateModelCallLimit } from "./limits";
-const MAX_OUTPUT_TOKENS = MAX_DIRECT_REPLY_TOKENS;
 
 const safe = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
 export { yandexFolder } from "./settings";
@@ -49,6 +48,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   const catalog = createToolCatalog(options, sources, search.notes, search.used);
   const messages: Array<Record<string, unknown>> = conversation(options, search.context);
   const anthropic = settings.provider === "anthropic";
+  let maxTokens = MAX_DIRECT_REPLY_TOKENS;
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
@@ -70,21 +70,22 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       [...messages,{role:"user",content:recap}];
     const payload = anthropic
       ? {
-          model, system: systemText, max_tokens: MAX_OUTPUT_TOKENS,
+          model, system: systemText, max_tokens: maxTokens,
           messages:outgoing,
           ...(tools.length ? { tools: tools.map(tool => ({
             name: tool.name, description: tool.description, input_schema: tool.parameters,
           })) } : {}),
         }
       : {
-          model, messages:[{role:"system",content:systemText}, ...outgoing], max_tokens: MAX_OUTPUT_TOKENS,
+          model, messages:[{role:"system",content:systemText}, ...outgoing], max_tokens: maxTokens,
           ...(tools.length ? { tools: tools.map(tool => ({
             type: "function", function: {
               name: tool.name, description: tool.description, parameters: tool.parameters,
             },
           })) } : {}),
         };
-    const data = await requestModel({...options,onText:catalog.onText}, endpoint, anthropic
+    const data = await requestModel({...options,onText:catalog.onText,
+      onBudgetFallback: limit => { maxTokens = limit; }}, endpoint, anthropic
       ? { "Content-Type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" }
       : { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: "Bearer " + settings.apiKey } : {}),
           // Yandex AI Studio identifies the cloud folder from the model URI.

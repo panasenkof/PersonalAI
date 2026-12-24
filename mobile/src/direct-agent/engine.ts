@@ -276,6 +276,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   ];
   const collected = new Set<string>();
   const reasoning = isReasoningModel(settings.model);
+  let maxTokens = reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS;
 
   for (let attempt = 1; attempt <= maxRequests; attempt++) {
     if (signal?.aborted) throw new Error("Запрос остановлен");
@@ -300,12 +301,13 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
     const scope = publicQuery ? [{role:"user", content:publicQuery}] :
       recap ? [...input,{role:"user",content:recap}] : input;
-    const data = await requestModel({...options,onText:publicQuery && !initial.builtinWeb ? undefined : catalog.onText}, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
+    const data = await requestModel({...options,onText:publicQuery && !initial.builtinWeb ? undefined : catalog.onText,
+      onBudgetFallback: limit => { maxTokens = limit; }}, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
         model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...scope], tools, store: false,
         include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
-        max_output_tokens: reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
+        max_output_tokens: maxTokens,
       }, "responses", reasoning, publicQuery ? [] : photos) as Response;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
