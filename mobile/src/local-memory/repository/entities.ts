@@ -3,6 +3,7 @@
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
+import { MAX_NOTE_TITLE_CHARS } from "../note-limits";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
 import type { MemoryKind } from "../search-index";
@@ -126,12 +127,21 @@ export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (
   }
 
 export type NoteCorrection={id:string;version:number;collectionId:string} & (
-  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string} |
+  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string;title?:TitleChange} |
+  {title:TitleChange} |
   {undoRevision:string}
 );
+export type TitleChange={before:string;after:string};
+const passageFields=["startChar","endChar","original","replacement","left","right"];
 const correctionReason="Исправлен фрагмент заметки";
 
-async function correctedBody(tx:SQL,before:EntityRecord,request:NoteCorrection):Promise<string>{
+type Corrected={payload:Record<string,unknown>;title:string|null};
+// Some notes also keep the title inside the payload. Both copies move together.
+function withTitle(payload:Record<string,unknown>,title:string|null){
+  return typeof payload.title==="string" && title!==null?{...payload,title}:payload;
+}
+
+async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Promise<Corrected>{
   const body=before.payload.body;
   if(typeof body!=="string" || before.collection_id!==request.collectionId)
     throw new MemoryConflictError("stale_memory_version");
@@ -147,9 +157,23 @@ async function correctedBody(tx:SQL,before:EntityRecord,request:NoteCorrection):
        prior.record_status!==before.record_status || typeof prior.payload?.body!=="string" ||
        after.id!==before.id || after.record_version!==before.record_version ||
        JSON.stringify(after.payload)!==JSON.stringify(before.payload) ||
-       JSON.stringify({...prior.payload,body})!==JSON.stringify(before.payload))
+       (after.title??null)!==(before.title??null) ||
+       JSON.stringify({...prior.payload,body,...(typeof prior.payload.title==="string"?{title:before.payload.title}:{})})!==
+         JSON.stringify(before.payload))
       throw new MemoryConflictError("stale_memory_version");
-    return prior.payload.body;
+    return {payload:prior.payload,title:prior.title??null};
+  }
+  let title=before.title;
+  if(request.title){
+    const {before:old,after}=request.title;
+    if(!before.title || old!==before.title || typeof after!=="string" || !after.trim() || after!==after.trim() ||
+       after===old || after.length>MAX_NOTE_TITLE_CHARS)
+      throw new MemoryConflictError("invalid_note_passage");
+    title=after;
+  }
+  if(!("original" in request)){
+    if(!request.title)throw new MemoryConflictError("invalid_note_passage");
+    return {payload:withTitle(before.payload,title),title};
   }
   const {startChar:start,endChar:end,original,replacement,left,right}=request;
   if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<0 || end<=start || end>body.length ||
@@ -158,15 +182,17 @@ async function correctedBody(tx:SQL,before:EntityRecord,request:NoteCorrection):
      /[\ud800-\udbff]/.test(body.charAt(end-1)) || body.slice(start,end)!==original ||
      body.slice(Math.max(0,start-24),start)!==left || body.slice(end,end+24)!==right)
     throw new MemoryConflictError("invalid_note_passage");
-  return body.slice(0,start)+replacement+body.slice(end);
+  const payload={...before.payload,body:body.slice(0,start)+replacement+body.slice(end)};
+  return {payload:request.title?withTitle(payload,title):payload,title};
 }
 
-/** Only a locally reviewed body passage. Never update access, aliases or an extraction. */
+/** Only a locally reviewed body passage and title. Never update access, aliases or an extraction. */
 export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
   const change={...request};
-  const fields="undoRevision" in change?["undoRevision"]:["startChar","endChar","original","replacement","left","right"];
+  const fields="undoRevision" in change?["undoRevision"]:
+    [...("original" in change?passageFields:[]),...("title" in change?["title"]:[])];
   const allowed=["id","version","collectionId",...fields];
-  if(!change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
+  if(!fields.length || !change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
      Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)))
     throw new MemoryConflictError("invalid_note_passage");
   const revisionId=uid();
@@ -204,7 +230,8 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
       if (!row) throw new MemoryAccessError("entity_not_found");
       const before = entityFrom(row);
       if (before.record_version !== expectedVersion) throw new MemoryConflictError("stale_memory_version");
-      const data=review?validPayload({...before.payload,body:await correctedBody(tx,before,review.change)}):snapshot!;
+      const fixed=review?await corrected(tx,before,review.change):undefined;
+      const data=fixed?validPayload(fixed.payload):snapshot!;
       const payload=JSON.parse(data) as Record<string,unknown>;
       const collection = collectionId || before.collection_id;
       if (!await tx.getFirstAsync<Row>("SELECT id FROM memory_collections WHERE id=?", [collection])) throw new MemoryAccessError("collection_not_found");
@@ -222,7 +249,7 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
         if (target?.sensitivity !== "standard") throw new MemoryAccessError("collection_not_standard");
         sensitivity = "standard";
       }
-      const title = !review && typeof payload.title === "string" &&
+      const title = fixed ? fixed.title : typeof payload.title === "string" &&
         (!input.active || before.payload.title!==payload.title) ? payload.title : before.title;
       const kind = card?.kind ?? before.kind;
       const timestamp = now();
@@ -243,8 +270,8 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
       if (card) await writeNoteCardFields(tx, id, card, timestamp);
       await indexEntity(tx, id, timestamp);
       if(input.active){
-        const stored=await tx.getFirstAsync<Row>("SELECT payload_json,record_version FROM memory_entities WHERE id=?"+scope,[id]);
-        if(stored?.record_version!==after.record_version || stored.payload_json!==data)
+        const stored=await tx.getFirstAsync<Row>("SELECT payload_json,title,record_version FROM memory_entities WHERE id=?"+scope,[id]);
+        if(stored?.record_version!==after.record_version || stored.payload_json!==data || (stored.title??null)!==(title??null))
           throw new MemoryConflictError("revision_not_committed");
         available();
       }

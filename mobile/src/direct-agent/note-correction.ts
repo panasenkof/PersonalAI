@@ -1,4 +1,5 @@
 import type { NoteCorrection } from "../local-memory/repository/entities";
+import { MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../local-memory/note-limits";
 import { noteReadOrigin } from "./article-read-coverage";
 import type { ChatRow } from "./conversations";
 import type { NoteSource } from "../local-memory/types";
@@ -7,8 +8,12 @@ import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-me
 import { standardCollectionIds } from "../local-memory/sections";
 
 type Passage=Extract<NoteCorrection,{original:string}>;
-export type CorrectionRequest=Omit<Passage,"collectionId"|"left"|"right">;
-export type CorrectionProposal={transition?:true;title:string;change:Passage;sources:readonly NoteSource[]};
+type Change=Passage|Extract<NoteCorrection,{title:unknown}>;
+/** passage and newTitle are independent: either or both. Coordinates come from the host. */
+export type CorrectionRequest={id:string;version:number;newTitle?:string;
+  passage?:Pick<Passage,"startChar"|"endChar"|"original"|"replacement">};
+export type CorrectionProposal={transition?:true;title:string;change:Change;sources:readonly NoteSource[]};
+export type CorrectionRejection="quote_repeated"|"nothing_changed"|"no_title"|"not_editable";
 export type CorrectionReceipt=Extract<NoteCorrection,{undoRevision:string}> & {undone?:boolean};
 
 export function validCorrectionReceipt(raw:unknown):raw is CorrectionReceipt{
@@ -19,30 +24,48 @@ export function validCorrectionReceipt(raw:unknown):raw is CorrectionReceipt{
     Object.keys(r).every(k=>["id","collectionId","version","undoRevision","undone"].includes(k));
 }
 
+const clean=(value:unknown,limit:number)=>typeof value==="string" && !!value.trim() && value.length<=limit &&
+  !/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(value);
+
 // Rebuild locally. A model cannot supply the neighbours, a section, or an Undo pointer.
 export async function inspectCorrection(repo:SqliteMemoryRepository,request:CorrectionRequest,
-  sources:readonly NoteSource[]):Promise<CorrectionProposal|undefined>{
-  const {id,version,original,replacement,startChar,endChar}=request;
+  sources:readonly NoteSource[]):Promise<CorrectionProposal|{rejected:CorrectionRejection}>{
+  const refuse=(rejected:CorrectionRejection)=>({rejected});
+  const {id,version,passage}=request;
   if(!sources.some(s=>s.id===id && s.version===version && !s.segment && !s.event) ||
-     !Number.isSafeInteger(startChar) || startChar<0 || !Number.isSafeInteger(endChar) ||
-     endChar-startChar!==original.length || original===replacement ||
-     [original,replacement].some(v=>typeof v!=="string" || !v.trim() || v.length>400 ||
-       /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(v)))return;
-  if(!await repo.noteSourcesCurrent([{id,version}]))return;
+     (!passage && request.newTitle===undefined) ||
+     !await repo.noteSourcesCurrent([{id,version}]))return refuse("not_editable");
   const note=await repo.entity(id);
   if(!note || note.record_version!==version || note.domain!=="notes" || note.record_status!=="active" ||
      note.payload.chat_origin!=null || note.source_kind!=="user" || !["device","device-approved-agent"].includes(note.source_ref??"") ||
      !["standard","inherit"].includes(note.sensitivity) ||
-     !standardCollectionIds(await repo.listCollections()).has(note.collection_id))return;
+     !standardCollectionIds(await repo.listCollections()).has(note.collection_id))return refuse("not_editable");
   const body=note.payload.body;
-  if(typeof body!=="string" || endChar>body.length || body.slice(startChar,endChar)!==original)return;
-  // A search excerpt can begin inside an address. Check the original body.
-  const ranges=noteReadOrigin(note.payload,[body]).textRanges;
-  if(ranges && !ranges.some(r=>r.startChar<=startChar && endChar<=r.endChar))return;
-  const left=body.slice(Math.max(0,startChar-24),startChar),right=body.slice(endChar,endChar+24);
-  if(body.indexOf(original)!==body.lastIndexOf(original))return;
-  return Object.freeze({title:(note.title?.trim()||"Заметка").slice(0,160),sources:sources.slice(),
-    change:Object.freeze({id,version,collectionId:note.collection_id,original,replacement,startChar,endChar,left,right})});
+  if(typeof body!=="string")return refuse("not_editable");
+  const base={id,version,collectionId:note.collection_id};
+  let title:{title?:{before:string;after:string}}={};
+  if(request.newTitle!==undefined){
+    const after=request.newTitle.trim();
+    if(!clean(after,MAX_NOTE_TITLE_CHARS))return refuse("not_editable");
+    if(!note.title?.trim())return refuse("no_title");
+    if(after!==note.title)title={title:Object.freeze({before:note.title,after})};
+  }
+  let change:Change;
+  if(passage){
+    const {original,replacement,startChar,endChar}=passage;
+    if(original===replacement)return refuse("nothing_changed");
+    if(!Number.isSafeInteger(startChar) || startChar<0 || !Number.isSafeInteger(endChar) ||
+       endChar-startChar!==original.length || !clean(original,MAX_CORRECTION_CHARS) || !clean(replacement,MAX_CORRECTION_CHARS) ||
+       endChar>body.length || body.slice(startChar,endChar)!==original)return refuse("not_editable");
+    // A search excerpt can begin inside an address. Check the original body.
+    const ranges=noteReadOrigin(note.payload,[body]).textRanges;
+    if(ranges && !ranges.some(r=>r.startChar<=startChar && endChar<=r.endChar))return refuse("not_editable");
+    if(body.indexOf(original)!==body.lastIndexOf(original))return refuse("quote_repeated");
+    change={...base,original,replacement,startChar,endChar,...title,
+      left:body.slice(Math.max(0,startChar-24),startChar),right:body.slice(endChar,endChar+24)};
+  }else if(title.title)change={...base,title:title.title};
+  else return refuse("nothing_changed");
+  return Object.freeze({title:(note.title?.trim()||"Заметка").slice(0,160),sources:sources.slice(),change:Object.freeze(change)});
 }
 
 export function expireCorrection(row:ChatRow):ChatRow{

@@ -83,7 +83,7 @@ export type DirectAgentOptions = {
   lookup: (query: string) => Promise<MemorySnippet[]>;
   /** Safe 9T2 read-only proposal; this callback NEVER writes a note. */
   previewCorrection?: (request:import("./note-correction").CorrectionRequest,sources:readonly ChatNoteSource[])=>
-    Promise<import("./note-correction").CorrectionProposal|undefined>;
+    Promise<import("./note-correction").CorrectionProposal|{rejected:import("./note-correction").CorrectionRejection}>;
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;

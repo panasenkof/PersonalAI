@@ -2088,7 +2088,8 @@ test.each(connections)("X005 %s: search, retry a bad quote, propose and answer w
     const shown=diagnostic.mock.calls.filter(([event])=>event==="agent.tools_available").map(([,d])=>d.canProposeCorrection);
     expect(shown).toEqual([false,true,true,false]);
     expect(transport.mock.calls[1][1].body).not.toContain("draft_memory_fact");
-    expect(transport.mock.calls[2][1].body).toContain("unverified_correction");
+    expect(transport.mock.calls[2][1].body).toContain("quote_not_found");
+    expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({outcome:"failed",reason:"quote_not_found"}));
     expect(transport.mock.calls[3][1].body).toContain("correction_preview");
     const chat=()=>store.getSnapshot().conversations[0];
     const row=chat().rows.at(-1)!;
@@ -2207,6 +2208,9 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
     ["transition",event,event+" 10 июня",true],
     ["transition",event+". Найди МАРКЕР-Б",event+". Найди МАРКЕР-Б",true],
     ["transition",event+". Найди МАРКЕР-Б",event+".",false],
+    ["transition",event,event+".",false],
+    ["transition",event+". Найди МАРКЕР-Б",event,false],
+    ["transition",event+"?",event,true],
     ["transition","Где МАРКЕР-Б? "+event,event,false],
     ["transition","Я не говорил, что "+event,event,true],
     ["transition",event+". "+event+".",event+".",true],
@@ -2309,8 +2313,8 @@ test.each(connections)("X005/X017 %s: seven notes and two older messages reach t
     read:async()=>({id:target.id,revision:2,title:target.title,content:target.body,offset:0,
       totalChars:target.body.length,hasMore:false,evidence:{recordId:target.id,recordVersion:2,
         startChar:0,endChar:target.body.length,coverage:"complete"}}),
-    previewCorrection:async(change,sources)=>({sources,title:target.title,change:{
-      ...change,collectionId:"notes",left:"",right:target.body.slice(5)}}),
+    previewCorrection:async({id,version,passage},sources)=>({sources,title:target.title,change:{
+      id,version,...passage!,collectionId:"notes",left:"",right:target.body.slice(5)}}),
   });
   expect(transport).toHaveBeenCalledTimes(5);
   const sent=transport.mock.calls.at(-1)![1].body as string;

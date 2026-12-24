@@ -481,8 +481,8 @@ test("X005: a correction and a separately cited price should both open, with unc
     body:i===0?"День — среда":"Цена 250 ₽"}));
   const options={settings,prompt:"Исправь день. Сколько стоит занятие?",history:[],lookup:async()=>notes,
     verifyNotes:jest.fn().mockResolvedValue(undefined),propose:jest.fn(),
-    previewCorrection:jest.fn(async(change,sources)=>({sources,title:notes[0].title,
-      change:{...change,left:"День — ",right:"",collectionId:"base"}}))};
+    previewCorrection:jest.fn(async({id,version,passage},sources)=>({sources,title:notes[0].title,
+      change:{id,version,...passage!,left:"День — ",right:"",collectionId:"base"}}))};
   const catalog=createToolCatalog(options,[],[],[]);
   catalog.forRequest(4);
   await catalog.run("search_local_notes",{query:"занятие"});
@@ -728,4 +728,32 @@ test("X006: an empty attachment search covers only the requested word form",asyn
   expect(await run()).toMatchObject({segments:[],hint:expect.stringContaining("другую форму")});
   // An unfinished scan already has its own continuation.
   expect(await run()).not.toHaveProperty("hint");
+});
+
+test("a rejected correction names one cause, and only the code reaches the diagnostic log",async()=>{
+  const ref={id:"n",version:2,title:"ТО — 12 400",body:"Заплатил 12 400. Олег сказал: Олег поможет."};
+  const diagnostic=jest.fn();
+  let rejected="not_editable";
+  const catalog=createToolCatalog({settings,prompt:"Ошибся, заплатил 14 200",history:[],lookup:jest.fn(),propose:jest.fn(),
+    verifyNotes:jest.fn(),diagnostic,previewCorrection:jest.fn(async()=>({rejected:rejected as never}))},[],[ref],[]);
+  catalog.forRequest(9);
+  const base={id:"n",version:2,kind:"error",original:"12 400",replacement:"14 200",newTitle:null};
+  for(const [delta,reason] of [
+    [{version:3},"source_not_read"],
+    [{original:"ТО — 12 400"},"quote_not_found"],
+    [{original:"Олег"},"quote_repeated"],
+    [{replacement:"я".repeat(401)},"too_long"],
+    [{newTitle:"я".repeat(161)},"too_long"],
+    [{kind:"transition",replacement:"Заплатил 14 200"},"owner_sentence_not_found"],
+    [{original:null},"invalid_arguments"],
+    [{original:null,replacement:null},"invalid_arguments"],
+    [{},"not_editable"],
+  ] as const)expect(await catalog.run("propose_note_correction",{...base,...delta}))
+    .toMatchObject({error:"unverified_correction",reason,hint:expect.any(String)});
+  rejected="no_title";
+  expect(await catalog.run("propose_note_correction",{...base,original:null,replacement:null,newTitle:"ТО — 14 200"}))
+    .toMatchObject({reason:"no_title"});
+  const log=diagnostic.mock.calls.filter(([event])=>event==="tool.outcome_verified");
+  expect(log.map(([,data])=>data.reason)).toContain("owner_sentence_not_found");
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/12 400|14 200|Олег/);
 });

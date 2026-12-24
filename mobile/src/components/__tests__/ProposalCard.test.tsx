@@ -51,3 +51,18 @@ test("R1: show the exact change and source, dismiss, check and undo without move
   fireEvent.press(ui.getByText("Отменить правку"));
   expect(callbacks.onUndo.mock.calls[0][0]).toBe(receipt);
 });
+
+test("a correction card shows the old and the new title separately, also when only the title changes",()=>{
+  const title={before:"ТО — 12 400 ₽",after:"ТО — 14 200 ₽"};
+  const ref={id:"n",version:1,collectionId:"c"};
+  const callbacks={onConfirm:jest.fn(),onDismiss:jest.fn(),onOpenNote:jest.fn(),onUndo:jest.fn()};
+  const row=(change:object)=>({id:"a",role:"assistant" as const,text:"",
+    correctionProposal:{title:title.before,sources:[{id:"n",version:1}],change:{...ref,title,...change}}});
+  const ui=render(<ChatProposalCards row={row({original:"12 400",replacement:"14 200",left:"",right:" ₽",startChar:0,endChar:6}) as never}
+    {...callbacks} busy={false} working={false}/>);
+  for(const line of ["Было — «12 400» ₽","Станет — «14 200» ₽","Заголовок был — «ТО — 12 400 ₽»","Заголовок станет — «ТО — 14 200 ₽»"])
+    expect(ui.getByText(line)).toBeTruthy();
+  ui.rerender(<ChatProposalCards row={row({}) as never} {...callbacks} busy={false} working={false}/>);
+  expect(ui.queryByText(/^Было/)).toBeNull();
+  expect(ui.getByText("Заголовок станет — «ТО — 14 200 ₽»")).toBeTruthy();
+});
