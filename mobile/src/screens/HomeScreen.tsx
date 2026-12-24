@@ -28,7 +28,7 @@ import { useDirectChat } from "../direct-agent/ChatContext";
 import { canRetryTurn, hasConversationContent } from "../direct-agent/chat-store";
 import { anonymousLocalAllowed, loadDirectConnections } from "../direct-agent/settings";
 import type { DirectAgentSettings } from "../direct-agent/settings";
-import { useTransferPrompts } from "../direct-agent/transfer-prompts";
+import { needsTransferPrompt, useTransferPrompts } from "../direct-agent/transfer-prompts";
 import type { RootStackParams } from "../navigation";
 import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals";
 import { DialogueLight } from "../design/nebula/DialogueLight";
@@ -273,15 +273,7 @@ function NebulaHomeContent() {
       void loadModelCallLimit(profile).then(limit=>{
         if(!current()){close();return;}
         const extra=approvedPlan.calls>limit;
-        Alert.alert(extra ? "Разово увеличить лимит?" : "Обработка больших документов",
-          (extra ? "Обычный лимит — "+limit+". Для этого сообщения нужно "+approvedPlan.calls+". Настройки не изменятся.\n" : "")+
-          "Модель: "+selectedSettings.model+" · "+selectedSettings.provider+" · "+hostOf(selectedSettings.baseUrl)+".\n"+
-          "Файлов: "+approvedPlan.files+", символов: "+approvedPlan.textChars.toLocaleString("ru-RU")+".\n"+
-          "План: "+approvedPlan.parts.length+" частей + итог, до "+approvedPlan.calls+
-          " вызовов ИИ. Текст каждой части отправится выбранному провайдеру через сеть; "+
-          "услуга может быть платной, точная стоимость зависит от его тарифов. "+
-          "Оригинальные PDF/аудиофайлы не отправляются. Без согласия сеть не используется.",
-          [{text:"Отмена",style:"cancel",onPress:close},{text:extra ? "Увеличить и обработать" : "Разрешить и обработать",onPress:()=>{
+        const process=()=>{
             if(!current()){close();return;}
             void Promise.all([loadDirectConnections(profile),loadModelCallLimit(profile)]).then(([saved,now])=>{
               if(confirming.current!==token)return;
@@ -296,7 +288,18 @@ function NebulaHomeContent() {
               close();
               void submit(extra ? {approvalKey:approvedPlan.approvalKey,calls:approvedPlan.calls} : approvedPlan.approvalKey);
             }).catch(()=>{if(current())setNotice("Не удалось проверить подключение. Запрос не отправлен.");}).finally(close);
-          }}],{cancelable:false});
+        };
+        // Exceeding the saved limit is a question about cost, so it always stays.
+        if(!extra && !needsTransferPrompt(profile,"document")){process();return;}
+        Alert.alert(extra ? "Разово увеличить лимит?" : "Обработка больших документов",
+          (extra ? "Обычный лимит — "+limit+". Для этого сообщения нужно "+approvedPlan.calls+". Настройки не изменятся.\n" : "")+
+          "Модель: "+selectedSettings.model+" · "+selectedSettings.provider+" · "+hostOf(selectedSettings.baseUrl)+".\n"+
+          "Файлов: "+approvedPlan.files+", символов: "+approvedPlan.textChars.toLocaleString("ru-RU")+".\n"+
+          "План: "+approvedPlan.parts.length+" частей + итог, до "+approvedPlan.calls+
+          " вызовов ИИ. Текст каждой части отправится выбранному провайдеру через сеть; "+
+          "услуга может быть платной, точная стоимость зависит от его тарифов. "+
+          "Оригинальные PDF/аудиофайлы не отправляются. Без согласия сеть не используется.",
+          [{text:"Отмена",style:"cancel",onPress:close},{text:extra ? "Увеличить и обработать" : "Разрешить и обработать",onPress:process}],{cancelable:false});
       }).catch(()=>{close();setNotice("Не удалось проверить лимит обращений к ИИ. Документы не отправлены.");});
     }
   };

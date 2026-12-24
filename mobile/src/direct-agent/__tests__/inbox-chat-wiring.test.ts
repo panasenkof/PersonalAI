@@ -14,6 +14,11 @@ jest.mock("../memory",()=>({
   proposableMemorySections:jest.fn(async()=>[]),
   saveApprovedNote:jest.fn(),
 }));
+let mockAsk=true;
+jest.mock("../transfer-prompts",()=>({
+  loadTransferPrompts:jest.fn(async()=>"all"),
+  needsTransferPrompt:()=>mockAsk,
+}));
 jest.mock("../agent-preferences",()=>({
   loadModelCallLimit:jest.fn(async()=>4),
 }));
@@ -37,7 +42,7 @@ function repo() {
 }
 
 beforeEach(()=>{
-  mockSequence=0;
+  mockSequence=0;mockAsk=true;
   jest.clearAllMocks();
   (waitForApplicationSession as jest.Mock).mockResolvedValue(undefined);
 });
@@ -116,5 +121,41 @@ test("S9-1b: a lock event kills pending approval even after app reopens",async()
   await store.confirmProposal(row.id,settings);
   expect(runner).toHaveBeenCalledTimes(1);
   expect(store.getSnapshot().error).toContain("устарело");
+  store.dispose();
+});
+
+test("with prompts off the inbox is read once without a tap, and saving still waits for one",async()=>{
+  mockAsk=false;
+  const {storage}=repo();
+  // The model asks again even inside the reading turn: that must not loop.
+  const runner=jest.fn(async(opts:any)=>({
+    text:"Ответ",sources:[],requests:1,inboxApproval:opts.requestInboxTriageApproval?.(2),
+  }));
+  const store=new DirectChatStore("guest",storage,runner);
+  await store.initialize();
+  store.setQuestion("Разбери входящие");
+  await store.send(settings);
+  expect(runner).toHaveBeenCalledTimes(2);
+  expect(runner.mock.calls[0][0].listInboxForTriage).toBeUndefined();
+  expect(runner.mock.calls[1][0].listInboxForTriage).toEqual(expect.any(Function));
+  expect(runner.mock.calls[1][0].settings.allowWeb).toBe(false);
+  store.dispose();
+});
+
+test("with prompts off a lock during the turn leaves the inbox card waiting",async()=>{
+  mockAsk=false;
+  const {storage}=repo();
+  const runner=jest.fn(async(opts:any)=>{
+    const inboxApproval=opts.requestInboxTriageApproval(2);
+    const listener=(onLocalMemorySessionChange as jest.Mock).mock.calls[0][0];
+    listener(false);
+    listener(true);
+    return {text:"Требуется разрешение",sources:[],requests:1,inboxApproval};
+  });
+  const store=new DirectChatStore("guest",storage,runner);
+  await store.initialize();
+  store.setQuestion("Разбери входящие");
+  await store.send(settings);
+  expect(runner).toHaveBeenCalledTimes(1);
   store.dispose();
 });

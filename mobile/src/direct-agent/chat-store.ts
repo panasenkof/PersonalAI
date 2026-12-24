@@ -719,6 +719,11 @@ export class DirectChatStore {
       trace("turn.persistence", { outcome, includesAnswer: final?.rows.at(-1)?.id === answerRowId,
         elapsedMs: Date.now() - startedAt });
     }
+    // The owner's standing choice stands in for the tap on this very card.
+    const asked = this.snapshot.conversations.find(c => c.id === id)?.rows.find(row => row.id === answerRowId)?.inboxApproval;
+    if (asked && !intent?.inboxApprovalRowId && this.snapshot.activeId === id && !aborter.signal.aborted &&
+        this.locks === locks && !needsTransferPrompt(this.profile, "inbox"))
+      await this.confirmProposal(answerRowId, settings, undefined, asked);
   }
   /** Re-run the last submitted turn without borrowing the draft slot. */
   async retry(settings: DirectAgentSettings, conversationId: string, errorRowId: string, approval?:Parameters<DirectChatStore["send"]>[1]) {

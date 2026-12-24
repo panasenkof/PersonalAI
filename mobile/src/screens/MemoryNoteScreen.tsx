@@ -61,6 +61,7 @@ import { describeSourceProvenance } from "../media/source-provenance";
 import { canRecheckTelegramText, recheckTelegramText, telegramRecheckMessage } from "../media/telegram-recheck";
 import { linkImportErrorMessage } from "../media/link-import";
 import { NebulaAction } from "../design/nebula/components";
+import { needsTransferPrompt, useTransferPrompts } from "../direct-agent/transfer-prompts";
 import { recognitionApprovalMatches } from "../design/nebula/recognitionApproval";
 
 export function MemoryNoteScreen() {
@@ -70,6 +71,7 @@ export function MemoryNoteScreen() {
   const profile = useProfile();
   const { store: chatStore } = useDirectChat();
   const sourceAtOpen = useRef<{profile:string;body:string;kind:"assistant_reply"|"dialogue_summary"}|null>(null);
+  useTransferPrompts(profile);
   const activeProfile = useRef(profile); activeProfile.current = profile;
   const extraction = useRef<AbortController | null>(null);
   const sourceCheckController = useRef<AbortController | null>(null);
@@ -408,7 +410,13 @@ const [termsOpen, setTermsOpen] = useState(false);
           }
         }),
       };
-      setRepeatMessage(message);
+      if (needsTransferPrompt(profile, provider ? "original" : "reading")) setRepeatMessage(message);
+      else {
+        // `start` rechecks the lock, the record version and its access itself.
+        const { start } = repeatApproval.current;
+        repeatApproval.current = null;
+        start();
+      }
     }).catch(e => { if (alive.current && request === repeatRequest.current) setError(memoryErrorMessage(e)); });
   };
   const acceptCandidate = () => void run(async db => {

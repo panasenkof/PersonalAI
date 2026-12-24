@@ -1,7 +1,7 @@
 /** S9-1a: ephemeral consent gate and bounded reader for private Inbox triage.
  * This module is NOT an alternate chat dispatcher, database or note writer.
  * The host must display the permission card and call approveFromUserTap ONLY
- * from the user's confirmed action, then beginTurn for the next LLM turn.
+ * from the user's confirmed action or saved choice not to be asked, then beginTurn for the next LLM turn.
  * An LLM tool receives only listForTurn, never these approval methods.
  */
 import { memoryText } from "../local-memory/search-index";
@@ -83,7 +83,7 @@ export function createInboxTriageAccess(
       };
     },
 
-    /** Call this ONLY from the permission card's direct user click. */
+    /** Call this ONLY for the permission card: a direct user click or the owner's saved choice. */
     approveFromUserTap(approvedConversationId: string): boolean {
       requireUnlocked();
       if (approvedConversationId !== conversationId || requested === null) return false;
