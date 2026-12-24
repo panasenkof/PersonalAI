@@ -12,5 +12,6 @@ export function conversationRepository(profile: string): ConversationRepository 
     load: async () => all().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     save: async c => { localStorage.setItem(key, JSON.stringify([c, ...all().filter(x => x.id !== c.id)])); },
     remove: async id => { localStorage.setItem(key, JSON.stringify(all().filter(c => c.id !== id))); },
+    removeAll: async () => { localStorage.removeItem(key); },
   };
 }

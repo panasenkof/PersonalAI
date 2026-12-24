@@ -10,8 +10,9 @@ import { ActivityIndicator, BackHandler, FlatList, Pressable, ScrollView, Text, 
 import { memoryScrollReloadCount, memoryScrollRowIndex, memoryScrollScope, type MemoryScrollAnchor } from "../design/nebula/memoryScrollAnchor";
 import { useProfile } from "../profile/ProfileContext";
 import { BottomSheet } from "../components/BottomSheet";
+import { DataCleanupSheet } from "../components/DataCleanupSheet";
 import { localMemoryRepository } from "../local-memory/repository";
-import { purgeConfirmedTrash, trashPurgeCountLabel, type TrashPurgeSnapshot } from "../local-memory/trash-clear";
+import { trashPurgeCountLabel } from "../local-memory/trash-clear";
 import type { SqliteMemoryRepository } from "../local-memory/repository";
 import type { CollectionRecord, EntityRecord } from "../local-memory/types";
 import { memoryErrorMessage } from "../local-memory/errors";
@@ -46,13 +47,7 @@ export function LocalMemoryScreen() {
   const [searchHelp,showHelp]=useState(false);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [trashCount, setTrashCount] = useState(0);
-  const [trashPreview, setTrashPreview] = useState<TrashPurgeSnapshot | null>(null);
-  const [trashConfirm, setTrashConfirm] = useState(false);
-  const [trashProgress, setTrashProgress] = useState(0);
-  const [trashMessage, setTrashMessage] = useState("");
-  // A session/profile/list change invalidates the approval before any next batch.
-  const trashEpoch = useRef(0);
-  const trashRunning = useRef(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const purgeHasCompleted = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [collectionMenu, setCollectionMenu] = useState(false);
@@ -90,8 +85,6 @@ export function LocalMemoryScreen() {
   const [search, setSearch] = useState(""); const [term, setTerm] = useState("");
   // Async deletion checks the CURRENT UI scope, never a stale closure captured
   // when the user first tapped the confirmation button.
-  const trashScope = useRef({ status, search, term, selecting, collectionId });
-  trashScope.current = { status, search, term, selecting, collectionId };
   const [notes, setNotes] = useState<EntityRecord[]>([]); const [more, setMore] = useState(false);
   const selectedNotes = contextNote ? [contextNote] : selectedIds.map(id => notes.find(n => n.id === id)).filter((note): note is EntityRecord => Boolean(note));
   const reviewNotes = suggestedReviewNotes ?? selectedNotes;
@@ -149,14 +142,6 @@ export function LocalMemoryScreen() {
   }, [scope, columns, loading, notes]);
   useEffect(() => { purgeLegacyCoverCache(); }, []);
   useEffect(() => { const timer = setTimeout(() => setTerm(search.trim()), 250); return () => clearTimeout(timer); }, [search]);
-  useEffect(() => {
-    // Invalidate a reviewed destructive action immediately when the user
-    // starts searching/selecting, not 250 ms later when term is debounced.
-    if (search || selecting) {
-      trashEpoch.current++;
-      setTrashPreview(null); setTrashConfirm(false);
-    }
-  }, [search, selecting]);
   useEffect(() => { listAnchors.current.clear(); pendingAnchor.current = null; purgeHasCompleted.current = false; setBusy(false); setCollectionId(undefined); setSearch(""); setStatus("active"); setCollections([]); setNotes([]); setSelectedIds([]); setSelecting(false); setCounts({}); setVisibleIds(new Set()); }, [profile]);
   useEffect(() => {
     // A first visit still defaults to a two-column library where space permits.
@@ -213,14 +198,11 @@ export function LocalMemoryScreen() {
   }, [profile, term, collectionId, status, retry]));
   useEffect(() => onLocalMemorySessionChange(unlocked => {
     if (!unlocked) {
-      // Discard private navigation identities on lock, in addition to the
-      // current global purge snapshot.
+      // Discard private navigation identities on lock.
       listAnchors.current.clear(); pendingAnchor.current = null;
       if (restoreTimer.current) clearTimeout(restoreTimer.current);
       restoreTimer.current = null;
-      trashEpoch.current++;
-      setTrashPreview(null); setTrashConfirm(false); setTrashProgress(0);
-      setTrashMessage(""); setTrashCount(0);
+      setTrashCount(0);
       hygieneGeneration.current++;
       setHygieneSuggestionsOpen(false); setHygieneSuggestions(null);
       setSuggestedReviewNotes(null); setHygieneReviewOpen(false);
@@ -374,7 +356,7 @@ export function LocalMemoryScreen() {
       if (profile) scheduleVectors(profile);
     } catch (e) { setError(memoryErrorMessage(e)); } finally { setBusy(false); }
   }
-  useEffect(() => { trashEpoch.current++; setTrashPreview(null); setTrashConfirm(false); setTrashMessage(""); setTrashProgress(0); setSelectedIds([]); setSelecting(false); setActionsOpen(false); setConfirmation(null); setNotes([]); setContextNote(null); setMoveOpen(false); setMergeOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); hygieneGeneration.current++; setHygieneReviewOpen(false); setHygieneSuggestionsOpen(false); setHygieneSuggestions(null); setSuggestedReviewNotes(null); setHygieneExcluded([]); setHygienePreview(null); setHygieneConfirm(false); setHygienePolicyItem(null); setHygieneAction("archive"); }, [profile, collectionId, term, status]);
+  useEffect(() => { setCleanupOpen(false); setSelectedIds([]); setSelecting(false); setActionsOpen(false); setConfirmation(null); setNotes([]); setContextNote(null); setMoveOpen(false); setMergeOpen(false); setMergeExpanded(false); setMergeItemsExpanded(false); hygieneGeneration.current++; setHygieneReviewOpen(false); setHygieneSuggestionsOpen(false); setHygieneSuggestions(null); setSuggestedReviewNotes(null); setHygieneExcluded([]); setHygienePreview(null); setHygieneConfirm(false); setHygienePolicyItem(null); setHygieneAction("archive"); }, [profile, collectionId, term, status]);
   function openAll() { setStatus("active"); setCollectionId(undefined); setSearch(""); setTerm(""); setSelectedIds([]); setSelecting(false); }
   function openStatus(value: typeof status) { openAll(); setStatus(value); }
   const isInSubtree = (id: string, ancestorId: string): boolean => {
@@ -415,7 +397,7 @@ export function LocalMemoryScreen() {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
       // A sheet or native keyboard handles its own Back; never change the area underneath.
       if (actionsOpen || moveOpen || mergeOpen || hygieneReviewOpen || hygieneSuggestionsOpen ||
-          addOpen || menuOpen || collectionMenu || reparentId || sectionOpen || trashPreview !== null) return false;
+          addOpen || menuOpen || collectionMenu || reparentId || sectionOpen || cleanupOpen) return false;
       if (selecting) {
         if (!busy) cancelSelection();
         return true;
@@ -432,7 +414,7 @@ export function LocalMemoryScreen() {
     });
     return () => sub.remove();
   }, [selecting, busy, actionsOpen, moveOpen, mergeOpen, hygieneReviewOpen,
-    hygieneSuggestionsOpen, addOpen, menuOpen, collectionMenu, reparentId, sectionOpen, trashPreview, search, status, collectionId, cancelSelection]));
+    hygieneSuggestionsOpen, addOpen, menuOpen, collectionMenu, reparentId, sectionOpen, cleanupOpen, search, status, collectionId, cancelSelection]));
   function toggleSelection(id: string) {
     if (busy || loading) return;
     if (!selectedIds.includes(id) && selectedIds.length >= 100) { setError("За один раз можно выбрать до 100 записей."); return; }
@@ -447,78 +429,6 @@ export function LocalMemoryScreen() {
       purgeHasCompleted.current = true;
       cancelSelection(); setConfirmation(null); setUndo(""); setRetry(n => n + 1);
     } catch (e) { setError(memoryErrorMessage(e)); } finally { setBusy(false); }
-  }
-  async function inspectWholeTrash() {
-    if (!repository.current || busy || trashRunning.current || loading ||
-        status !== "trashed" || selecting || search || term || collectionId || !localMemorySessionUnlocked()) return;
-    const epoch = ++trashEpoch.current, request = generation.current;
-    const currentProfile = profile, db = repository.current;
-    setBusy(true); setError(""); setTrashMessage(""); setTrashConfirm(false); setTrashPreview(null);
-    try {
-      const snapshot = await db.trashPurgeSnapshot();
-      if (epoch !== trashEpoch.current || request !== generation.current ||
-          viewProfile.current !== currentProfile || !localMemorySessionUnlocked()) return;
-      setTrashCount(snapshot.totalCount);
-      if (!snapshot.totalCount) {
-        setTrashMessage("Корзина пуста. Удалять нечего.");
-        setRetry(n => n + 1);
-      } else setTrashPreview(snapshot);
-    } catch (e) {
-      if (epoch === trashEpoch.current && request === generation.current)
-        setError("Не удалось проверить корзину: " + memoryErrorMessage(e));
-    } finally {
-      // Search/filter navigation can invalidate the preview while the read is
-      // pending. Release the busy state for this profile even then.
-      if (viewProfile.current === currentProfile && localMemorySessionUnlocked()) setBusy(false);
-    }
-  }
-  async function emptyWholeTrash() {
-    const snapshot = trashPreview, db = repository.current;
-    if (!snapshot?.items.length || !db || !trashConfirm || busy || trashRunning.current ||
-        status !== "trashed" || selecting || search || term || collectionId || !localMemorySessionUnlocked()) return;
-    trashRunning.current = true;
-    const epoch = trashEpoch.current, request = generation.current, currentProfile = profile;
-    const allowed = () => {
-      const scope = trashScope.current;
-      return epoch === trashEpoch.current && request === generation.current &&
-        viewProfile.current === currentProfile && scope.status === "trashed" &&
-        !scope.search && !scope.term && !scope.selecting && !scope.collectionId &&
-        localMemorySessionUnlocked();
-    };
-    setBusy(true); setError(""); setTrashProgress(0);
-    try {
-      // Every chunk contains only IDs and versions from the snapshot the user
-      // reviewed. The canonical purgeNotes writer enforces CAS/status atomically.
-      const outcome = await purgeConfirmedTrash(
-        snapshot.items, batch => db.purgeNotes(batch, { protectReferences: true }), allowed,
-        count => { if (allowed()) setTrashProgress(count); },
-      );
-      if (!allowed()) return;
-      if (outcome.confirmed > 0) purgeHasCompleted.current = true;
-      setTrashPreview(null); setTrashConfirm(false); setUndo("");
-      // Authoritative fresh read only. Never automatically repeat an unknown
-      // or failed commit, even when some confirmed batches already succeeded.
-      try {
-        const remaining = await db.trashNoteCount();
-        if (!allowed()) return;
-        setTrashCount(remaining);
-        setTrashMessage(outcome.error
-          ? `Подтверждено удаление ${outcome.confirmed} из ${outcome.total}. Операция остановлена. В корзине осталось ${remaining}. Проверьте состояние перед новым удалением.`
-          : remaining === 0
-            ? `Удалено ${trashPurgeCountLabel(outcome.confirmed)}. Корзина пуста.`
-            : `Удалено ${trashPurgeCountLabel(outcome.confirmed)}. В корзине осталось ${trashPurgeCountLabel(remaining)}. Записи со связями требуют отдельной проверки; новые записи автоматически не удалялись.`);
-      } catch {
-        if (allowed()) setTrashMessage(
-          `Подтверждено удаление ${outcome.confirmed} из ${outcome.total}, но остаток проверить не удалось. Проверьте состояние корзины; удаление автоматически не повторялось.`);
-      }
-      if (allowed()) setRetry(n => n + 1);
-    } finally {
-      trashRunning.current = false;
-      // Switching the filter invalidates further batches, but must never
-      // leave the current screen permanently busy. Profile/lock already
-      // reset their state independently.
-      if (viewProfile.current === currentProfile && localMemorySessionUnlocked()) setBusy(false);
-    }
   }
   async function loadMore() {
     if (!repository.current || busy) return;
@@ -623,7 +533,7 @@ export function LocalMemoryScreen() {
           trashCount > 0 && !loading ? <View style={{ alignItems: "flex-start", paddingVertical: 4 }}>
           <NebulaAction testID="memory-empty-trash" icon="trash-2" label="Очистить"
             variant="danger" size="compact" accessibilityLabel="Очистить всю корзину"
-            disabled={busy} onPress={() => void inspectWholeTrash()} />
+            disabled={busy} onPress={() => setCleanupOpen(true)} />
         </View> : null}
         {collectionId && status === "active" && !term && !selecting &&
             collections.some(c => c.id === collectionId && c.sensitivity === "standard") ?
@@ -644,14 +554,6 @@ export function LocalMemoryScreen() {
         {status === "trashed" && !term ? <Text style={{ color: t.muted, fontSize: 13, lineHeight: 19 }}>
           Удалённые записи не видны агенту. Их можно восстановить или окончательно удалить после подтверждения.
         </Text> : null}
-        {status === "trashed" && !term && !selecting && trashMessage ? <View style={{ gap: 8 }}>
-          <Text accessibilityLiveRegion="polite" style={{ color: t.text }}>{trashMessage}</Text>
-          <View style={{ alignItems: "flex-start" }}>
-            <NebulaAction icon="refresh-cw" label="Обновить" size="compact"
-              accessibilityLabel="Проверить состояние корзины" disabled={busy}
-              onPress={() => { setTrashMessage(""); setRetry(n => n + 1); }} />
-          </View>
-        </View> : null}
     {error && !hygieneReviewOpen && !hygieneSuggestionsOpen ? <View style={{ paddingHorizontal: 18, gap: 8 }}><Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text><NebulaAction icon="refresh-cw" label="Повторить загрузку" onPress={() => setRetry(n => n + 1)} /></View> : null}
     {loading ? <ActivityIndicator accessibilityLabel="Загрузка записей" /> : null}
 </View>} data={notes} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
@@ -681,40 +583,9 @@ export function LocalMemoryScreen() {
       ListFooterComponent={more && !loading ? <NebulaAction size="compact" icon="chevron-down"
           label={busy ? "Загружаю…" : "Показать ещё"} accessibilityLabel="Показать ещё заметки"
           disabled={busy} onPress={() => void loadMore()} /> : null} />
-      <BottomSheet visible={Boolean(trashPreview)} title={trashConfirm ? "Очистить корзину?" : "Проверка корзины"}
-        onClose={() => { if (busy) return; trashEpoch.current++; setTrashPreview(null); setTrashConfirm(false); }}>
-        {trashPreview ? <>
-          <Text style={{ color: t.text, fontSize: 17, lineHeight: 25 }}>
-            {trashConfirm
-              ? `Будут безвозвратно удалены ${trashPurgeCountLabel(trashPreview.items.length)} из корзины этого профиля.`
-              : `Всего в корзине ${trashPurgeCountLabel(trashPreview.totalCount)}. Массово можно удалить ${trashPurgeCountLabel(trashPreview.items.length)}. Проверен весь список, а не только видимые 50.`}
-          </Text>
-          <Text style={{ color: t.muted, lineHeight: 22 }}>
-            Оригиналов в удаляемых записях: {trashPreview.originalCount}.
-            {trashPreview.protectedCount > 0
-              ? ` Защищены от массового удаления: ${trashPurgeCountLabel(trashPreview.protectedCount)}. Эти записи содержат связи, источники или подтверждённые факты и требуют отдельного просмотра. Связанных отношений: ${trashPreview.affectedRelationCount}.`
-              : ""}
-            История и оригиналы удаляемых записей исчезнут. Экспортированные ранее копии не затрагиваются.
-            Восстановить удалённое в приложении нельзя.
-          </Text>
-          {busy ? <Text accessibilityLiveRegion="polite" style={{ color: t.muted }}>
-            Подтверждено удаление {trashProgress} из {trashPreview.items.length}…
-          </Text> : null}
-          <NebulaAction icon="x" label="Отмена" accessibilityLabel="Отменить очистку корзины"
-            disabled={busy} onPress={() => { trashEpoch.current++; setTrashPreview(null); setTrashConfirm(false); }} />
-          {trashPreview.items.length === 0
-            ? <Text accessibilityRole="alert" style={{ color: t.muted }}>
-                Все записи требуют отдельной проверки. Массовое удаление недоступно.
-              </Text>
-            : trashConfirm ? <NebulaAction icon="trash-2" variant="danger-solid"
-              label={`Удалить ${trashPurgeCountLabel(trashPreview.items.length)}`}
-              accessibilityLabel="Подтвердить очистку всей корзины" disabled={busy}
-              onPress={() => void emptyWholeTrash()} />
-            : <NebulaAction icon="alert-triangle" variant="danger" label="Продолжить к подтверждению"
-                accessibilityLabel="Проверить последствия очистки корзины"
-                disabled={busy} onPress={() => setTrashConfirm(true)} />}
-        </> : null}
-      </BottomSheet>
+      <DataCleanupSheet visible={cleanupOpen} initial="trash" onClose={() => setCleanupOpen(false)}
+        onBackup={() => navigation.navigate("MemoryBackup")}
+        onChanged={() => { purgeHasCompleted.current = true; setUndo(""); setRetry(n => n + 1); }} />
       <BottomSheet visible={actionsOpen && selectedNotes.length > 0} title={confirmation ? (confirmation === "trash" ? "В корзину?" : "Удалить навсегда?") : selectedNotes.length === 1 ? "Действия с записью" : `Действия · ${selectedNotes.length}`} onClose={() => { if (busy) return; if (confirmation) setConfirmation(null); else { setActionsOpen(false); setContextNote(null); } }}>
       {error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text> : null}
       <Text numberOfLines={2} style={{ color: t.muted }}>{selectedNotes.map(memoryDisplayTitle).join(", ")}</Text>

@@ -1,48 +1,38 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import { withUnlockedTransaction } from "./transaction";
 import type { NoteSelection } from "./note-actions";
-import { BULK_PURGE_NEEDS_REVIEW_SQL } from "./bulk-purge-eligibility";
 
 type ReadSql = Pick<SQLiteDatabase, "execAsync" | "getAllAsync" | "getFirstAsync">;
-export type TrashPurgeSnapshot = {
+/** "trash" takes only trashed notes; "all" takes every record in any status. */
+export type PurgeScope = "trash" | "all";
+const confirmedBy = "SELECT 1 FROM memory_relation_evidence w JOIN memory_entities e ON e.id=w.evidence_entity_id " +
+  "WHERE w.relation_id=r.id AND w.state='confirmed' AND ";
+export type PurgeSnapshot = {
   /** Never expose record bodies, titles, file names or source quotes in this inventory. */
   items: NoteSelection[];
-  totalCount: number;
-  protectedCount: number;
   originalCount: number;
   affectedRelationCount: number;
 };
 
 /** One frozen set of IDs and CAS versions; no OFFSET pagination against a
  * changing trash and no accidental inclusion of other domains/profiles. */
-export async function readTrashPurgeSnapshot(db: ReadSql): Promise<TrashPurgeSnapshot> {
-  let snapshot: TrashPurgeSnapshot | null = null;
+export async function readPurgeSnapshot(db: ReadSql, scope: PurgeScope): Promise<PurgeSnapshot> {
+  let snapshot: PurgeSnapshot | null = null;
+  const scoped = scope === "all" ? "1=1" : "e.domain='notes' AND e.record_status='trashed'";
   await withUnlockedTransaction(db, async tx => {
-    const rows = await tx.getAllAsync<{ id: string; record_version: number }>(
-      "SELECT id,record_version FROM memory_entities " +
-      "WHERE domain='notes' AND record_status='trashed' ORDER BY created_at,id");
-    // Notes tied to saved relations, proposed relations or temporal facts
-    // require individual review instead of destructive global cleanup.
-    const blocked = await tx.getAllAsync<{ id: string }>(
-      "SELECT e.id FROM memory_entities e WHERE e.domain='notes' " +
-      "AND e.record_status='trashed' AND (" + BULK_PURGE_NEEDS_REVIEW_SQL + ")");
-    const blockedIds = new Set(blocked.map(row => row.id));
-    const included = rows.filter(row => !blockedIds.has(row.id));
-    const includedIds = new Set(included.map(row => row.id));
-    const files = await tx.getAllAsync<{ entity_id: string; total: number }>(
-      "SELECT a.entity_id,COUNT(*) AS total FROM memory_attachments a " +
-      "JOIN memory_entities e ON e.id=a.entity_id " +
-      "WHERE e.domain='notes' AND e.record_status='trashed' GROUP BY a.entity_id");
+    const items = await tx.getAllAsync<NoteSelection>(
+      "SELECT e.id,e.record_version FROM memory_entities e WHERE " + scoped + " ORDER BY e.created_at,e.id");
+    const files = await tx.getFirstAsync<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM memory_attachments a JOIN memory_entities e ON e.id=a.entity_id WHERE " + scoped);
+    // Exactly what purgeNotes removes: links of these records, and links between
+    // surviving records that lose their only confirmation.
     const relations = await tx.getFirstAsync<{ total: number }>(
-      "SELECT COUNT(*) AS total FROM memory_relations r WHERE EXISTS " +
-      "(SELECT 1 FROM memory_entities e WHERE e.domain='notes' AND e.record_status='trashed' " +
-      "AND (e.id=r.source_entity_id OR e.id=r.target_entity_id))");
+      "SELECT COUNT(*) AS total FROM memory_relations r WHERE EXISTS (SELECT 1 FROM memory_entities e " +
+      "WHERE e.id IN (r.source_entity_id,r.target_entity_id) AND (" + scoped + ")) OR (" +
+      "EXISTS (" + confirmedBy + "(" + scoped + ")) AND NOT EXISTS (" + confirmedBy + "NOT (" + scoped + ")))");
     snapshot = {
-      items: included.map(row => ({ id: row.id, record_version: row.record_version })),
-      totalCount: rows.length,
-      protectedCount: blockedIds.size,
-      originalCount: files.filter(file => includedIds.has(file.entity_id))
-        .reduce((total,file) => total + file.total,0),
+      items: items.map(row => ({ id: row.id, record_version: row.record_version })),
+      originalCount: files?.total ?? 0,
       affectedRelationCount: relations?.total ?? 0,
     };
   });

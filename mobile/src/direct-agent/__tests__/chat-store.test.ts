@@ -996,3 +996,34 @@ test("X005: approving a correction expires its competitor in another live chat",
     expect(rows().find(r=>r.id===winner.id)?.correctionReceipt?.version).toBe(2);
   }finally{write.mockRestore();store.dispose();}
 });
+
+test("removing all chats waits for no answer, includes unsaved drafts and leaves one blank chat", async () => {
+  const { repo, records } = repository(); const answer = turn();
+  repo.removeAll = jest.fn(async () => { records.clear(); });
+  const runner = jest.fn().mockReturnValueOnce(answer.promise);
+  const store = new DirectChatStore("guest", repo, runner); await store.initialize();
+  store.setQuestion("Вопрос"); const sending = store.send(settings); await started(runner);
+  await expect(store.removeAll()).rejects.toThrow("cleanup_chat_busy");
+  expect(repo.removeAll).not.toHaveBeenCalled();
+  answer.resolve({ text: "Ответ", sources: [], requests: 1 }); await sending;
+  store.create(); store.setQuestion("Черновик");
+  await store.removeAll();
+  // The debounced draft must not come back after the deletion.
+  store.flushDraft(); await store.checkpoint();
+  expect(records.size).toBe(0);
+  expect(store.getSnapshot().conversations).toHaveLength(1);
+  expect(store.getSnapshot().conversations[0]).toMatchObject({ rows: [], question: "" });
+  store.dispose();
+});
+test("a failed removal of all chats keeps them usable", async () => {
+  const { repo } = repository();
+  repo.removeAll = jest.fn(async () => { throw new Error("disk"); });
+  const store = new DirectChatStore("guest", repo, jest.fn()); await store.initialize();
+  store.setQuestion("Черновик");
+  await expect(store.removeAll()).rejects.toThrow("disk");
+  expect(store.cleanupBlocked()).toBe(false);
+  expect(store.getSnapshot().conversations[0].question).toBe("Черновик");
+  await store.checkpoint();
+  expect(repo.save).toHaveBeenCalled();
+  store.dispose();
+});

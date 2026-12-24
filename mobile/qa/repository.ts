@@ -44,29 +44,30 @@ export async function localMemoryRepository(_profile: string): Promise<any> {
     trashNoteCount: async () => notes.filter(n => n.domain === "notes" && n.record_status === "trashed").length,
     // QA substitutes localStorage for native SQLCipher. This is a scope/CAS
     // fixture, not evidence for native cascade/rollback correctness.
-    trashPurgeSnapshot: async () => {
-      const trashed = notes.filter(n => n.domain === "notes" && n.record_status === "trashed");
-      const protectedIds = new Set(trashed.filter(n => relations.some(r =>
-        r.source_entity_id === n.id || r.target_entity_id === n.id)).map(n => n.id));
-      return { items: trashed.filter(n => !protectedIds.has(n.id))
-        .map(n => ({id:n.id,record_version:n.record_version})),
-        totalCount: trashed.length, protectedCount: protectedIds.size,
-        originalCount: 0, affectedRelationCount: relations.filter(r => trashed.some(n =>
+    purgeSnapshot: async (scope: "trash"|"all") => {
+      const selected = notes.filter(n => scope === "all" || (n.domain === "notes" && n.record_status === "trashed"));
+      return { items: selected.map(n => ({id:n.id,record_version:n.record_version})), originalCount: 0,
+        affectedRelationCount: relations.filter(r => selected.some(n =>
           n.id === r.source_entity_id || n.id === r.target_entity_id)).length };
     },
-    purgeNotes: async (items: {id:string;record_version:number}[], options?: {protectReferences?:boolean}) => {
+    clearEmptyMemory: async () => {
+      if (notes.length) throw new Error("cleanup_new_records");
+      collections.splice(0); save();
+    },
+    purgeNotes: async (items: {id:string;record_version:number}[], scope: "trash"|"all" = "trash") => {
       if (!items.length || items.length > 100 || new Set(items.map(x => x.id)).size !== items.length)
         throw new Error("invalid_note_selection");
       const selected = items.map(x => {
         const note = notes.find(n => n.id === x.id);
-        if (!note || note.domain !== "notes" || note.record_status !== "trashed" ||
+        if (!note || (scope !== "all" && (note.domain !== "notes" || note.record_status !== "trashed")) ||
             note.record_version !== x.record_version) throw new Error("stale_memory_version");
-        if (options?.protectReferences && relations.some(r =>
-          r.source_entity_id === x.id || r.target_entity_id === x.id))
-          throw new Error("trash_references_changed_repeat_preview");
         return note;
       });
-      for (const note of selected) notes.splice(notes.indexOf(note),1);
+      for (const note of selected) {
+        notes.splice(notes.indexOf(note),1);
+        for (let i = relations.length; i--;)
+          if ([relations[i].source_entity_id, relations[i].target_entity_id].includes(note.id)) relations.splice(i, 1);
+      }
       save();
     },
     listCollections: async () => collections,

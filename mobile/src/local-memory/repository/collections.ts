@@ -118,3 +118,17 @@ export async function deleteEmptyCollection(db: SQL, id: string, expectedCreated
     });
   }
 
+/** After every record is gone: leave the same empty state as a new profile, so
+ * a backup can be restored. Built-in sections are created again on first use. */
+export async function clearEmptyMemory(db: SQL): Promise<void> {
+  await withUnlockedTransaction(db, async tx => {
+    const left = await tx.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM memory_entities");
+    if (left?.n !== 0) throw new MemoryConflictError("cleanup_new_records");
+    await tx.runAsync("DELETE FROM memory_profile_self");
+    // parent_id is ON DELETE RESTRICT: detach the tree before deleting it.
+    await tx.runAsync("UPDATE memory_collections SET parent_id=NULL WHERE parent_id IS NOT NULL");
+    await tx.runAsync("DELETE FROM memory_collections");
+  });
+  // Returns the space of deleted originals; failure leaves only free encrypted pages.
+  try { await db.execAsync("VACUUM"); } catch { /* the deletion is already committed */ }
+}

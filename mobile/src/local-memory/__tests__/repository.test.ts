@@ -60,12 +60,10 @@ test("trash preview is a single read-only SQL snapshot with only trashed note ve
   const two = await repo.createEntity({ collection_id: col.id, domain: "notes", title: "Two", payload: { body: "two" } });
   await repo.changeNotes("trash", [{ id: one.id, record_version: one.record_version }]);
   const expected = await repo.entity(one.id);
-  const snapshot = await repo.trashPurgeSnapshot();
+  const snapshot = await repo.purgeSnapshot("trash");
   expect(snapshot.items).toEqual([{ id: one.id, record_version: expected!.record_version }]);
   expect(snapshot.originalCount).toBe(0);
   expect(snapshot.affectedRelationCount).toBe(0);
-  expect(snapshot.totalCount).toBe(1);
-  expect(snapshot.protectedCount).toBe(0);
   expect(await repo.trashNoteCount()).toBe(1);
   expect(snapshot.items.some(row => row.id === two.id)).toBe(false);
   // Preview does not mutate any record; a later restore invalidates the CAS.
@@ -99,64 +97,81 @@ test("03.4: a permanent purge cannot resurrect a stale Undo after repository reo
 });
 
 
-test("03.4: global purge excludes linked note, rechecks new links in writer, preserves unrelated originals", async()=>{
+/** Two living people, one trashed note, and links confirmed in different ways. */
+async function linkedMemory() {
   const fake=new FakeSqlite(), repo=new SqliteMemoryRepository(fake as never);
   await fake.execAsync("PRAGMA foreign_keys=ON");
   const col=await repo.createCollection({name:"Раздел",slug:"notes",sensitivity:"standard"});
-  const active=await repo.createEntity({collection_id:col.id,domain:"notes",title:"Active",payload:{body:"keep"}});
-  const linked=await repo.createEntity({collection_id:col.id,domain:"notes",title:"Linked",payload:{body:"relation"}});
-  const ordinary=await repo.createEntity({collection_id:col.id,domain:"notes",title:"Ordinary",payload:{body:"delete"}});
-  await repo.changeNotes("trash", [
-    {id:linked.id,record_version:1},{id:ordinary.id,record_version:1},
-  ]);
+  const add=(title:string)=>repo.createEntity({collection_id:col.id,domain:"notes",title,payload:{body:title}});
+  const [anna,boris,vera,proof,other]=[await add("Анна"),await add("Борис"),await add("Вера"),await add("Письмо"),await add("Дневник")];
+  const at="2026-12-24T00:00:00Z";
+  const link=(id:string,from:string,to:string,kind:string)=>fake.runAsync(
+    "INSERT INTO memory_relations(id,source_entity_id,target_entity_id,kind,created_at) VALUES(?,?,?,?,?)",[id,from,to,kind,at]);
+  const confirm=(id:string,relation:string,evidence:string,state="confirmed")=>fake.runAsync(
+    "INSERT INTO memory_relation_evidence(id,relation_id,evidence_entity_id,evidence_record_version,source_record_version,"+
+    "target_record_version,quote,origin,actor_kind,state,created_at) VALUES(?,?,?,1,1,1,'цитата','direct','user',?,?)",
+    [id,relation,evidence,state,at]);
+  await link("to-trash",anna.id,proof.id,"related_to");
+  await link("only-proof",anna.id,boris.id,"has_friend");
+  await link("two-proofs",anna.id,vera.id,"has_friend");
+  await link("manual",boris.id,vera.id,"related_to");
+  await confirm("w1","only-proof",proof.id);
+  await confirm("w1-old","only-proof",other.id,"retracted");
+  await confirm("w2","two-proofs",proof.id);
+  await confirm("w3","two-proofs",other.id);
+  // Undo -> retract history uses ON DELETE RESTRICT and must not block deletion.
+  const action="INSERT INTO memory_review_actions(id,target_kind,relation_evidence_id,action,expected_version,before_state,"+
+    "after_state,undoes_id,actor_kind,created_at) VALUES(?,'relation',?,?,1,'a','b',?,'user',?)";
+  for (const w of ["w1","w1-old"]) {
+    await fake.runAsync(action,["retract-"+w,w,"retract",null,at]);
+    await fake.runAsync(action,["undo-"+w,w,"undo","retract-"+w,at]);
+  }
   await fake.runAsync(
-    "INSERT INTO memory_relations(id,source_entity_id,target_entity_id,kind,created_at) VALUES(?,?,?,?,?)",
-    ["link-kept",active.id,linked.id,"related_to","2026-11-04T00:00:00Z"]);
-  await fake.runAsync(
-    "INSERT INTO memory_attachments(id,entity_id,name,mime,size,created_at) VALUES(?,?,?,?,?,?)",
-    ["original-kept",active.id,"photo.jpg","image/jpeg",12,"2026-11-04T00:00:00Z"]);
-  const snapshot=await repo.trashPurgeSnapshot();
-  expect(snapshot.totalCount).toBe(2);
-  expect(snapshot.protectedCount).toBe(1);
-  expect(snapshot.items).toEqual([{id:ordinary.id,record_version:2}]);
-  expect(snapshot.originalCount).toBe(0);
-  // New relation introduced after preview does not increment the note version.
-  await fake.runAsync(
-    "INSERT INTO memory_relations(id,source_entity_id,target_entity_id,kind,created_at) VALUES(?,?,?,?,?)",
-    ["late-link",active.id,ordinary.id,"related_to","2026-11-04T00:00:00Z"]);
-  await expect(repo.purgeNotes(snapshot.items,{protectReferences:true}))
-    .rejects.toBeInstanceOf(MemoryConflictError);
-  expect((await repo.entity(ordinary.id))?.record_status).toBe("trashed");
-  await fake.runAsync("DELETE FROM memory_relations WHERE id=?",["late-link"]);
-  await repo.purgeNotes(snapshot.items,{protectReferences:true});
-  expect(await repo.entity(ordinary.id)).toBeNull();
-  expect((await repo.entity(linked.id))?.record_status).toBe("trashed");
-  expect((await repo.entity(active.id))?.record_status).toBe("active");
-  expect((await fake.getFirstAsync<{id:string}>(
-    "SELECT id FROM memory_attachments WHERE id=?",["original-kept"]))?.id).toBe("original-kept");
-  expect((await fake.getFirstAsync<{id:string}>(
-    "SELECT id FROM memory_relations WHERE id=?",["link-kept"]))?.id).toBe("link-kept");
+    "INSERT INTO memory_profile_self(slot,person_id,binding_version,actor_kind,updated_at) VALUES(1,?,1,'user',?)",[proof.id,at]);
+  const relations=async()=>(await fake.getAllAsync<{id:string}>("SELECT id FROM memory_relations ORDER BY id")).map(r=>r.id);
+  return {fake,repo,col,anna,proof,other,relations};
+}
+
+test("emptying the trash removes linked notes with every link that depended on them", async()=>{
+  const {fake,repo,anna,proof,relations}=await linkedMemory();
+  await repo.changeNotes("trash",[{id:proof.id,record_version:1}]);
+  const snapshot=await repo.purgeSnapshot("trash");
+  expect(snapshot).toEqual({items:[{id:proof.id,record_version:2}],originalCount:0,affectedRelationCount:2});
+  await repo.purgeNotes(snapshot.items);
+  // The preview promised exactly what disappeared; confirmed and manual links stay.
+  expect(await relations()).toEqual(["manual","two-proofs"]);
+  expect(await repo.entity(proof.id)).toBeNull();
+  expect((await repo.entity(anna.id))?.payload).toEqual(anna.payload);
+  expect((await fake.getFirstAsync<{person_id:string|null}>("SELECT person_id FROM memory_profile_self"))?.person_id).toBeNull();
   expect(await fake.getFirstAsync("PRAGMA foreign_key_check")).toBeNull();
 });
 
-test("03.4: user-selected profile identity is never silently unbound by global purge", async()=>{
-  const fake=new FakeSqlite(),repo=new SqliteMemoryRepository(fake as never);
-  await fake.execAsync("PRAGMA foreign_keys=ON");
-  const col=await repo.createCollection({name:"Люди",slug:"people",sensitivity:"standard"});
-  const person=await repo.createEntity({collection_id:col.id,domain:"notes",kind:"person",title:"Я",payload:{body:"profile"}});
-  await fake.runAsync(
-    "INSERT INTO memory_profile_self(slot,person_id,binding_version,actor_kind,updated_at) VALUES(1,?,1,'user',?)",
-    [person.id,"2026-11-04T00:00:00Z"]);
-  await repo.changeNotes("trash",[{id:person.id,record_version:person.record_version}]);
-  const preview=await repo.trashPurgeSnapshot();
-  expect(preview.totalCount).toBe(1);
-  expect(preview.protectedCount).toBe(1);
-  expect(preview.items).toEqual([]);
-  await expect(repo.purgeNotes([{id:person.id,record_version:2}],{protectReferences:true}))
-    .rejects.toBeInstanceOf(MemoryConflictError);
-  expect((await fake.getFirstAsync<{person_id:string}>(
-    "SELECT person_id FROM memory_profile_self WHERE slot=1"))?.person_id).toBe(person.id);
-  expect((await repo.entity(person.id))?.record_status).toBe("trashed");
+test("full cleanup deletes every status and leaves the empty state that a restore needs", async()=>{
+  const {fake,repo,col,proof,other}=await linkedMemory();
+  const child=await repo.createCollection({name:"Вложенный",slug:"child",sensitivity:"standard",parentId:col.id});
+  await repo.createEntity({collection_id:child.id,domain:"notes",title:"Внутри",payload:{body:"x"}});
+  await repo.changeNotes("trash",[{id:proof.id,record_version:1}]);
+  await repo.setEntityStatus(other.id,1,"archived");
+  const snapshot=await repo.purgeSnapshot("all");
+  expect(snapshot.items).toHaveLength(6);
+  expect(snapshot.affectedRelationCount).toBe(4);
+  // The trash scope never accepts the active notes of the same snapshot.
+  await expect(repo.purgeNotes(snapshot.items)).rejects.toBeInstanceOf(MemoryConflictError);
+  await expect(repo.clearEmptyMemory()).rejects.toThrow("cleanup_new_records");
+  expect((await repo.purgeSnapshot("all")).items).toHaveLength(6);
+  await repo.purgeNotes(snapshot.items,"all");
+  await repo.clearEmptyMemory();
+  for (const table of ["memory_entities","memory_collections","memory_relations","memory_relation_evidence",
+    "memory_review_actions","memory_revisions","memory_search_fts","memory_profile_self"])
+    expect(await fake.getFirstAsync("SELECT COUNT(*) AS n FROM "+table)).toEqual({n:0});
+});
+
+test("a note changed after the preview is not deleted by a full cleanup", async()=>{
+  const {repo,anna}=await linkedMemory();
+  const snapshot=await repo.purgeSnapshot("all");
+  await repo.reviseEntity(anna.id,1,{body:"новое"},"правка");
+  await expect(repo.purgeNotes(snapshot.items,"all")).rejects.toBeInstanceOf(MemoryConflictError);
+  expect((await repo.purgeSnapshot("all")).items).toHaveLength(5);
 });
 
 test("creates offline note, edits with CAS, stores immutable history and updates full-text search", async () => {

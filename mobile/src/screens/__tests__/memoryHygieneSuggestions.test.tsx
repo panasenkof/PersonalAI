@@ -36,6 +36,7 @@ const mockPreview = jest.fn(async (_targets: unknown, excluded: string[], action
 }));
 let mockSessionChange: (unlocked: boolean) => void = () => {};
 let mockUnlocked = true;
+jest.mock("../../components/DataCleanupSheet", () => ({ DataCleanupSheet: () => null }));
 jest.mock("@react-navigation/native", () => ({
   useFocusEffect: (callback: () => (() => void) | void) => require("react").useEffect(callback, [callback]),
   useNavigation: () => ({ navigate: jest.fn() }),

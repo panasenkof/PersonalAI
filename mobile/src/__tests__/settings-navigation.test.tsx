@@ -6,6 +6,8 @@ import { loadDirectConnections } from "../direct-agent/settings";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
 import { loadPhotoResultCount } from "../media/photo-result-preferences";
 
+jest.mock("../components/DataCleanupSheet",()=>({DataCleanupSheet:({visible,initial}:any)=>
+  visible?require("react").createElement(require("react-native").Text,null,"Очистка: "+(initial||"без выбора")):null}));
 jest.mock("../setup/SetupOrb",()=>({SetupOrb:()=>null}));
 jest.mock("../setup/status",()=>({configured:(c:any)=>!!c.apiKey,localSearch:()=>({text:"Поиск по словам"})}));
 jest.mock("../setup/Trials",()=>({VoiceTrial:()=>null,FileTrial:()=>null}));
@@ -64,7 +66,7 @@ beforeEach(() => {
 
 test("settings overview navigates to the right owner and shows saved values without expansion", async () => {
   const ui = render(<DeviceSettingsScreen />);
-  expect(ui.getAllByRole("button")).toHaveLength(16);
+  expect(ui.getAllByRole("button")).toHaveLength(17);
   fireEvent.press(ui.getByLabelText("Оформление"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail",{topic:"appearance"});
   await waitFor(()=>ui.getByText("До 7 обращений на сообщение"));
@@ -74,6 +76,9 @@ test("settings overview navigates to the right owner and shows saved values with
   expect(mockNavigate).toHaveBeenLastCalledWith("LocalMemory");
   fireEvent.press(ui.getByLabelText("Резервное копирование и восстановление"));
   expect(mockNavigate).toHaveBeenLastCalledWith("MemoryBackup");
+  expect(ui.queryByText("Очистка: без выбора")).toBeNull();
+  fireEvent.press(ui.getByLabelText("Очистить данные"));
+  expect(ui.getByText("Очистка: без выбора")).toBeTruthy();
   fireEvent.press(ui.getByLabelText("Голосовой ввод"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "voice" });
   fireEvent.press(ui.getByLabelText("Лимиты и расходы"));

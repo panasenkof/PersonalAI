@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render } from "@testing-library/react-native";
+import { act, fireEvent, render } from "@testing-library/react-native";
 import { NebulaConfirmSheet } from "../NebulaConfirmSheet";
 
 jest.mock("../BottomSheet", () => {
@@ -40,4 +40,37 @@ test("hidden or disabled confirmations cannot run destructive actions", () => {
     message="Текст" confirmLabel="Удалить" disabled onCancel={jest.fn()} onConfirm={onConfirm} />);
   fireEvent.press(ui.getByLabelText("Удалить"));
   expect(onConfirm).not.toHaveBeenCalled();
+});
+
+describe("time to reconsider", () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+  const sheet = (props: object, onConfirm: () => void, onCancel = jest.fn()) => <NebulaConfirmSheet visible title="Проверка"
+    message="Первый выбор" confirmLabel="Удалить" danger delaySeconds={5} onCancel={onCancel} onConfirm={onConfirm} {...props} />;
+  // Each second is a separate render, as on a real screen.
+  const seconds = (n: number) => { for (let i = 0; i < n; i++) act(() => { jest.advanceTimersByTime(1000); }); };
+
+  test("deletion is available only after five seconds, cancel at once", () => {
+    const onConfirm = jest.fn(), onCancel = jest.fn();
+    const ui = render(sheet({}, onConfirm, onCancel));
+    fireEvent.press(ui.getByLabelText("Удалить через 5…"));
+    fireEvent.press(ui.getByLabelText("Отмена"));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    seconds(4);
+    fireEvent.press(ui.getByLabelText("Удалить через 1…"));
+    expect(onConfirm).not.toHaveBeenCalled();
+    seconds(1);
+    fireEvent.press(ui.getByLabelText("Удалить"));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+  test("another choice, or hiding and showing the content again, restarts the countdown", () => {
+    const ui = render(sheet({}, jest.fn()));
+    seconds(5);
+    ui.rerender(sheet({ message: "Другой выбор" }, jest.fn()));
+    expect(ui.getByLabelText("Удалить через 5…")).toBeTruthy();
+    seconds(5);
+    ui.rerender(sheet({ message: "Другой выбор", visible: false }, jest.fn()));
+    ui.rerender(sheet({ message: "Другой выбор" }, jest.fn()));
+    expect(ui.getByLabelText("Удалить через 5…")).toBeTruthy();
+  });
 });
