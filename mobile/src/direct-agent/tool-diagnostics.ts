@@ -2,12 +2,13 @@
  * and a model can answer after a plain read without asking for arithmetic. */
 export function diagnosticMemoryOperation(name: string, args: Record<string, unknown> | null,
   result: Record<string, unknown>) {
-  // A fixed host code. The quote, the replacement and the title stay private.
-  if (name === "propose_note_correction") return typeof result.reason === "string" ? { reason: result.reason } : {};
+  // Fixed host codes. Quotes, titles, search phrases and dates stay private.
+  const reason = typeof result.reason === "string" ? { reason: result.reason } : {};
+  if (name === "propose_note_correction" || name === "count_local_notes") return reason;
   if (name !== "read_local_note" && name !== "list_local_notes") return {};
   const operation = name === "list_local_notes" ? (result.contentIncluded || args?.readPage ? "page" : "list")
     : args?.totals != null ? "totals" : args?.shown != null ? "shown" : "read";
-  if ("error" in result) return { operation, catalogChanged: result.error === "catalog_changed" };
+  if ("error" in result) return { operation, catalogChanged: result.error === "catalog_changed", ...reason };
   if (result.scope === "checked_note_quantities" || result.scope === "shown_note_items")
     return { operation, verifiedResult: result.scope };
   const rows = Array.isArray(result.records) ? result.records : Array.isArray(result.entries) ? result.entries : [result];

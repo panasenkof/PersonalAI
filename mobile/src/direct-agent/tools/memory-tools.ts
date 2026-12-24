@@ -37,32 +37,48 @@ const pageFields={...reviewFields,
   limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
 
 type SavedWindows=Map<string,Pick<NoteFilter,"savedFrom"|"savedBefore"|"knownBefore">>;
-function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|undefined {
-  if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return;
+const CATALOG_HINTS={
+  unknown_field:"Передай только поля из схемы инструмента.",
+  query_or_terms:"query — фраза до 200 символов. queryTerms — от 1 до 12 фраз по 2–100 символов. Укажи одно из двух, другое null. С knownBefore доступен только query.",
+  flag_type:"includeDescendants, linksOnly, unknownPublicationOnly и readPage — true или false.",
+  section_missing:"includeDescendants=true требует collectionId. Укажи раздел или передай false, если нужны все записи.",
+  links_with_known:"linksOnly не сочетается с knownBefore. Убери одно из условий.",
+  one_date_filter:"Оставь один вид дат: savedFrom и savedBefore, publicationFrom и publicationBefore, knownBefore или unknownPublicationOnly. Остальные null.",
+  date_range:"Укажи обе границы днями YYYY-MM-DD, начало раньше конца. Конечный день не входит в период.",
+  limit_range:"limit — целое от 1 до 50, с readPage=true до 200.",
+  text_needs_filter:"Для чтения текста добавь query, queryTerms, период или раздел. Для одних названий передай readPage=null и периоды null.",
+  text_with_known:"С knownBefore текст не читается. Передай readPage=null и периоды null.",
+  review_conflict:"periodFrom и periodBefore не сочетаются с датами сохранения, публикации и linksOnly. Оставь одно условие.",
+};
+type CatalogReason=keyof typeof CATALOG_HINTS;
+// Models often fill an unused field with "". Like null, it does not narrow the list.
+const blanksAsNull=(args:Record<string,unknown>)=>Object.fromEntries(Object.entries(args).map(([k,v])=>[k,v===""?null:v]));
+const catalogError=(reason:CatalogReason)=>({error:"invalid_catalog_arguments",reason,hint:CATALOG_HINTS[reason]});
+function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false):NoteFilter|CatalogReason {
+  if(Object.keys(args).some(k=>!Object.hasOwn(filterFields,k) && !(paged && Object.hasOwn(pageFields,k))))return "unknown_field";
   const {query,queryTerms,collectionId,includeDescendants,knownBefore,savedFrom,savedBefore,publicationFrom,publicationBefore,unknownPublicationOnly,linksOnly}=args;
   if((query!=null && (typeof query!=="string" || !query.trim() || query.length>200)) ||
-    (queryTerms!=null && (!validPhraseSet(queryTerms) || query!=null || knownBefore!=null)) ||
-    (collectionId!=null && (typeof collectionId!=="string" || !collectionId)) ||
-    (includeDescendants!==undefined && typeof includeDescendants!=="boolean") ||
-    (includeDescendants && !collectionId) ||
-    (unknownPublicationOnly!==undefined && typeof unknownPublicationOnly!=="boolean") ||
-    (linksOnly!==undefined && typeof linksOnly!=="boolean") || (linksOnly && knownBefore!=null))return;
+    (queryTerms!=null && (!validPhraseSet(queryTerms) || query!=null || knownBefore!=null)))return "query_or_terms";
+  if(collectionId!=null && typeof collectionId!=="string")return "unknown_field";
+  if([includeDescendants,unknownPublicationOnly,linksOnly].some(v=>v!=null && typeof v!=="boolean"))return "flag_type";
+  if(includeDescendants && collectionId==null)return "section_missing";
+  if(linksOnly && knownBefore!=null)return "links_with_known";
   const base:NoteFilter={...(validPhraseSet(queryTerms)?{queryTerms:[...new Set(queryTerms.map(t=>t.trim()))].sort()}:{}),...(typeof query==="string"?{query:query.trim()}:{}),
     ...(typeof collectionId==="string"?{collectionId}:{}),...(includeDescendants?{includeDescendants:true}:{}),
     ...(linksOnly?{linkedOnly:true,sortBySaved:true}:{})};
   const saved=savedFrom!=null || savedBefore!=null,published=publicationFrom!=null || publicationBefore!=null;
-  if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)+Number(knownBefore!=null)>1)return;
+  if(Number(saved)+Number(published)+Number(!!unknownPublicationOnly)+Number(knownBefore!=null)>1)return "one_date_filter";
   if(knownBefore!=null){
-    if(typeof knownBefore!=="string" || !isCalendarDate(knownBefore))return;
+    if(typeof knownBefore!=="string" || !isCalendarDate(knownBefore))return "date_range";
     const key="known/"+knownBefore;
     if(!windows.has(key)){
       try { windows.set(key,{knownBefore:calendarBoundary(knownBefore).toISOString()}); }
-      catch { return; }
+      catch { return "date_range"; }
     }
     return {...base,sortBySaved:true,...windows.get(key)};
   }
   if(saved){
-    if(typeof savedFrom!=="string" || typeof savedBefore!=="string" || savedFrom>=savedBefore)return;
+    if(typeof savedFrom!=="string" || typeof savedBefore!=="string" || savedFrom>=savedBefore)return "date_range";
     if(isCalendarDate(savedFrom) && isCalendarDate(savedBefore)) {
       // Keep the original absolute interval for count and all pages of this turn.
       const key=savedFrom+"/"+savedBefore;
@@ -70,20 +86,20 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
       if(!interval){
         try {
           const from=calendarBoundary(savedFrom).toISOString(),before=calendarBoundary(savedBefore).toISOString();
-          if(from>=before)return;
+          if(from>=before)return "date_range";
           interval={savedFrom:from,savedBefore:before};
           windows.set(key,interval);
-        } catch { return; }
+        } catch { return "date_range"; }
       }
       return {...base,sortBySaved:true,...interval};
     }
     if(isRecordedInstant(savedFrom) && isRecordedInstant(savedBefore))
       return {...base,sortBySaved:true,savedFrom,savedBefore};
-    return;
+    return "date_range";
   }
   if(published) {
     if(typeof publicationFrom!=="string" || typeof publicationBefore!=="string" ||
-      !isCalendarDate(publicationFrom) || !isCalendarDate(publicationBefore) || publicationFrom>=publicationBefore)return;
+      !isCalendarDate(publicationFrom) || !isCalendarDate(publicationBefore) || publicationFrom>=publicationBefore)return "date_range";
     return {...base,linkedOnly:true,sortBySaved:true,publicationFrom,publicationBefore};
   }
   return unknownPublicationOnly ? {...base,linkedOnly:true,sortBySaved:true,unknownPublicationOnly:true} : base;
@@ -493,21 +509,25 @@ export function memoryTools(
         type:"object",properties:{...filterFields,...pageFields},
         required:[...Object.keys(filterFields),...Object.keys(pageFields)], additionalProperties: false,
       } }, effect: "read" as const,
-      execute: async (args: Record<string, unknown>) => {
+      execute: async (raw: Record<string, unknown>) => {
+        const args=blanksAsNull(raw);
         const scope=noteFilter(args,windows,true);
+        if(typeof scope==="string")return catalogError(scope);
         const {beforeUpdatedAt,beforeCreatedAt,beforeId,limit,readPage}=args;
-        if(!scope || (readPage!=null && typeof readPage!=="boolean") || (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>PAGE_SIZE*(readPage===true ? REVIEW_PAGES:1))))
-          return {error:"invalid_catalog_arguments"};
+        if(readPage!=null && typeof readPage!=="boolean")return catalogError("flag_type");
+        if(limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1 || limit>PAGE_SIZE*(readPage===true ? REVIEW_PAGES:1)))
+          return catalogError("limit_range");
         const {periodFrom,periodBefore}=args;
         const review=periodFrom!=null || periodBefore!=null;
         const withText=review || readPage===true;
+        if(withText && scope.knownBefore)return catalogError("text_with_known");
         if(withText && (!options.read || !options.verifyNotes ||
-            !(scope.query || scope.queryTerms || (readPage===true && (review || scope.collectionId || scope.savedFrom || scope.publicationFrom))) ||
-            scope.knownBefore))return {error:"invalid_catalog_arguments"};
-        if(review && (scope.sortBySaved || scope.unknownPublicationOnly ||
-            typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
+            !(scope.query || scope.queryTerms || (readPage===true && (review || scope.collectionId || scope.savedFrom || scope.publicationFrom)))))
+          return catalogError("text_needs_filter");
+        if(review && (scope.sortBySaved || scope.unknownPublicationOnly))return catalogError("review_conflict");
+        if(review && (typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
             !isCalendarDate(periodFrom) || !isCalendarDate(periodBefore) || periodFrom>=periodBefore))
-          return {error:"invalid_catalog_arguments"};
+          return catalogError("date_range");
         const filter=JSON.stringify([scope,periodFrom??null,periodBefore??null,readPage===true]);
         const cursor=(o:NotePageOptions)=>JSON.stringify([o.beforeUpdatedAt,o.beforeCreatedAt,o.beforeId]);
         const next=beforeId!=null || beforeUpdatedAt!=null || beforeCreatedAt!=null;
@@ -518,7 +538,7 @@ export function memoryTools(
         if(next && (typeof beforeId!=="string" ||
           (scope.sortBySaved ? typeof beforeCreatedAt!=="string" || beforeUpdatedAt!=null :
             typeof beforeUpdatedAt!=="string" || beforeCreatedAt!=null) ||
-          continuation?.filter!==filter || continuation.cursor!==cursor(opts)))return {error:"invalid_catalog_cursor"};
+          continuation?.filter!==filter || continuation.cursor!==cursor(opts)))return {error:"invalid_catalog_cursor",reason:"cursor",hint:"Курсор действует только в текущем ответе и с теми же фильтрами. Передай nextCursor последней страницы без изменений или начни с первой страницы."};
         const prior=next?continuation?.records:undefined;
         const reviewed=next?continuation?.review:undefined;
         continuation=undefined;
@@ -571,8 +591,8 @@ export function memoryTools(
         required:Object.keys(filterFields), additionalProperties: false,
       } }, effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
-        const scope=noteFilter(args,windows);
-        return scope ? options.count!(scope) : {error:"invalid_catalog_arguments"};
+        const scope=noteFilter(blanksAsNull(args),windows);
+        return typeof scope==="string" ? catalogError(scope) : options.count!(scope);
       },
       verify: (r: Record<string, unknown>) => typeof r.count === "number" &&
         r.scope === "standard_active_notes" ? "read" as const : "failed" as const,
