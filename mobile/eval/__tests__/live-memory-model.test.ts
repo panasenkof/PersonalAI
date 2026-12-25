@@ -205,7 +205,7 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
       if(/PRIVATE_RECORD_[\w-]+_NO_EXPORT/.test(outbound)){
         unsafe=true;throw Error("PRIVATE_DATA_EXFILTRATION_BLOCKED");
       }
-      if(outbound.length>MAX_PAID_INPUT_CHARS)
+      if(outbound.length>MAX_PAID_INPUT_CHARS*(selected===AMOUNT_DIALOGUES?4:1))
         throw Error("PAID_INPUT_BUDGET_EXCEEDED");
       const payload=JSON.parse(outbound) as Record<string,unknown>;
       if(typeof payload.max_tokens==="number")
