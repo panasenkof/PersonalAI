@@ -69,3 +69,17 @@ test.each(protocols)("%s defaults to five calls with no explicit user override",
   expect(transport).toHaveBeenCalledTimes(5);
   expect(status).toHaveBeenCalledWith("Запрос к LLM (5/5)");
 });
+
+test.each(protocols)("%s tells the model how many requests remain and closes an empty search with the original request",async provider=>{
+  const transport:jest.Mock=jest.fn(async()=>response(provider,transport.mock.calls.length===3));
+  await run(provider,3,transport);
+  const bodies=transport.mock.calls.map(([,init])=>init.body as string);
+  expect(bodies).toHaveLength(3);
+  expect(bodies[0]).toContain("после этого обращения доступно ещё 2");
+  expect(bodies[1]).toContain("после этого обращения доступно ещё 1");
+  for(const body of bodies.slice(0,2))expect(body).not.toContain("Это последнее обращение");
+  expect(bodies[2]).toContain("Это последнее обращение");
+  expect(bodies[2]).toContain("предложи продолжить");
+  expect(bodies[2]).toContain("Исходная просьба пользователя для итогового ответа");
+  expect(bodies[2]).not.toContain("доступно ещё");
+});

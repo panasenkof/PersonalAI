@@ -434,12 +434,11 @@ test("X016: save a caption immediately without viewing or describing the picture
   store.dispose();
 });
 
-test.each(connections)("X016 %s: recover a false confirmation after clarification with the same local photo",async(provider,baseUrl,model)=>{
-  const missing="Я запросил доступ к вложению — карточка сейчас ждёт вашего подтверждения.";
+test.each(connections)("X016 %s: the reply to a clarification uses the same local photo and tells the model that no card exists yet",async(provider,baseUrl,model)=>{
   const note={title:"К отпуску",body:"к отпуску",kind:"note",date:null,person:null};
   const {store,transport,records}=fixture([
     step(provider,"update_task_state",{goal:"Уточнить цель",selection:"",openQuestions:["Что сделать?"]}),
-    step(provider,undefined,{},"Что сделать?"),step(provider,undefined,{},missing),
+    step(provider,undefined,{},"Что сделать?"),
     step(provider,"draft_memory_fact",note),step(provider),
   ]);
   const connection={...settings,provider,baseUrl,model};
@@ -459,18 +458,19 @@ test.each(connections)("X016 %s: recover a false confirmation after clarificatio
   expect(chat().drafts[0]).toMatchObject({body:note.body,photos:{count:1,originals:0}});
   expect(chat().drafts[0].photos).not.toHaveProperty("include");
   expect(store.draftPhotos(chat().drafts[0].id)).toEqual([image]);
-  expect(transport.mock.calls[3][1].body).toContain("Нет ожидающей подтверждения карточки");
-  expect(transport.mock.calls[3][1].body).not.toContain(missing);
-  expect(JSON.stringify(records.get(id))).not.toContain(missing);
+  expect(transport.mock.calls[2][1].body).toContain("в память ничего не записано");
+  expect(transport.mock.calls[2][1].body).toContain("Приложенное фото тебе не передано");
+  expect(transport.mock.calls[3][1].body).toContain("Черновик заметки создан, но запись ещё не сохранена");
+  expect(transport.mock.calls[3][1].body).not.toContain("в память ничего не записано");
   expect(grants).not.toHaveBeenCalled();
   expect(saveApprovedNote).not.toHaveBeenCalled();
   expectPrivate(transport.mock.calls,records.get(id));
   store.dispose();
 });
 
-test.each([[6,2],[2,1]])("X016: unbacked confirmation with budget %i stops safely and keeps the photo for retry",async(limit,requests)=>{
+test.each([[6,2],[2,1]])("X016: a command typed as text with budget %i stops safely and keeps the photo for retry",async(limit,requests)=>{
   require("../agent-preferences").loadModelCallLimit.mockResolvedValueOnce(limit);
-  const missing="Карточка ожидает вашего подтверждения.";
+  const missing="<｜DSML｜function_calls>";
   const {store,transport,records}=fixture([answer(missing),answer(missing)]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -487,18 +487,18 @@ test.each([[6,2],[2,1]])("X016: unbacked confirmation with budget %i stops safel
   store.dispose();
 });
 
-test("X016: a confirmation error cannot replay an inline image",async()=>{
-  const transport=jest.fn().mockResolvedValue(answer("Карточка ждёт подтверждения."));
+test("X016: a command typed as text cannot replay an inline image",async()=>{
+  const transport=jest.fn().mockResolvedValue(answer("<｜DSML｜function_calls>"));
   await expect(runDirectAgent({settings,history:[],prompt:"Сохрани для стенда",attachments:[image],
     transport,lookup:jest.fn().mockResolvedValue([]),propose:jest.fn(),
-  })).rejects.toThrow("Карточка для подтверждения не создана");
+  })).rejects.toThrow("служебную команду");
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
-test("X016: repairing an unbacked confirmation neither resends a granted photo nor rejects quoted content",async()=>{
+test("X016: repairing a command typed as text neither resends a granted photo nor rejects quoted content",async()=>{
   const quote="Не могу сверить фразу «Карточка ждёт подтверждения» без изображения.";
   const {store,transport,records}=fixture([
-    tool("request_photo_access",{},"see"),answer("Карточка ждёт подтверждения."),answer(quote),
+    tool("request_photo_access",{},"see"),answer("<｜DSML｜function_calls>"),answer(quote),
   ]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -541,13 +541,13 @@ test.each(connections)("X016 %s: a plain attachment question and a short answer 
   expect(chat().drafts[0].photos?.count).toBe(1);
   expect(chat().drafts[1].photos).toBeUndefined();
   expect(chat().rows.find(r=>r.text.includes("я сохранил"))?.text)
-    .toBe("Готово, я сохранил запись в память.\n\nЧерновик подготовлен. Сохранение требует вашего подтверждения.");
+    .toBe("Готово, я сохранил запись в память.");
   expect(saveApprovedNote).not.toHaveBeenCalled();
   expectPrivate(transport.mock.calls,records.get(id));
   store.dispose();
 });
 
-test("X016: a denied action, an unrelated proposal and a working goal cannot vouch for a different action",async()=>{
+test("X016: after a denied action, an unrelated proposal or a working goal the model gets the facts and its wording is kept",async()=>{
   const note={title:"На конкурс",body:"идея",kind:"note",date:null,person:null};
   const {store,transport,records}=fixture([
     tool("request_photo_access",{},"see"),answer("Вижу во втором абзаце срок 15 дней."),
@@ -572,12 +572,16 @@ test("X016: a denied action, an unrelated proposal and a working goal cannot vou
   expect(transport).toHaveBeenCalledTimes(14);
   expect(chat().drafts).toHaveLength(2);
   expect(chat().drafts[1].textSource).toBe(true);
-  // The model's wording stays, each unverified claim carries the app's own status.
+  // The app never judges the wording. The model had the facts before it wrote.
   const replies=chat().rows.filter(r=>r.role==="assistant").map(r=>r.text);
-  for(const [claim,status] of [["15 дней","Фото не передано модели."],["ещё ждёт вашего","Карточка для подтверждения не создана."],
-    ["запросил доступ","Сейчас нет запроса на доступ"],["1500","Интернет-поиск в этом ответе не выполнялся."],
-    ["Запись сохранил","не сохранялись и не менялись."],["Файл будет","можно включить текст файла."]])
-    expect(replies.find(text=>text.includes(claim))).toContain(status);
+  const nothing="в память ничего не записано",unseen="Приложенное фото тебе не передано";
+  for(const [call,claim,...facts] of [[1,"Вижу во втором абзаце срок 15 дней.",nothing,unseen],
+    [3,"Приложение ещё ждёт вашего подтверждения, сохранять ли в память запись.",nothing,unseen],
+    [5,"Я запросил доступ к вложению — карточка сейчас ждёт вашего подтверждения.","Черновик заметки создан"],
+    [9,"Запись сохранил.",nothing]] as const){
+    expect(replies).toContain(claim);
+    for(const fact of facts)expect(transport.mock.calls[call][1].body).toContain(fact);
+  }
   expect(transport.mock.calls[10][1].body).not.toContain('"name":"draft_memory_fact"');
   expect(transport.mock.calls[13][1].body).toContain("text_only");
   expectPrivate(transport.mock.calls,records.get(id));
@@ -585,13 +589,11 @@ test("X016: a denied action, an unrelated proposal and a working goal cannot vou
   store.dispose();
 });
 
-test("X016: guard text-only proposals too, while questions, quotes and third-party statuses remain ordinary answers",async()=>{
+test("X016: questions, quotes and third-party statuses remain ordinary answers",async()=>{
   const foreign=["Карточка ждёт подтверждения?","Статус заказа: карточка ждёт подтверждения.","В инструкции написано «Карточка ждёт подтверждения».","Отличная работа! Как долго ты над ней трудился?"];
-  const {store,transport}=fixture([answer("Я подготовил черновик. Подтвердите его в карточке ниже."),answer("Не получилось."),...foreign.map(answer)]);
+  const {store,transport}=fixture(foreign.map(answer));
   await store.initialize();
   const id=store.getSnapshot().activeId!;
-  store.setQuestion("Оставь заметку о встрече");await store.send(settings);
-  expect(transport).toHaveBeenCalledTimes(2);
   for(const [i,text] of foreign.entries()){
     store.setAttachments(id,[image]);
     store.setQuestion("Что означает статус заказа?");
@@ -599,7 +601,7 @@ test("X016: guard text-only proposals too, while questions, quotes and third-par
     const chat=store.getSnapshot().conversations[0];
     expect(chat.rows.at(-1)?.text).toBe(text);
     expect(chat.turnPhotos).toBeUndefined();
-    expect(transport).toHaveBeenCalledTimes(i+3);
+    expect(transport).toHaveBeenCalledTimes(i+1);
   }
   store.dispose();
 });
@@ -1659,9 +1661,8 @@ test.each(connections)("X016 %s: preserve denials, quotations and a useful answe
   }
   const rows=records.get(store.getSnapshot().activeId!)!.rows.filter(r=>r.role==="assistant");
   expect(rows).toHaveLength(5);
-  const status="\n\nВ этом ответе записи в памяти не сохранялись и не менялись.";
-  expect(rows.slice(0,2).map(r=>r.text)).toEqual(texts.slice(0,2).map(text=>text+status));
-  expect(rows.slice(2).map(r=>r.text)).toEqual(texts.slice(2));
+  expect(rows.map(r=>r.text)).toEqual(texts);
+  for(const [,init] of transport.mock.calls)expect(init.body).toContain("в память ничего не записано");
   expect(transport).toHaveBeenCalledTimes(5);
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();

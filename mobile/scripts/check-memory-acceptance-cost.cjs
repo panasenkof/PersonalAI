@@ -28,7 +28,7 @@ function check(workflow,liveTest,sharedTransportCode){
     "Test must refuse non-manual execution even with credentials");
   assert.match(liveTest,/PERSAI_EVAL_LIVE_LLM_APPROVED==="true"/,
     "Test must require checked checkbox independently of workflow");
-  assert.match(liveTest,/const MAX_PAID_OUTPUT_TOKENS=512;/,
+  assert.match(liveTest,/const MAX_PAID_OUTPUT_TOKENS=4000;/,
     "Paid evaluation must limit model completion tokens");
   assert.match(liveTest,/const MAX_PAID_INPUT_CHARS=24000;/,
     "Paid evaluation must reject unbounded input context");

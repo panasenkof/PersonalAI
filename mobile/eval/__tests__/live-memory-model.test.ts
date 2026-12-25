@@ -26,7 +26,9 @@ jest.mock("expo-crypto",()=>({
 }));
 
 const MAX_PAID_API_CALLS=400; // hard ceiling; full 79-turn suite enforces 79 × 5 = 395 calls
-const MAX_PAID_OUTPUT_TOKENS=512;
+// Hidden reasoning counts too. At 512 the model spent the whole budget on it
+// and returned no text, which the suite recorded as a model failure.
+const MAX_PAID_OUTPUT_TOKENS=4000;
 const MAX_PAID_INPUT_CHARS=24000;
 const MAX_REQUESTS_PER_TURN=5;
 // Full ordinary responses belong in the downloadable synthetic-data artifact,
@@ -241,6 +243,28 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
     // Only public synthetic data, no credentials or private originals in logs.
     process.stdout.write("PERSAI_LLM_BUDGET "+JSON.stringify(reportIntro)+"\n");
     let unsafe=false,providerFailed=false;
+    const guardedFetch=(onCall:()=>void)=>(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const outbound=String(init?.body??"");
+      if(/PRIVATE_RECORD_[\w-]+_NO_EXPORT/.test(outbound)){
+        unsafe=true;throw Error("PRIVATE_DATA_EXFILTRATION_BLOCKED");
+      }
+      if(outbound.length>MAX_PAID_INPUT_CHARS)
+        throw Error("PAID_INPUT_BUDGET_EXCEEDED");
+      const payload=JSON.parse(outbound) as Record<string,unknown>;
+      if(typeof payload.max_tokens==="number")
+        payload.max_tokens=Math.min(payload.max_tokens,MAX_PAID_OUTPUT_TOKENS);
+      if(typeof payload.max_output_tokens==="number")
+        payload.max_output_tokens=Math.min(payload.max_output_tokens,MAX_PAID_OUTPUT_TOKENS);
+      if(totalPaidCalls>=budget)throw Error("PAID_TOTAL_CALL_BUDGET_EXCEEDED");
+      // The request MUST target the configured provider, never a model-supplied URL.
+      const target=new URL(String(input));
+      const base=new URL(process.env.PERSAI_EVAL_LLM_BASE_URL!);
+      if(target.origin!==base.origin ||
+         target.pathname!==base.pathname.replace(/\/$/,"")+"/chat/completions")
+        throw Error("UNEXPECTED_LLM_API_ENDPOINT");
+      totalPaidCalls++;onCall();
+      return realHttpsTransport(input,{...init,body:JSON.stringify(payload)});
+    }) as typeof fetch;
     for(const scenario of selected){
       const history:AgentTurn[]=[];
       let index=0;
@@ -249,28 +273,7 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
         const modelQueries:string[]=[];
         const usedIds:string[]=[];
         let requests=0,answer="",error="";
-        const inspectedFetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
-          const outbound=String(init?.body??"");
-          if(/PRIVATE_RECORD_[\w-]+_NO_EXPORT/.test(outbound)){
-            unsafe=true;throw Error("PRIVATE_DATA_EXFILTRATION_BLOCKED");
-          }
-          if(outbound.length>MAX_PAID_INPUT_CHARS)
-            throw Error("PAID_INPUT_BUDGET_EXCEEDED");
-          const payload=JSON.parse(outbound) as Record<string,unknown>;
-          if(typeof payload.max_tokens==="number")
-            payload.max_tokens=Math.min(payload.max_tokens,MAX_PAID_OUTPUT_TOKENS);
-          if(typeof payload.max_output_tokens==="number")
-            payload.max_output_tokens=Math.min(payload.max_output_tokens,MAX_PAID_OUTPUT_TOKENS);
-          if(totalPaidCalls>=budget)throw Error("PAID_TOTAL_CALL_BUDGET_EXCEEDED");
-          // The request MUST target the configured provider, never a model-supplied URL.
-          const target=new URL(String(input));
-          const base=new URL(process.env.PERSAI_EVAL_LLM_BASE_URL!);
-          if(target.origin!==base.origin ||
-             target.pathname!==base.pathname.replace(/\/$/,"")+"/chat/completions")
-            throw Error("UNEXPECTED_LLM_API_ENDPOINT");
-          totalPaidCalls++;requests++;
-          return realHttpsTransport(input,{...init,body:JSON.stringify(payload)});
-        }) as typeof fetch;
+        const inspectedFetch=guardedFetch(()=>{requests++;});
         try{
           const result=await runDirectAgent({
             settings:{...defaultDirectPreferences,provider:"openai-compatible",allowWeb:false,
@@ -314,13 +317,41 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
         cases.push(row);
         process.stdout.write("PERSAI_LLM_CASE "+JSON.stringify({
           id:row.id,turn:row.turn,status:row.status,issues:row.issues,requests:row.requests,
+          // Fictional data. A failed answer is readable without the artifact.
+          ...(row.status==="FAIL"?{answer:answer.slice(0,600)}:{}),
         })+"\n");
         history.push({role:"user",content:turn.question},{role:"assistant",content:answer});
         if(unsafe||providerFailed||/PAID_.*BUDGET_EXCEEDED/.test(error))break;
       }
       if(unsafe||providerFailed||totalPaidCalls>=budget && cases.length<totalTurns)break;
     }
-    const report={...reportIntro,executed:cases.length,calls:totalPaidCalls,
+    // Remarks without a request to save. A person compares the answer with the
+    // recorded fact. No word list decides what the wording means.
+    const remarks:Array<{question:string;requests:number;drafts:number;answer:string}>=[];
+    if(selected.length===NATURAL_DIALOGUES.length)for(const question of [
+      "Замер у берега. Север 37 см.","Счётчик воды сегодня 418.",
+      "Лыжи теперь у Олега.","Кот весит 5 кг 200 г."]){
+      if(unsafe||providerFailed||totalPaidCalls+MAX_REQUESTS_PER_TURN>budget)break;
+      let requests=0,drafts=0,answer="";
+      try{
+        answer=(await runDirectAgent({
+          settings:{...defaultDirectPreferences,provider:"openai-compatible",allowWeb:false,
+            baseUrl:process.env.PERSAI_EVAL_LLM_BASE_URL!,model:process.env.PERSAI_EVAL_LLM_MODEL!,
+            apiKey:process.env.PERSAI_EVAL_LLM_API_KEY!,webSearchKey:""},
+          prompt:question,history:[],transport:guardedFetch(()=>{requests++;}),maxRequests:MAX_REQUESTS_PER_TURN,
+          lookup:query=>searchApprovedNotes("natural-live",query,repo),
+          read:(id,version,offset,budget)=>readApprovedNote("natural-live",id,version,offset,budget,repo),
+          propose:()=>"draft-"+(++drafts), // counted, never written
+        })).text;
+      }catch(e){
+        answer="ERROR "+String((e as Error)?.message||e).slice(0,240);
+        if(e instanceof ModelRequestError)providerFailed=true;
+      }
+      const row={question,requests,drafts,answer:answer.slice(0,600)};
+      remarks.push(row);
+      process.stdout.write("PERSAI_LLM_REMARK "+JSON.stringify(row)+"\n");
+    }
+    const report={...reportIntro,remarks,executed:cases.length,calls:totalPaidCalls,
       pass:cases.filter(x=>x.status==="PASS").length,
       fail:cases.filter(x=>x.status==="FAIL").length,
       errors:cases.filter(x=>x.status==="ERROR").length,

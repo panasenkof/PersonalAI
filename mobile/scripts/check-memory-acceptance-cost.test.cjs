@@ -26,7 +26,7 @@ const guardedWorkflow=goodWorkflow+"\n      - name: Preflight\n        run: node
 const goodLive=[
   "const enabled=process.env.PERSAI_EVAL_MANUAL_TRIGGER===\"workflow_dispatch\" &&",
   "  process.env.PERSAI_EVAL_LIVE_LLM_APPROVED===\"true\";",
-  "const MAX_PAID_OUTPUT_TOKENS=512;",
+  "const MAX_PAID_OUTPUT_TOKENS=4000;",
   "const MAX_PAID_INPUT_CHARS=24000;",
   "payload.max_tokens=Math.min(payload.max_tokens,MAX_PAID_OUTPUT_TOKENS);",
   "const MAX_PAID_API_CALLS=400;",
