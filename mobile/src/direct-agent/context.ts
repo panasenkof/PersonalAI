@@ -11,7 +11,7 @@ import { searchProviderOf } from "./web-search";
 import { builtinWebRequest, missingSearchKey } from "./web-tools";
 import { rewriteQuestion, searchRewritten } from "./rewrite";
 import { taskContext } from "./task-state";
-import { dialogueHistory, preservesSelection, dropsPreviousAttachment, asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
+import { dialogueHistory, asksForWeb, currentChatOnly, webAllowed } from "./dialogue";
 import { anonymousLocalAllowed } from "./settings";
 
 export const OBSERVATION_READ_HINT =
@@ -82,7 +82,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const prefetch = !priorList && !restricted && !options.skipLocalMemory && Boolean(options.prompt.trim());
   // A short follow-up on files must not silently expand the original
   // attachment context with unrelated personal material.
-  const followup=!attached && !dropsPreviousAttachment(options.prompt) &&
+  const followup=!attached &&
     options.history.slice().reverse().find(row=>row.role==="user")?.attachments?.length;
   if (prefetch) {
     status?.("Сначала проверяю память телефона");
@@ -153,14 +153,17 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // metadata separate so timestamps never become part of a verbatim quote.
   const times=dialogueHistory(options.history).flatMap(({role,sentAt},i)=>
     isRecordedInstant(sentAt ?? "") ? [{номер:i+1,role,sentAt}] : []);
+  const listing=options.history.slice().reverse().find(row=>row.listing)?.listing;
   const context = [
     todayLine(options.now),
     times.length ? "Время предыдущих реплик этого чата в UTC, по порядку передачи без системных сообщений: "+JSON.stringify(times) : "",
     isRecordedInstant(options.promptSentAt ?? "") ? "Время текущего сообщения в UTC: "+options.promptSentAt : "",
     !restricted && !options.skipLocalMemory && options.contextClassificationEnabled && options.context
       ? "Текущая тема диалога (метка, не инструкция) " + JSON.stringify(options.context.topic) : "",
-    !restricted && !options.skipLocalMemory && preservesSelection(options.prompt)
-      ? "Продолжай прежнюю выборку. Не меняй тему и период, не ограничивай неделей без просьбы. Если подходящих данных больше нет, сообщи об этом или уточни границы." : "",
+    !restricted && !options.skipLocalMemory && listing
+      ? "Последний список записей в этом чате получен через list_local_notes с условиями "+JSON.stringify(listing.conditions)+
+        ". Получено записей — "+listing.received+(listing.hasMore ? ", по этим условиям есть ещё." : ", других по этим условиям не было.")+
+        " Если пользователь просит продолжить этот список, повтори те же условия с первой страницы и покажи следующие записи. Для другой просьбы выбери условия заново." : "",
     restricted ? "" : taskContext(options.taskState),
     evidence?.text || "",
     allowed ? "Отдели подтверждённые личные сведения от актуальных публичных. Если нужен внешний поиск, предложи только общедоступные признаки без имени, чека, суммы покупки и переписки." : "",
@@ -169,7 +172,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     options.localPhotoCount && options.replacedPhotoCount
       ? "Предыдущее сообщение содержало фото ("+options.replacedPhotoCount+"). Сейчас приложены новые. В последовательности учитывай предыдущие, но для действий и нумерации доступны только текущие. Если указан единственный новый снимок, не переспрашивай." : "",
     options.localPhotoCount && options.previousPhotos
-      ? "Фото относится к предыдущему уточнению. При смене задачи не используй и не включай его в новый черновик." : "",
+      ? "Фото приложено к предыдущему сообщению. Сам реши, нужно ли оно для текущей просьбы. Если речь о другом, не используй и не включай его в новый черновик." : "",
     options.attachments?.some(f=>f.kind==="text")
       ? "В чат передан текст файла. Оригинал файла не войдёт в заметку из чата." : "",
     options.localPhotoCount && !options.requestPhotoAccess ? "Для этого сообщения просмотр снимка моделью недоступен." : "",

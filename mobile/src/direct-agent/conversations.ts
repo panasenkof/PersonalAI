@@ -74,7 +74,20 @@ export type ChatArticleReadReport = {
     textRanges?:Array<{startChar:number;endChar:number}>;
     ranges?:Array<{startChar:number;endChar:number}>}>;
 };
-export type ChatRow = { id: string; role: "user" | "assistant" | "info"; text: string; sentAt?: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
+/** Conditions of the last note list behind an answer. The model continues or
+ * drops it itself. They never authorize a read, a new list is always run. */
+export type ChatListing = { conditions:Record<string,string|boolean|string[]>; received:number; hasMore:boolean };
+export function parseListing(value:unknown):ChatListing|undefined {
+  const v=value as ChatListing|undefined;
+  if(!v || typeof v!=="object" || !v.conditions || typeof v.conditions!=="object" || Array.isArray(v.conditions) ||
+    !Number.isSafeInteger(v.received) || v.received<1 || typeof v.hasMore!=="boolean")return;
+  const entries=Object.entries(v.conditions);
+  const text=(x:unknown)=>typeof x==="string" && x.length<=200;
+  if(entries.length>20 || !entries.every(([key,x])=>/^[A-Za-z]{1,40}$/.test(key) &&
+    (typeof x==="boolean" || text(x) || (Array.isArray(x) && x.length<=12 && x.every(text)))))return;
+  return {conditions:Object.fromEntries(entries),received:v.received,hasMore:v.hasMore};
+}
+export type ChatRow = { listing?: ChatListing; id: string; role: "user" | "assistant" | "info"; text: string; sentAt?: string; photoCount?: number; error?: boolean; photoAction?: "model" | "import" | "prepare"; sources?: string[]; memory?: ChatMemoryRef[]; attachments?: ChatAttachment[]; dialogueSummary?: DialogueSummaryOrigin; articlePage?: ChatArticlePage; articleReadReport?: ChatArticleReadReport;
   /** A proposal answer has its own save action, including after reload. */
   memoryProposal?: boolean;
   /** Independent cards may coexist. Recheck the selected object and current rights at the click. */
@@ -275,7 +288,9 @@ export function parseConversation(json: string): SavedConversation | null {
       ? history.length && history.length===r.historySources.length && Array.isArray(r.historyCitations)
         ? history.map((_,i)=>i+1).filter(index=>r.historyCitations.includes(index)) : []
       : undefined;
+    const listing=r.role==="assistant" ? parseListing(r.listing) : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
+      ...(listing ? {listing} : {}),
       ...(isRecordedInstant(r.sentAt) ? {sentAt:r.sentAt} : {}),
       // Preserve the restriction even if every link is obsolete or malformed.
       ...(refs ? {noteSources:refs} : {}),

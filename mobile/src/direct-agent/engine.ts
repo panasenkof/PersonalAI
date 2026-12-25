@@ -22,7 +22,7 @@ import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_
 import type { MemorySnippet, NoteProposal } from "./memory";
 
 import type { MemorySection } from "./fact-tool";
-import type { ChatNoteSource, ChatArticleReadReport, ChatMemoryRef, HistoryExcerpt, HistorySource } from "./conversations";
+import type { ChatListing, ChatNoteSource, ChatArticleReadReport, ChatMemoryRef, HistoryExcerpt, HistorySource } from "./conversations";
 import type { ChatMoveProposal, MoveRequest } from "./move-proposal";
 import type { InboxTriageApproval, InboxTriagePage } from "./inbox-triage";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
@@ -33,7 +33,7 @@ import type { ContextCandidate, ConversationContext } from "./conversation-conte
 
 
 type HistoryReply = {rowId:string; sources:HistorySource[]};
-export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
+export type AgentTurn = { sentAt?:string; listing?:ChatListing; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
   /** End of the owner's words, before any local notices appended for the model. */
   ownerTextChars?: number;
 };
@@ -41,7 +41,8 @@ export type AgentTurn = { sentAt?:string; articleReadReport?:ChatArticleReadRepo
 /** `memory`: the records the answer was based on, shown under it («Из памяти»). */
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
   historySources?: HistorySource[]; historyCitations?: number[]; noteSources?:ChatNoteSource[];
-  awaitingClarification?: boolean;
+  /** The attached photos were neither viewed nor used in a card this turn. */
+  photosUnused?: boolean; listing?: ChatListing;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposal?: import("./note-correction").CorrectionProposal;

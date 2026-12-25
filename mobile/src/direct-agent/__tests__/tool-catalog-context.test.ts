@@ -90,23 +90,23 @@ test("a statement about an older record stays intact in the stream, the reply an
 });
 
 test.each([
-  ["Исправь ошибку в тексте и создай заметку",true],
-  ["Исправь, пожалуйста, опечатки и создай новую заметку",true],
-  ["Вычитай фразу «создай заметку»",true],
-  ["Исправь опечатку в прежней записи",true],
-  ["Исправь, пожалуйста, опечатки и не создавай новую заметку",false],
-  ["Обнови запись о велосипеде",true],
-  ["Обнови прогноз и запомни новый адрес",true],
-  ["Ничего не сохраняй",false],
-  ["Новая тема. Создай запись о велосипеде",true],
-])("only explicit opt-outs veto a new proposal — %s",async(prompt,available)=>{
+  "Исправь ошибку в тексте и создай заметку",
+  "Исправь, пожалуйста, опечатки и создай новую заметку",
+  "Вычитай фразу «создай заметку»",
+  "Исправь опечатку в прежней записи",
+  "Исправь, пожалуйста, опечатки и не создавай новую заметку",
+  "Обнови запись о велосипеде",
+  "Обнови прогноз и запомни новый адрес",
+  "Ничего не сохраняй",
+  "Новая тема. Создай запись о велосипеде",
+])("the wording of a request never decides whether a note card may be proposed — %s",async prompt=>{
   const propose=jest.fn().mockReturnValue("real-draft");
   const catalog=createToolCatalog({settings:{provider:"openai",model:"gpt-4.1",baseUrl:"https://api.openai.com/v1",
     apiKey:"key",webSearchKey:"",allowWeb:false},prompt,history:[],lookup:jest.fn(),propose},[],[],[]);
-  expect(catalog.definitions.some(t=>t.name==="draft_memory_fact")).toBe(available);
+  expect(catalog.definitions.some(t=>t.name==="draft_memory_fact")).toBe(true);
   expect(propose).not.toHaveBeenCalled();
   await catalog.run("draft_memory_fact",{title:"Объявление",body:"В субботу",kind:"note",date:null,person:null});
-  expect(propose).toHaveBeenCalledTimes(available?1:0);
+  expect(propose).toHaveBeenCalledTimes(1);
 });
 
 test("a streamed ticket number survives cancellation while a verified internal id stays local",()=>{
@@ -147,14 +147,8 @@ test("setup reads are owner-scoped, allowlisted and excluded from replay, quoted
   expect(options.propose).not.toHaveBeenCalled();
 });
 
-test.each([
-  ["Подскажи цену, ничего не меняй.",false,false],
-  ["Ничего не сохраняй, только посмотри.",false,false],
-  ["Ничего не меняй в памяти и дай расчёт.",false,false],
-  ["Сравни цены. Ничего не изменяй!",false,false],
-  ["Исправь время, не создавай новую запись.",false,true],
-  ["В письме сказано «ничего не меняй». У меня замени время.",true,true],
-] as const)("keep explicit boundaries after a search — %s",async (prompt,create,edit)=>{
+test.each(["Подскажи цену, ничего не меняй.","Ничего не сохраняй, только посмотри.","Исправь время, не создавай новую запись.",
+  "В письме сказано «ничего не меняй». У меня замени время."])("a card after a search is only a preview, whatever the request says — %s",async prompt=>{
   const stage=jest.fn().mockReturnValue("new-draft");
   const opts:DirectAgentOptions={prompt,settings:{provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
     apiKey:"key",webSearchKey:"",allowWeb:false},history:[],lookup:async()=>[
@@ -165,18 +159,20 @@ test.each([
   cat.forRequest(3);
   expect(await cat.run("search_local_notes",{query:"прокат"})).toMatchObject({outcome:"found"});
   const names=cat.forRequest(2).definitions.map(t=>t.name);
-  expect(names).toContain("read_local_note");
-  expect(names.includes("draft_memory_fact")).toBe(create);
-  expect(names.includes("propose_note_correction")).toBe(edit);
-  if(!edit){
-    expect(names.filter(n=>n.startsWith("propose_"))).toEqual([]);
-    for(const name of ["draft_memory_fact","draft_local_note","propose_note_correction","propose_move_local_note"]){
-      expect(await cat.run(name,{title:"Встреча",body:"В субботу"})).toHaveProperty("error");
-    }
-    expect(stage).not.toHaveBeenCalled();
-    expect(opts.previewCorrection).not.toHaveBeenCalled();
-    expect(opts.previewMove).not.toHaveBeenCalled();
-  }
+  expect(names).toEqual(expect.arrayContaining(["read_local_note","draft_memory_fact","propose_note_correction"]));
+  expect(await cat.run("draft_memory_fact",{title:"Встреча",body:"В субботу",kind:"note",date:null,person:null}))
+    .toMatchObject({status:"awaiting_user_confirmation",saved:false});
+  expect(cat.forRequest(1).correction).toContain("запись ещё не сохранена");
+});
+
+test("a photo kept from the previous message does not block the web or the setup status",()=>{
+  const names=(previousPhotos:boolean)=>createToolCatalog({prompt:"Какая погода завтра?",history:[],settings:{provider:"openai",
+    model:"test-model",baseUrl:"https://api.openai.com/v1",apiKey:"key",webSearchKey:"search",searchProvider:"tavily",allowWeb:true},
+    lookup:jest.fn(),propose:jest.fn(),confirmWeb:jest.fn(),readSetup:jest.fn(),requestPhotoAccess:jest.fn(),
+    localPhotoCount:1,previousPhotos},[],[],[]).definitions.map(t=>t.name);
+  expect(names(true)).toEqual(expect.arrayContaining(["search_web","get_setup_status","request_photo_access"]));
+  expect(names(false)).not.toContain("search_web");
+  expect(names(false)).not.toContain("get_setup_status");
 });
 
 test.each([true,false])("a failed lookup can be retried, a completed lookup cannot — throws=%s",async throws=>{

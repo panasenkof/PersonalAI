@@ -1,7 +1,7 @@
 import type { PickedOriginal } from "../media/pickChatAttachments";
 import { MAX_MODEL_CALL_LIMIT } from "./limits";
 import { historyForTurn } from "./history-search";
-import { dropsPreviousAttachment, visibleMessageText } from "./dialogue";
+import { visibleMessageText } from "./dialogue";
 import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
 import { imageCapability } from "./attachment-capabilities";
 import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachment } from "./chat-attachments";
@@ -450,8 +450,7 @@ export class DirectChatStore {
     // Only the immediate answer to a current question can refer to its photos.
     // The original row remains the sole owner. Never copy them into the composer.
     const reply = !intent && !rerun && current.question.trim() &&
-      current.turnPhotos?.awaitingReply && !current.attachments?.length &&
-      !dropsPreviousAttachment(current.question) ? current.turnPhotos : undefined;
+      current.turnPhotos?.awaitingReply && !current.attachments?.length ? current.turnPhotos : undefined;
     if (reply) submitted = {...current, attachments:reply.files};
     if (rerun) {
       const row = [...current.rows].reverse().find(r => r.role === "user");
@@ -602,7 +601,7 @@ export class DirectChatStore {
       };
       let destination:import("./tools/setup").SetupDestination|undefined;
       const inspect=this.setupStatus;
-      if(inspect && !documentPlan && !localPhotos.length && !textFiles.length && !intent?.inboxApprovalRowId){
+      if(inspect && !documentPlan && (!localPhotos.length || reply) && !textFiles.length && !intent?.inboxApprovalRowId){
         agentOptions.readSetup=async feature=>{
           if(!currentTransfer() || !localMemorySessionUnlocked())throw Error("locked");
           const states=await inspect(this.profile,settings,feature);
@@ -655,7 +654,7 @@ export class DirectChatStore {
         result,
         c, [], updatedAt,
       );
-      const awaitingReply = Boolean(result.awaitingClarification && !result.photoAction &&
+      const awaitingReply = Boolean(result.photosUnused && !result.photoAction &&
         !reply && !c.question.trim() && !c.attachments?.length);
       const patch: Partial<LiveConversation> = {
         setup:destination && !protectedResult && currentTransfer() ? {feature:destination,rowId:answerRowId}:undefined,

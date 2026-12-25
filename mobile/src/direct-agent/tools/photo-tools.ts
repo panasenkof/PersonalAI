@@ -107,7 +107,8 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
     },
     // The model must receive the approved material before it can propose
     // a separate public query. A simultaneous tool call cannot skip this step.
-    canProposeWeb: () => !options.localPhotoCount || (usage === "reading" && !approved),
+    // A photo kept from the previous message may be unrelated to this one.
+    canProposeWeb: () => !options.localPhotoCount || (usage === "reading" ? !approved : Boolean(options.previousPhotos)),
     takePhotos() {
       const read = approved;
       approved = undefined;

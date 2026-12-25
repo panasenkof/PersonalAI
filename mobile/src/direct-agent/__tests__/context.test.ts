@@ -1,6 +1,8 @@
 import { createToolCatalog } from "../tool-catalog";
 import { inEventOrder, prepareDirectContext } from "../context";
 import { defaultDirectPreferences } from "../settings";
+import { parseConversation } from "../conversations";
+import { prepareTurnHistory } from "../agent-host";
 const defaults = { ...defaultDirectPreferences, provider: "openai-compatible" as const, searchProvider: "tavily" as const,
   apiKey: "key", webSearchKey: "tvly-k", allowWeb: true };
 const options = (prompt: string, lookup: jest.Mock, transport: jest.Mock) => ({ settings: defaults, confirmWeb: async () => true, prompt, lookup, transport, history: [], propose: jest.fn() });
@@ -242,4 +244,25 @@ test("Event order preserves relevance on ties and for mixed or partial evidence"
   ]){
     expect(inEventOrder([latest,other,first])).toEqual([latest,other,first]);
   }
+});
+
+test("the model gets the previous list's conditions with any wording, never in a chat-only turn", async () => {
+  const listing = { conditions: { queryTerms: ["Орион"], savedFrom: "2026-12-14", savedBefore: "2026-12-21" }, received: 2, hasMore: true };
+  const row = { id: "a", role: "assistant" as const, text: "Две статьи", listing };
+  const saved = (value: unknown) => parseConversation(JSON.stringify({ id: "chat", title: "Статьи", createdAt: "2026-12-20T09:00:00Z",
+    updatedAt: "2026-12-20T09:00:00Z", question: "", drafts: [], rows: [{ id: "u", role: "user", text: "Статьи про Орион" }, { ...row, listing: value }] }))!;
+  // Reopening keeps the conditions. A damaged value is dropped, the answer stays.
+  expect(saved(listing).rows[1].listing).toEqual(listing);
+  for (const bad of ["x", { ...listing, received: 0 }, { ...listing, conditions: { query: { nested: 1 } } }, { ...listing, conditions: { query: "я".repeat(201) } }])
+    expect(saved(bad).rows[1]).toEqual({ id: "a", role: "assistant", text: "Две статьи" });
+  const context = async (prompt: string) => {
+    const { history } = prepareTurnHistory(saved(listing) as never, prompt);
+    return (await prepareDirectContext({ ...options(prompt, jest.fn(async () => []), jest.fn()), history })).context;
+  };
+  for (const prompt of ["Покажи ещё", "А что там дальше было?", "Какая у нас погода?"]) {
+    const text = await context(prompt);
+    expect(text).toContain(JSON.stringify(listing.conditions));
+    expect(text).toContain("Получено записей — 2, по этим условиям есть ещё");
+  }
+  expect(await context("Ответь только по этому чату")).not.toContain("Орион\"");
 });

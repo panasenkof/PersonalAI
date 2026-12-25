@@ -272,6 +272,7 @@ export function prepareTurnHistory(
           noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
         return { role, content, ...(role==="user" ? {ownerTextChars:content.startsWith(r.text) ? r.text.length : 0} : {}),
           ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
+          ...(!restricted && r.listing ? {listing:r.listing} : {}),
           ...(r.historySources ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
           ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });

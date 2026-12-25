@@ -138,7 +138,7 @@ test.each(["dismiss","replace","lock"])("a pending photo reference expires on %s
   const store=new DirectChatStore("guest",repo,runner);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
-  runner.mockResolvedValueOnce({text:"Что проверить?",sources:[],requests:1,awaitingClarification:true});
+  runner.mockResolvedValueOnce({text:"Что проверить?",sources:[],requests:1,photosUnused:true});
   store.setAttachments(id,[image]);
   await store.send(settings);
   const reference=store.getSnapshot().conversations[0].turnPhotos!;

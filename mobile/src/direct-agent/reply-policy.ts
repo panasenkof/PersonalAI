@@ -15,15 +15,8 @@ export function turnStatus(left:number,facts:TurnFacts,canDraft:boolean) {
     (facts.draft ? "Черновик заметки создан, но запись ещё не сохранена, её подтверждает пользователь."
       : facts.otherPreview ? "Предложенное действие показано карточкой, но ещё не выполнено, его подтверждает пользователь."
       : "Карточка для сохранения или изменения записи в этом ответе не создана, в память ничего не записано. Не говори пользователю, что записал, запомнил или сохранил. " +
-        (canDraft ? "Если сведения нужно сохранить, создай карточку через draft_memory_fact." : "Если он просил сохранить, прямо скажи, что запись не создана.")) +
+        (canDraft ? "Если сведения нужно сохранить и пользователь не просил этого не делать, создай карточку через draft_memory_fact." : "Если он просил сохранить, прямо скажи, что запись не создана.")) +
     (facts.photo==="absent" || facts.photo==="viewed" ? "" : " Приложенное фото тебе не передано, его содержимое неизвестно.");
-}
-
-/** An unstructured clarification can keep an already attached image local
- * for one reply. A general follow-up question is not an attachment request. */
-export function asksAboutAttachment(answer:string) {
-  return /^(?:(?:уточните|подскажите)(?:, пожалуйста)?,? )?(?:что (?:нужно |вы хотите )?(?:сделать|проверить|узнать|сохранить)|как (?:использовать|обработать)|(?:для чего|зачем) (?:нуж(?:ен|на|но|ны) )?|what (?:should i|would you like me to) do)(?=[^?]{0,180}[?])/iu.test(answer.trim()) &&
-    /(?:фото|файл|вложени|изображени|сним[ок]|картинк|скриншот|image|photo|attachment)/iu.test(answer);
 }
 
 // A textual tool imitation is never a call. Keep the provider's raw buffer
