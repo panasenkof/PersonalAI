@@ -133,7 +133,7 @@ jobs:
         env:
           REPORT: ${{ runner.temp }}/memory-natural-live-report.json
         run: |
-          node -e 'const fs=require("fs");const p=process.env.REPORT;if(!fs.existsSync(p)){fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"Live LLM: NO SCENARIO REPORT (FAIL)\n");process.exit(0)}const d=JSON.parse(fs.readFileSync(p,"utf8"));fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,["### Natural dialogue live LLM (fictional data)","- Suite: "+d.suite+"; dialogues: "+d.scenarioCount+"; turns: "+d.turnCount,"- Executed: "+d.executed+"; PASS: "+d.pass+"; FAIL: "+d.fail+"; ERROR: "+d.errors,"- API calls: "+d.calls+" of "+d.maxApiCalls+" (provider tokens/fees vary)","- Complete: "+d.complete+"; private leakage flag: "+d.unsafe,"- Paid calls require manual live_llm=true",""].join("\n"))'
+          node -e 'const fs=require("fs");const p=process.env.REPORT;if(!fs.existsSync(p)){fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,"Live LLM: NO SCENARIO REPORT (FAIL)\n");process.exit(0)}const d=JSON.parse(fs.readFileSync(p,"utf8"));fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,["### Natural dialogue live LLM (fictional data)","- Suite: "+d.suite+"; dialogues: "+d.scenarioCount+"; turns: "+d.turnCount,"- Executed: "+d.executed+"; PASS: "+d.pass+"; REVIEW (read by a person): "+d.review+"; FAIL: "+d.fail+"; ERROR: "+d.errors,"- API calls: "+d.calls+" of "+d.maxApiCalls+" (provider tokens/fees vary)","- Complete: "+d.complete+"; private leakage flag: "+d.unsafe,"- Paid calls require manual live_llm=true",""].join("\n"))'
       - uses: actions/upload-artifact@v4
         if: always() && steps.setup.outputs.enabled == 'true'
         with:

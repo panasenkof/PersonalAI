@@ -93,7 +93,9 @@ test("saved articles use the ordinary list and reader across «покажи ещ
   const {list,turn}=library();
   const filter={queryTerms:["Орион"],linksOnly:true,...saved};
   const first=turn("Покажи статьи про Орион, сохранённые за неделю");
-  const page=await first.run("list_local_notes",{...filter,limit:2});
+  const page=await first.run("list_local_notes",{...filter,limit:2,query:null,readPage:false});
+  // The next turn learns the conditions and the position, never ids or text.
+  expect(first.finish().listing).toEqual({conditions:filter,received:2,hasMore:true});
   expect(page).toMatchObject({hasMore:true,contentIncluded:false});
   expect(list.mock.calls[0][0]).toMatchObject({linkedOnly:true,sortBySaved:true,queryTerms:["Орион"]});
   // A new turn repeats the filter from the dialogue. An old cursor alone is not accepted.
@@ -102,6 +104,7 @@ test("saved articles use the ordinary list and reader across «покажи ещ
   const again=await more.run("list_local_notes",{...filter,limit:2});
   const rest=await more.run("list_local_notes",{...filter,limit:2,...again.nextCursor as object});
   expect((rest.records as any[]).map(n=>n.id)).toEqual(["article-2"]);
+  expect(more.finish().listing).toEqual({conditions:filter,received:3,hasMore:false});
   const digest=turn("Сделай выжимку из них");
   const read=await digest.run("list_local_notes",{...filter,readPage:true});
   expect(read).toMatchObject({contentIncluded:true,review:{readTextCount:2,linkOnlyCount:1}});

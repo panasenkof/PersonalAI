@@ -183,7 +183,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   }
   return {
     verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
-    askedForClarification: false,
     photoMatches,emit,observe,fingerprint,pending,proposalIds,
     verifiedNoteRead,
     get duplicateMergePreview(){return duplicateMergePreview;},

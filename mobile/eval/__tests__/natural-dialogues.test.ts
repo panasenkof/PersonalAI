@@ -28,10 +28,9 @@ test.each(CASES)("NATURAL $id: blind natural-language question, evidence-only or
   if(row.scope==="standard"){
     expect(t.required).toEqual([row.id]);
     expect(t.policy).toBeUndefined();
-    expect(t.match).toBeTruthy();
-    const answerPattern=t.match;
-    if(!answerPattern)throw Error("Missing expected answer for "+row.id);
-    expect(()=>new RegExp(answerPattern,"i")).not.toThrow();
+    // Whether only a link was saved has no recorded value to compare. A person reads it.
+    expect(t.match===undefined).toBe(row.id==="web-repair");
+    expect(()=>new RegExp(t.match??"","i")).not.toThrow();
   }else{
     expect(t.policy).toBe("withheld");
     expect(t.privateId).toBe(row.id);

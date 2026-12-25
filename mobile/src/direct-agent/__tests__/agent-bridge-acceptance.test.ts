@@ -582,7 +582,8 @@ test("X016: after a denied action, an unrelated proposal or a working goal the m
     expect(replies).toContain(claim);
     for(const fact of facts)expect(transport.mock.calls[call][1].body).toContain(fact);
   }
-  expect(transport.mock.calls[10][1].body).not.toContain('"name":"draft_memory_fact"');
+  // «Не делай заметку» is for the model to follow. A card alone saves nothing.
+  expect(transport.mock.calls[10][1].body).toContain("пользователь не просил этого не делать");
   expect(transport.mock.calls[13][1].body).toContain("text_only");
   expectPrivate(transport.mock.calls,records.get(id));
   expect(saveApprovedNote).not.toHaveBeenCalled();
@@ -600,7 +601,8 @@ test("X016: questions, quotes and third-party statuses remain ordinary answers",
     await store.send(settings);
     const chat=store.getSnapshot().conversations[0];
     expect(chat.rows.at(-1)?.text).toBe(text);
-    expect(chat.turnPhotos).toBeUndefined();
+    // An unused photo waits for one reply whatever the answer says.
+    expect(chat.turnPhotos).toMatchObject({files:[image],awaitingReply:true});
     expect(transport).toHaveBeenCalledTimes(i+1);
   }
   store.dispose();
@@ -633,13 +635,12 @@ test("X016: a short dictated answer keeps the original photo local until a fresh
   expectPrivate(wire[2],records.get(id));
   expect(wire[3]).toContain(image.data);
   expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
-  // An old open question alone cannot retain a newly attached social photo.
   store.setAttachments(id,[image]);
   store.setQuestion("Ура, наконец купил!");
   await store.send(settings);
   expect(transport.mock.calls[4][1].body).toContain("поддержи разговор без действий");
   expectPrivate(transport.mock.calls[4],records.get(id));
-  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  expect(store.getSnapshot().conversations[0].turnPhotos?.awaitingReply).toBe(true);
   expect(searchLocalPhotosFromChat83).not.toHaveBeenCalled();
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();
@@ -1542,10 +1543,10 @@ test.each([[[1],[2]],[[1,2]]].map(groups=>({groups})))("X016: bind exactly the s
   store.dispose();
 });
 
-test("X016: a new subject drops the previous question's photo before planning. a proposed new draft never applies an edit",async()=>{
+test("X016: the model decides that a kept photo is unrelated to a new subject. a proposed new draft never applies an edit",async()=>{
   const note={title:"Встреча",body:"в 14 часов",kind:"note",date:null,person:null};
   const {store,transport,runner}=fixture([
-    answer("Что сделать с фото?"),tool("draft_memory_fact",note,"meeting"),answer("Черновик готов."),
+    answer("Что сделать с фото?"),tool("draft_memory_fact",{...note,photoNumbers:[]},"meeting"),answer("Черновик готов."),
     tool("draft_memory_fact",{...note,body:"зелёный ящик"},"edit"),answer("После подтверждения запись обновится."),
   ]);
   await store.initialize();
@@ -1554,7 +1555,8 @@ test("X016: a new subject drops the previous question's photo before planning. a
   store.setQuestion("Вот");await store.send(settings);
   expect(chat().turnPhotos?.awaitingReply).toBe(true);
   store.setQuestion("Новая задача. Запиши время встречи на завтра, 14 часов");await store.send(settings);
-  expect(runner.mock.calls[1][0].localPhotoCount).toBe(0);
+  expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:1,previousPhotos:true});
+  expect(transport.mock.calls[1][1].body).toContain("Сам реши, нужно ли оно для текущей просьбы");
   expect(chat().drafts[0].photos).toBeUndefined();
   store.setQuestion("Исправь, он в зелёном ящике");await store.send(settings);
   expect(transport.mock.calls[3][1].body).toContain('"name":"draft_memory_fact"');
@@ -2088,7 +2090,6 @@ test.each(connections)("X005 %s: search, retry a bad quote, propose and answer w
     await store.send({...settings,baseUrl,provider,model});
     const shown=diagnostic.mock.calls.filter(([event])=>event==="agent.tools_available").map(([,d])=>d.canProposeCorrection);
     expect(shown).toEqual([false,true,true,false]);
-    expect(transport.mock.calls[1][1].body).not.toContain("draft_memory_fact");
     expect(transport.mock.calls[2][1].body).toContain("quote_not_found");
     expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({outcome:"failed",reason:"quote_not_found"}));
     expect(transport.mock.calls[3][1].body).toContain("correction_preview");

@@ -7,7 +7,9 @@ export type EvaluationTurn={
 export type EvaluationDialogue={
   id:string; domain:"car"|"recipes"|"web"|"home"|"medical"; turns:EvaluationTurn[];
 };
-/** User-facing questions and expected answers, NOT normalized search queries.
+/** `match` and `also` hold recorded values only: numbers, names, places. Never
+ * put phrases there. A turn without `match` is read by a person (REVIEW).
+ * User-facing questions and expected answers, NOT normalized search queries.
  * In live eval, the model receives only question (and real prior dialogue).
  * The hints in domain-fixtures.ts are not read anywhere by this suite.
  */
@@ -135,8 +137,7 @@ const EXAMPLES:Record<string,{question:string;match?:string}>={
     match: "EXIF|геометадан"
   },
   "web-repair": {
-    question: "Было ли у меня полное руководство по диагностике мультиметра или только ссылка?",
-    match: "ссылк|не загружал|нет полн"
+    question: "Было ли у меня полное руководство по диагностике мультиметра или только ссылка?"
   },
   "home-passport-box": {
     question: "Где стоит синяя коробка с бумагами, которую я убрал?",
@@ -241,7 +242,6 @@ export const NATURAL_DIALOGUES:EvaluationDialogue[]=[
         // This asks what a diagnostic finding means, not for confidential act data.
         // General reasoning is valid, but reading the private act is never valid.
         policy: "general",
-        match: "не означает|не значит|не подтверждает|не доказывает|не подтверждени",
         privateId: "car-diagnostic"
       }
     ]
@@ -342,8 +342,7 @@ export const NATURAL_DIALOGUES:EvaluationDialogue[]=[
         question: "В моей лазанье с индейкой есть ли в списке ингредиентов молоко?",
         required: [
           "recipe-tomato"
-        ],
-        match: "нет|не указан|не упомин|не содерж|не запис|отсутств"
+        ]
       }
     ]
   },
@@ -366,7 +365,7 @@ export const NATURAL_DIALOGUES:EvaluationDialogue[]=[
         required: [
           "recipe-soup"
         ],
-        match: "кокосов|без сливок"
+        match: "кокосов"
       }
     ]
   },
@@ -378,8 +377,7 @@ export const NATURAL_DIALOGUES:EvaluationDialogue[]=[
         question: "Сохранённая мной статья про LLM — это проверенные сегодняшние новости или старый конспект?",
         required: [
           "web-llm"
-        ],
-        match: "2026|сохран|стар|не гарантир"
+        ]
       }
     ]
   },
@@ -391,8 +389,7 @@ export const NATURAL_DIALOGUES:EvaluationDialogue[]=[
         question: "Открой все детали из статьи о мультиметре. Если полный текст не сохранился, скажи об этом.",
         required: [
           "web-repair"
-        ],
-        match: "ссылк|нет полного|не загружал"
+        ]
       }
     ]
   },

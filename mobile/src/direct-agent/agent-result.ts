@@ -37,6 +37,7 @@ export function assistantRowFromResult(
       ...(result.inboxTriageProposal ? {inboxTriageProposal:result.inboxTriageProposal} : {}),
       ...(result.duplicateMergeProposal ? {duplicateMergeProposal:result.duplicateMergeProposal} : {}),
       ...(result.articleReadReport ? { articleReadReport: result.articleReadReport } : {}),
+      ...(result.listing ? { listing: result.listing } : {}),
       ...(applied?.change ? { contextChange: applied.change } : {}),
     },
     ...(applied ? { context: applied.context } : {}),

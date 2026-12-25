@@ -1,9 +1,9 @@
 import { bindNoteCitations } from "../article-citations";
 import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { historyLinks } from "../history-sources";
-import { malformedToolText, visibleProse, asksAboutAttachment, turnStatus, type TurnFacts } from "../reply-policy";
+import { malformedToolText, visibleProse, turnStatus, type TurnFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
-import { currentChatOnly, declinedWrites } from "../dialogue";
+import { currentChatOnly } from "../dialogue";
 import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
 import { OBSERVATION_READ_HINT, type UsedNote } from "../context";
@@ -55,7 +55,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const {web,used,articleCoverage,photoMatches,emit,observe,proposalIds} = turn;
   const chosen=answerSources(used);
   const photos = photoTools(options,turn);
-  const declined=declinedWrites(options.prompt);
   const edits=correctionTool(options,turn,notes);
   const memory = memoryTools(options,turn,edits);
   const proposals = proposalTools(options,turn);
@@ -64,7 +63,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const specs: ToolSpec[] = [
     ...(options.contextClassificationEnabled ? [conversations.contextTool] : []),
     memory.search,
-    ...(options.readSetup && !options.attachments?.length && !options.localPhotoCount ? [setupTool(options.readSetup)]:[]),
+    ...(options.readSetup && !options.attachments?.length && (!options.localPhotoCount || options.previousPhotos) ? [setupTool(options.readSetup)]:[]),
     ...(options.refineHistory ? [{
       definition:{name:"search_conversation_history",parameters:{...queryParameters,
         properties:{...queryParameters.properties,nextPage:{type:"boolean"}},required:["query","nextPage"]},
@@ -121,10 +120,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   let offered=activeSpecs;
   function availability(spec:ToolSpec):ToolAvailability {
     const name=spec.definition.name;
-    // Inbox consent and the isolated, host-authored triage turn have their
-    // own two-step boundary. The opt-out applies to the user's own message.
-    if(declined && (spec===proposals.draft || declined==="all" &&
-        spec.effect==="proposal" && !inbox.specs.includes(spec)))return "declined";
     if (memory.shownReply)return "exhausted";
     if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
     if(name==="get_setup_status" && turn.protectedTurn())return "forbidden";
@@ -186,11 +181,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const answer=proseForOwner(raw).trim();
     if (!answer) return "Не удалось получить читаемый ответ. Повторите сообщение.";
     if (!malformed && (options.skipLocalMemory || options.contextOnly)) return answer;
-    if (!malformed) {
-      if (state.photo==="available" && !state.draft && !state.otherPreview && asksAboutAttachment(answer))
-        turn.askedForClarification=true;
-      return withCitations(answer);
-    }
+    if (!malformed) return withCitations(answer);
     options.onText?.("");
     // Never replay a malformed message or any inline image. Keep the
     // original budget and require space for a typed call + answer.
@@ -275,7 +266,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       observe({ tool: canonical, outcome,
       subject: text(result.proposalId || args?.url || args?.query || args?.title || name),
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
-    if (canonical===FACT_TOOL_NAME && !declined) draftAttempted=true;
+    if (canonical===FACT_TOOL_NAME) draftAttempted=true;
     if(canonical==="read_local_note" && result.error==="invalid_memory_read_request")
       result.hint=args?.observations===true && options.readObservations ? OBSERVATION_READ_HINT :
         "Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
@@ -288,10 +279,10 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposal)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "awaitingClarification" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "photosUnused" | "listing" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
-      ...(turn.askedForClarification && photos.state()==="available" && !proposalIds.size && !facts().otherPreview
-        ? {awaitingClarification:true} : {}),
+      ...(photos.state()==="available" && !proposalIds.size && !facts().otherPreview
+        ? {photosUnused:true} : {}),
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
     // Only verified answer annotations and proposals may leave a protected turn.
@@ -319,6 +310,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(citedReport ? {articleReadReport:citedReport} : {}),
+      ...(memory.lastListing ? {listing:memory.lastListing} : {}),
       ...attachmentState,
       ...(edits.proposal ? {correctionProposal:edits.proposal} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
