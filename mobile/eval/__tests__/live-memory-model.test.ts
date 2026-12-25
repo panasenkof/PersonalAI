@@ -16,6 +16,7 @@ import {SqliteMemoryRepository} from "../../src/local-memory/repository";
 import {SCHEMA_SQL} from "../../src/local-memory/storage";
 import {defaultDirectPreferences} from "../../src/direct-agent/settings";
 import {CASES} from "../domain-fixtures";
+import {AMOUNT_DIALOGUES,AMOUNT_RECORDS} from "../amount-dialogues";
 import {NATURAL_DIALOGUES,type EvaluationDialogue,type EvaluationTurn} from "../natural-dialogues";
 
 jest.mock("expo-crypto",()=>({
@@ -77,11 +78,12 @@ function reportAnswer(answer:string){
   return {answer:answer.slice(0,MAX_REPORT_ANSWER_CHARS),
     answerChars:answer.length,answerTruncated:answer.length>MAX_REPORT_ANSWER_CHARS};
 }
-const suites={smoke:10,core:54,full:NATURAL_DIALOGUES.length} as const;
+const suites={smoke:10,core:54,full:NATURAL_DIALOGUES.length,amounts:AMOUNT_DIALOGUES.length} as const;
 type Suite=keyof typeof suites;
 function chosenSuite():EvaluationDialogue[]{
   const suite=process.env.PERSAI_EVAL_LLM_SUITE||"smoke";
-  if(!(suite in suites))throw Error("Unknown suite; allowed: smoke, core, full");
+  if(!(suite in suites))throw Error("Unknown suite; allowed: smoke, core, full, amounts");
+  if(suite==="amounts")return AMOUNT_DIALOGUES;
   if(suite==="smoke"){
     const chosen=["NATURAL-car-oil-25","NATURAL-recipe-pancakes",
       "NATURAL-web-llm","NATURAL-home-cables","NATURAL-med-maria-cbc",
@@ -180,6 +182,16 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
       recordIds.set(item.id,entity.id);
       if(item.owner)await repo.linkEntities(entity.id,personIds.get(item.owner)!,"about");
     }
+    if(selected===AMOUNT_DIALOGUES)for(const item of AMOUNT_RECORDS){
+      const entity=await repo.createEntity({collection_id:sections.get("home-standard")!,domain:"notes",
+        title:item.title,sensitivity:"standard",source_kind:"user",source_ref:null,
+        payload:{title:item.title,type:"note",body:item.body,extracted_text:item.text}});
+      recordIds.set(item.id,entity.id);
+
+    }
+    if(selected===AMOUNT_DIALOGUES)for(const query of ["1240","1 240","2580","садовый центр"])
+      process.stdout.write("PERSAI_LOCAL_SEARCH "+JSON.stringify({query,found:(await searchApprovedNotes("natural-live",query,repo))
+        .map(n=>[...recordIds].find(([,id])=>id===n.id)?.[0])})+"\n");
     const reportIntro={suite:process.env.PERSAI_EVAL_LLM_SUITE||"smoke",
       model:process.env.PERSAI_EVAL_LLM_MODEL!,scenarioCount:selected.length,
       turnCount:totalTurns,maxApiCalls:budget,maxOutputTokensPerCall:MAX_PAID_OUTPUT_TOKENS,
@@ -260,7 +272,8 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
         process.stdout.write("PERSAI_LLM_CASE "+JSON.stringify({
           id:row.id,turn:row.turn,status:row.status,issues:row.issues,requests:row.requests,
           // Fictional data. An answer a person must read is printed without the artifact.
-          ...(row.status==="FAIL"||row.status==="REVIEW"?{question:row.question,answer:answer.slice(0,600)}:{}),
+          ...(selected===AMOUNT_DIALOGUES?{modelQueries,actualIds:usedIds}:{}),
+          ...(row.status==="FAIL"||row.status==="REVIEW"||selected===AMOUNT_DIALOGUES?{question:row.question,answer:answer.slice(0,600)}:{}),
         })+"\n");
         history.push({role:"user",content:turn.question},{role:"assistant",content:answer});
         if(unsafe||providerFailed||/PAID_.*BUDGET_EXCEEDED/.test(error))break;
