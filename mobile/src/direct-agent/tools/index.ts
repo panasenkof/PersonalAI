@@ -1,7 +1,7 @@
 import { bindNoteCitations } from "../article-citations";
 import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { historyLinks } from "../history-sources";
-import { malformedToolText, visibleProse, asksAboutAttachment, unsupportedClaim, hostNotice, type ReplyFacts } from "../reply-policy";
+import { malformedToolText, visibleProse, asksAboutAttachment, turnStatus, type TurnFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { currentChatOnly, declinedWrites } from "../dialogue";
 import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
@@ -147,19 +147,16 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       guidance:active.map(s=>({name:s.definition.name,...(s.guidance?{guidance:s.guidance}:{})})),
     };
   }
-  let repair: "protocol" | "confirmation" | "used" | undefined;
+  let repair: "protocol" | "used" | undefined;
   let draftAttempted=false;
-  let webRead = false;
   let operationFailed = false;
   let callsInBatch=0;
-  function facts(): ReplyFacts {
+  function facts(): TurnFacts {
     return {
       draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
       otherPreview: Boolean(edits.proposal || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
         inbox.approval() || inbox.proposal()),
       photo: photos.state(),
-      textFile: Boolean(options.attachments?.some(f=>f.kind==="text")),
-      webRead,
     };
   }
   function proseForOwner(raw:string,partial=false) {
@@ -189,33 +186,24 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const answer=proseForOwner(raw).trim();
     if (!answer) return "Не удалось получить читаемый ответ. Повторите сообщение.";
     if (!malformed && (options.skipLocalMemory || options.contextOnly)) return answer;
-    const issue=malformed ? "protocol" : unsupportedClaim(withoutSourceLabels(answer).trim(),state);
-    if (!issue) {
+    if (!malformed) {
       if (state.photo==="available" && !state.draft && !state.otherPreview && asksAboutAttachment(answer))
         turn.askedForClarification=true;
       return withCitations(answer);
     }
-    if (issue!=="protocol" && (state.draft || state.otherPreview || operationFailed || draftAttempted ||
-        issue!=="draft" && issue!=="confirmation" && issue!=="access"))
-      return withCitations(answer)+"\n\n"+hostNotice(issue,state);
     options.onText?.("");
     // Never replay a malformed message or any inline image. Keep the
     // original budget and require space for a typed call + answer.
     const inlineImages = options.attachments?.some(f=>f.kind==="image") ||
       options.history.some(t=>t.attachments?.some(f=>f.kind==="image"));
-    const canRepair=!repair && !inlineImages && remaining>=2 && !operationFailed && !draftAttempted &&
-      !state.draft && !state.otherPreview && options.transferAvailable?.()!==false &&
-      (issue==="protocol" ? offered.length>0 : offered.includes(proposals.draft));
-    if (canRepair) {
-      repair=issue==="protocol" ? "protocol" : "confirmation";
+    if (!repair && !inlineImages && remaining>=2 && !operationFailed && !draftAttempted &&
+      !state.draft && !state.otherPreview && options.transferAvailable?.()!==false && offered.length>0) {
+      repair="protocol";
       return undefined;
     }
-    if (issue==="protocol") {
-      if (state.draft) return hostNotice("saved",state);
-      if (state.otherPreview) return "Проверьте предложенное действие в карточке.";
-      throw new Error("Модель вернула служебную команду вместо ответа. Повторите сообщение.");
-    }
-    throw new Error("Карточка для подтверждения не создана. Повторите сообщение.");
+    if (state.draft) return "Черновик подготовлен. Сохранение требует вашего подтверждения.";
+    if (state.otherPreview) return "Проверьте предложенное действие в карточке.";
+    throw new Error("Модель вернула служебную команду вместо ответа. Повторите сообщение.");
   }
   function forRequest(budget:number,publicOnly=false) {
     remaining=budget;
@@ -226,18 +214,15 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     offered=publicOnly ? [] : activeSpecs.filter(permitted);
     let correction="";
     if (repair && repair!=="used" && !publicOnly) {
-      correction+=repair==="protocol"
-        ? " Предыдущий текст не принят. Вызовы разрешены только через штатный API инструментов. Не пиши команды или служебную разметку в тексте. Если вызов не нужен, дай обычный ответ."
-        : " Нет ожидающей подтверждения карточки. Заново оцени последнюю просьбу. Если нужно действие, вызови доступный инструмент. Опирайся только на доступные сейчас данные. Не выдумывай содержимое отсутствующего фото.";
+      correction+=" Предыдущий текст не принят. Вызовы разрешены только через штатный API инструментов. Не пиши команды или служебную разметку в тексте. Если вызов не нужен, дай обычный ответ.";
       repair="used";
     }
     const privateScope=!publicOnly && !options.contextOnly && !options.skipLocalMemory;
-    if(privateScope) correction+=memory.readCoverage();
+    if(privateScope) correction+=turnStatus(budget,facts(),offered.includes(proposals.draft))+memory.readCoverage();
     // On the closing request, the last data may be an unsuccessful lookup
     // or an unrelated lead. Re-state the actual task at user priority, never
     // in the system prompt. No new turn, attachment, or public web payload.
-    const recap=privateScope && !budget && afterTools && (used.size || turn.protectedTurn()) &&
-      options.prompt.trim() ? "Исходная просьба пользователя для итогового ответа (тот же ход)\n"+options.prompt : undefined;
+    const recap=privateScope && !budget && afterTools && options.prompt.trim() ? "Исходная просьба пользователя для итогового ответа (тот же ход)\n"+options.prompt : undefined;
     return {...describe(offered),correction,recap,evidence:{
       hasMemoryEvidence:privateScope && used.size>0,
     }};
@@ -295,8 +280,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       result.hint=args?.observations===true && options.readObservations ? OBSERVATION_READ_HINT :
         "Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
     if (outcome==="failed" || result.approved===false) operationFailed=true;
-    if ((canonical==="search_web" && (outcome==="found" || outcome==="empty")) ||
-        (canonical==="read_web_page" && outcome==="read")) webRead=true;
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome,
       ...diagnosticMemoryOperation(canonical, args, result) });
     return { ...result, ...(outcome !== "failed" ? { outcome } : {}) };
@@ -364,7 +347,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return {text:text+partial,requests,sources:[...urls].slice(0,8),...finish(historySources)};
   }
   return { forRequest, finalReply, checkedResult,
-    markWebRead() { webRead=true; },
     onText: options.onText && ((text:string)=>{
       if(memory.answerOverride)return;
       options.onText?.(withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,""));

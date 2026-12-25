@@ -68,36 +68,25 @@ test("the stream never publishes a partial command or a private evidence tag and
   expect(catalog.finalReply("Сверено [[S1:0-20]].")).toBe("Сверено [[S1:0-20]].");
 });
 
-test("QA-29: neither prose alone nor a failed proposal can issue a receipt",async()=>{
-  for (const failed of [false,true]) {
-    for (const text of ["Подтвердите его в карточке ниже","Черновик готов","Я сохранил запись в память","Карточка уже открыта"]) {
-      const {catalog,propose}=harness();
-      catalog.forRequest(4);
-      if (failed) expect(await catalog.run("draft_memory_fact",null)).toHaveProperty("error");
-      const reply=catalog.finalReply(text);
-      expect(reply).not.toBe(text);
-      if (failed) expect(reply).toBeTruthy();
-      expect(propose).not.toHaveBeenCalled();
-    }
-  }
+test("QA-29: a failed proposal leaves the model told that nothing was saved, and prose never creates a draft",async()=>{
+  const {catalog,propose}=harness();
+  expect(catalog.forRequest(4).correction).toContain("в память ничего не записано");
+  expect(await catalog.run("draft_memory_fact",null)).toHaveProperty("error");
+  expect(catalog.forRequest(3).correction).toContain("в память ничего не записано");
+  expect(catalog.finalReply("Черновик готов")).toBe("Черновик готов");
+  expect(propose).not.toHaveBeenCalled();
 });
 
 test("a statement about an older record stays intact in the stream, the reply and its table",()=>{
   const emit=jest.fn();
   const {catalog}=harness(undefined,emit);
   catalog.forRequest(4);
-  const status="\n\nВ этом ответе записи в памяти не сохранялись и не менялись.";
   for(const text of ["Эта запись сохранена 5 мая 2026 года. Пробег 48 000 км.",
     "Заметка добавлена 12 декабря.\n\n| Дата | Сумма |\n| --- | --- |\n| 5 мая | 5400 ₽ |"]) {
     catalog.onText!(text);
     expect(emit).toHaveBeenLastCalledWith(text);
-    expect(catalog.finalReply(text)).toBe(text+status);
+    expect(catalog.finalReply(text)).toBe(text);
   }
-  // A shop chain is not the internet, a claimed web check still gets a status.
-  const shop="Нашёл в сети «Лента» два чека.";
-  expect(catalog.finalReply(shop)).toBe(shop);
-  const web="Я проверил в интернете, магазин открыт.";
-  expect(catalog.finalReply(web)).toBe(web+"\n\nИнтернет-поиск в этом ответе не выполнялся.");
 });
 
 test.each([

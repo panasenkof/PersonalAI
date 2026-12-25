@@ -20,7 +20,7 @@ test.each([
   expect(propose).not.toHaveBeenCalled();
   expect(catalog.finalReply("Цена не изменилась, 700 ₽ в месяц.")).toBe("Цена не изменилась, 700 ₽ в месяц.");
   expect(catalog.finalReply("Я исправил запись. Тренер изменил цену до 700 ₽.")).toContain("Тренер изменил цену до 700 ₽.");
-  expect(catalog.finalReply("Я исправил запись.")).toBe("Я исправил запись.\n\nВ этом ответе записи в памяти не сохранялись и не менялись.");
+  expect(catalog.finalReply("Я исправил запись.")).toBe("Я исправил запись.");
   for(const name of ["draft_memory_fact","draft_local_note"]){
     expect(await catalog.run(name,{title:"Новое",body:"Текст"}))
       .toMatchObject({outcome:"pending_confirmation",saved:false});
@@ -401,7 +401,7 @@ test.each(["same batch","unread","mixed","declined","out of range","forged","ver
   expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);
   expect(catalog.finish().correctionProposal).toBeUndefined();
   expect(await catalog.checkedResult(2,undefined)).toBeUndefined();
-  expect(catalog.finalReply("Я изменил запись. Цена 700 ₽.")).toBe("Я изменил запись. Цена 700 ₽.\n\nВ этом ответе записи в памяти не сохранялись и не менялись.");
+  expect(catalog.finalReply("Я изменил запись. Цена 700 ₽.")).toBe("Я изменил запись. Цена 700 ₽.");
 });
 
 test("GAP-4: no second use of a measured or already cited range as an unmeasured position",async()=>{

@@ -6,7 +6,7 @@
  * decision and stops BEFORE the agent can execute it or request more. The
  * expected names never enter the model input. No personal memory is loaded.
  *
- * Cost guard: at most 15 HTTPS calls, 512 output tokens per case, only after
+ * Cost guard: at most 15 HTTPS calls, 4000 output tokens per case, only after
  * manual workflow_dispatch with explicit confirmation. Regular CI skips live.
  */
 import * as fs from "node:fs";
@@ -27,7 +27,8 @@ const manual = process.env.PERSAI_ARCH3_MANUAL_TRIGGER === "workflow_dispatch" &
   process.env.PERSAI_ARCH3_APPROVED === "true";
 const paidTest = manual ? test : test.skip;
 const MAX_CALLS = 15;
-const MAX_OUTPUT_TOKENS = 512;
+// Hidden reasoning counts too. A tighter cap cuts the call before it is written.
+const MAX_OUTPUT_TOKENS = 4000;
 const MAX_INPUT_CHARS = 120_000;
 const REPORT_PATH = process.env.PERSAI_ARCH3_REPORT_PATH || "arch3-live-tool-choice.json";
 

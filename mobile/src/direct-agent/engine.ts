@@ -315,8 +315,6 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
-    if (publicQuery && data.output.some(item=>item.type==="web_search_call" && item.status==="completed"))
-      catalog.markWebRead();
     if (publicQuery && !initial.builtinWeb) {
       // Only public results return to the private turn. Native web, tool state
       // and provider reasoning cannot follow them into the final request.
