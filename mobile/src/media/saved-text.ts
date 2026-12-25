@@ -40,7 +40,7 @@ export function scheduleAttachmentText(job:Job, open:Reader) {
 
 // Only the searchable rendering compacts explicit groups of thousands.
 // Source segments retain the exact characters, including nonbreaking spaces.
-function searchableText(text:string) {
+export function searchableText(text:string) {
   return text.replace(/(^|[^\p{L}\d.,])([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+)(?=(?:[,.]\d{1,2})?[ \u00a0\u202f]*(?:\p{Sc}|руб(?:\.|ля|лей)?(?!\p{L})))/giu,
     (_,prefix:string,amount:string)=>prefix+amount.replace(/[ \u00a0\u202f]/g,""));
 }

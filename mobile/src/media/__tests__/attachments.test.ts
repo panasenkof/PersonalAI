@@ -705,6 +705,29 @@ test("G: confirmed re-recognition revises the same note and extraction atomicall
   expect(sqlite.prepare("SELECT COUNT(*) AS n FROM memory_extractions").get().n).toBe(2);
 });
 
+test("X013: accepting a local retry keeps the amount searchable and the original evidence intact",async()=>{
+  const body="к отпуску";
+  const id=await saveMediaNote("guest",{...input,body});
+  const repo=new SqliteMemoryRepository(mockDb);
+  const note=(await repo.entity(id))!;
+  const attachment=sqlite.prepare("SELECT * FROM memory_attachments WHERE entity_id=?").get(id);
+  const text="Садовый центр\n12 мая\nЧек № 0716\nсемена 840 ₽\nгрунт 400 ₽\nИТОГО 1 240 ₽";
+  const updated=await applyRecognitionCandidate(repo,{
+    note,attachment,expectedSourceVersion:await savedOriginalRevision("guest",attachment),
+    text,producerId:"android-tesseract-5-rus",producerRevision:"user-repeat-v1",
+  });
+  expect(updated.payload.body).toBe(body);
+  expect(sqlite.prepare("SELECT text FROM memory_extraction_segments").all()).toEqual([{text}]);
+  await reindexAll(mockDb);
+  const found=async (query:string)=>(await repo.searchNotes(query)).map(n=>n.id);
+  expect(await found("семена")).toEqual([id]);
+  expect(await found("к отпуску")).toEqual([id]);
+  expect(await found("1240")).toEqual([id]);
+  expect(sqlite.prepare("SELECT id FROM memory_attachments").all()).toEqual([{id:attachment.id}]);
+  const uri=await materializeAttachment("guest",attachment);
+  expect(Buffer.compare(Buffer.from(mockFiles.get(uri)!),Buffer.from(mockFiles.get(input.file.uri)!))).toBe(0);
+});
+
 test("G: a manual edit made during recognition makes a pending candidate stale",async()=>{
   const id=await saveMediaNote("guest",{...input,body:"Мой комментарий",extractedText:"Ручная коррекция"});
   const repo=new SqliteMemoryRepository(mockDb), note=(await repo.entity(id))!;

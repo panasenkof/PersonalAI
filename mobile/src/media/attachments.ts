@@ -1,4 +1,4 @@
-import { scheduleAttachmentText } from "./saved-text";
+import { scheduleAttachmentText, searchableText } from "./saved-text";
 import { checkedRecognitions, pdfCoverageRows, unknownSegments, writeRecognition } from "./recognition-evidence";
 import { attachmentSourceIndex, replaceFileText } from "./batch-recognition";
 import * as Crypto from 'expo-crypto';
@@ -525,8 +525,10 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
   if (index < 0)
     throw new Error("Не удалось однозначно определить файл. Текущий текст сохранён.");
   const unread = Array.isArray(note.payload.source_unread_files) ? note.payload.source_unread_files : [];
+  const localOcr = input.producerId === "android-tesseract-5-rus";
+  const replacement = localOcr ? searchableText(input.text.trim()) : input.text.trim();
   const payload:Record<string,unknown> = {...note.payload,
-    extracted_text: replaceFileText(String(note.payload.extracted_text || ""), names, index, input.text.trim(), unread),
+    extracted_text: replaceFileText(String(note.payload.extracted_text || ""), names, index, replacement, unread),
     source_unread_files: unread.filter(i=>i!==index)};
   if (kind==="document") {
     const verified=checkedRecognitions([{uri:"",name:attachment.name,mimeType:attachment.mime}],
@@ -548,7 +550,7 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
       await appendExtractionInTransaction(tx,{
         attachmentId:attachment.id,
         producerKind:kind === "audio" || input.producerId==="local-whisper"?"asr":kind==="document"?"pdf":
-          kind==="image"?(input.producerId === "android-tesseract-5-rus"?"ocr":"vision"):kind==="text"?"text":"vision",
+          kind==="image"?(localOcr?"ocr":"vision"):kind==="text"?"text":"vision",
         producerId:input.producerId,producerRevision:input.producerRevision,
         status:"partial",coverage:input.pdfCoverage?"partial":"unknown",segments,
       });
