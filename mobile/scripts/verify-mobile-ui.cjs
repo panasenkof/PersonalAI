@@ -1518,7 +1518,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         await action('Новый диалог').click();
         for (const native of [true,false]) {
           const answer = native ? "Поиск разрешён" : "Ответ без поиска";
-          replies.push({native, answer, publicQuery:native ? "Найди в интернете время заката" : undefined});
+          // Even an explicit command goes through the consent card with the exact query.
+          if (native) replies.push({native:false,tool:'request_online_access',args:{query:"Время заката"}},
+            {native:true,publicQuery:"Время заката",answer:'Результат поиска'});
+          replies.push({native:false, answer});
           await composer.fill(native ? "Найди в интернете время заката" : "Что мы обсуждали?");
           await action('Отправить запрос').click();
           if (native) {
