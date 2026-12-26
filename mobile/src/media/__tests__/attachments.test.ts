@@ -1201,8 +1201,11 @@ test("Saved preflight fingerprint exactly matches writer for single and album",a
 // Exercise the actual post-commit reader only in tests which own its lifetime.
 // The remaining storage tests intentionally inspect the first transaction.
 import {pendingAttachmentText,scheduleAttachmentText} from "../saved-text";
-import {readSavedMedia} from "../extract";
-jest.mock("../extract",()=>({readSavedMedia:jest.fn()}));
+import {extractMedia,readSavedMedia,savedPhotoConnection} from "../extract";
+jest.mock("../extract",()=>({readSavedMedia:jest.fn(),extractMedia:jest.fn(),savedPhotoConnection:jest.fn()}));
+let mockAskOriginal=false;
+jest.mock("../../direct-agent/transfer-prompts",()=>({
+  loadTransferPrompts:async()=>{},needsTransferPrompt:(_profile:string,kind:string)=>kind!=="original" || mockAskOriginal}));
 jest.mock("../saved-text",()=>({...jest.requireActual("../saved-text"),scheduleAttachmentText:jest.fn()}));
 function enableSavedReading() {
   (scheduleAttachmentText as jest.Mock).mockClear().mockImplementationOnce(
@@ -1230,6 +1233,67 @@ test("X013: a saved receipt is searchable by its content after reindex, scoped a
   expect(await repo.noteSourcesCurrent([{id,version:2}])).toBe(false);
   expect(await saveMediaNote("guest",item)).toBe(id);
   expect(scheduleAttachmentText).toHaveBeenCalledTimes(1);
+});
+
+describe("photo read by the chosen model after a save",()=>{
+  const connection={provider:"openai-compatible",model:"deepseek-flash"};
+  const open={...input,sensitivity:"standard" as const};
+  const online=()=>{
+    enableSavedReading().mockResolvedValue({text:"С телефона",imageMode:"offline-ocr"});
+    (savedPhotoConnection as jest.Mock).mockReset().mockResolvedValue(connection);
+    return (extractMedia as jest.Mock).mockReset().mockResolvedValue("Садовый центр 1 240 ₽");
+  };
+  const saved=async(item:Parameters<typeof saveMediaNote>[1]=open)=>pendingAttachmentText("guest",await saveMediaNote("guest",item))?.done;
+  afterEach(()=>{mockAskOriginal=false;mockUnlocked=true;});
+
+  test("an open note gets the model's text once, searchable, without the device reader",async()=>{
+    const upload=online();
+    const note=await saved();
+    expect(note?.payload.extracted_text).toBe("Садовый центр 1240 ₽");
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload.mock.calls[0].slice(1,3)).toEqual([connection,true]);
+    expect(upload.mock.calls[0][8]).toBe("document-text");
+    expect(readSavedMedia).not.toHaveBeenCalled();
+    expect(mockFiles.has(upload.mock.calls[0][0].uri)).toBe(false);
+    expect(sqlite.prepare("SELECT producer_kind,producer_revision FROM memory_extractions").all())
+      .toEqual([{producer_kind:"vision",producer_revision:"provider-photo-document-text-v1"}]);
+  });
+
+  test.each(["questions on","closed note","closed section","device chosen","Telegram"])("%s: nothing is sent, the phone reads",async reason=>{
+    const upload=online();
+    let item:Parameters<typeof saveMediaNote>[1]=open;
+    if(reason==="questions on")mockAskOriginal=true;
+    if(reason==="closed note")item={...open,sensitivity:"sensitive"};
+    if(reason==="closed section"){
+      const section=await new SqliteMemoryRepository(mockDb).createCollection({name:"Личное",slug:"private",sensitivity:"sensitive"} as any);
+      item={...open,collectionId:section.id};
+    }
+    if(reason==="device chosen")(savedPhotoConnection as jest.Mock).mockResolvedValue(null);
+    if(reason==="Telegram")item={...open,receipt:"telegram-bot:5:7:9",botMessage:{botId:5,chatId:"7",messageId:9}};
+    expect((await saved(item))?.payload.extracted_text).toBe("С телефона");
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  test("questions turned back on while the photo is prepared stop the upload",async()=>{
+    const upload=online();
+    (savedPhotoConnection as jest.Mock).mockImplementation(async()=>{mockAskOriginal=true;return connection;});
+    expect((await saved())?.payload.extracted_text).toBe("С телефона");
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  test("a service failure falls back to the phone without a second upload",async()=>{
+    const upload=online().mockRejectedValue(new Error("HTTP 500 PRIVATE"));
+    expect((await saved())?.payload.extracted_text).toBe("С телефона");
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lock during the upload saves nothing and does not start the phone reader",async()=>{
+    online().mockImplementation(async()=>{mockUnlocked=false;return "Поздний ответ";});
+    expect(await saved()).toBeUndefined();
+    mockUnlocked=true;
+    expect(readSavedMedia).not.toHaveBeenCalled();
+    expect(sqlite.prepare("SELECT count(*) n FROM memory_extractions").get().n).toBe(0);
+  });
 });
 
 test("X013: append uses committed IDs, survives an unread sibling and keeps prior owner edits",async()=>{

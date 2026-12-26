@@ -24,7 +24,7 @@ export async function resetSettings(profile: string, assertActive: () => void): 
     ["вопросы перед передачей данных", () => saveTransferPrompts(profile, "all")],
     ["слова для поиска", () => setIndexTermsEnabled(false, profile)],
     ["подключения моделей и ключи", () => clearDirectConnections(profile)],
-    ["модели для фото и речи", () => saveMediaPreferences(profile, { visionId: "", speechId: "", fileAsrMode: "device" })],
+    ["модели для фото и речи", () => saveMediaPreferences(profile, { visionId: "", speechId: "", fileAsrMode: "device", photoTextMode: "device" })],
     ["голосовой ввод", async () => { await revokeOnlineSpeechConsent(); assertActive(); await setVoiceEngine("system"); }],
     ["лимиты", async () => {
       await saveModelCallLimit(profile, DEFAULT_MODEL_CALL_LIMIT);

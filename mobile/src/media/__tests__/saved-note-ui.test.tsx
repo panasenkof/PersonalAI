@@ -23,15 +23,16 @@ const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
 jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:mockBack}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
 jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:16})}));
-let mockAsk=true;
+let mockAsk=true,mockSection="sensitive";
+const mockVision={provider:"openai-compatible",model:"deepseek-flash"},mockUpload=jest.fn(async(..._args:unknown[])=>"Итого 1 240 ₽");
 jest.mock("../../direct-agent/transfer-prompts",()=>({useTransferPrompts:()=>mockAsk?"all":"none",needsTransferPrompt:()=>mockAsk}));
 jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
   changeNotes:mockChange,undoNotes:mockUndo,
-  reviseEntity:mockRevise,observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:"sensitive"}],aliases:async()=>[],indexTerms:async()=>[]})}));
+  reviseEntity:mockRevise,observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:mockSection}],aliases:async()=>[],indexTerms:async()=>[]})}));
 jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
-jest.mock("../../local-memory/sections",()=>({SECTIONS:[],collectionTree:()=>[],ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:"sensitive"}]}));
+jest.mock("../../local-memory/sections",()=>({SECTIONS:[],collectionTree:()=>[],ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:mockSection}]}));
 jest.mock("../../components/BottomSheet",()=>({BottomSheet:({visible,children}:any)=>visible?children:null}));
 jest.mock("../../components/NoteAiEditor",()=>({NoteAiEditor:()=>null}));
 jest.mock("../../components/VoiceInput",()=>({VoiceInput:()=>null}));
@@ -47,8 +48,9 @@ jest.mock("../AttachmentView",()=>({AttachmentView:({reading,onRecognize}:any)=>
 }}));
 jest.mock("../attachments",()=>({materializeAttachment:async()=>"file:///preview.txt",
   savedOriginalRevision:async()=>"fingerprint",applyRecognitionCandidate:jest.fn()}));
-jest.mock("../preferences",()=>({mediaConnections:()=>{throw new Error("Offline");}}));
-jest.mock("../extract",()=>({savedReadingMode:async()=>"text",readSavedMedia:async()=>({text:"Поезд 145"})}));
+let mockOnline=false;
+jest.mock("../preferences",()=>({mediaConnections:async()=>{if(!mockOnline)throw new Error("Offline");return {vision:mockVision,speech:mockVision,fileAsrMode:"device"};}}));
+jest.mock("../extract",()=>({savedPhotoConnection:async()=>mockOnline?mockVision:null,extractMedia:(...args:unknown[])=>mockUpload(...args),savedReadingMode:async()=>"text",readSavedMedia:async()=>({text:"Поезд 145"})}));
 
 test("X013: reading finishes while the note is open, retry stays offline and needs separate acceptance",async()=>{
   let finish!:(n:unknown)=>void;
@@ -266,4 +268,24 @@ test("with prompts off a repeated reading starts at once, replacing the text sti
     expect(applyRecognitionCandidate).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Применить новый текст")).toBeTruthy();
   } finally {mockAsk=true;}
+});
+
+test.each(["open","closed"])("a repeated photo reading asks before using the chosen model, %s note",async access=>{
+  const note={...mockNote},file={...mockFile};
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  Object.assign(mockFile,{name:"чек.jpg",mime:"image/jpeg"});
+  mockOnline=true;
+  if(access==="open"){mockNote.sensitivity="standard";mockSection="standard";}
+  try {
+    const screen=render(<MemoryNoteScreen/>);
+    fireEvent.press(await screen.findByText("Повторить"));
+    const confirm=await screen.findByText("Распознать");
+    expect(mockUpload).not.toHaveBeenCalled();
+    if(access==="open")expect(screen.getByText(/будет передан провайдеру.*deepseek-flash/)).toBeTruthy();
+    else expect(screen.getByText(/Файл останется на телефоне/)).toBeTruthy();
+    fireEvent.press(confirm);
+    expect(await screen.findByText(access==="open"?"Итого 1 240 ₽":"Поезд 145")).toBeTruthy();
+    expect(mockUpload).toHaveBeenCalledTimes(access==="open"?1:0);
+    if(access==="open")expect(mockUpload.mock.calls[0][8]).toBe("document-text");
+  } finally {Object.assign(mockNote,note);Object.assign(mockFile,file);mockSection="sensitive";mockOnline=false;mockUpload.mockClear();}
 });

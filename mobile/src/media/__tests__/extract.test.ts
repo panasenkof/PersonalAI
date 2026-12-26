@@ -4,9 +4,9 @@ import { ImageManipulator } from "expo-image-manipulator";
 import * as pdf from "../pdf-pages";
 import { validateNativePdfPages } from "../pdf-pages";
 import { videoAudio } from "../video-audio";
-import { loadMediaPreferences } from "../preferences";
-jest.mock("../preferences",()=>({loadMediaPreferences:jest.fn(async()=>({fileAsrMode:"device"}))}));
-import { readSavedMedia, extractMedia, parseProviderTimeSegments } from "../extract";
+import { loadMediaPreferences, mediaConnections } from "../preferences";
+jest.mock("../preferences",()=>({loadMediaPreferences:jest.fn(async()=>({fileAsrMode:"device"})),mediaConnections:jest.fn()}));
+import { readSavedMedia, savedPhotoConnection, extractMedia, parseProviderTimeSegments } from "../extract";
 import { getWhisperStatus, transcribeAudioFile } from "../whisper";
 import { recognizeRussianPhoto, recognizeRussianPdf } from "../russian-ocr";
 import { defaultDirectPreferences } from "../../direct-agent/settings";
@@ -265,6 +265,17 @@ test("X013: local PDF reading falls back to actual text pages on OCR failure, ne
     await expect(readSavedMedia("guest",file,aborter.signal)).rejects.toThrow("остановлен");
     expect(digital).toHaveBeenCalledTimes(1);
   } finally {digital.mockRestore();}
+});
+
+test("the owner's reader for saved photos is off by default and skips a model that cannot see",async()=>{
+  const deepseek={...settings,provider:"openai-compatible" as const,baseUrl:"https://api.deepseek.com",model:"deepseek-flash"};
+  (mediaConnections as jest.Mock).mockResolvedValue({vision:deepseek});
+  expect(await savedPhotoConnection("guest")).toBeNull();
+  expect(mediaConnections).not.toHaveBeenCalled();
+  (loadMediaPreferences as jest.Mock).mockResolvedValueOnce({photoTextMode:"online"}).mockResolvedValueOnce({photoTextMode:"online"});
+  expect(await savedPhotoConnection("guest")).toBe(deepseek);
+  (mediaConnections as jest.Mock).mockResolvedValue({vision:{...deepseek,model:"deepseek-chat"}});
+  expect(await savedPhotoConnection("guest")).toBeNull();
 });
 
 test("X013: saved audio and a video soundtrack use only installed, selected device ASR",async()=>{

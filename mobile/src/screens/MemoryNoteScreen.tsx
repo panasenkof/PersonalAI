@@ -41,7 +41,7 @@ import { attachmentsForEntity, materializeAttachment, savedOriginalRevision, app
 import type { Attachment } from "../media/attachments";
 import type { ExtractionSegmentInput } from "../local-memory/extractions";
 import { mediaKind } from "../media/kinds";
-import { extractMedia, officialAudioProvider, readSavedMedia, savedReadingMode } from "../media/extract";
+import { extractMedia, officialAudioProvider, readSavedMedia, savedPhotoConnection, savedReadingMode } from "../media/extract";
 import type { PdfPageCoverage } from "../media/pdf-pages";
 import { maySendOriginalToProvider } from "../media/recognitionPolicy";
 import { mediaConnections } from "../media/preferences";
@@ -342,7 +342,9 @@ const [termsOpen, setTermsOpen] = useState(false);
     catch { setError("Распознавание этого формата недоступно."); return; }
     const remoteAllowed = maySendOriginalToProvider(note.sensitivity,
       collections.find(c => c.id === note.collection_id)?.sensitivity);
-    void savedReadingMode(profile,kind).then(async mode => {
+    void (async () => {
+      const chosen = kind==="image" && remoteAllowed ? await savedPhotoConnection(profile) : null;
+      const mode = chosen ? null : await savedReadingMode(profile,kind);
       const currentRequest=()=>alive.current && activeProfile.current===profile &&
         request===repeatRequest.current && localMemorySessionUnlocked();
       if (!currentRequest()) return;
@@ -417,7 +419,7 @@ const [termsOpen, setTermsOpen] = useState(false);
         repeatApproval.current = null;
         start();
       }
-    }).catch(e => { if (alive.current && request === repeatRequest.current) setError(memoryErrorMessage(e)); });
+    })().catch(e => { if (alive.current && request === repeatRequest.current) setError(memoryErrorMessage(e)); });
   };
   const acceptCandidate = () => void run(async db => {
     if (!profile || activeProfile.current !== profile || !selected || !candidate) return;
