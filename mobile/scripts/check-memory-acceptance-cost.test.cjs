@@ -29,13 +29,13 @@ const goodLive=[
   "const MAX_PAID_OUTPUT_TOKENS=4000;",
   "const MAX_PAID_INPUT_CHARS=24000;",
   "payload.max_tokens=Math.min(payload.max_tokens,MAX_PAID_OUTPUT_TOKENS);",
-  "const MAX_PAID_API_CALLS=400;",
+  "const MAX_PAID_API_CALLS=480;",
   "const MAX_REQUESTS_PER_TURN=5;",
   "const budget=Math.min(MAX_PAID_API_CALLS,totalTurns*MAX_REQUESTS_PER_TURN);",
   "if(totalPaidCalls>=budget)throw Error(\"budget\");",
   "maxRequests:MAX_REQUESTS_PER_TURN"
 ].join("\n");
-const guardedLive=[goodLive,"import {request as httpsRequest} from \"node:https\";","return realHttpsTransport(input,{...init,body:JSON.stringify(payload)});","if(e instanceof ModelRequestError)providerFailed=true;"].join("\n");
+const guardedLive=[goodLive,"import {request as httpsRequest} from \"node:https\";","const response=await realHttpsTransport(input,{...init,body:JSON.stringify(payload)});","if(e instanceof ModelRequestError)providerFailed=true;"].join("\n");
 test("manual-only paid checkbox and limits accepted",()=>assert.equal(check(guardedWorkflow,guardedLive),true));
 
 test("shared Node HTTPS transport is inspected, not trusted by its import name",()=>{
@@ -68,13 +68,13 @@ test("only an explicit manual true checkbox enables paid tests",()=>{
   assert.throws(()=>check(guardedWorkflow.replace("inputs.live_llm == true","true"),guardedLive));
   assert.throws(()=>check(guardedWorkflow.replace("PERSAI_EVAL_LIVE_LLM_APPROVED: ${{ inputs.live_llm }}","PERSAI_EVAL_LIVE_LLM_APPROVED: true"),guardedLive));
   assert.throws(()=>check(guardedWorkflow,guardedLive.replace('PERSAI_EVAL_LIVE_LLM_APPROVED==="true"',"Boolean(PERSAI_EVAL_LLM_API_KEY)")));
-  assert.throws(()=>check(guardedWorkflow,guardedLive.replace("const MAX_PAID_API_CALLS=400;","const MAX_PAID_API_CALLS=9999;")));
+  assert.throws(()=>check(guardedWorkflow,guardedLive.replace("const MAX_PAID_API_CALLS=480;","const MAX_PAID_API_CALLS=9999;")));
   assert.throws(()=>check(guardedWorkflow,guardedLive.replace("const MAX_REQUESTS_PER_TURN=5;","const MAX_REQUESTS_PER_TURN=20;")));
 });
 
 test("live transport cannot fall back to Jest global fetch",()=>{
   assert.throws(()=>check(guardedWorkflow,
-    guardedLive.replace("return realHttpsTransport(input,{...init,body:JSON.stringify(payload)});",
+    guardedLive.replace("const response=await realHttpsTransport(input,{...init,body:JSON.stringify(payload)});",
       "return fetch(input,{...init,body:JSON.stringify(payload)});")));
   assert.throws(()=>check(guardedWorkflow,
     guardedLive.replace("if(e instanceof ModelRequestError)providerFailed=true;","")));
