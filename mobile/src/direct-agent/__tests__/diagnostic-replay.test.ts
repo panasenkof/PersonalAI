@@ -82,7 +82,7 @@ test("closed access, a missing verifier or a stale note never allow replay",asyn
   const denied=async()=>{throw new Error("private-revocation");};
   for(const extra of [
     {verifyPreviousReplies:denied},{verifyPreviousReplies:undefined},{verifyNotes:denied},
-    {settings:{...recipient,allowHistory:false}},{prompt:"Ответь только по этому чату"},
+    {settings:{...recipient,allowHistory:false}},
   ]){
     const {body,rows}=await replay("openai-compatible",true,true,{settings:recipient,history,
       transferAvailable:()=>true,verifyPreviousReplies:async()=>{},...extra});

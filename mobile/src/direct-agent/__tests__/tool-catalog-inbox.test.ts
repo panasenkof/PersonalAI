@@ -24,7 +24,7 @@ function harness(extra: Partial<DirectAgentOptions> = {}) {
     requestInboxTriageApproval:request,
     ...extra,
   };
-  return {opts,request,read,catalog:createToolCatalog(opts,[],[],[])};
+  return {opts,request,read,catalog:createToolCatalog(opts,[])};
 }
 
 test("S9-1b: LLM can only request consent, not read Inbox before a user tap", async () => {

@@ -15,7 +15,7 @@ test("a catalogue page proves metadata only, note reads account for gaps by vers
     evidence:{recordId:id,recordVersion:revision,startChar:offset,endChar:Math.min(body.length,offset+budget),coverage:"excerpt"},
     nextOffset:offset+budget,hasMore:offset+budget<body.length});
   const catalog=createToolCatalog({settings,prompt:"Проверь все расходы",history:[],
-    lookup:jest.fn(),propose:jest.fn(),list,read},[],[],[]);
+    lookup:jest.fn(),propose:jest.fn(),list,read},[]);
   const call=(offset:number,budget:number)=>catalog.run("read_local_note",{...handle,offset,budget});
   const args={query:"Билеты",collectionId:null,limit:10,beforeId:null,beforeUpdatedAt:null};
   expect(await catalog.run("list_local_notes",args)).toMatchObject({contentIncluded:false,metadataCoverage:"complete_for_filter"});
@@ -33,7 +33,7 @@ test("GAP-2: a second catalogue page cannot silently repeat a row or change its 
   for(const version of [1,2]){
     const list=jest.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({
       ...first,hasMore:false,records:[{id:"a",version}],nextCursor:undefined});
-    const catalog=createToolCatalog({settings,prompt:"Покажи список",history:[],lookup:jest.fn(),propose:jest.fn(),list},[],[],[]);
+    const catalog=createToolCatalog({settings,prompt:"Покажи список",history:[],lookup:jest.fn(),propose:jest.fn(),list},[]);
     expect(await catalog.run("list_local_notes",{})).toHaveProperty("records");
     expect(await catalog.run("list_local_notes",cursor)).toHaveProperty("error");
     expect(await catalog.run("list_local_notes",cursor)).toHaveProperty("error");
@@ -47,7 +47,7 @@ test("alternative phrases and review window bind both the visible page and its c
     hasMore:true,nextCursor:cursor,contentIncluded:false});
   const read=jest.fn(),count=jest.fn();
   const c=createToolCatalog({settings,prompt:"Сравни события",history:[],lookup:jest.fn(),propose:jest.fn(),
-    read,list,count,verifyNotes:jest.fn()},[],[],[]);
+    read,list,count,verifyNotes:jest.fn()},[]);
   const queryTerms=["проект","счёт"],when={periodFrom:"2026-01-01",periodBefore:"2027-01-01"};
   for(const bad of [{queryTerms:[]},{queryTerms:["ab",null]},{queryTerms:["  "]},{queryTerms:Array(13).fill("abc")},
     {queryTerms,query:"счёт"},{queryTerms,knownBefore:"2026-01-01"}]){
@@ -85,7 +85,7 @@ function library() {
         coverage:!offset && end===body.length?"complete":"excerpt"}};
   });
   const turn=(prompt:string,history:any[]=[])=>createToolCatalog({settings,prompt,history,lookup:jest.fn(),propose:jest.fn(),
-    list,read,count:jest.fn(),verifyNotes:jest.fn()} as any,[],[],[]);
+    list,read,count:jest.fn(),verifyNotes:jest.fn()} as any,[]);
   return {list,read,turn};
 }
 
@@ -133,7 +133,7 @@ test("a rejected list names one cause, unused fields do not reject it, and phras
     metadataCoverage:"complete_for_filter",contentIncluded:false});
   const count=jest.fn().mockResolvedValue({count:0,scope:"standard_active_notes"}),diagnostic=jest.fn();
   const c=createToolCatalog({settings,prompt:"Покажи",history:[],lookup:jest.fn(),propose:jest.fn(),
-    list,count,read:jest.fn(),verifyNotes:jest.fn(),diagnostic},[],[],[]);
+    list,count,read:jest.fn(),verifyNotes:jest.fn(),diagnostic},[]);
   const day={savedFrom:"2026-12-01",savedBefore:"2026-12-08"};
   for(const [args,reason] of [
     [{topic:"СЕКРЕТ"},"unknown_field"],

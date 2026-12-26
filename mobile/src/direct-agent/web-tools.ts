@@ -72,7 +72,7 @@ export function missingSearchKey({settings}:DirectAgentOptions) {
 }
 
 /** One turn's tools, budgets, URL provenance and successfully obtained sources. */
-export function createWebTools(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[]) {
+export function createWebTools(options: DirectAgentOptions, sources: string[]) {
   const enabled = webAllowed(options);
   const provider = searchProviderOf(options.settings);
   const searchKey=enabled ? searchKeyOf(options.settings,provider) : "";
@@ -89,7 +89,6 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], n
   (options.previousSources || []).forEach(add);
   options.history.filter(t => t.role === "user").forEach(t => addText(t.content));
   addText(options.prompt);
-  addNotes(notes);
   let declined = false;
   const current=()=>webAllowed(options) && !options.signal?.aborted &&
     provider===searchProviderOf(options.settings) && searchKey===searchKeyOf(options.settings,provider);

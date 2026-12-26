@@ -608,7 +608,6 @@ export class DirectChatStore {
           if(!currentTransfer() || !localMemorySessionUnlocked())throw Error("locked");
           if(feature==="history" && (settings.allowHistory || !this.snapshot.conversations.some(c=>
             c.id!==id && !c.excludeFromHistory && c.rows.length && !c.deleting)))return [{feature:"Прошлые беседы",state:"unknown"}];
-          if(feature==="web" && taskState.webPreference==="deny")return [{feature:"Интернет-поиск",state:"off"}];
           destination=feature;
           return states;
         };

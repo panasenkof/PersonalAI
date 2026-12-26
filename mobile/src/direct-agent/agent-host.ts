@@ -23,7 +23,7 @@ import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-
 import { planDialogueSummary, runDialogueSummary, type DialogueSummaryScope } from "./dialogue-summary";
 import { loadModelCallLimit } from "./agent-preferences";
 import { beginTask } from "./task-state";
-import { currentChatOnly, plainHistoryMessage, visibleMessageText, webPreference } from "./dialogue";
+import { visibleMessageText } from "./dialogue";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 
 type AgentOptions = Parameters<typeof runDirectAgent>[0];
@@ -103,7 +103,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
-    }, rewrite: true, signal: signal, onText, context:currentChatOnly(prompt) ? undefined : current.context,
+    }, signal: signal, onText, context:current.context,
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
     lookup: query => checkedRead(()=>searchApprovedNotes(profile, query,undefined,undefined,prompt)),
@@ -247,13 +247,11 @@ export function prepareTurnHistory(
   prompt: string,
   checkPriorReplies=false,
 ) {
-    const restricted = currentChatOnly(prompt);
-    const previousSources = restricted ? [] : [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && !r.noteSources && !r.memory?.length && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
+    const previousSources = [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && !r.noteSources && !r.memory?.length && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
     const recent = current.rows.filter(r =>
-      r.role !== "info" && (!r.historySources || (checkPriorReplies && !restricted &&
+      r.role !== "info" && (!r.historySources || (checkPriorReplies &&
         r.role==="assistant" && !r.inboxTriageResult && !r.incompleteHistorySources && r.historySources.length>0)) &&
-      !(r.role==="assistant" && r.memory?.some(m=>!m.photo) && !r.noteSources) &&
-      (!restricted || r.role==="user" || plainHistoryMessage(r))).slice(-8);
+      !(r.role==="assistant" && r.memory?.some(m=>!m.photo) && !r.noteSources)).slice(-8);
     const previousHistory = recent
       .filter(r=>[...(r.noteSources??[]),...(r.historySources??[])].every(n=>
         !n.originRowId || recent.some(o=>o.id===n.originRowId)))
@@ -262,23 +260,23 @@ export function prepareTurnHistory(
         if (r.inboxTriageResult) return {role, ownerTextChars:0, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
         // Legacy encrypted rows keep their images for the owner. A new turn
         // never inherits permission, even on the same vision-capable endpoint.
-        const attachments = restricted ? undefined : r.attachments?.filter(f => f.kind === "text");
+        const attachments = r.attachments?.filter(f => f.kind === "text");
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
         const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
         const noteSources=r.noteSources?.map(n=>({...n,originRowId:n.originRowId ?? r.id}));
         // Only the actual latest answer may supply an order. If authorization
         // later removes this row there is no fallback to another list.
-        const report=!restricted && r===current.rows.at(-1) && role==="assistant" &&
+        const report=r===current.rows.at(-1) && role==="assistant" &&
           noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
         return { role, content, ...(role==="user" ? {ownerTextChars:content.startsWith(r.text) ? r.text.length : 0} : {}),
           ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
-          ...(!restricted && r.listing ? {listing:r.listing} : {}),
+          ...(r.listing ? {listing:r.listing} : {}),
           ...(r.historySources ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
           ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;
-    const taskState = { ...beginTask(previousTaskState, prompt), webPreference: webPreference({ prompt, history, taskState: previousTaskState }) };
+    const taskState = beginTask(previousTaskState, prompt);
 
   return { previousSources, history, taskState };
 }

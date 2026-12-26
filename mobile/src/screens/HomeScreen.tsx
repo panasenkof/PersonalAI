@@ -1,5 +1,4 @@
 import { MAX_MODEL_CALL_LIMIT, MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
-import {asksForWeb,currentChatOnly} from "../direct-agent/dialogue";
 import { Hint,SetupSuggestion } from "../setup/Hint";
 import { useBeforeWrite } from "../setup/FirstWrite";
 import { openSetup } from "../setup/features";
@@ -526,9 +525,7 @@ function NebulaHomeContent() {
         last?.role==="info" && last.memory?.some(m=>m.via==="assistant")?<Hint key="saved" id="saved" local={needsSetup}/>:
         recovery && (photoState?.action==="model" || photoState?.action==="prepare")?<Hint key="photos" id="photos"
           action={()=>navigation.push("SettingsDetail",{topic:"photos"})}/>:
-        last?.role==="assistant" && !last.error && settings && !settings.allowWeb && active.taskState?.webPreference!=="deny" &&
-          active.rows.at(-2)?.role==="user" && !active.rows.at(-2)?.attachments?.length && asksForWeb(active.rows.at(-2)!.text) &&
-          !currentChatOnly(active.rows.at(-2)!.text)?<Hint key="web" id="web" action={()=>navigation.push("ModelConnections",{web:true})}/>:null}
+        null}
     </>}
     {firstWrite.sheet}
     <ChatComposer t={t}

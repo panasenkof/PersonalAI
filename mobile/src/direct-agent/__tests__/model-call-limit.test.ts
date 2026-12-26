@@ -42,7 +42,7 @@ test.each(protocols)("%s rejects six calls before executing even the first looku
   await expect(runDirectAgent({settings:{...defaultDirectPreferences,provider,apiKey:"test",webSearchKey:""},
     prompt:"Проверь график",history:[],lookup,propose:jest.fn(),transport:transport as any}))
     .rejects.toThrow("слишком много инструментов");
-  expect(lookup.mock.calls).toEqual([["Проверь график"]]);
+  expect(lookup).not.toHaveBeenCalled();
 });
 test.each(protocols)("%s can finish beyond the old four-call limit when the user raises it", async provider => {
   let count = 0;

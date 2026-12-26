@@ -408,16 +408,16 @@ test("discarding local edits never sends them with a follow-up or stores a note"
   store.dispose();
 });
 
-test("reopened chat restores selection and network denial beyond history window", async () => {
+test("reopened chat restores the selection beyond history window", async () => {
   const { beginTask } = require("../task-state"); const { repo, records } = repository();
   records.set("old", { id: "old", title: "Ужин", createdAt: "2026-10-18", updatedAt: "2026-10-18", question: "", drafts: [],
     rows: Array.from({ length: 20 }, (_, i) => ({ id: String(i), role: i % 2 ? "assistant" as const : "user" as const, text: "Обсуждение" })),
-    taskState: { ...beginTask(undefined, "Ужин"), selection: "Форель", webPreference: "deny" } });
+    taskState: { ...beginTask(undefined, "Ужин"), selection: "Форель" } });
   const runner = jest.fn(async () => ({ text: "Ответ", sources: [], requests: 1 }));
   const store = new DirectChatStore("guest", repo, runner); await store.initialize();
   expect(store.getSnapshot().conversations[0].taskState?.turnStatus).toBe("interrupted");
   store.setQuestion("На двоих"); await store.send(settings);
-  expect((runner.mock.calls as any)[0][0].taskState).toMatchObject({ selection: "Форель", webPreference: "deny" }); store.dispose();
+  expect((runner.mock.calls as any)[0][0].taskState).toMatchObject({ selection: "Форель" }); store.dispose();
 });
 
 test('attachment drafts survive a new store; picking does not call model or save a note; Send carries bytes', async () => {

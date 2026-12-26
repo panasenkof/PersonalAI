@@ -12,11 +12,9 @@ import { createArticleReadCoverage, type NoteReadOrigin } from "../article-read-
 import { createWebTools } from "../web-tools";
 import { beginTask,recordEvidence } from "../task-state";
 import type { TaskState,TaskEvidence } from "../task-state";
-import { webPreference } from "../dialogue";
 
 /** One independent, per-LLM-turn state. Nothing is cached across turns. */
-export function createTurnState(options:DirectAgentOptions,sources:string[],
-  notes:MemorySnippet[],initialUsed:UsedNote[]){
+export function createTurnState(options:DirectAgentOptions,sources:string[]){
   // Keep the dependencies of every payload, including earlier results for
   // the same note. A later lookup must not silently replace an older version.
   function trackNote(n:Omit<ChatNoteSource,"version"> & {version?:number}) {
@@ -42,12 +40,11 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
       ...(n.originRowId?{originRowId:n.originRowId}:{})});
   }
   for(const row of options.history) row.noteSources?.forEach(trackNote);
-  notes.forEach(trackNote);
-  const web = createWebTools(options, sources, notes);
+  const web = createWebTools(options, sources);
   // Every label names one immutable, already disclosed locator. Keep the
   // authorisation dependencies above independent from the display selection.
-  const used = new Map(initialUsed.map((n,i) => [sourceLabel(i+1), n]));
-  let nextLabel=initialUsed.length;
+  const used = new Map<string,UsedNote>();
+  let nextLabel=0;
   function rememberSource(note:UsedNote) {
     for(const [label,prior] of used) {
       if(prior.id===note.id && prior.version===note.version &&
@@ -70,7 +67,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
        Number.isSafeInteger(n.version) && (n.version??0)>0)
       noteHandles.set(n.id,n.version!);
   }
-  notes.forEach(admitNoteHandle);
   let movePreview:ChatMoveProposal|undefined;
   const duplicateGroups:DuplicateCandidateGroup[]=[];
   let duplicateMergePreview:VerifiedDuplicateMergeRequest|undefined;
@@ -84,10 +80,10 @@ export function createTurnState(options:DirectAgentOptions,sources:string[],
   const photoMatches: ChatMemoryRef[] = [];
   let photoRecovery: "model" | "import" | "prepare" | undefined;
   let photoLookups = 0;
-  let state:TaskState = { ...beginTask(options.taskState, options.prompt), webPreference: webPreference(options) };
+  let state:TaskState = beginTask(options.taskState, options.prompt);
   const protectedTurn = () => Boolean(options.verifyHistory || options.noteSources?.length);
   const emit = () => { if (!protectedTurn()) options.onTaskState?.(state); };
-  const observe = (e: TaskEvidence) => { state = { ...recordEvidence(state, e), webPreference: state.webPreference }; emit(); };
+  const observe = (e: TaskEvidence) => { state = recordEvidence(state, e); emit(); };
   const fingerprint = (p: { title: string; body: string; section?: string; newSection?: string; kind?: string; person?: string; date?: string }) => JSON.stringify([p.title, p.body, p.section, p.newSection, p.kind, p.person, p.date]);
   const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n), n.id as string | undefined]));
   const proposalIds = new Set<string>();

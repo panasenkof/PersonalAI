@@ -18,7 +18,7 @@ const full = (): DirectAgentOptions => ({
   previewMove: jest.fn(), previewSectionAction: jest.fn(),
 });
 function promptFor(options: DirectAgentOptions): string {
-  const catalog = createToolCatalog(options, [], [], []);
+  const catalog = createToolCatalog(options, []);
   return buildSystemPrompt({
     context: options.context,
     contextEnabled: Boolean(options.contextClassificationEnabled),
@@ -42,7 +42,7 @@ test("ARCH-3c: minimal catalog does not advertise absent tools in its instructio
 test("ARCH-3c: full catalog retains actual tool-specific rules and source coverage", () => {
   const opts = full();
   const prompt = promptFor(opts);
-  const names = createToolCatalog(opts, [], [], []).definitions.map(t => t.name);
+  const names = createToolCatalog(opts, []).definitions.map(t => t.name);
   expect(names).toContain("list_local_notes");
   expect(prompt).toContain("list_local_notes");
   expect(prompt).toContain("read_local_note");
@@ -75,7 +75,7 @@ test("ARCH-3c: context classification respects pinned state", () => {
 test("ARCH-3c: no leakage of full prompt into restricted import modes", () => {
   {
     const options = { ...full(), contextOnly: true };
-    const tools = createToolCatalog(options, [], [], []).guidance;
+    const tools = createToolCatalog(options, []).guidance;
     const prompt = buildSystemPrompt({
       contextEnabled: true, tools,
     });
@@ -96,7 +96,7 @@ test("ARCH-3c: native Responses web_search is an explicit capability, not a gues
 });
 
 test("ARCH-3c: deterministic prompt for identical tool options across protocols", () => {
-  const tools = createToolCatalog(full(), [], [], []).guidance;
+  const tools = createToolCatalog(full(), []).guidance;
   const build = () => buildSystemPrompt({
     contextEnabled: true, tools,
   });
@@ -108,8 +108,8 @@ test("ARCH-3c: deterministic prompt for identical tool options across protocols"
 test("ARCH-3c3: no instruction names any tool absent from the active canonical catalog", () => {
   const minimum = base();
   const prompt = promptFor(minimum);
-  const available = new Set(createToolCatalog(minimum, [], [], []).definitions.map(item => item.name));
-  const all = createToolCatalog(full(), [], [], []).definitions.map(item => item.name);
+  const available = new Set(createToolCatalog(minimum, []).definitions.map(item => item.name));
+  const all = createToolCatalog(full(), []).definitions.map(item => item.name);
   expect(all.length).toBeGreaterThan(available.size);
   for (const name of all.filter(item => !available.has(item))) {
     expect(prompt).not.toContain(name);
@@ -202,7 +202,7 @@ test("ARCH-3c5: full shared prompt retains key safety and workflow policies from
 
 
 test("ARCH-3c6: remove one tool at a time without leaking its name into instructions", () => {
-  const actual = createToolCatalog(full(), [], [], []).guidance;
+  const actual = createToolCatalog(full(), []).guidance;
   expect(actual.length).toBeGreaterThan(12);
   for (const removed of actual) {
     const allowed = actual.filter(item => item.name !== removed.name);
@@ -231,7 +231,7 @@ test("ARCH-3c: evidence and coverage rules survive when only basic memory search
   const restricted = {...full(), contextOnly: true};
   const restrictedPrompt = buildSystemPrompt({
     contextEnabled: false,
-    tools: createToolCatalog(restricted, [], [], []).guidance,
+    tools: createToolCatalog(restricted, []).guidance,
   });
   expect(restrictedPrompt).not.toContain("evidence.recordId");
   expect(restrictedPrompt).not.toContain("read_local_note");

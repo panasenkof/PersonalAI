@@ -19,7 +19,7 @@ const request={
 function catalog(additional:Partial<DirectAgentOptions>={}){
   const options:DirectAgentOptions={settings,prompt:"Разбери входящие",history:[],
     lookup:jest.fn(async()=>[]),propose:jest.fn(),...additional};
-  return createToolCatalog(options,[],[],[]);
+  return createToolCatalog(options,[]);
 }
 test("S9-1c2: no write-proposal tool without explicitly approved private turn",()=>{
   expect(catalog().definitions.map(x=>x.name)).not.toContain("propose_inbox_triage");

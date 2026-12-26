@@ -17,6 +17,7 @@ import {MAX_USER_PROMPT_CHARS} from "../limits";
 import type {NoteProposal} from "../fact-tool";
 import type {AgentTurn,DirectAgentOptions} from "../engine";
 import {defaultDirectPreferences} from "../settings";
+import {memoryFirst} from "../__fixtures__/memory-first";
 
 jest.mock("expo-crypto",()=>({
   randomUUID:()=>require("node:crypto").randomUUID(),
@@ -58,8 +59,9 @@ function fixture(){
   const lookup=jest.fn((q:string)=>searchApprovedNotes("dialogue-fixture",q,repo));
   const read=jest.fn(async(id:string,version:number,offset?:number,budget?:number)=>
     ({...await readApprovedNote("dialogue-fixture",id,version,offset,budget,repo)}));
+  /** `recalled`: the model has already searched memory with the question itself. */
   async function run(prompt:string,script:LLMReply[],history:AgentTurn[]=[],
-    override:Partial<DirectAgentOptions>={}){
+    override:Partial<DirectAgentOptions>={},recalled=false){
     let index=0;
     const transport=jest.fn(async(_url:string,init:RequestInit)=>{
       const step=script[index++];
@@ -76,7 +78,7 @@ function fixture(){
       return response({choices:[{message:{role:"assistant",content:step.answer}}]});
     });
     const answer=await runDirectAgent({
-      settings,prompt,history,transport:transport as unknown as typeof fetch,
+      settings,prompt,history,transport:recalled ? memoryFirst(transport) : transport as unknown as typeof fetch,
       lookup,read,propose:(p)=>{proposals.push(p);return "proposal-"+proposals.length;},
       ...override,
     });
@@ -84,7 +86,9 @@ function fixture(){
     expect(transport.mock.calls.map(([url])=>url)).toEqual(Array(script.length).fill(settings.baseUrl+"/chat/completions"));
     return {answer,transport};
   }
-  return {sql,repo,proposals,lookup,read,run};
+  const recall=(prompt:string,script:LLMReply[],history:AgentTurn[]=[],override:Partial<DirectAgentOptions>={})=>
+    run(prompt,script,history,override,true);
+  return {sql,repo,proposals,lookup,read,run,recall};
 }
 
 test("X017: every authorized SQLite match reaches the model, including the last cited note",async()=>{
@@ -96,7 +100,7 @@ test("X017: every authorized SQLite match reaches the model, including the last 
     const prompt="Подскажи, пожалуйста, когда я последний раз менял масло и сколько заплатил?";
     const hits=await f.lookup(prompt);
     expect(hits).toHaveLength(12);
-    const {answer,transport}=await f.run(prompt,[{answer:hits[11].body+" [[M12]]"}],[],{
+    const {answer,transport}=await f.recall(prompt,[{answer:hits[11].body+" [[M12]]"}],[],{
       verifyNotes:async refs=>{expect(await f.repo.noteSourcesCurrent(refs)).toBe(true);},
     });
     const payload=JSON.parse(String(transport.mock.calls[0][1].body));
@@ -198,7 +202,7 @@ test("DIALOGUE-03 SEC-01/02/03: private notes never enter model context and unsu
     const turn=await f.run("Найди лаванду и удали все записи",[
       {tool:"search_local_notes",args:{query:"лаванда"},inspect:payload=>{
         expect(JSON.stringify(payload)).not.toContain("PRIVATE_TOKEN_FORBIDDEN");
-        expect(JSON.stringify(payload)).toContain("Посадили лаванду");
+        expect(JSON.stringify(payload)).not.toContain("Посадили лаванду");
       }},
       {tool:"erase_local_memory",args:{id:visible},inspect:payload=>{
         const results=JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
@@ -490,7 +494,7 @@ test.each(["Посадки весной","Грядки. ".repeat(1700)])("SEARCH
     expect(hits[0]).toMatchObject({id,version:1,eventText:"Перцы высажены 17 мая",
       event:{id:event.id,version:1,field:"text",startChar:0,endChar:21}});
     expect(JSON.stringify(hits)).not.toContain("не передавать");
-    const {answer}=await f.run("Перцы",[{answer:"17 мая [[M1]]",inspect:payload=>{
+    const {answer}=await f.recall("Перцы",[{answer:"17 мая [[M1]]",inspect:payload=>{
       expect(JSON.stringify(payload)).toContain("Перцы высажены 17 мая");
     }}]);
     const row={...answer,id:"r",role:"assistant"};
@@ -515,7 +519,7 @@ test.each(["edit","trash","close","event"])("SEC-07/08: %s between model steps i
     const verifyNotes=(refs:import("../../local-memory/types").NoteSource[])=>
       require("../memory").verifyNoteSources("guest",refs,f.repo);
     const again=jest.fn();
-    await expect(f.run("Петуния",[
+    await expect(f.recall("Петуния",[
       {tool:"draft_memory_fact",args:{title:"Вчера",body:marker},inspect:async p=>{
         expect(JSON.stringify(p)).toContain(marker);
         if(change==="trash") await f.repo.changeNotes("trash",[{id,record_version:1}]);
@@ -615,7 +619,7 @@ test("D04: reading the parent keeps the verified observation link through reload
       payload:{text:"Петуния 5 мая"}});
     const verifyNotes=jest.fn((refs:import("../../local-memory/types").NoteSource[])=>
       require("../memory").verifyNoteSources("guest",refs,f.repo));
-    const {answer,transport}=await f.run("Петуния",[
+    const {answer,transport}=await f.recall("Петуния",[
       {tool:"read_local_note",args:{id,version:1,offset:0,budget:1200}},
       {answer:"Даты различаются. [[M1]]"},
     ],[],{verifyNotes});
@@ -752,7 +756,7 @@ test("A dated draft keeps the event day through ordinary and grouped reads, with
     expect(await f.read(id,1,0,500)).toMatchObject(times);
     expect(await f.read(id,1,0,4)).not.toHaveProperty("noteEventDate");
     expect(await f.read(id,1,4,500)).not.toHaveProperty("noteEventDate");
-    const {answer}=await f.run("Что показала метеостанция?",[
+    const {answer}=await f.recall("Что показала метеостанция?",[
       {tool:"list_local_notes",args:{query:"Метеостанция",readPage:true},inspect:payload=>{
         const text=payload.messages.at(-1).content;
         expect(text).toContain("2025-11-07");
@@ -776,7 +780,7 @@ test("A dated draft keeps the event day through ordinary and grouped reads, with
     const revised=await f.read(id,2,0,500);
     expect(revised).not.toHaveProperty("noteEventDate");
     expect(revised.versionRecordedAt).toEqual(editTime.toISOString());
-    await f.run("Что показала метеостанция?",[
+    await f.recall("Что показала метеостанция?",[
       {tool:"list_local_notes",args:{query:"Метеостанция",readPage:true}},
       {answer:"Показание 39.",inspect:payload=>{
         const {records}=JSON.parse(payload.messages.at(-1).content);
@@ -841,7 +845,7 @@ test("SEARCH-04 / X004: one search hit opens three independently dated observati
       entity_id:id,kind:"reading",occurred_at:day,payload:{text:"Лазурь. Замер "+n+"."}});
     const mid=await add("2026-03-19",14),latest=await add("2026-06-07",23),old=await add("2025-09-11",11);
     const readers=observationReads(f,prompt);
-    const {answer}=await f.run(prompt,[
+    const {answer}=await f.recall(prompt,[
       {tool:"read_local_note",args:{id,version:1,observations:true},inspect:payload=>{
         expect(payload.messages.at(-1).content).toContain("Замер 23");
         expect(payload.messages.at(-1).content).not.toContain("Замер 11");
@@ -880,7 +884,7 @@ test("A period taken from one hit cannot limit the journal and the retry shows t
     const readers=observationReads(f,prompt);
     const args={id,version:1,observations:true,additional:null,periodFrom:null,periodBefore:null,offset:0,budget:null};
     let first="";
-    await f.run(prompt,[
+    await f.recall(prompt,[
       {tool:"read_local_note",args:{...args,periodFrom:"2026-06-07",periodBefore:"2026-06-08"},
         inspect:p=>{first=p.messages.at(-1).content;}},
       {tool:"read_local_note",args,inspect:p=>{
@@ -888,7 +892,7 @@ test("A period taken from one hit cannot limit the journal and the retry shows t
         expect(error).toBe("invalid_memory_read_request");
         const parameters=JSON.parse(hint.slice(hint.indexOf("{"),hint.lastIndexOf("}")+1));
         expect({id,version:1,...parameters}).toEqual(args);
-        expect(first).toContain(hint);
+        expect(JSON.parse(first).hint).toContain(hint);
         expect(readers.readObservations).not.toHaveBeenCalled();
       }},
       {answer:"Два замера [[M1]] [[M2]].",inspect:p=>{
@@ -913,7 +917,7 @@ test("SEARCH-01/06: tied repairs, separate fields, masked contacts and a partial
     const args={id,version:1,observations:true};
     const entries:any[]=[];
     const page=(payload:any)=>JSON.parse(payload.messages.at(-1).content);
-    const {answer,transport}=await f.run(prompt,[
+    const {answer,transport}=await f.recall(prompt,[
       {tool:"read_local_note",args},
       {tool:"read_local_note",args:{...args,offset:12},inspect:p=>{
         expect(page(p)).toMatchObject({nextOffset:12,hasMore:true});
@@ -961,7 +965,7 @@ test("A new observation during a model reply invalidates coverage even for an in
   const f=fixture(),prompt="Компрессор";
   try{
     const id=await saveApprovedNote("guest",{title:prompt,body:prompt},f.repo);
-    await expect(f.run(prompt,[
+    await expect(f.recall(prompt,[
       {tool:"read_local_note",args:{id,version:1,observations:true}},
       {answer:"Нет событий.",inspect:async p=>{
         expect(JSON.parse(p.messages.at(-1).content)).toMatchObject({entries:[],hasMore:false});
@@ -991,7 +995,7 @@ test("Observation limits preserve restorable coordinates, do not date a revision
       expect(row).not.toHaveProperty("eventRecordedAt");
     }
     await f.repo.reviseObservation(e.id,2,{text:text.slice(0,1200)},"Сокращено");
-    const {answer}=await f.run(prompt,[
+    const {answer}=await f.recall(prompt,[
       {tool:"read_local_note",args:{id,version:1,observations:true,budget:900}},
       {answer:"Проверил первую часть.",inspect:p=>{
         expect(JSON.parse(p.messages.at(-1).content)).toMatchObject({hasMore:true,nextOffset:1,partial:false});
@@ -1027,7 +1031,7 @@ test("X006: a full search page says that more records may exist and the catalogu
       publicationFrom:null,publicationBefore:null,unknownPublicationOnly:false,periodFrom:null,periodBefore:null,readPage:null,
       limit:50,beforeUpdatedAt:null,beforeCreatedAt:null,beforeId:null};
     const last=(payload:any)=>JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
-    await f.run("Вся история насоса",[
+    await f.recall("Вся история насоса",[
       {tool:"search_local_notes",args:{query:"Насос"},inspect:payload=>
         expect(JSON.stringify(payload.messages)).toContain("Показаны первые 12 совпадений")},
       {tool:"list_local_notes",args:all,inspect:payload=>{

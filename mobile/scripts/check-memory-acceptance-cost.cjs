@@ -34,7 +34,7 @@ function check(workflow,liveTest,sharedTransportCode){
     "Paid evaluation must reject unbounded input context");
   assert.match(liveTest,/payload\.max_tokens=Math\.min\(payload\.max_tokens,MAX_PAID_OUTPUT_TOKENS\)/,
     "Paid evaluation must cap max_tokens before fetch");
-  assert.match(liveTest,/const MAX_PAID_API_CALLS=400;/,
+  assert.match(liveTest,/const MAX_PAID_API_CALLS=480;/,
     "Test must define a bounded total API request budget");
   assert.match(liveTest,/if\(totalPaidCalls>=budget\)/,
     "Budget must be checked before the provider network call");
@@ -58,7 +58,7 @@ function check(workflow,liveTest,sharedTransportCode){
     assert.doesNotMatch(shared,/\b(?:globalThis\.)?fetch\s*\(/,
       "Shared live-eval transport must not use mocked or global fetch");
   }
-  assert.match(liveTest,/return realHttpsTransport\(input,\{\.\.\.init,body:JSON\.stringify\(payload\)\}\)/,
+  assert.match(liveTest,/await realHttpsTransport\(input,\{\.\.\.init,body:JSON\.stringify\(payload\)\}\)/,
     "Live evaluation must not call the Jest global fetch mock");
   assert.match(liveTest,/if\(e instanceof ModelRequestError\)providerFailed=true;/,
     "Provider/network failure must stop the remaining paid scenarios");

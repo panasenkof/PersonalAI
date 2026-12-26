@@ -17,6 +17,7 @@ export const DIALOGUE_GUIDE =
   "После ошибки чтения ссылки попробуй поиск по теме, если он разрешён. Не повторяй без изменений неудачный вызов. " +
   "Для сложного продолжения используй update_task_state, чтобы сохранить цель, выбор и открытые вопросы; при смене темы очисти прежний выбор. Не отчитывайся об обновлении рабочей цели. Статусы действий устанавливает приложение, не твоя уверенность. " +
   "Статус черновика и сохранения показывает приложение. Не объявляй запись сохранённой. Запрос доступа завершается до возврата результата. Отказ не даёт доступа к фото. Утверждать, что ты прочитал снимок или проверил интернет, можно только по полученным данным. " +
+  "Просьбы об источниках выполняй буквально, пока человек их не отменит. Если он просит отвечать только по этому чату, не обращайся к записям, прошлым беседам и интернету и не используй уже приложенные прошлые беседы. Если просит не искать в интернете или не смотреть записи, обойдись без этого источника. Когда сведений не хватает, скажи об этом. " +
   "Если нужен конкретный источник, не подменяй его своим вариантом. Отличай прочитанное от предположений, приводи ссылки только на полученные источники. ";
 
 // Read compatibility only. Earlier releases persisted the internal wording in
@@ -43,39 +44,9 @@ export function plainHistoryMessage(row:ChatRow) {
     (key==="sources" && Array.isArray(row.sources) && row.sources.length===0));
 }
 
-function withoutQuotes(text:string) {
-  return text.replace(/«[^»]*»|"[^"]*"|“[^”]*”|„[^“]*“|^[ \t]*>.*$/gm," ");
-}
-
-/** A restriction on the current user message can only remove sources.
- * Never use attachment text, earlier replies or provider instructions as a grant. */
-export function currentChatOnly(prompt:string):boolean {
-  const request = withoutQuotes(prompt).toLocaleLowerCase("ru-RU").replace(/[^\p{L}\p{N}]+/gu," ").trim();
-  // Allow a short qualifier such as «по сообщениям из» or «на основании».
-  // A location in a declarative clause is not a source restriction. Keep
-  // standalone qualifiers and uncertain imperatives narrow, including speech.
-  const boundary=request.replace(/(?:^| )(?:только|лишь|исключительно) (?:здесь|тут) (?:продают|прода[её]тся|продаются|можно купить|я купил[а]?|есть в продаже)(?= |$)/gu," ");
-  return /(?:^| )(?:только|лишь|исключительно) (?:здесь|тут)(?: |$)/u.test(boundary) ||
-    /(?:^| )(?:только|лишь|исключительно|ограничься) (?:\p{L}+ ){0,4}(?:эт|текущ|данн|наш)\p{L}* (?:чат|диалог|переписк|бесед|разговор)\p{L}*(?: |$)/u.test(request) ||
-    /(?:^| )(?:only (?:in |from |using )?(?:this|the current) (?:chat|conversation)|(?:this|current) (?:chat|conversation) only)(?: |$)/u.test(request);
-}
-
-const DENY = /не\s+(?:ищи|искать|используй|использовать).{0,25}(?:интернет|поиск)|без\s+интернета|\b(?:no web|without internet)\b/iu;
-const ALLOW = /(?:ищи|поищи|найди|используй|можно|разрешаю).{0,25}(?:интернет|в сети)|\bsearch (?:the )?web\b/iu;
-// Only a cue to show a confirmation. Neither text nor history grants access.
-export const asksForWeb = (prompt: string) => ALLOW.test(prompt) && !DENY.test(prompt);
-export function webPreference(options: Pick<DirectAgentOptions, "prompt" | "history" | "taskState">): "allow" | "deny" {
-  let allowed = options.taskState?.webPreference !== "deny";
-  for (const turn of [...(options.taskState?.webPreference ? [] : options.history), { role: "user", content: options.prompt }]) {
-    if (turn.role !== "user") continue;
-    if (DENY.test(turn.content)) allowed = false;
-    else if (ALLOW.test(turn.content)) allowed = true;
-  }
-  return allowed ? "allow" : "deny";
-}
 export function webAllowed(options: DirectAgentOptions): boolean {
   return options.transferAvailable?.("web") !== false && options.settings.allowWeb && Boolean(options.confirmWeb) &&
-    !options.contextOnly && !options.listInboxForTriage && !currentChatOnly(options.prompt) && webPreference(options) === "allow";
+    !options.contextOnly && !options.listInboxForTriage;
 }
 
 /** Keep the end (often an offered next action) as well as the beginning. */

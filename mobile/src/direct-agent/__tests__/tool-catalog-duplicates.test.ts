@@ -22,12 +22,12 @@ const context=(findDuplicates?:DirectAgentOptions["findDuplicates"]):DirectAgent
   propose:()=>undefined,...(findDuplicates?{findDuplicates}:{}),
 });
 test("S9-2a: duplicate candidate tool is absent without an authorized local reader",()=>{
-  const c=createToolCatalog(context(),[],[],[]);
+  const c=createToolCatalog(context(),[]);
   expect(c.definitions.map(x=>x.name)).not.toContain("find_duplicate_candidates");
 });
 test("S9-2a: exact duplicate tool is read-only with bounded safe arguments",async()=>{
   const read=jest.fn(async()=>example);
-  const c=createToolCatalog(context(read),[],[],[]);
+  const c=createToolCatalog(context(read),[]);
   const definition=c.definitions.find(x=>x.name==="find_duplicate_candidates");
   expect(definition).toBeDefined();
   expect(await c.run("find_duplicate_candidates",{kind:"same_url",limit:10}))
@@ -50,11 +50,11 @@ test("S9-2a: malformed candidate lists are not accepted as search evidence",asyn
   const read=jest.fn(async()=>({
     ...example,groups:[{...example.groups[0],complete:true,totalCount:3}],
   }));
-  const c=createToolCatalog(context(read),[],[],[]);
+  const c=createToolCatalog(context(read),[]);
   expect(await c.run("find_duplicate_candidates",{kind:"same_url",limit:10}))
     .toHaveProperty("error","invalid_duplicate_candidate_result");
 });
 test("S9-2a: import-only agent does not expose duplicate discovery",()=>{
-  const c=createToolCatalog({...context(jest.fn()),contextOnly:true},[],[],[]);
+  const c=createToolCatalog({...context(jest.fn()),contextOnly:true},[]);
   expect(c.definitions.map(x=>x.name)).not.toContain("find_duplicate_candidates");
 });

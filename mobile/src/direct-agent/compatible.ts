@@ -41,11 +41,10 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
   const model = validateModel(settings.model);
   const search = await prepareDirectContext(options);
   if (search.protect) options=search.protect();
-  options.diagnostic?.("agent.context", { chars: search.context.length,
-    used: search.used.length, builtinWeb: search.builtinWeb });
+  options.diagnostic?.("agent.context", { chars: search.context.length });
   const sources: string[] = [];
   // No provider-specific instruction inventory: the one catalog is authoritative.
-  const catalog = createToolCatalog(options, sources, search.notes, search.used);
+  const catalog = createToolCatalog(options, sources);
   const messages: Array<Record<string, unknown>> = conversation(options, search.context);
   const anthropic = settings.provider === "anthropic";
   let maxTokens = MAX_DIRECT_REPLY_TOKENS;

@@ -32,7 +32,7 @@ type Passage = { id:string; version:number; offset:number; content:string };
 
 // Only text disclosed in this turn can anchor a change. No persisted evidence,
 // model-provided coordinates, titles or catalogue-only handles.
-export function correctionTool(options:DirectAgentOptions, turn:TurnState, notes:MemorySnippet[]) {
+export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   const passages:Passage[]=[];
   let delivered=0;
   let proposal:CorrectionProposal|undefined;
@@ -53,7 +53,6 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState, notes
       remember(note.id,note.version,note.excerptStartChar??0,note.body,
         note.excerptOnly ? undefined : noteReadOrigin({},[note.body]));
   }
-  notes.forEach(searched);
 
   const nullable={type:["string","null"]};
   const fields={id:{type:"string"},version:{type:"integer"},kind:{type:"string",enum:["error","transition"]},

@@ -80,7 +80,7 @@ async function runQuestions(repo: SqliteMemoryRepository, options: { withTerms?:
     if (automatic) extraWeb++;
     let ok: boolean;
     if (item.category === "absent") {
-      const tools = createToolCatalog(opts, [], initial.notes, initial.used);
+      const tools = createToolCatalog(opts, []);
       const result = await tools.run("search_web", { query: item.q });
       ok = !found.length && !automatic && tools.definitions.some(t => t.name === "search_web") &&
         queries.length === 1 && queries[0] === item.q && result.outcome === "empty";
