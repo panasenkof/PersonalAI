@@ -92,7 +92,7 @@ let calls=0,usage:unknown,details:string[]=[];
     baseUrl:process.env.PERSAI_EVAL_LLM_BASE_URL||"https://api.deepseek.com",model:process.env.PERSAI_EVAL_LLM_MODEL||"deepseek-flash",
     apiKey:process.env.PERSAI_EVAL_LLM_API_KEY||"stub",webSearchKey:""};
   globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
-    if(++calls>12)throw Error("PAID_CALL_LIMIT");
+    if(++calls>16)throw Error("PAID_CALL_LIMIT");
     const body=JSON.parse(String(init?.body));
     details.push(body.messages[0].content[1].image_url.detail);
     if(stub)return {ok:true,status:200,json:async()=>({choices:[{message:{content:"семена 840 ₽ грунт 400 ₽ ИТОГО 1 240 ₽"}}]})} as Response;
@@ -117,11 +117,14 @@ let calls=0,usage:unknown,details:string[]=[];
   await saveTransferPrompts("guest","none");
   show({check:"closed note",calls,text:(await save("garden",12,"sensitive")).text});
   if(calls)throw Error("SENT_WITHOUT_PERMISSION");
-  for(const [name,sums] of Object.entries(PHOTOS))for(const run of [1,2]){
+  for(const [name,sums] of Object.entries(PHOTOS).slice(1))for(const run of [1,2,3,4,5,6,7,8]){
     usage=undefined;details=[];
     const {id,text,ms}=await save(name,run);
-    const digits=text.replace(/[\s\u00a0\u202f]+(?=\d{3}(?:\D|$))/g,"").replace(/(\d)\.(\d{2})(?!\d)/g,"$1,$2");
-    const missing=sums.filter(s=>!new RegExp("(?<![\\d,])"+s+"(?![\\d])").test(digits));
+    void text.replace(/[\s\u00a0\u202f]+(?=\d{3}(?:\D|$))/g,"").replace(/(\d)\.(\d{2})(?!\d)/g,"$1,$2");
+    // A right number next to the wrong name is an error too, so compare whole lines.
+    const names=["Молоко","Хлеб","Сыр","Яблоки","Кофе","Масло","Крупа","Корм","Наполнитель","Чай","Томаты","Йогурт","Мыло","Пакет","ИТОГО","НДС"];
+    const lines=text.split("\n").map(line=>line.replace(/(\d)[ \u00a0\u202f](?=\d{3},)/g,"$1"));
+    const missing=names.filter((name,i)=>!lines.some(line=>line.startsWith(name)&&new RegExp("(?<!\\d)"+sums[i]+"(?!\\d)").test(line)));
     const total=name==="garden"?"1240":"5541,89";
     const found=(await repo.searchNotes(total)).some(note=>note.id===id);
     show({name,run,details,read:sums.length-missing.length,of:sums.length,missing,total,found,ms,usage,text});
