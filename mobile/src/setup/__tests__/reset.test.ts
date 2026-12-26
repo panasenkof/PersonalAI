@@ -30,7 +30,7 @@ beforeEach(async () => {
   (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (key: string, value: string) => { vault.set(key, value); });
   (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (key: string) => { vault.delete(key); });
   await saveDirectConnections("guest", { activeId: "one", connections: [{ ...newDirectConnection("openai", "one"), apiKey: "model-secret" }] });
-  await saveMediaPreferences("guest", { visionId: "one", speechId: "one", fileAsrMode: "online" });
+  await saveMediaPreferences("guest", { visionId: "one", speechId: "one", fileAsrMode: "online", photoTextMode: "online" });
   await saveModelCallLimit("guest", DEFAULT_MODEL_CALL_LIMIT + 1);
   await saveTransferPrompts("guest", "none");
   await setDiagnosticSettings("guest", { enabled: true, includeContent: true });
@@ -44,7 +44,7 @@ beforeEach(async () => {
 test("every owner returns to its first-launch value and nothing secret is left", async () => {
   expect(await resetSettings("guest", () => {})).toEqual([]);
   expect((await loadDirectConnections("guest")).connections.every(c => !c.apiKey)).toBe(true);
-  expect(await loadMediaPreferences("guest")).toEqual({ visionId: "", speechId: "", fileAsrMode: "device" });
+  expect(await loadMediaPreferences("guest")).toEqual({ visionId: "", speechId: "", fileAsrMode: "device", photoTextMode: "device" });
   expect(await loadModelCallLimit("guest")).toBe(DEFAULT_MODEL_CALL_LIMIT);
   expect(transferPrompts("guest")).toBe("all");
   expect(await getDiagnosticSettings("guest")).toEqual({ enabled: false, includeContent: false });

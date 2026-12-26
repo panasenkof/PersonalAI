@@ -143,6 +143,7 @@ test("rejects unknown schema, malformed secrets, endpoint or wrong active connec
   tamper(v => { v.connections.connections[0].searchKeys = {unknown:"key"}; });
   tamper(v => { v.modelCallLimit = 999; });
   tamper(v => { v.voiceEngine = "remote"; });
+  tamper(v => { v.media.photoTextMode = "always"; });
 });
 
 test("encrypted snapshot includes full Telegram configuration, but not TDLib device secrets",async()=>{

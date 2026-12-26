@@ -69,6 +69,8 @@ export function parsePortableBackupSettings(raw: string): PortableBackupSettings
       !Number.isSafeInteger(v.modelCallLimit) || !validPhotoResultCount(v.photoResultCount) ||
       !v.media || !textValid(v.media.visionId, 80) || !textValid(v.media.speechId, 80) ||
       !["device", "online"].includes(v.media.fileAsrMode) ||
+      // Absent in copies made before this choice existed; read back as "device".
+      ![undefined, "device", "online"].includes(v.media.photoTextMode) ||
       !["system", "whisper"].includes(v.voiceEngine as string) ||
       typeof v.indexTermsEnabled !== "boolean") throw new Error("backup_settings_invalid");
   if (v.telegram!==undefined) {

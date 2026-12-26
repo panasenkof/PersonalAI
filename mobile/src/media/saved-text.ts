@@ -3,14 +3,18 @@ import {fingerprintExtractionSource} from "../local-memory/extractions";
 import {SqliteMemoryRepository} from "../local-memory/repository";
 import {localMemorySessionUnlocked, onLocalMemorySessionChange, withLocalMemoryDatabase} from "../local-memory/storage";
 import {MemoryConflictError, type EntityRecord} from "../local-memory/types";
+import {loadTransferPrompts,needsTransferPrompt} from "../direct-agent/transfer-prompts";
 import type {Attachment, materializeAttachment} from "./attachments";
 import {combinedRecognitionText} from "./batch-recognition";
-import {mediaKind} from "./kinds";
+import {mediaKind, type ImportFile} from "./kinds";
+import {maySendOriginalToProvider} from "./recognitionPolicy";
 import {checkedRecognitions, pdfCoverageRows, writeRecognition} from "./recognition-evidence";
 
 type Job = {
   profile:string; id:string; version:number; total:number;
   targets:{id:string; index:number}[];
+  /** Arrived in a Telegram import, not chosen one by one by the owner. */
+  imported?:boolean;
 };
 type Reader = typeof materializeAttachment;
 type Pending = {profile:string; id:string; version:number; done:Promise<EntityRecord | undefined>};
@@ -45,6 +49,28 @@ function searchableText(text:string) {
     (_,prefix:string,amount:string)=>prefix+amount.replace(/[ \u00a0\u202f]/g,""));
 }
 
+// Nobody is there to answer a question after a save, so a photo leaves the
+// phone only when the owner chose this reader and turned the questions off.
+// Undefined means the device reader takes over. Nothing is sent twice.
+async function readPhotoOnline(job:Job,file:ImportFile,signal:AbortSignal,check:()=>void) {
+  if (job.imported || mediaKind(file)!=="image") return;
+  const {extractMedia,savedPhotoConnection}:typeof import("./extract")=require("./extract");
+  try {
+    await loadTransferPrompts(job.profile);
+    if (needsTransferPrompt(job.profile,"original")) return;
+    const connection=await savedPhotoConnection(job.profile);
+    if (!connection) return;
+    const owner=await withLocalMemoryDatabase(job.profile,db=>db.getFirstAsync<{note:string;section:string}>(
+      "SELECT e.sensitivity AS note,c.sensitivity AS section FROM memory_entities e "+
+      "JOIN memory_collections c ON c.id=e.collection_id "+
+      "WHERE e.id=? AND e.record_status='active' AND e.record_version=?",[job.id,job.version]));
+    check();
+    if (!maySendOriginalToProvider(owner?.note,owner?.section) || needsTransferPrompt(job.profile,"original")) return;
+    const text=await extractMedia(file,connection,true,signal,undefined,undefined,undefined,undefined,"document-text");
+    return {text,imageMode:"document-text" as const};
+  } catch { check(); }
+}
+
 async function processOriginals(job:Job,open:Reader,signal:AbortSignal) {
   const {profile,id,version,total}=job;
   const check=()=>{
@@ -74,7 +100,7 @@ async function processOriginals(job:Job,open:Reader,signal:AbortSignal) {
       uri=await open(profile,attachment,signal);
       check();
       const file={uri,name:attachment.name,mimeType:attachment.mime};
-      const read=await readSavedMedia(profile,file,signal);
+      const read=await readPhotoOnline(job,file,signal,check) ?? await readSavedMedia(profile,file,signal);
       check();
       const [verified]=checkedRecognitions([file],[{...read,index:0,name:file.name,status:"success"}])!;
       if (verified.status!=="success") continue;
@@ -99,7 +125,7 @@ async function processOriginals(job:Job,open:Reader,signal:AbortSignal) {
     ...(coverage.length ? {source_pdf_coverage:[...Array.isArray(old)?old:[],...coverage]} : {})};
   return withLocalMemoryDatabase(profile,async db=>{
     check();
-    return new SqliteMemoryRepository(db).reviseEntity(id,version,payload,"Локальное чтение вложений",
+    return new SqliteMemoryRepository(db).reviseEntity(id,version,payload,"Чтение вложений",
       undefined,false,async tx=>{
         for (const {run,attachment,fingerprint} of results) {
           check();

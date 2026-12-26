@@ -13,7 +13,7 @@ import { AndroidFileAsrProbe } from "./AndroidFileAsrProbe";
  */
 export function MediaSettings({ profile, connections }: { profile: string; connections: DirectConnection[] }) {
   const t = useTheme();
-  const [prefs, setPrefs] = useState<MediaPreferences>({ visionId: "", speechId: "", fileAsrMode: "device" });
+  const [prefs, setPrefs] = useState<MediaPreferences>({ visionId: "", speechId: "", fileAsrMode: "device", photoTextMode: "device" });
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -36,7 +36,7 @@ export function MediaSettings({ profile, connections }: { profile: string; conne
 
   async function choose(field: keyof MediaPreferences, id: string) {
     if (!loaded || savingNow.current || prefs[field] === id) return;
-    if (field !== "fileAsrMode" && id && !connections.some(c => c.id === id)) { setError("Подключение больше не существует. Выберите доступное."); return; }
+    if (field !== "fileAsrMode" && field !== "photoTextMode" && id && !connections.some(c => c.id === id)) { setError("Подключение больше не существует. Выберите доступное."); return; }
     const next = { ...prefs, [field]: id };
     const currentGeneration = generation.current;
     savingNow.current = true;
@@ -87,19 +87,26 @@ export function MediaSettings({ profile, connections }: { profile: string; conne
         })}
       </View>;
     })}
-    <View style={{ gap: nebulaSpacing.xs }}>
-      <Text style={{ color: t.text, ...nebulaTypography.body, fontWeight: "600" }}>Готовые аудиофайлы</Text>
-      <Text style={{ color: t.muted, ...nebulaTypography.label }}>Отдельно от микрофона. Онлайн требует официальное подключение OpenAI, передачу звука и подтверждение перед каждым запросом; возможна оплата.</Text>
-      {([ ["device", "На телефоне · Whisper"], ["online", "Онлайн · OpenAI (gpt-transcribe)" ] ] as const).map(([id, label]) => <Pressable key={id}
-        accessibilityRole="radio" accessibilityLabel={"Распознавание файла: " + label}
-        accessibilityState={{ checked: prefs.fileAsrMode === id, disabled: !loaded || saving }}
-        disabled={!loaded || saving} onPress={() => void choose("fileAsrMode", id)}
+    {([
+      { field: "fileAsrMode", title: "Готовые аудиофайлы", label: "Распознавание файла",
+        text: "Отдельно от микрофона. Онлайн требует официальное подключение OpenAI, передачу звука и подтверждение перед каждым запросом; возможна оплата.",
+        choices: [["device", "На телефоне · Whisper"], ["online", "Онлайн · OpenAI (gpt-transcribe)"]] },
+      { field: "photoTextMode", title: "Чтение текста на фото", label: "Чтение текста на фото",
+        text: "Для фото в сохранённых заметках. Выбранная модель читает точнее, но фото уходит в её сервис; возможна оплата. Само фото уходит, только если вопросы перед передачей выключены. Иначе его читает телефон, а отправить можно кнопкой «Распознать заново». Фото из закрытых записей не уходят, фото из Telegram не уходят сами.",
+        choices: [["device", "На телефоне"], ["online", "Через модель для изображений"]] },
+    ] as const).map(({ field, title, label, text, choices }) => <View key={field} style={{ gap: nebulaSpacing.xs }}>
+      <Text style={{ color: t.text, ...nebulaTypography.body, fontWeight: "600" }}>{title}</Text>
+      <Text style={{ color: t.muted, ...nebulaTypography.label }}>{text}</Text>
+      {choices.map(([id, name]) => { const checked = prefs[field] === id; return <Pressable key={id}
+        accessibilityRole="radio" accessibilityLabel={label + ": " + name}
+        accessibilityState={{ checked, disabled: !loaded || saving }}
+        disabled={!loaded || saving} onPress={() => void choose(field, id)}
         style={{ minHeight: nebulaTouch.minimum, justifyContent: "center", borderWidth: 1,
-          borderColor: prefs.fileAsrMode === id ? t.secondary : t.line, borderRadius: nebulaRadii.field,
-          paddingHorizontal: nebulaSpacing.md, backgroundColor: prefs.fileAsrMode === id ? t.soft : t.panel }}>
-        <Text style={{ color: prefs.fileAsrMode === id ? t.secondary : t.text, ...nebulaTypography.label }}>{prefs.fileAsrMode === id ? "● " : "○ "}{label}</Text>
-      </Pressable>)}
-    </View>
+          borderColor: checked ? t.secondary : t.line, borderRadius: nebulaRadii.field,
+          paddingHorizontal: nebulaSpacing.md, backgroundColor: checked ? t.soft : t.panel }}>
+        <Text style={{ color: checked ? t.secondary : t.text, ...nebulaTypography.label }}>{checked ? "● " : "○ "}{name}</Text>
+      </Pressable>; })}
+    </View>)}
     <View style={{ borderTopWidth: 1, borderColor: t.line, paddingTop: nebulaSpacing.md }}>
       <RussianOcrControls/>
     </View>

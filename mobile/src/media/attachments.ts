@@ -363,7 +363,8 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     }
     // Already reviewed text belongs to the owner. Never re-read its originals
     // automatically, including when a user deliberately cleared a preview.
-    if (targets.length) job={profile,id:entity.id,version:entity.record_version,total:originals.length,targets};
+    if (targets.length) job={profile,id:entity.id,version:entity.record_version,total:originals.length,targets,
+      imported:Boolean(input.botMessage || input.telegramSavedMessage)};
     return entity.id;
   });
   if (job && !signal?.aborted) scheduleAttachmentText(job,materializeAttachment);

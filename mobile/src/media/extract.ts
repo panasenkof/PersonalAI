@@ -7,7 +7,8 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { createVideoPlayer } from "expo-video";
 import type { VideoPlayer } from "expo-video";
 import type { DirectAgentSettings } from "../direct-agent/settings";
-import { loadMediaPreferences, type FileAsrMode } from "./preferences";
+import { imageCapability } from "../direct-agent/attachment-capabilities";
+import { loadMediaPreferences, mediaConnections, type FileAsrMode } from "./preferences";
 export type SpeechExtractionSettings = DirectAgentSettings & { fileAsrMode?: FileAsrMode };
 /** File transcription is supported only by the official, tested API endpoint. */
 export function officialAudioProvider(settings: DirectAgentSettings): boolean {
@@ -206,6 +207,15 @@ export async function savedReadingMode(profile:string,kind:MediaKind,signal?:Abo
     if (kind==="image") return null;
   }
   return "text";
+}
+
+/** The connection the owner chose to read text on saved photos, or null for the
+ * device reader. The choice is not permission to send: callers check the note,
+ * its section and the transfer setting themselves. */
+export async function savedPhotoConnection(profile:string):Promise<DirectAgentSettings|null> {
+  if ((await loadMediaPreferences(profile)).photoTextMode!=="online") return null;
+  const {vision}=await mediaConnections(profile);
+  return imageCapability(vision,[{kind:"image"}])==="unsupported" ? null : vision;
 }
 
 /** After a confirmed save, use only installed device capabilities. A failed
