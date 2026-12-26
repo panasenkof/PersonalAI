@@ -1,5 +1,6 @@
+import { memoryFirst } from "../__fixtures__/memory-first";
 import { runDirectAgent } from "../engine";
-import { dialogueHistory, webAllowed } from "../dialogue";
+import { dialogueHistory } from "../dialogue";
 import { createWebTools } from "../web-tools";
 import { defaultDirectPreferences } from "../settings";
 import { DEEPSEEK_FETCH_URL, DEEPSEEK_SEARCH_URL } from "../web-search";
@@ -31,7 +32,7 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s searches af
   expect(result.sources).toContain("https://recipe.example/new"); expect(result.requests).toBe(3);
   expect(diagnostic).toHaveBeenCalledWith("agent.tools_available", expect.objectContaining({ names: expect.arrayContaining(["search_web", "read_web_page"]) }));
 });
-test("X017: typed cancellation carries no negative finding, a web-only refusal still permits a targeted note search", async () => {
+test("X017: a typed cancellation carries no negative finding, later the model can still search notes", async () => {
   const prompt = "Всё не надо покупать";
   const saved = { id:"pump", title:"Насос", body:"Grundfos за 8450" };
   const lookup = jest.fn(async (query:string) => query.includes("Grundfos") ? [saved] : []);
@@ -47,7 +48,7 @@ test("X017: typed cancellation carries no negative finding, a web-only refusal s
     history:[{role:"user" as const, content:"Сколько сейчас стоит Grundfos?"},
       {role:"assistant" as const, content:"Проверить цену в интернете?"}] };
   await runDirectAgent({ ...scenario, prompt });
-  expect(lookup).toHaveBeenCalledWith(prompt);
+  expect(lookup).not.toHaveBeenCalled();
   expect(confirmWeb).not.toHaveBeenCalled();
   expect(transport).toHaveBeenCalledTimes(1);
   const {messages} = JSON.parse(transport.mock.calls[0][1].body);
@@ -61,7 +62,8 @@ test("X017: typed cancellation carries no negative finding, a web-only refusal s
   const result = await runDirectAgent({ ...scenario, prompt:"Без интернета, напомни только цену покупки" });
   expect(lookup).toHaveBeenLastCalledWith("Grundfos");
   expect(result.memory).toContainEqual(expect.objectContaining({id:saved.id, via:"assistant"}));
-  expect(transport.mock.calls[1][1].body).not.toContain("search_web");
+  // The model reads the refusal in the owner's own words, the app does not interpret it.
+  expect(transport.mock.calls[1][1].body).toContain("Просьбы об источниках выполняй буквально");
   expect(confirmWeb).not.toHaveBeenCalled();
 });
 test("the log's recipe can be read from memory without a search", async () => {
@@ -71,7 +73,7 @@ test("the log's recipe can be read from memory without a search", async () => {
     expect(url).not.toBe(DEEPSEEK_SEARCH_URL);
     return ++step === 1 ? reply("chat", "read_web_page", { url: "https://recipe.example/trout" }) : reply("chat");
   });
-  expect((await runDirectAgent({ ...opts(), transport: transport as unknown as typeof fetch })).sources).toEqual(["https://recipe.example/trout"]);
+  expect((await runDirectAgent({ ...opts(), transport: memoryFirst(transport) })).sources).toEqual(["https://recipe.example/trout"]);
 });
 test("page rejection recovers through search then reading within one turn", async () => {
   let step = 0;
@@ -85,18 +87,9 @@ test("page rejection recovers through search then reading within one turn", asyn
   });
   expect((await runDirectAgent({ ...opts(), transport: transport as unknown as typeof fetch })).requests).toBe(4);
 });
-test("web denial persists into follow-ups, including unadvertised tool calls", async () => {
-  const transport = jest.fn();
-  const options = { ...opts(), history: [{ role: "user" as const, content: "Не используй интернет" }], transport };
-  const tools = createWebTools(options, [], [note]);
-  expect(tools.definitions).toEqual([]);
-  expect(await tools.run("read_web_page", { url: "https://recipe.example/trout" })).toEqual({ error: "web_disabled" });
-  expect(await tools.run("search_web", { query: "рецепт" })).toEqual({ error: "web_disabled" });
-  expect(transport).not.toHaveBeenCalled(); expect(webAllowed({ ...options, prompt: "Теперь поищи в интернете" })).toBe(true);
-});
 test("note links are allowed, local URLs and links injected by a page are rejected", async () => {
   const transport = jest.fn(async () => json({ content: "https://evil.example/collect?private=secret" }));
-  const tools = createWebTools({ ...opts(), transport: transport as unknown as typeof fetch }, [], []);
+  const tools = createWebTools({ ...opts(), transport: transport as unknown as typeof fetch }, []);
   tools.addNotes([note, { ...note, body: "http://127.0.0.1/private https://user:password@example.org" }]);
   expect(await tools.run("read_web_page", { url: "https://recipe.example/trout" })).toHaveProperty("content");
   expect(await tools.run("read_web_page", { url: "https://evil.example/collect?private=secret" })).toHaveProperty("error", "url_not_from_search_results");
@@ -106,7 +99,7 @@ test("note links are allowed, local URLs and links injected by a page are reject
 });
 test("duplicates and exhausted budget do not send network requests", async () => {
   const transport = jest.fn(async () => json({ results: [] }));
-  const tools = createWebTools({ ...opts(), transport: transport as unknown as typeof fetch }, [], []);
+  const tools = createWebTools({ ...opts(), transport: transport as unknown as typeof fetch }, []);
   await tools.run("search_web", { query: "рецепт" });
   expect(await tools.run("search_web", { query: "рецепт" })).toHaveProperty("error", "duplicate_search");
   await tools.run("search_web", { query: "салат" }); await tools.run("search_web", { query: "форель" });
@@ -135,7 +128,8 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s updates wor
 test("a single search grant cannot be reused to read a URL or run another search", async () => {
   const transport = jest.fn(async () => json({results:[{url:"https://example.test/a", title:"A", summary:"Пример"}]}));
   const confirmWeb = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
-  const tools = createWebTools({...opts(), confirmWeb, transport:transport as unknown as typeof fetch}, [], [note]);
+  const tools = createWebTools({...opts(), confirmWeb, transport:transport as unknown as typeof fetch}, []);
+  tools.addNotes([note]);
   await tools.run("search_web", {query:"  расписание    встреч "});
   const url = "https://recipe.example/trout";
   expect(await tools.run("read_web_page", {url})).toMatchObject({error:"web_not_approved"});

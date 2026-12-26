@@ -3,11 +3,9 @@ import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { historyLinks } from "../history-sources";
 import { malformedToolText, visibleProse, turnStatus, type TurnFacts } from "../reply-policy";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
-import { currentChatOnly } from "../dialogue";
 import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
-import { OBSERVATION_READ_HINT, type UsedNote } from "../context";
-import type { MemorySnippet } from "../memory";
+import { OBSERVATION_READ_HINT } from "../context";
 import { FACT_TOOL_NAME } from "../fact-tool";
 import { TOOL_GUIDANCE } from "../prompt";
 import type { ToolOutcome } from "../task-state";
@@ -31,8 +29,7 @@ export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions 
   return {...options, settings:{...options.settings,allowWeb:false}, skipLocalMemory:true,
     history:[], attachments:[], previousSources:[], pendingNotes:[], localPhotoCount:0,
     approvedHistory:undefined, taskState:undefined, onTaskState:undefined, context:undefined,
-    contextClassificationEnabled:options.contextOnly && options.contextClassificationEnabled,
-    rewrite:false};
+    contextClassificationEnabled:options.contextOnly && options.contextClassificationEnabled};
 }
 
 export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
@@ -50,12 +47,12 @@ export function toolArguments(value: unknown): Record<string, unknown> {
 }
 
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
-export function createToolCatalog(options: DirectAgentOptions, sources: string[], notes: MemorySnippet[], initialUsed: UsedNote[], offerBuiltin = false) {
-  const turn: TurnState = createTurnState(options,sources,notes,initialUsed);
+export function createToolCatalog(options: DirectAgentOptions, sources: string[], offerBuiltin = false) {
+  const turn: TurnState = createTurnState(options,sources);
   const {web,used,articleCoverage,photoMatches,emit,observe,proposalIds} = turn;
   const chosen=answerSources(used);
   const photos = photoTools(options,turn);
-  const edits=correctionTool(options,turn,notes);
+  const edits=correctionTool(options,turn);
   const memory = memoryTools(options,turn,edits);
   const proposals = proposalTools(options,turn);
   const conversations = conversationTools(options,turn);
@@ -110,7 +107,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ? specs.filter(s => s.definition.name === "set_conversation_context")
     : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
     : options.skipLocalMemory ? []
-    : currentChatOnly(options.prompt) ? [conversations.taskTool, ...photos.specs.filter(s=>s.effect==="conversation")]
     : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
   const onlineTools = new Set([REQUEST_BUILTIN, ...web.definitions.map(tool=>tool.name)]);
@@ -155,7 +151,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     };
   }
   function proseForOwner(raw:string,partial=false) {
-    return visibleProse(raw,partial,new Set([...used.values()].flatMap(n=>[n.id,...(n.segment?Object.values(n.segment):[])]).concat(notes.map(n=>n.id),[...proposalIds])));
+    return visibleProse(raw,partial,new Set([...used.values()].flatMap(n=>[n.id,...(n.segment?Object.values(n.segment):[])]).concat([...proposalIds])));
   }
   let citedReport:DirectResult["articleReadReport"];
   function finalReply(raw:string) {
@@ -219,7 +215,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }};
   }
   emit();
-  if (notes.length) observe({ tool: "search_local_notes", outcome: "found", subject:"", excerpt:"" });
   if (sources.length) observe({ tool: "search_web", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: sources.join("\n").slice(0, 600) });
   /** `cut`: the provider stopped at the output limit before the arguments ended. */
   async function run(name: string, raw: unknown, cut=false): Promise<Record<string, unknown>> {

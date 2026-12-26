@@ -18,7 +18,7 @@ function options(extra:Partial<DirectAgentOptions>={}) {
     sections:[{slug:"section-ai",name:"ИИ",path:"ИИ"}],
     ...extra,
   };
-  return {preview,opts,catalog:createToolCatalog(opts,[],[],[])};
+  return {preview,opts,catalog:createToolCatalog(opts,[])};
 }
 test("shared registry exposes both safe section tools, never a direct memory writer",async()=>{
   const {catalog,preview,opts}=options();

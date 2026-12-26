@@ -9,6 +9,7 @@
  * Cost guard: at most 15 HTTPS calls, 4000 output tokens per case, only after
  * manual workflow_dispatch with explicit confirmation. Regular CI skips live.
  */
+import { memoryFirst } from "../../src/direct-agent/__fixtures__/memory-first";
 import * as fs from "node:fs";
 import {TOOL_CHOICE_CASES, type ToolChoiceCase} from "../tool-choice-cases";
 import {realHttpsTransport} from "../real-https-transport";
@@ -79,9 +80,10 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
       { slug: "garden", name: "Сад" },
       { slug: "temporary", name: "Временное" },
     ],
-    rewrite: false,
+   
     // A one-request turn is the closing step and advertises no tools.
-    maxRequests: 2,
+    // Record tasks spend one more on the memory search.
+    maxRequests: item.fixture === "read" || item.fixture === "move" ? 3 : 2,
     verifyNotes: async refs => {
       if (refs.some(r => r.id !== syntheticNote.id || r.version !== syntheticNote.version || r.event || r.segment))
         throw Error("ARCH3_UNEXPECTED_SOURCE");
@@ -212,8 +214,10 @@ async function firstDecision(c: ToolChoiceCase, config: ReturnType<typeof provid
     throw captured;
   };
   try {
-    await runDirectAgent({...opts, transport, diagnostic(event, fields) {
-      if (event === "llm.tool_requested") throw Error("ARCH3_UNEXPECTED_TOOL_EXECUTION");
+    // Record decisions are judged after the ordinary memory search has been made.
+    const start = c.fixture === "read" || c.fixture === "move" ? memoryFirst(transport) : transport;
+    await runDirectAgent({...opts, transport: start, diagnostic(event, fields) {
+      if (event === "llm.tool_requested" && attempted) throw Error("ARCH3_UNEXPECTED_TOOL_EXECUTION");
       if (event === "agent.tools_available" && Array.isArray(fields?.names))
         advertised = fields.names;
     }});

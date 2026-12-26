@@ -106,14 +106,14 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
   },
 );
 
-test("ARCH-3c2: built-in native web_search is both advertised and described only when allowed", async () => {
+test("ARCH-3c2: the built-in search consent tool is advertised and described only when allowed", async () => {
   const allowed = await request("openai", { confirmWeb:async () => true, prompt: "Поищи в интернете новости технологий" },
     { allowWeb: true, searchProvider: "builtin" });
-  expect(allowed.body.tools).toEqual(expect.arrayContaining([
-    expect.objectContaining({ type: "web_search" }),
-  ]));
-  expect(allowed.system).toContain("web_search");
+  // The wording is not a grant. The native tool appears only after the owner's tap.
+  expect(allowed.body.tools.some((t: any) => t.type === "web_search")).toBe(false);
+  expect(allowed.body.tools.some((t: any) => t.name === "request_online_access")).toBe(true);
+  expect(allowed.system).toContain("request_online_access");
   const blocked = await request("openai", { prompt: "Найди мои заметки" });
-  expect(blocked.body.tools.some((t: any) => t.type === "web_search")).toBe(false);
-  expect(blocked.system).not.toContain("web_search");
+  expect(blocked.body.tools.some((t: any) => t.type === "web_search" || t.name === "request_online_access")).toBe(false);
+  expect(blocked.system).not.toContain("request_online_access");
 });

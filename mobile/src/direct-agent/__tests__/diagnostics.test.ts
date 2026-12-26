@@ -1,3 +1,4 @@
+import { memoryFirst } from "../__fixtures__/memory-first";
 import { diagnosticTrace, getDiagnosticSettings, setDiagnosticSettings, listDiagnosticFiles,
   deleteDiagnosticFiles, shareDiagnosticFile, redactDiagnostic, resetDiagnosticsForTests } from "../diagnostics";
 import * as Sharing from "expo-sharing";
@@ -218,7 +219,7 @@ test("protected follow-up: outbound body stays identical with diagnostics off, m
     const date="2026-01-02T03:04:05.000Z";
     const store=new DirectChatStore("alpha",repo,options=>{
       const controlled={...options,promptSentAt:date,now:new Date(date),
-        transport:transport as unknown as typeof fetch,
+        transport:memoryFirst(transport),
         lookup:async()=>[{id:"n",version:1,title:"HIDDEN_TITLE",body:"HIDDEN_NOTE"}]};
       return runDirectAgent(controlled);
     });
@@ -240,7 +241,7 @@ test("protected follow-up: outbound body stays identical with diagnostics off, m
         previousHistorySources:5,previousHistoryLinks:0,preparedRoles:["user"]});
       expect(event("agent.history").data.validatedRoles).toEqual(["user"]);
       expect(event("llm.dispatch").data.roles).toEqual(["system","user","user"]);
-      expect(event("llm.request_completed").data).toMatchObject({inputTokens:1234,outputTokens:22});
+      expect(entries.filter(row=>row.event==="llm.request_completed").at(-1).data).toMatchObject({inputTokens:1234,outputTokens:22});
       expect(event("turn.completed").data.answerPolicy).toBe("protected");
       expect(event("turn.completed").content).toEqual(allowAnswers ? {answer:"RESULT_FINAL"} : undefined);
       expect(event("turn.persistence").data).toMatchObject({outcome:"committed",includesAnswer:true});

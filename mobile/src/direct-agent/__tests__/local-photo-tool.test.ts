@@ -24,7 +24,7 @@ function harness(searchPhotos?:DirectAgentOptions["searchPhotos"],
     lookup:jest.fn().mockResolvedValue([]),propose:jest.fn(),
     ...(searchPhotos?{searchPhotos}:{}),...more,
   };
-  return createToolCatalog(options,[],[],[]);
+  return createToolCatalog(options,[]);
 }
 const query=(description="красный велосипед у дерева")=>({mode:"text",description});
 const toolResponse=(name:string,args:unknown,callId="photo-1")=>({
@@ -236,10 +236,11 @@ test("9T1-R2: all cited notes survive alongside the independent photo results an
   }));
   const options:DirectAgentOptions={
     settings,prompt:"Как меняется выбор фото?",history:[],
-    lookup:jest.fn().mockResolvedValue([]),propose:jest.fn(),
+    lookup:jest.fn().mockResolvedValue(ordinary.map(({id,title})=>({id,title,body:"Текст"}))),propose:jest.fn(),
     searchPhotos:jest.fn().mockResolvedValue({text:"Нашёл",memory:found}),
   };
-  const catalog=createToolCatalog(options,[],[],ordinary);
+  const catalog=createToolCatalog(options,[]);
+  await catalog.run("search_local_notes",{query:"заметки"});
   expect(catalog.memory()).toHaveLength(0);
   catalog.finalReply("Список "+ordinary.map((_,i)=>"[[M"+(i+1)+"]]").join(" "));
   expect(catalog.memory()).toEqual(ordinary);

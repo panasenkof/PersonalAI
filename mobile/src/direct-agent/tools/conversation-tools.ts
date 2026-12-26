@@ -31,7 +31,7 @@ export function conversationTools(options:DirectAgentOptions,turn:TurnState):{co
         ...(importOnly ? {sectionSlug:checked.candidate.sectionSlug} : {}),memoryRecordChanged:false};
     },verify:r=>r.status==="pending_conversation_commit"&&r.saved===false?"state_updated":"failed" };
   const taskTool:ToolSpec = { definition: TASK_STATE_TOOL, effect: "conversation", execute: async args => {
-        turn.state = { ...updateTaskInterpretation(turn.state, args), webPreference: turn.state.webPreference };
+        turn.state = updateTaskInterpretation(turn.state, args);
         turn.emit();
         return { status: "state_updated", ...(turn.protectedTurn()?{scope:"current_turn"}:{}), personalMemorySaved: false };
       }, verify: r => r.status === "state_updated" ? "state_updated" : "failed" };

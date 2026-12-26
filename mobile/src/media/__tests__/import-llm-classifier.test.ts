@@ -33,7 +33,7 @@ test("MSG-6.C2: bounded import metadata proposal uses ONLY the existing catalog,
     expect(options.maxRequests).toBe(2);
     expect(options.prompt).toContain("Приготовлю лазанью");
     expect(options.sections).toEqual([{slug:"notes",name:"Заметки"},{slug:"recipes",name:"Рецепты"}]);
-    const catalog=createToolCatalog(options,[],[],[]);
+    const catalog=createToolCatalog(options,[]);
     expect(catalog.definitions.map(tool=>tool.name)).toEqual(["set_conversation_context"]);
     expect(await catalog.run("propose_import_metadata",{topic:"x",sectionSlug:null,reason:"y"}))
       .toEqual({error:"tool_not_allowed"});
@@ -93,7 +93,7 @@ test("Import metadata tool rejects invented/private sections and extra fields be
   const options:DirectAgentOptions={settings:request().settings,prompt:"Рецепт",history:[],lookup:async()=>[],
     propose:()=>undefined,contextOnly:true,contextClassificationEnabled:true,
     sections:[{slug:"recipes",name:"Рецепты"}]};
-  const catalog=createToolCatalog(options,[],[],[]);
+  const catalog=createToolCatalog(options,[]);
   const args={topic:"Рецепт лазаньи",sectionSlug:"recipes",reason:"Подпись о рецепте"};
   expect(await catalog.run("set_conversation_context",{...args,sectionSlug:"secret"})).toHaveProperty("error");
   expect(await catalog.run("set_conversation_context",{...args,tags:["скрытый"]})).toHaveProperty("error");

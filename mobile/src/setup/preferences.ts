@@ -1,7 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import type {SetupNav} from "./features";
 
-export type HintId="photo"|"saved"|"source"|"photos"|"web"|"backup"|"history"|"terms";
+export type HintId="photo"|"saved"|"source"|"photos"|"backup"|"history"|"terms";
 type Flags={intro?:"new"|"done";beforeWrite?:boolean;seen?:HintId[]};
 const key=(profile:string)=>"persai.setup.v1."+profile;
 let writes=Promise.resolve();

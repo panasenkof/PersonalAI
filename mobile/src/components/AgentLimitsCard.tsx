@@ -40,7 +40,7 @@ export function AgentLimitsCard({ defaultOpen = false, title = "Работа И�
   }
   return <Collapsible icon="sliders" id="settings.agent-limits" defaultOpen={defaultOpen} forceOpen={defaultOpen} title={title} summary={loaded ? `До ${saved} обращений к LLM на сообщение` : "Загружаю лимит…"}>
     <Text style={{ color: t.text, fontWeight: "600" }}>Максимум обращений к LLM на одно сообщение</Text>
-    <Text style={{ color: t.muted, fontSize: 12, lineHeight: 18 }}>Помощник обращается к модели, чтобы выбрать действие, обработать найденные сведения и ответить. Больше обращений позволяют выполнить больше шагов, но могут увеличить время и стоимость ответа. От 1 до 20, по умолчанию 5.</Text>
+    <Text style={{ color: t.muted, fontSize: 12, lineHeight: 18 }}>Помощник обращается к модели, чтобы выбрать действие, обработать найденные сведения и ответить. Больше обращений позволяют выполнить больше шагов, но могут увеличить время и стоимость ответа. От 1 до 20, по умолчанию 5. При одном обращении поиск в памяти и интернете недоступен.</Text>
     <NumericStepper value={draft} onChange={change} min={1} max={MAX_MODEL_CALL_LIMIT} disabled={!loaded || saving}
       inputLabel="Лимит обращений к LLM на сообщение" decreaseLabel="Уменьшить лимит обращений к LLM"
       increaseLabel="Увеличить лимит обращений к LLM" />

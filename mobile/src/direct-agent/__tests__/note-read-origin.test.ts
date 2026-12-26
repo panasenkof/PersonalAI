@@ -18,7 +18,7 @@ function scenario(payload: Record<string, unknown>, sensitivity = "standard") {
     list:async()=>({scope:"standard_active_notes",records:[{id:"a",version:1}],hasMore:false,
       contentIncluded:false,metadataCoverage:"complete_for_filter"}),verifyNotes:async()=>{},
     read:(id,version,offset,budget)=>readApprovedNote("test",id,version,offset,budget,repository),
-  },[],[],[]);
+  },[]);
 }
 const single = {id:"a",version:1,offset:0,budget:6000};
 const batch = {query:"источник",readPage:true};

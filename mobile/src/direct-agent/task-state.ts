@@ -5,7 +5,6 @@ export type TaskEvidence = { tool: string; outcome: ToolOutcome; subject: string
 export type TaskState = {
   version: 1; goal: string; selection: string; openQuestions: string[];
   lastRequest: string; turnStatus: "running" | "answered" | "interrupted";
-  webPreference?: "allow" | "deny";
   evidence: TaskEvidence[];
 };
 const outcomes = new Set<ToolOutcome>(["found", "empty", "read", "pending_confirmation", "saved", "dismissed", "failed"]);
@@ -17,7 +16,6 @@ export function parseTaskState(value: unknown): TaskState | undefined {
   return { version: 1, goal: clip(v.goal, 600), selection: clip(v.selection, 400),
     openQuestions: Array.isArray(v.openQuestions) ? v.openQuestions.filter(x => typeof x === "string").slice(0, 5).map(x => clip(x, 200)) : [],
     lastRequest: clip(v.lastRequest, 1000), turnStatus: v.turnStatus === "answered" ? "answered" : v.turnStatus === "running" ? "running" : "interrupted",
-    ...(v.webPreference === "allow" || v.webPreference === "deny" ? { webPreference: v.webPreference } : {}),
     evidence: Array.isArray(v.evidence) ? v.evidence.flatMap((e): TaskEvidence[] => {
       if (!e || typeof e !== "object" || !outcomes.has(e.outcome)) return [];
       // Old local tool results can contain whole records in either field.
@@ -33,7 +31,6 @@ export function beginTask(previous: TaskState | undefined, prompt: string): Task
   const old = parseTaskState(previous);
   return { version: 1, goal: old?.goal || prompt.slice(0, 600), selection: old?.selection || "", openQuestions: old?.openQuestions || [],
     evidence: old?.evidence || [],
-    ...(old?.webPreference ? { webPreference: old.webPreference } : {}),
     lastRequest: prompt.slice(0, 1000), turnStatus: "running" };
 }
 export function recordEvidence(state: TaskState, evidence: TaskEvidence): TaskState {

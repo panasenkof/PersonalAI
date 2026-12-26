@@ -24,15 +24,18 @@ test("a token-budget rejection must not send a one-shot photo twice", async () =
 
 test("a token-budget rejection must not repeat a native web request", async () => {
   const confirmWeb = jest.fn(async () => true);
-  const transport = jest.fn().mockResolvedValue(rejected);
+  const transport = jest.fn().mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({
+    status: "completed", output: [{ type: "function_call", call_id: "w", name: "request_online_access",
+      arguments: JSON.stringify({ query: "Свежие новости" }) }],
+  }) }).mockResolvedValue(rejected);
   await expect(runDirectAgent({
     settings: { ...settings, allowWeb: true, searchProvider: "builtin" },
     prompt: "Найди в интернете свежие новости", history: [], lookup: async () => [], propose: jest.fn(),
     confirmWeb, transferAvailable: () => true, transport,
   })).rejects.toThrow("HTTP 400");
   expect(confirmWeb).toHaveBeenCalledTimes(1);
-  expect(JSON.parse(transport.mock.calls[0][1].body).tools).toContainEqual(expect.objectContaining({ type: "web_search" }));
-  expect(transport).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(transport.mock.calls[1][1].body).tools).toContainEqual(expect.objectContaining({ type: "web_search" }));
+  expect(transport).toHaveBeenCalledTimes(2);
 });
 
 test.each(["openai", "openai-compatible", "anthropic"] as const)(

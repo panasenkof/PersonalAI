@@ -48,7 +48,7 @@ test("serverless requests always provide memory tools and keep web off until ena
 });
 
 test("web search is enabled only with explicit toggle and citations returned", async () => {
-  const request = jest.fn().mockResolvedValue({
+  const request = jest.fn().mockResolvedValueOnce(toolResponse("request_online_access", { query: "Новости" })).mockResolvedValue({
     ok: true, status: 200, json: async () => ({
       status: "completed",
       output: [{ type: "message", content: [{
@@ -58,8 +58,9 @@ test("web search is enabled only with explicit toggle and citations returned", a
     }),
   });
   const result = await start({ allowWeb: true }, request, { prompt: "Найди в интернете свежие новости" });
-  const tools = JSON.parse(request.mock.calls[0][1].body).tools;
-  expect(tools).toContainEqual(expect.objectContaining({ type: "web_search" }));
+  const tools = (i: number) => JSON.parse(request.mock.calls[i][1].body).tools;
+  expect(tools(0)).not.toContainEqual(expect.objectContaining({ type: "web_search" }));
+  expect(tools(1)).toContainEqual(expect.objectContaining({ type: "web_search" }));
   expect(result.sources).toEqual(["https://example.org/source"]);
 });
 
@@ -99,7 +100,7 @@ test("invented tools remain unavailable even with always-on memory", async () =>
     .mockResolvedValueOnce(final());
   const lookup = jest.fn().mockResolvedValue([]);
   await start({}, request, { lookup });
-  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(lookup).not.toHaveBeenCalled();
   const second = JSON.parse(request.mock.calls[1][1].body);
   expect(second.input).toContainEqual(expect.objectContaining({
     type: "function_call_output", output: JSON.stringify({ error: "tool_not_allowed" }),
@@ -600,7 +601,7 @@ test("context model instructions include the saved topic only, not previous hist
   expect(system).toContain("set_conversation_context");
 });
 
-test("native search needs approval for this turn, even with a prior request and an enabled setting", async () => {
+test("the wording of a request never grants native search by itself", async () => {
   const confirmWeb = jest.fn(async () => false);
   const request = jest.fn().mockResolvedValue(final());
   const history = [{role:"user", content:"Найди в интернете расписание"}];
@@ -608,7 +609,7 @@ test("native search needs approval for this turn, even with a prior request and 
   expect(confirmWeb).not.toHaveBeenCalled();
   const prompt = "Поищи в интернете афишу";
   await start({allowWeb:true}, request, {prompt, confirmWeb});
-  expect(confirmWeb).toHaveBeenCalledWith({kind:"builtin", provider:"builtin", value:prompt,publicOnly:true});
+  expect(confirmWeb).not.toHaveBeenCalled();
   await start({allowWeb:true}, request, {prompt, confirmWeb:undefined});
   for (const [,init] of request.mock.calls)
     expect(JSON.parse(init.body).tools.some((tool:any) => tool.type === "web_search")).toBe(false);
@@ -685,8 +686,6 @@ test("declining a proposed search is final for this answer, including repeated t
 });
 
 test.each([
-  {prompt:"Без интернета расскажи о выставке"},
-  {prompt:"Привет"},
   {prompt:"Какие изменения в афише?",maxRequests:1},
   {prompt:"Определи тему",contextOnly:true},
 ])("do not offer native consent when unavailable: $prompt", async extra => {

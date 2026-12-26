@@ -286,7 +286,7 @@ function dateCatalog(db:Db) {
     history:[],lookup:jest.fn(),propose:jest.fn(),
     list:(options,prior)=>listAllowedNotes(db as never,options,prior),
     count:options=>countAllowedNotes(db as never,options),
-  },[],[],[]);
+  },[]);
 }
 
 test("GAP-1: the same local calendar and scope constrain counting, paging and continuation",async()=>{

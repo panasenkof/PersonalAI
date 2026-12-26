@@ -77,7 +77,7 @@ async function measure(db:NodeSqlite) {
     read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
     list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
   };
-  const turn=(extra:Partial<DirectAgentOptions>={})=>createToolCatalog({...options,...extra},[],[],[]);
+  const turn=(extra:Partial<DirectAgentOptions>={})=>createToolCatalog({...options,...extra},[]);
   const probesReport=[];
   for(const [prompt,query,wanted] of probes){
     const reader=keys(await options.lookup(query));
@@ -466,7 +466,7 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
           return scriptedReply(provider,text,call,id);
         };
         // Isolate tool results from prefetch, preserving the real SQLite read and ACL.
-        const result=await runDirectAgent({...opts,prompt,settings,transport,rewrite:false,lookup:async()=>[]});
+        const result=await runDirectAgent({...opts,prompt,settings,transport,lookup:async()=>[]});
         expect([...seen].sort()).toEqual([...wanted].sort());
         expect(result.noteSources?.map(r=>r.id)).toEqual(expect.arrayContaining([...wanted]));
         if(wanted.some(id=>id==="D01"))expect(fileGap).toBe(true);
@@ -504,7 +504,7 @@ async function protocolChecks(opts:DirectAgentOptions) {
       };
       const settings={...opts.settings,provider,baseUrl:provider==="openai-compatible"?
         opts.settings.baseUrl:defaultBaseUrl(provider)};
-      const result=await runDirectAgent({...opts,prompt,settings,transport,rewrite:false});
+      const result=await runDirectAgent({...opts,prompt,settings,transport});
       if(result.text===text) {
         if(wrongReplies.some(([,s])=>s===text))bad++;else controls++;
       }
@@ -599,7 +599,7 @@ test("X001: selected metadata can be read in bounded groups, including the unkno
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
-    },[],[],[]);
+    },[]);
     const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
     const page=await reader.run("list_local_notes",{...params,query:"Теплица"});
     const selected=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
@@ -633,7 +633,7 @@ test.each([false,true])("X008: a shown order persists independently of the SQLit
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
-    },[],[],[]);
+    },[]);
     const display=(c:ReturnType<typeof turn>,raw:string)=>{
       const text=c.finalReply(raw)!;
       const row={...c.finish(),role:"assistant",id:"answer",text};
@@ -691,7 +691,7 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
     };
-    const catalog=createToolCatalog(options,[],[],[]);
+    const catalog=createToolCatalog(options,[]);
     const query=harvest?"Маяк":"Риф";
     const page=await catalog.run("list_local_notes",{...params,query});
     const handles=(page.records as CatalogHandle[]).map(({id,version})=>({id,version}));
@@ -745,7 +745,7 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
       const exclude=step===3?[1]:[];
       const saved=parseConversation(JSON.stringify({id:"c",createdAt:clock,updatedAt:clock,rows:[previous]}))!.rows[0];
       const next=createToolCatalog({...options,noteSources:[],prompt:"Смени форму",history:[{
-        role:"assistant",content:saved.text,articleReadReport:saved.articleReadReport,noteSources:saved.noteSources}]},[],[],[]);
+        role:"assistant",content:saved.text,articleReadReport:saved.articleReadReport,noteSources:saved.noteSources}]},[]);
       const output=await next.run("read_local_note",{shown:{format,exclude}});
       expect(output).toMatchObject({scope:"shown_note_items",outcome:"read"});
       const transformed=next.finalReply("Ошибка 99999")!;
@@ -782,7 +782,7 @@ test("X001: one public page walk can review independent phrases, including an un
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
-    },[],[],[]);
+    },[]);
     const queryTerms=["огород","грядка","моркови","теплица"];
     expect(await c.run("count_local_notes",{queryTerms})).toMatchObject({count:71,matchMode:"one_of_fts_phrases"});
     let cursor={};
@@ -849,7 +849,7 @@ test.each(["text","image","audio","document","link"])("X009: same counted range 
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
       list:(opts,prior)=>listAllowedNotes(db as unknown as CatalogDb,opts,prior),
-    },[],[],[]);
+    },[]);
     const c=turn([]);
     await c.run("list_local_notes",{...params,query:"провод"});
     const read=await c.run("read_local_note",{id:"sample",version:1,offset:0,budget:500});
@@ -899,7 +899,7 @@ test("Different topic: cross-page copies, ambiguous codes and dates cannot certi
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
       list:(opts,prior)=>listAllowedNotes(db as unknown as CatalogDb,opts,prior),
-    },[],[],[]);
+    },[]);
     const rows=new Map<string,string>();
     let cursor={};
     for(let i=0;i<5;i++){

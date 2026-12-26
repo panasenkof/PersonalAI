@@ -41,7 +41,7 @@ function harness(ready=true){
   const options={settings,prompt:"Перенеси фотографию велосипеда в Проекты",
     history:[],lookup,propose:jest.fn(),
     ...(ready?{previewMove}:{})};
-  return {lookup,previewMove,catalog:createToolCatalog(options,[],[],[])};
+  return {lookup,previewMove,catalog:createToolCatalog(options,[])};
 }
 
 test("9T2: preview uses authoritative active standard note + existing standard section",async()=>{
@@ -84,7 +84,7 @@ test("9T2: tool is unavailable without callback or on web-only turn",async()=>{
     .toEqual({error:"tool_not_allowed"});
   const {lookup,previewMove}=harness();
   const webOnly=createToolCatalog({settings,prompt:"Web",history:[],lookup,
-    propose:jest.fn(),previewMove,skipLocalMemory:true},[],[],[]);
+    propose:jest.fn(),previewMove,skipLocalMemory:true},[]);
   expect(webOnly.definitions.some(x=>x.name==="propose_move_local_note")).toBe(false);
 });
 
@@ -126,7 +126,7 @@ test("9T2: list_local_notes can issue authorized ID/version without another sear
     list:jest.fn().mockResolvedValue({scope:"standard_active_notes",
       records:[{id:entity.id,version:4,title:"Велосипед",section:"Заметки"}],
       hasMore:false,contentIncluded:false}),
-  },[],[],[]);
+  },[]);
   const args={query:null,collectionId:null,limit:null,beforeUpdatedAt:null,beforeId:null};
   expect(await catalog.run("list_local_notes",args)).toMatchObject({outcome:"read"});
   expect(await catalog.run("propose_move_local_note",request))
@@ -143,7 +143,7 @@ test("9T2: corrupt or mismatched host previews never become confirmable",async()
     {...preview,reason:""},
   ]){
     const catalog=createToolCatalog({settings,prompt:"Перенеси",history:[],
-      lookup,propose:jest.fn(),previewMove:jest.fn().mockResolvedValue(invalid)},[],[],[]);
+      lookup,propose:jest.fn(),previewMove:jest.fn().mockResolvedValue(invalid)},[]);
     await catalog.run("search_local_notes",{query:"велосипед"});
     expect(await catalog.run("propose_move_local_note",request))
       .toEqual({error:"invalid_move_preview"});
@@ -158,7 +158,7 @@ test("9T2: interrupted proposal cannot appear in chat after cancellation",async(
     lookup,propose:jest.fn(),signal:abort.signal,
     previewMove:jest.fn().mockImplementation(async()=>{
       abort.abort();return preview;
-    })},[],[],[]);
+    })},[]);
   await catalog.run("search_local_notes",{query:"велосипед"});
   await expect(catalog.run("propose_move_local_note",request))
     .rejects.toThrow("Запрос остановлен");

@@ -244,7 +244,7 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
             // Match ChatStore production path: it enables the optional LLM
             // rewrite when initial lexical retrieval is empty. This helper
             // uses the same bounded, manually approved test transport.
-            prompt:turn.question,history,rewrite:true,transport:inspectedFetch,
+            prompt:turn.question,history,transport:inspectedFetch,
             maxRequests:MAX_REQUESTS_PER_TURN,
             lookup:async query=>{
               modelQueries.push(query);

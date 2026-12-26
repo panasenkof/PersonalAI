@@ -12,7 +12,7 @@ import { createToolCatalog, scopeAgentInputs, checkToolBatch, toolArguments } fr
 import { REQUEST_BUILTIN } from "./web-tools";
 import { buildAgentSystemPrompt } from "./prompt";
 import type { TaskState } from "./task-state";
-import { currentChatOnly, dialogueHistory } from "./dialogue";
+import { dialogueHistory } from "./dialogue";
 import { protectHistoryTurn } from "./history-sources";
 import { requestModel } from "./request";
 import type { Phase, XhrFactory } from "./stream";
@@ -81,8 +81,6 @@ export type DirectAgentOptions = {
   /** Links of the sources shown under earlier answers of this conversation,
    * newest answer first: «открой первую ссылку» means the first of them. */
   previousSources?: string[];
-  /** Ask the model for other search words when memory finds nothing (п. 14). */
-  rewrite?: boolean;
   signal?: AbortSignal;
   lookup: (query: string) => Promise<MemorySnippet[]>;
   /** Safe 9T2 read-only proposal; this callback NEVER writes a note. */
@@ -236,7 +234,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       }
       if(turn.historyReply) {
         const reply=turn.historyReply;
-        if(!verify || !settings.allowHistory || currentChatOnly(prompt) || turn.role!=="assistant" || !reply.sources.length) {
+        if(!verify || !settings.allowHistory || turn.role!=="assistant" || !reply.sources.length) {
           removedByHistoryCheck++;
           continue;
         }
@@ -267,13 +265,12 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   options.diagnostic?.("agent.call_limit", { maxRequests });
   const initial = await prepareDirectContext(options);
   if (initial.protect) options=initial.protect();
-  options.diagnostic?.("agent.context", { chars: initial.context.length, notes: initial.notes.length,
-    used: initial.used.length, builtinWeb: initial.builtinWeb });
+  options.diagnostic?.("agent.context", { chars: initial.context.length });
   // The same authoritative registry both advertises and executes tools.
   // Build the model's instructions only AFTER its allowed tools are known.
   const toolSources: string[] = [];
-  const catalog = createToolCatalog(options, toolSources, initial.notes, initial.used, initial.offerBuiltin);
-  let publicQuery=initial.builtinWeb ? prompt : undefined;
+  const catalog = createToolCatalog(options, toolSources, initial.offerBuiltin);
+  let publicQuery:string|undefined;
   const input: unknown[] = [
     ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, "responses")})),
     { role: "user", content: chatContent(withData(initial.context, prompt), options.attachments, "responses") },
@@ -305,7 +302,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
     const scope = publicQuery ? [{role:"user", content:publicQuery}] :
       recap ? [...input,{role:"user",content:recap}] : input;
-    const data = await requestModel({...options,onText:publicQuery && !initial.builtinWeb ? undefined : catalog.onText,
+    const data = await requestModel({...options,onText:publicQuery ? undefined : catalog.onText,
       onBudgetFallback: limit => { maxTokens = limit; }}, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
       { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
       {
@@ -316,7 +313,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
     if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
-    if (publicQuery && !initial.builtinWeb) {
+    if (publicQuery) {
       // Only public results return to the private turn. Native web, tool state
       // and provider reasoning cannot follow them into the final request.
       if (data.output.some(item=>item.type==="function_call") || malformedToolText(extractText(data)))
@@ -350,7 +347,6 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
       if (!text) throw new Error("Модель не вернула текст ответа");
       return { text, sources: [...collected].slice(0, 8), requests: attempt, ...catalog.finish(initial.historySources) };
     }
-    if (publicQuery) throw new Error("Для разрешённого поиска модель не вернула ответ.");
     // With store:false the entire output (including encrypted reasoning state)
     // must be replayed to continue the tool loop.
     // Reasoning items without encrypted content cannot be replayed.
