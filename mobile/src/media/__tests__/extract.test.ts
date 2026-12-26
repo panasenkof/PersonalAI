@@ -203,6 +203,15 @@ test("step 8 E default photo analysis stays unchanged and low-detail",async()=>{
   expect(payload.input[0].content[0].text).toMatch(/Описание изображения/);
   expect(payload.input[0].content[1].detail).toBe("low");
 });
+test("a compatible provider also gets a document photo in full size and an ordinary photo reduced",async()=>{
+  const transport=jest.fn(async()=>({ok:true,json:async()=>({choices:[{message:{content:"Итого: 125,50 ₽"}}]})}));
+  const photo={uri:"file:///cache/receipt.png",name:"receipt.png",mimeType:"image/png"};
+  const deepseek={...settings,provider:"openai-compatible" as const,baseUrl:"https://api.deepseek.com",model:"deepseek-flash"};
+  await extractMedia(photo,deepseek,true,undefined,transport as unknown as typeof fetch,undefined,undefined,undefined,"document-text");
+  await extractMedia(photo,deepseek,true,undefined,transport as unknown as typeof fetch);
+  const details=(transport as jest.Mock).mock.calls.map(call=>JSON.parse(call[1].body).messages[0].content[1].image_url.detail);
+  expect(details).toEqual(["high","low"]);
+});
 test("step 8 E unreadable photo and overlong provider response never become a fabricated/truncated transcript",async()=>{
   const photo={uri:"file:///cache/scan.png",name:"scan.png",mimeType:"image/png"};
   const unreadable=jest.fn(async()=>({ok:true,json:async()=>({output_text:"НЕРАЗБОРЧИВО"})}));
