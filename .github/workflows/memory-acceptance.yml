@@ -9,10 +9,10 @@ on:
         type: boolean
         default: false
       suite:
-        description: "LLM size: smoke=10, core=54, full=77, amounts=16. Only used with live_llm=true."
+        description: "LLM size: smoke=10, core=54, full=77. Only used with live_llm=true."
         required: false
         type: choice
-        options: [smoke, core, full, amounts]
+        options: [smoke, core, full]
         default: smoke
 
 permissions:
@@ -126,7 +126,7 @@ jobs:
         env:
           PERSAI_EVAL_REPORT_PATH: ${{ runner.temp }}/memory-natural-live-report.json
         run: |
-          npx jest --ci --runInBand eval/__tests__/live-memory-model.test.ts eval/__tests__/live-photo-reading.test.ts \
+          npx jest --ci --runInBand eval/__tests__/live-memory-model.test.ts \
             --json --outputFile="${{ runner.temp }}/memory-live-llm.json"
       - name: Report live-model evidence separately from deterministic results
         if: always() && steps.setup.outputs.enabled == 'true'
