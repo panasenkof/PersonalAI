@@ -293,12 +293,14 @@ async function extractMediaCore(file: ImportFile, settings: SpeechExtractionSett
     } else images.push(await readImage(file.uri, file.mimeType || ({ png: "image/png", webp: "image/webp", gif: "image/gif" } as Record<string, string>)[file.name.split(".").pop()?.toLowerCase() || ""] || "image/jpeg"));
     check(signal);
     const anthropic = settings.provider === "anthropic";
+    // Small print is lost in the reduced copy, and the model then invents digits.
+    const detail = kind === "image" && imageMode === "document-text" ? "high" : "low";
     const payload = anthropic ? { model: validateModel(settings.model), max_tokens: MAX_DIRECT_REPLY_TOKENS,
       messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...images.map(image => ({ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } }))] }] } :
       settings.provider === "openai" ? { model: validateModel(settings.model), store: false, max_output_tokens: isReasoningModel(settings.model) ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS,
-        input: [{ role: "user", content: [{ type: "input_text", text: prompt }, ...images.map(image => ({ type: "input_image", image_url: `data:${image.mime};base64,${image.base64}`, detail: kind === "image" && imageMode === "document-text" ? "high" : "low" }))] }] } :
+        input: [{ role: "user", content: [{ type: "input_text", text: prompt }, ...images.map(image => ({ type: "input_image", image_url: `data:${image.mime};base64,${image.base64}`, detail }))] }] } :
         { model: validateModel(settings.model), max_tokens: MAX_DIRECT_REPLY_TOKENS,
-          messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...images.map(image => ({ type: "image_url", image_url: { url: `data:${image.mime};base64,${image.base64}`, detail: "low" } }))] }] };
+          messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...images.map(image => ({ type: "image_url", image_url: { url: `data:${image.mime};base64,${image.base64}`, detail } }))] }] };
     const response = await fetchWithTimeout(transport, base + (anthropic ? "/messages" : settings.provider === "openai" ? "/responses" : "/chat/completions"), {
       method: "POST", signal, body: JSON.stringify(payload),
       headers: anthropic ? { "Content-Type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" } :
