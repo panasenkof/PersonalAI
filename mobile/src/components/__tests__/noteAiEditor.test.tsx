@@ -7,7 +7,7 @@ jest.mock("../../direct-agent/edit-note", () => ({ editNote: jest.fn() }));
 jest.mock("../../direct-agent/settings", () => ({ loadDirectSettings: jest.fn(async () => ({})) }));
 jest.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 jest.mock("../../local-memory/storage", () => ({ onLocalMemorySessionChange: () => () => {} }));
-jest.mock("../VoiceInput", () => ({ VoiceInput: () => null }));
+jest.mock("../VoiceInput", () => ({ useDictation: () => ({}), DictationButton: () => null }));
 jest.mock("../BottomSheet", () => ({ BottomSheet: ({ children }: any) => <>{children}</> }));
 jest.mock("../../theme", () => ({ useTheme: () => ({}) }));
 const original = { title: "Заметка", body: "Исходный текст" };

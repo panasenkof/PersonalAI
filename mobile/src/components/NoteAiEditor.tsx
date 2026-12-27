@@ -3,18 +3,17 @@ import { ActivityIndicator, Text, TextInput, View } from "react-native";
 import { NebulaAction } from "../design/nebula/components";
 import { useIsFocused } from "@react-navigation/native";
 import { BottomSheet } from "./BottomSheet";
-import { VoiceInput } from "./VoiceInput";
+import { DictationButton, useDictation } from "./VoiceInput";
 import { editNote, type NoteDraft } from "../direct-agent/edit-note";
 import { loadDirectSettings } from "../direct-agent/settings";
 import { onLocalMemorySessionChange } from "../local-memory/storage";
-import { useApplicationVisible } from "../security/visibility";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing, nebulaTypography } from "../design/nebula/tokens";
 
 export function NoteAiEditor({ profile, draft, allowed, onApply, onClose }: {
   profile: string; draft: NoteDraft; allowed: boolean; onApply: (draft: NoteDraft) => void; onClose: () => void;
 }) {
-  const t = useTheme(); const visible = useApplicationVisible(); const focused = useIsFocused();
+  const t = useTheme(); const focused = useIsFocused();
   const [instruction, setInstruction] = useState(""); const [result, setResult] = useState<NoteDraft | null>(null);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [voice, setVoice] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
@@ -24,7 +23,11 @@ export function NoteAiEditor({ profile, draft, allowed, onApply, onClose }: {
   const stop = () => { request.current?.abort(); request.current = null; setBusy(false); };
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => onLocalMemorySessionChange(unlocked => { if (!unlocked) { stop(); onClose(); } }), [onClose]);
-  useEffect(() => { if (!visible || !focused) { stop(); onClose(); } }, [visible, focused, onClose]);
+  // Covering the app (another app, the system speech window) only hides the sheet:
+  // BottomSheet removes its window and shows the same command again on return.
+  useEffect(() => { if (!focused) { stop(); onClose(); } }, [focused, onClose]);
+  const dictation = useDictation({ value: instruction, onChange: setInstruction, maxLength: 2000,
+    disabled: busy || !allowed || Boolean(result), onError: setError, onActiveChange: setVoice });
   const run = async () => {
     if (request.current || voice) return;
     const controller = new AbortController(); request.current = controller;
@@ -47,7 +50,7 @@ export function NoteAiEditor({ profile, draft, allowed, onApply, onClose }: {
       value={instruction} multiline maxLength={2000} editable={!busy && !voice && allowed && !result}
       onChangeText={setInstruction} style={{ minHeight: 72, color: t.text, padding: nebulaSpacing.sm, backgroundColor: t.bg, borderRadius: nebulaRadii.field, ...nebulaTypography.body }} />
     {!result && allowed ? <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm }}>
-      <VoiceInput value={instruction} onChange={setInstruction} maxLength={2000} disabled={busy} onError={setError} onActiveChange={setVoice} />
+      <DictationButton dictation={dictation} />
       <Text style={{ color: t.muted }}>Надиктовать команду</Text>
     </View> : null}
     {error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text> : null}

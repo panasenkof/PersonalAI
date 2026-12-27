@@ -14,16 +14,19 @@ import { IconAction } from "./IconAction";
 
 const FINAL_RESULT_TIMEOUT_MS = 12_000;
 const PHRASE_TOO_LONG = "Фраза не поместилась. Разделите её на части и повторите диктовку.";
-/** Each mounted input owns one draft. Unmounting (including clearing the draft
- * or changing conversations) invalidates permission requests and late results. */
-export function VoiceInput({ trial,value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: {
+type DictationProps = {
   maxLength?: number;
-  trial?:boolean;value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void;
+  value: string; onChange: (text: string) => void; disabled?: boolean; onError: (message: string) => void;
   onSetupRequired?: () => void;
   onBegin?: () => void; onActiveChange?: (active: boolean) => void;
   /** Real native recognizer stage for the decorative Home orb. */
   onPhaseChange?: (phase: "idle" | "starting" | "listening" | "finishing") => void;
-}) {
+};
+/** Each mounted owner has one draft. Unmounting (including clearing the draft
+ * or changing conversations) invalidates permission requests and late results.
+ * A sheet calls this hook ABOVE its BottomSheet: the sheet's content is removed
+ * while the system speech window covers the app, the dictation must outlive it. */
+export function useDictation({ value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: DictationProps) {
   const whisper = useWhisperStatus();
   const voice = useVoiceEngine();
   const selectedEngine = resolveVoiceEngine(voice.preference, whisper.state === "ready");
@@ -227,8 +230,17 @@ export function VoiceInput({ trial,value, onChange, disabled = false, onError, o
     : active ? "Завершить диктовку до паузы в речи."
     : selectedEngine === "whisper" ? "Распознать речь на телефоне. Текст останется в поле."
     : "Системная служба может передать речь через интернет. Текст останется в поле.";
-  if(trial)return <NebulaAction label={active||waiting?accessibilityLabel:"Начать пробу"} variant="primary" disabled={disabled||voice.saving} onPress={press}/>;
-  return <IconAction compact explainOnTap={false} icon={active ? "square" : "mic"} label={accessibilityLabel}
-    accessibilityLabel={accessibilityLabel} hint={hint} hintAbove hintAlign="center"
-    disabled={disabled || !voice.loaded || voice.saving} emphasized={active} onPress={press} />;
+  return { active, label: accessibilityLabel, hint, press, disabled: disabled || voice.saving, loaded: voice.loaded };
+}
+
+export function DictationButton({ dictation: d }: { dictation: ReturnType<typeof useDictation> }) {
+  return <IconAction compact explainOnTap={false} icon={d.active ? "square" : "mic"} label={d.label}
+    accessibilityLabel={d.label} hint={d.hint} hintAbove hintAlign="center"
+    disabled={d.disabled || !d.loaded} emphasized={d.active} onPress={d.press} />;
+}
+
+export function VoiceInput({ trial, ...props }: DictationProps & { trial?: boolean }) {
+  const d = useDictation(props);
+  if (trial) return <NebulaAction label={d.active ? d.label : "Начать пробу"} variant="primary" disabled={d.disabled} onPress={d.press}/>;
+  return <DictationButton dictation={d} />;
 }
