@@ -10,6 +10,7 @@ import { useApplicationVisible } from "../security/visibility";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing, nebulaTouch, nebulaTypography } from "../design/nebula/tokens";
 import { NebulaAction } from "../design/nebula/components";
+import { BottomSheet } from "../components/BottomSheet";
 import { attachmentsForEntity, materializeAttachment } from "./attachments";
 import { localExtractionEvidence } from "../local-memory/extractions";
 import { renderPdfPage, deletePdfPagePreview } from "./pdf-page-preview";
@@ -267,7 +268,8 @@ function readingDetails(payload:Record<string,unknown>, file:Attachment) {
       extractedPageCount:row.extracted_page_count,totalPageCount:row.total_page_count},"result");
 }
 
-export function AttachmentView({ profile, entityId, payload, reading, photoAttachmentId, onRecognize }: { payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; photoAttachmentId?: string }) {
+/** The files of one note, then the text read from them (`children`) with the way to read it again. */
+export function AttachmentView({ profile, entityId, payload, reading, photoAttachmentId, onRecognize, children }: { children?: React.ReactNode; payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; photoAttachmentId?: string }) {
   const t = useTheme();
   const focused = useIsFocused();
   const appVisible = useApplicationVisible();
@@ -275,6 +277,7 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [allShown, setAllShown] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -299,7 +302,10 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
   // Background, navigation away and app lock immediately disable all previews.
   useEffect(() => { if (!visible) setOpenId(null); }, [visible]);
 
-  if (!loading && !error && scoped.length === 0 && !photoAttachmentId) return null;
+  const readable = onRecognize ? scoped.filter(file => attachmentPreviewKind(file) !== "video") : [];
+  const position = (file: Attachment) => duplicatePosition(payload, file);
+
+  if (!loading && !error && scoped.length === 0 && !photoAttachmentId) return children ? <>{children}</> : null;
   return <View style={{ gap: nebulaSpacing.sm }}>
     <Text accessibilityRole="header" style={{ color: t.muted, ...nebulaTypography.label }}>Файлы{scoped.length ? " · " + scoped.length : ""}</Text>
     {reading ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Сохранено. Читаю вложения…</Text> : null}
@@ -310,9 +316,9 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
         accessibilityLabel="Повторить загрузку вложений" onPress={() => setRetry(x => x + 1)} />
     </> : null}
     {missingPhoto ? <Text accessibilityRole="alert" style={{ color: t.err }}>Источник изменён или недоступен. Повторите поиск.</Text> : null}
-    {listed.map(attachment => <OneAttachment key={attachment.id} onRecognize={onRecognize} profile={profile} attachment={attachment}
+    {listed.map(attachment => <OneAttachment key={attachment.id} profile={profile} attachment={attachment}
       detail={payload && !reading ? readingDetails(payload,attachment) : undefined}
-      position={duplicatePosition(payload,attachment)}
+      position={position(attachment)}
       expanded={visible && (openId === attachment.id || (openId === null && attachment.id === photoAttachmentId))} visible={visible}
       onToggle={() => setOpenId(id => id === attachment.id || (id === null && attachment.id === photoAttachmentId) ? "" : attachment.id)} />)}
     {hasMore ? <NebulaAction size="compact" testID="note-attachments-expand"
@@ -324,15 +330,24 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
         if (allShown) setOpenId(null);
         setAllShown(!allShown);
       }} /> : null}
+    {children}
+    {readable.length ? <View style={{ alignItems: "flex-start" }}>
+      <NebulaAction icon="refresh-cw" label={children ? "Распознать заново" : "Распознать"} size="compact"
+        testID="note-recognize" onPress={() => readable.length === 1 ? onRecognize?.(readable[0]) : setChoosing(true)} />
+    </View> : null}
+    <BottomSheet visible={choosing && readable.length > 1} title="Какой файл распознать?" onClose={() => setChoosing(false)}>
+      {readable.map(file => <NebulaAction key={file.id} icon="file-text"
+        label={(position(file) > 0 ? "Файл " + position(file) + " · " : "") + file.name}
+        onPress={() => { setChoosing(false); onRecognize?.(file); }} />)}
+    </BottomSheet>
   </View>;
 }
 
-function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle, onRecognize }: {
+function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle }: {
   profile: string;
   attachment: Attachment;
   detail?: string;
   position: number;
-  onRecognize?: (attachment: Attachment) => void;
   expanded: boolean;
   visible: boolean;
   onToggle: () => void;
@@ -409,8 +424,6 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
         <NebulaAction icon="refresh-cw" label="Повторить просмотр" size="compact"
           accessibilityLabel={"Повторить просмотр " + attachment.name} onPress={() => setAttempt(n => n + 1)} />
       </> : null}
-      {onRecognize ? <NebulaAction icon="refresh-cw" label="Распознать заново" size="compact"
-        accessibilityLabel={"Распознать заново " + (position>0 ? "файл "+position+" " : "") + attachment.name} onPress={() => onRecognize(attachment)} /> : null}
     </View> : null}
   </View>;
 }

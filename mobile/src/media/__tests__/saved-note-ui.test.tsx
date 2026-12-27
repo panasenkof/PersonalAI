@@ -44,9 +44,9 @@ jest.mock("../../direct-agent/enrich-runner",()=>({scheduleIndexTerms:jest.fn(),
 jest.mock("../vector-runner",()=>({scheduleVectors:jest.fn()}));
 jest.mock("../saved-text",()=>({pendingAttachmentText:jest.fn()}));
 jest.mock("../AppendNoteAttachments",()=>({AppendNoteAttachments:()=>null}));
-jest.mock("../AttachmentView",()=>({AttachmentView:({reading,onRecognize}:any)=>{
+jest.mock("../AttachmentView",()=>({AttachmentView:({reading,onRecognize,children}:any)=>{
   const {Text}=require("react-native");
-  return <Text onPress={()=>onRecognize(mockFile)}>{reading?"Читаю":"Повторить"}</Text>;
+  return <><Text onPress={()=>onRecognize(mockFile)}>{reading?"Читаю":"Повторить"}</Text>{children}</>;
 }}));
 jest.mock("../attachments",()=>({materializeAttachment:async()=>"file:///preview.txt",
   savedOriginalRevision:async()=>"fingerprint",applyRecognitionCandidate:jest.fn()}));

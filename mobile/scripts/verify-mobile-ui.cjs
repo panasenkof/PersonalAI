@@ -835,11 +835,11 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `append-files-${width}.png`) });
       await page.getByLabel('Сохранить новые вложения', { exact: true }).click();
       await page.getByText('Файлы · 1', { exact: true }).waitFor();
-      assert.equal(await page.getByLabel('Распознать заново recipe.pdf', {exact:true}).count(), 0, 'A closed file row stays short');
+      await page.getByTestId('note-recognize').waitFor(); // Visible without opening the original.
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `note-card-${width}.png`) });
       await page.getByLabel('Открыть PDF recipe.pdf', {exact:true}).click();
-      await page.getByLabel('Распознать заново recipe.pdf', {exact:true}).scrollIntoViewIfNeeded();
-      await captureAction('pdf-actions', 'Распознать заново recipe.pdf');
+      await page.getByTestId('note-recognize').scrollIntoViewIfNeeded();
+      await captureAction('pdf-actions', 'Распознать');
       assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('qa.notes')).find(n => n.title === 'Индейка').payload.body), 'Индейка\nЧеснок и паприка', 'Appending preserves note text');
       await page.getByLabel('Изменить заметку с ИИ', { exact: true }).click();
       await page.getByLabel('Команда для редактирования заметки', { exact: true }).click();

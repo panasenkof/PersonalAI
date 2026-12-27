@@ -380,6 +380,16 @@ export function MemoryNoteScreen() {
   </ScrollView>;
   const startTyping = () => { if (!busy && !trashed) setTyping(true); };
   const range = route.params?.eventSource?.range;
+  // One text for all files of the note: it stands under them, next to reading them again.
+  const fileText = selected && extractedText.trim() && extractedText.trim() !== text.trim() || extractedChanged ? <NoteEditorSection
+    testID="note-extracted-toggle" title="Текст из файлов" summary={noteReadExcerpt(extractedText, 4).preview}
+    expanded={fileContentOpen} onToggle={() => { Keyboard.dismiss(); setFileContentOpen(open => !open); }}>
+    <TextInput accessibilityLabel="Распознанное содержимое файла" multiline scrollEnabled
+      editable={!busy && !trashed} value={extractedText} onChangeText={value => {setBeforeAi(null); setExtractedText(value);}} maxLength={60_000}
+      style={{ ...field, height: 184, maxHeight: 220, textAlignVertical: "top" }} />
+    {extractedText.trim() && !trashed ? <NebulaAction icon="zap" label="Улучшить текст файла с ИИ" size="compact"
+      disabled={busy || voiceActive} onPress={() => setAiField("extracted")} /> : null}
+  </NoteEditorSection> : null;
   const sourceValid = selected?.record_version === route.params?.eventSource?.version && linkedSource;
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? headerHeight : 0}>
     <ScrollView testID="note-editor-scroll" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: Math.max(insets.bottom, 24) + nebulaSpacing.xl, gap: nebulaSpacing.sm }}>
@@ -399,7 +409,7 @@ export function MemoryNoteScreen() {
         </Text> : null}
         {profile && selected ? route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading}
           key={selected.record_version + ":" + route.params.photoAttachmentId} profile={profile} entityId={selected.id}
-          photoAttachmentId={route.params.photoAttachmentId} onRecognize={recognize} />
+          photoAttachmentId={route.params.photoAttachmentId} onRecognize={recognize}>{fileText}</AttachmentView>
           : memoryNoteHasPhoto(selected) ? <Pressable
             testID="note-photo-open" accessibilityRole="button" accessibilityLabel="Открыть оригинал фотографии"
             disabled={busy} onPress={openPhotoOriginal} style={{ borderRadius: nebulaRadii.card, overflow: "hidden" }}>
@@ -426,16 +436,7 @@ export function MemoryNoteScreen() {
         </View> : null}
 
         {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading}
-          key={selected.record_version} profile={profile} entityId={selected.id} onRecognize={recognize} /> : null}
-        {selected && extractedText.trim() && extractedText.trim() !== text.trim() || extractedChanged ? <NoteEditorSection
-          testID="note-extracted-toggle" title="Текст из файлов" summary={noteReadExcerpt(extractedText, 4).preview}
-          expanded={fileContentOpen} onToggle={() => { Keyboard.dismiss(); setFileContentOpen(open => !open); }}>
-          <TextInput accessibilityLabel="Распознанное содержимое файла" multiline scrollEnabled
-            editable={!busy && !trashed} value={extractedText} onChangeText={value => {setBeforeAi(null); setExtractedText(value);}} maxLength={60_000}
-            style={{ ...field, height: 184, maxHeight: 220, textAlignVertical: "top" }} />
-          {extractedText.trim() && !trashed ? <NebulaAction icon="zap" label="Улучшить текст файла с ИИ" size="compact"
-            disabled={busy || voiceActive} onPress={() => setAiField("extracted")} /> : null}
-        </NoteEditorSection> : null}
+          key={selected.record_version} profile={profile} entityId={selected.id} onRecognize={recognize}>{fileText}</AttachmentView> : null}
         {selected && profile && live ? <AppendNoteAttachments
           key={profile + selected.id} profile={profile} note={selected} reading={reading} disabled={working || dirty || voiceActive}
           onBusyChange={setAttachmentBusy} onDraftChange={setAttachmentDraft}
