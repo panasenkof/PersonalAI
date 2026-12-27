@@ -702,7 +702,8 @@ const [termsOpen, setTermsOpen] = useState(false);
             borderRadius:nebulaRadii.card,padding:nebulaSpacing.md,gap:nebulaSpacing.sm,backgroundColor:t.panel}}>
             <Text accessibilityRole="header" style={{color:t.text,fontWeight:"700"}}>Новый результат · {candidate.attachment.name}</Text>
             <Text style={{color:t.muted}}>Прочитано {readerLabel(candidate.producer)}</Text>
-            <Text style={{color:t.muted}}>Текущий текст сохраняется до применения. Применение заменит только распознанный текст; ваш комментарий сохранится.</Text>
+            {candidate.speechNotice ? <Text style={{color:t.text}}>{candidate.speechNotice}</Text> : null}
+            <Text style={{color:t.muted}}>Текст изменится только после применения. Ваш комментарий сохранится.</Text>
             <Text style={{color:t.secondary}}>Текущий текст</Text>
             <ScrollView nestedScrollEnabled style={{maxHeight:160}}><Text selectable style={{color:t.text}}>{extractedText}</Text></ScrollView>
             <Text style={{color:t.secondary}}>Новый текст файла</Text>

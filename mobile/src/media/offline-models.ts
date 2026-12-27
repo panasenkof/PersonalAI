@@ -68,7 +68,9 @@ export function useOfflineModels(): OfflineModel[] {
   const models: Omit<OfflineModel, "removable">[] = [
     { id: "text", title: "Текст на фото и сканах", purpose: "Чтение русского текста", approxMb: 3.9,
       state: ocr.busy ? "downloading" : !ocr.checked ? "checking" : ocr.ready ? "ready" : "absent", percent: ocr.percent, error: ocr.error },
-    { id: "speech", title: "Речь, Google", purpose: "Чтение аудиофайлов", percent: 0, ...google },
+    { id: "speech", title: "Речь, Google", percent: 0, error: google.error,
+      state: google.upgradeAvailable ? "absent" : google.state,
+      purpose: google.upgradeAvailable ? "Базовая модель установлена. Доступна улучшенная" : "Чтение аудиофайлов" },
     { id: "whisper", title: "Речь, Whisper", purpose: "Диктовка без интернета и запасное чтение аудио", approxMb: whisper.approxMb, ...common(speech) },
     { id: "search", title: "Поиск по смыслу", purpose: "Находит записи без точных слов", approxMb: EMBEDDER_APPROX_MB, ...common(search) },
     { id: "photos", title: "Поиск по фото", purpose: "Находит снимки по описанию и похожие", approxMb: vision.approxMB,

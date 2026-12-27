@@ -139,6 +139,11 @@ describe("on the phone", () => {
     (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Купить молоко ", producer: "mlkit-genai-speech" });
     expect(await readOnDevice(voice)).toEqual({ text: "Купить молоко", producer: "mlkit-genai-speech" });
   });
+  test("a local fallback notice stays separate from the searchable transcript", async () => {
+    const speechNotice = "Сервис распознавания Google занят.";
+    (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Девятьсот ", producer: "local-whisper", speechNotice });
+    expect(await readOnDevice(voice)).toEqual({ text: "Девятьсот", producer: "local-whisper", speechNotice });
+  });
 });
 
 describe("one setting decides", () => {
