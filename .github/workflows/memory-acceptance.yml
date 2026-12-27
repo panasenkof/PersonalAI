@@ -126,8 +126,9 @@ jobs:
         env:
           PERSAI_EVAL_REPORT_PATH: ${{ runner.temp }}/memory-natural-live-report.json
         run: |
-          npx jest --ci --runInBand eval/__tests__/live-memory-model.test.ts \
-            --json --outputFile="${{ runner.temp }}/memory-live-llm.json"
+          PERSAI_ARM=base npx jest --ci eval/__tests__/live-nicknames.test.ts & first=$!
+          PERSAI_ARM=new npx jest --ci eval/__tests__/live-nicknames.test.ts; second=$?
+          wait $first && exit $second
       - name: Report live-model evidence separately from deterministic results
         if: always() && steps.setup.outputs.enabled == 'true'
         env:
