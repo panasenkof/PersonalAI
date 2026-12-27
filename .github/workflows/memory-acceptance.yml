@@ -126,9 +126,7 @@ jobs:
         env:
           PERSAI_EVAL_REPORT_PATH: ${{ runner.temp }}/memory-natural-live-report.json
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq rhvoice rhvoice-russian ffmpeg fonts-dejavu-core python3-numpy python3-pil > /dev/null
-          /usr/bin/python3 eval/live-files/make.py /tmp/lf
-          npx jest --ci --runInBand eval/__tests__/live-file-reading.test.ts \
+          npx jest --ci --runInBand eval/__tests__/live-memory-model.test.ts \
             --json --outputFile="${{ runner.temp }}/memory-live-llm.json"
       - name: Report live-model evidence separately from deterministic results
         if: always() && steps.setup.outputs.enabled == 'true'
