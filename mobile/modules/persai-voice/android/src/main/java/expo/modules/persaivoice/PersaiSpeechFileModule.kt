@@ -73,6 +73,8 @@ class PersaiSpeechFileModule : Module() {
     work = currentCoroutineContext()[Job]
     try {
       return block()
+    } catch (e: CancellationException) {
+      throw CodedException("E_SPEECH_STOPPED", "Speech recognition was stopped", null)
     } finally {
       work = null
     }

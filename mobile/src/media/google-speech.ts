@@ -42,12 +42,13 @@ export function cancelGoogleSpeechDownload(): void {
 export async function transcribeWithGoogle(uri: string, signal?: AbortSignal): Promise<string> {
   const module = native();
   if (!module) throw new Error("Распознавание Google недоступно.");
-  signal?.throwIfAborted();
+  const check = () => { if (signal?.aborted) throw new Error("Разбор файла остановлен"); };
+  check();
   const stop = () => module.cancel();
   signal?.addEventListener("abort", stop);
   try {
     const text = (await module.transcribe(uri)).trim();
-    signal?.throwIfAborted();
+    check();
     if (!text) throw new Error("В записи не найдена речь.");
     return text;
   } finally { signal?.removeEventListener("abort", stop); }
