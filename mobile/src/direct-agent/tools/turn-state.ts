@@ -78,6 +78,8 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   // A model turn only keeps ACL-scoped handles returned by the existing local
   // visual search. The bytes/vectors never go into LLM tools or TaskState.
   const photoMatches: ChatMemoryRef[] = [];
+  // Notes of this turn whose saved photos the model may ask to see.
+  const photoNotes = new Set<string>();
   let photoRecovery: "model" | "import" | "prepare" | undefined;
   let photoLookups = 0;
   let state:TaskState = beginTask(options.taskState, options.prompt);
@@ -179,7 +181,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   }
   return {
     verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
-    photoMatches,emit,observe,fingerprint,pending,proposalIds,
+    photoMatches,photoNotes,emit,observe,fingerprint,pending,proposalIds,
     verifiedNoteRead,
     get duplicateMergePreview(){return duplicateMergePreview;},
     set duplicateMergePreview(v:VerifiedDuplicateMergeRequest|undefined){duplicateMergePreview=v;},

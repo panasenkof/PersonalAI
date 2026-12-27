@@ -18,6 +18,7 @@ import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
+import { savedPhotos } from "../media/saved-photos";
 import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
 import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { MAX_NOTE_BODY_CHARS, validDate } from "./fact-tool";
@@ -47,7 +48,7 @@ export type LiveConversation = SavedConversation & {
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
-type TransferRequest = WebRequest | {kind:"photos"; value:string};
+type TransferRequest = WebRequest | {kind:"photos"; value:string; saved?:true};
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
@@ -556,6 +557,19 @@ export class DirectChatStore {
               kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + localPhotos.length,
             });
             return granted ? () => transferAvailable("photo") ? localPhotos : [] : undefined;
+          } : undefined,
+        requestSavedPhotos: imageCapability(settings,[{kind:"image"}]) !== "unsupported"
+          ? async (noteId,photoAttachmentId) => {
+            const saved = await savedPhotos(this.profile,noteId,photoAttachmentId,aborter.signal);
+            if (!saved) return;
+            const found = {ids:saved.ids, otherIds:saved.otherIds};
+            const granted = standing("photo") || await this.requestTransferApproval(currentTransfer, aborter.signal, {
+              kind:"photos", saved:true, value:settings.model + " · " + host + "\nЗапись: " + saved.title +
+                "\nФото: " + saved.ids.length + " из " + saved.total,
+            });
+            if (!granted) return found;
+            const files = await saved.read();
+            return {...found, photos:() => transferAvailable("photo") ? files : []};
           } : undefined,
         transferAvailable, history, previousSources, taskState, localPhotos,
         pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),

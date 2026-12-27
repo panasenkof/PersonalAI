@@ -480,7 +480,9 @@ function NebulaHomeContent() {
         Поисковый запрос №{transferApproval.searchNumber} по этому сообщению. Для новой формулировки нужно отдельное разрешение.
       </Text> : null}
       <Text style={{color:t.text, fontSize:16, lineHeight:22}}>
-        {transferApproval.kind === "photos"
+        {transferApproval.kind === "photos" && transferApproval.saved
+          ? "Модель получит сохранённые снимки из этой записи для одного запроса."
+          : transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
           : transferApproval.kind === "builtin"
           ? "Разрешить OpenAI поиск для этого ответа? Передадим только текст ниже. Сервис сам составит поисковые запросы. Проверьте, нет ли в тексте личных данных."

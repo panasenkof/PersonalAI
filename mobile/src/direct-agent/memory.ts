@@ -25,7 +25,9 @@ function noteTimes(entity:EntityRecord, wholeNote:boolean):NoteTimes {
     ? {versionRecordedAt:entity.updated_at}:{})};
 }
 
-export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number;
+  /** Saved photos of this note the model may ask to see. */
+  photos?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
   repository?:SqliteMemoryRepository) {
   const db=repository || await localMemoryRepository(profile);

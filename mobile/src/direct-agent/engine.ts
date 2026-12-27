@@ -104,6 +104,11 @@ export type DirectAgentOptions = {
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
   requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
+  /** The same one-request capability for photos of a note found in this turn.
+   * Undefined when the note is closed, changed or has no such photo. */
+  requestSavedPhotos?: (noteId:string,photoAttachmentId?:string) => Promise<{
+    ids:string[]; otherIds:string[]; photos?:()=>ChatAttachment[];
+  } | undefined>;
   searchPhotos?: (query: {mode:"text"|"image";description:string}) => Promise<{
     text: string; memory: ChatMemoryRef[];
     photoAction?: "model" | "import" | "prepare";

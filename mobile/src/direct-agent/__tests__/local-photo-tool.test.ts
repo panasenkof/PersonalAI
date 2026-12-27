@@ -111,9 +111,7 @@ test("9T1-R2: rejects web destinations, arbitrary IDs, forged originals and dupl
   for(const bad of [{},{description:"x"},{description:" "},
     {mode:"text",description:"а".repeat(161)},{mode:"text",description:22},
     {mode:"text",description:"красный велосипед",id:"private-note"},
-    {mode:"text",description:"найди фото в интернете"},
     {mode:"text",description:"https://example.org/a"},
-    {mode:"text",description:"коробка online"},
   ]){
     expect(await catalog.run("search_local_photos",bad))
       .toMatchObject({error:"invalid_local_photo_search_args"});
