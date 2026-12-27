@@ -11,9 +11,9 @@ Settings → Models and connections.
 
 ## Connections
 
-The app supports OpenAI Responses, OpenAI-compatible Chat Completions and
-Anthropic-compatible Messages. Each saved connection has its own name, endpoint,
-API key, chat model, transcription model and web-search preferences. Several connections
+The app supports two protocols: OpenAI-compatible Chat Completions and
+Anthropic-compatible Messages. No service or model is preset. Each saved connection
+has its own name, endpoint, API key, chat model and web-search service. Several connections
 using the same protocol are supported. Select a connection and Save: all drafts
 are persisted and the screen closes. Changing endpoints clears that draft's key.
 Credentials never move to another endpoint/profile automatically. Old settings
@@ -66,14 +66,15 @@ Search choices:
   `Authorization: Api-Key …`; the XML result arrives Base64-encoded in `rawData`.
 - **Tavily:** free 1,000 searches a month; rejects requests from Russia with HTTP 403,
   so from Russia it works only through a VPN.
-- **Built-in OpenAI search:** Responses tool, with potential provider charges.
+- **DeepSeek:** search on the DeepSeek key, billed by DeepSeek.
 
 Each search service keeps its own key (stored together as one JSON secret per
 connection; a bare key saved earlier belongs to the service that was selected).
 The models page asks for an API type (OpenAI-compatible or Anthropic), then a name,
-API address, key and model; an OpenAI-compatible connection to api.openai.com uses
-the Responses protocol. Bing RSS and Brave Search API were removed. A saved Bing or Brave choice becomes
-Tavily; a Brave key is never sent to another service. Switching the search service
+API address, key and model. There is no separate on/off switch for web search: a
+configured service is available, and the question before sending follows «Вопросы перед
+отправкой». Bing RSS, Brave Search API and the search built into OpenAI were removed;
+their keys are never sent to another service. Switching the search service
 keeps each key. «Проверить поиск» runs one real search and shows the link count
 or the exact reason.
 
@@ -89,23 +90,29 @@ phone's system speech service, which may send audio to its provider. No separate
 PersAI registration is required. Recognition requires an installed service and
 language support; microphone denial is handled explicitly.
 
-Memory and Home offer **Add information from a file**:
-- Text: read on the phone, no extraction-provider transmission; up to 1 MB and 60,000 characters.
-- JPEG/PNG/WebP/GIF: selected vision model; up to 8 MB.
-- Audio: up to 20 MB for extraction. When downloaded Whisper is ready, transcription
-  runs on the phone. The external `/audio/transcriptions` path requires an approved
-  operation and a compatible configured provider; it is not a permission inferred
-  from saving the file. Do not describe all audio imports as cloud transcription.
-- Video: five ordered frames at 2/25/50/75/97 percent of the duration; up to 80 MB.
-  Extraction also attempts speech from the audio track and reports partial failures.
-  Five frames do not cover every visual event; this is not yet a complete located
-  transcript/segment index. See [the source/extraction roadmap](../Plans/MEMORY_RELIABILITY.md).
+**One setting, «Как читать фото, аудио и сканы»,** decides who reads files:
+- **На телефоне, офлайн** (default): Tesseract for photos and PDF scans, Google ML Kit
+  speech recognition (Whisper is the fallback) for audio. Nothing leaves the phone.
+- **Через ИИ в интернете:** the active connection or one chosen connection. This choice is
+  itself the permission for ordinary saved files. If the service cannot read a file or
+  refuses, the phone reads it. The note card shows who read the file. Speech is sent
+  only to a service with a known speech endpoint (currently DeepSeek).
 
-Media is private by default. External extraction is a separate explicit action
-for the selected file; it requires selecting ordinary data and the provider.
-Review/edit the extracted text, then save it as a note with source filename and
-sensitivity. If the user chooses to retain originals, their encrypted parts are
-stored in SQLCipher and included in the full notes backup. Notes saved without
+A PDF text layer is used as is; scanned pages are read as page images. Files of private
+notes and sections are read only by the phone, whatever the setting. Files attached in
+the chat before Send follow «Вопросы перед отправкой».
+
+**«Для работы офлайн»** lists every download with its size (text, speech, search by
+meaning, photo search), in the settings and as a step of the setup wizard. Photos saved
+with a note are prepared for photo search on the phone automatically; photos saved
+before the download are processed after it.
+
+Import asks only for a caption, a section and «Личная». The original is saved at once and
+read afterwards; the text can be corrected or read again from the note card. Accepted
+files: text up to 1 MB, JPEG/PNG/WebP, PDF and audio, up to 10 originals and 80 MB per
+note. New video is not accepted for now; saved video still opens.
+
+Originals are encrypted, stored in SQLCipher and included in the full notes backup. Notes saved without
 originals cannot reconstruct a missing file. New/append paths limit a note to
 10 originals and 80 MB combined; merge consistency remains an audit follow-up.
 Picker copies and extracted frames are cleaned up. Encrypted backup/restore is a separate screen reached from Memory or Settings;
