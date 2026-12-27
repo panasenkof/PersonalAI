@@ -2,14 +2,16 @@ import * as FileSystem from "expo-file-system/legacy";
 import { testModel } from "../../test-support/connection";
 import { decodeSpeech } from "../speech-wav";
 import { transcribeOnDevice } from "../device-speech";
+import { photoForModel } from "../photo-copy";
 import { readFile, readOnDevice, readThroughService } from "../extract";
 import * as pdf from "../pdf-pages";
 import { deletePdfPagePreview, renderPdfPage } from "../pdf-page-preview";
 import { readingConnection } from "../preferences";
 import { getRussianOcrStatus, recognizeRussianPdf, recognizeRussianPhoto } from "../russian-ocr";
 
-jest.mock("expo-file-system/legacy", () => ({ getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), EncodingType: { Base64: "base64" } }));
+jest.mock("expo-file-system/legacy", () => ({ getInfoAsync: jest.fn(), deleteAsync: jest.fn(async () => {}), readAsStringAsync: jest.fn(), EncodingType: { Base64: "base64" } }));
 jest.mock("../preferences", () => ({ readingConnection: jest.fn() }));
+jest.mock("../photo-copy", () => ({ photoForModel: jest.fn() }));
 jest.mock("../device-speech", () => ({ transcribeOnDevice: jest.fn() }));
 jest.mock("../russian-ocr", () => ({ refreshRussianOcrStatus: jest.fn(), getRussianOcrStatus: jest.fn(),
   recognizeRussianPhoto: jest.fn(), recognizeRussianPdf: jest.fn() }));
@@ -36,6 +38,8 @@ beforeEach(() => {
   (getRussianOcrStatus as jest.Mock).mockReturnValue({ ready: true });
   (recognizeRussianPhoto as jest.Mock).mockResolvedValue("Текст с телефона");
   (deletePdfPagePreview as jest.Mock).mockResolvedValue(undefined);
+  (FileSystem.deleteAsync as jest.Mock).mockResolvedValue(undefined);
+  (photoForModel as jest.Mock).mockImplementation(async uri => ({ uri, mime: "", temporary: false }));
   jest.spyOn(pdf, "extractPdfPages").mockRejectedValue(new Error("нет текстового слоя"));
 });
 
@@ -47,6 +51,17 @@ describe("through the chosen service", () => {
     expect(transport.mock.calls[0][0]).toBe("https://model.example/v1/chat/completions");
     const [, picture] = JSON.parse(transport.mock.calls[0][1].body).messages[0].content;
     expect(picture.image_url).toEqual({ url: "data:image/png;base64,dGVzdA==", detail: "high" });
+  });
+  test("a camera original over the limit goes as a bounded copy that is deleted; the phone reads the original", async () => {
+    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, isDirectory: false, size: 14 * 1024 * 1024 });
+    (photoForModel as jest.Mock).mockResolvedValue({ uri: "file:///cache/copy.jpg", mime: "image/jpeg", temporary: true });
+    const transport = jest.fn().mockResolvedValue(answer("Итого 419"));
+    await readThroughService(photo, settings, undefined, send(transport));
+    expect(photoForModel).toHaveBeenCalledWith(photo.uri, 14 * 1024 * 1024, expect.anything());
+    expect(JSON.parse(transport.mock.calls[0][1].body).messages[0].content[1].image_url.url).toBe("data:image/jpeg;base64,dGVzdA==");
+    expect(FileSystem.deleteAsync).toHaveBeenCalledWith("file:///cache/copy.jpg", { idempotent: true });
+    await readOnDevice(photo);
+    expect(recognizeRussianPhoto).toHaveBeenCalledWith(photo, undefined);
   });
   test("Anthropic gets the same photo in its own format", async () => {
     const transport = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ content: [{ type: "text", text: "Рецепт" }] }) });

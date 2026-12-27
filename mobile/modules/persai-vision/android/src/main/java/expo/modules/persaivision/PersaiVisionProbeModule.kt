@@ -1,6 +1,7 @@
 package expo.modules.persaivision
 
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.os.Build
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -82,7 +83,22 @@ class PersaiVisionProbeModule : Module() {
       bitmap.recycle()
       "vision_decoded_image_dimensions_invalid"
     }
-    return bitmap
+    return upright(image, bitmap)
+  }
+
+  /** The camera stores a portrait shot sideways. The model must see it as shown. */
+  private fun upright(image: File, bitmap: android.graphics.Bitmap): android.graphics.Bitmap {
+    val degrees = when (ExifInterface(image.absolutePath).getAttributeInt(
+      ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+      else -> return bitmap
+    }
+    val turned = android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
+      android.graphics.Matrix().apply { postRotate(degrees) }, true)
+    if (turned !== bitmap) bitmap.recycle()
+    return turned
   }
 
   /** 768D normalized floating-point values only, not an identity match or

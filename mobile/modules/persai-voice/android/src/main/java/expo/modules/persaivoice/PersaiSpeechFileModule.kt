@@ -84,7 +84,11 @@ class PersaiSpeechFileModule : Module() {
     Name("PersaiSpeechFile")
 
     AsyncFunction("status") Coroutine { ->
-      if (ready() != null) AVAILABLE else if (preferred() != null) ABSENT else UNSUPPORTED
+      when (preferred()?.second) {
+        null -> UNSUPPORTED
+        FeatureStatus.AVAILABLE -> AVAILABLE
+        else -> ABSENT
+      }
     }
 
     AsyncFunction("download") Coroutine { ->

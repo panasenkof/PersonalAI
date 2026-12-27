@@ -4,6 +4,7 @@ import { deletePdfPagePreview, renderPdfPage } from "./pdf-page-preview";
 import { recognizeRussianPhoto, recognizeRussianPdf, refreshRussianOcrStatus, getRussianOcrStatus } from "./russian-ocr";
 import { readingConnection } from "./preferences";
 import { decodeSpeech, speechParts, withWavFile } from "./speech-wav";
+import { photoForModel } from "./photo-copy";
 import { transcribeOnDevice } from "./device-speech";
 import { PDF_TEXT, SOURCE_TEXT, TESSERACT, serviceProducer } from "./producers";
 import { anonymousLocalAllowed, isDeepSeekApi, validateBaseUrl, validateModel, yandexFolder, type DirectAgentSettings } from "../direct-agent/settings";
@@ -24,7 +25,11 @@ const readText = "Перепиши только реально видимый т
 export type FileReading = { text: string; producer: string; segments?: ExtractionSegmentInput[]; pdfCoverage?: PdfPageCoverage };
 
 function check(signal?: AbortSignal) { if (signal?.aborted) throw new Error("Разбор файла остановлен"); }
-export const mediaLimitMb = (kind: MediaKind) => kind === "video" || kind === "document" ? 80 : kind === "text" ? 1 : kind === "image" ? 8 : 20;
+export const mediaLimitMb = (kind: MediaKind) => kind === "text" ? 1 : kind === "audio" ? 20 : 80;
+async function fileSize(file: ImportFile): Promise<number> {
+  const info = await FileSystem.getInfoAsync(file.uri);
+  return info.exists ? info.size : 0;
+}
 async function checkFileSize(file: ImportFile, kind: MediaKind) {
   // Imports are local files, never untrusted remote URLs with credentials.
   if (!/^(file|content):\/\//.test(file.uri)) throw new Error("Выберите файл на телефоне.");
@@ -171,9 +176,13 @@ export async function readThroughService(file: ImportFile, settings: DirectAgent
   if (kind === "audio" || kind === "video") return transcribeOnline(file, settings, signal, transport);
   if (kind === "document") return readScan(file, settings, signal, transport);
   const mime = file.mimeType || ({ png: "image/png", webp: "image/webp", gif: "image/gif" } as Record<string, string>)[file.name.split(".").pop()?.toLowerCase() || ""] || "image/jpeg";
-  const text = await askToRead(await imageData(file.uri, mime), settings, signal, transport);
-  if (!text) throw new Error("На фото не удалось прочитать текст.");
-  return { text, producer: serviceProducer(settings.baseUrl) };
+  // Large camera originals go as the same bounded copy that the chat sends.
+  const photo = await photoForModel(file.uri, await fileSize(file), signal ?? new AbortController().signal);
+  try {
+    const text = await askToRead(await imageData(photo.uri, photo.mime || mime), settings, signal, transport);
+    if (!text) throw new Error("На фото не удалось прочитать текст.");
+    return { text, producer: serviceProducer(settings.baseUrl) };
+  } finally { if (photo.temporary) await FileSystem.deleteAsync(photo.uri, { idempotent: true }).catch(() => {}); }
 }
 
 /** The owner's one setting. A file that may not leave the phone, or that the
