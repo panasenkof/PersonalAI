@@ -62,7 +62,7 @@ beforeEach(() => {
 
 test("settings overview navigates to the right owner and shows saved values without expansion", async () => {
   const ui = render(<DeviceSettingsScreen />);
-  expect(ui.getAllByRole("button")).toHaveLength(17);
+  expect(ui.getAllByRole("button")).toHaveLength(18);
   fireEvent.press(ui.getByLabelText("Оформление"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail",{topic:"appearance"});
   await waitFor(()=>ui.getByText("До 7 обращений на сообщение"));
@@ -79,8 +79,10 @@ test("settings overview navigates to the right owner and shows saved values with
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "voice" });
   fireEvent.press(ui.getByLabelText("Лимиты и расходы"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "limits" });
-  fireEvent.press(ui.getByLabelText("Распознавание файлов"));
+  fireEvent.press(ui.getByLabelText("Чтение фото, аудио и сканов"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "media" });
+  fireEvent.press(ui.getByLabelText("Для работы офлайн"));
+  expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "offline" });
   fireEvent.press(ui.getByLabelText("Фотографии и поиск"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "photos" });
   fireEvent.press(ui.getByLabelText("Telegram"));

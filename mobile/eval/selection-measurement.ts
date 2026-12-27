@@ -414,10 +414,7 @@ async function checkEqualAmounts(turn:Factory){
 
 type ScriptCall={name:string;args:object};
 function scriptedReply(provider:string,text:string,call?:ScriptCall,id=""){
-  const data=provider==="openai"?{status:"completed",output:[call?
-    {type:"function_call",name:call.name,call_id:id,arguments:JSON.stringify(call.args)}:
-    {type:"message",content:[{type:"output_text",text}]}]}:
-    provider==="anthropic"?{content:[call?{type:"tool_use",id,name:call.name,input:call.args}:{type:"text",text}]}:
+  const data=provider==="anthropic"?{content:[call?{type:"tool_use",id,name:call.name,input:call.args}:{type:"text",text}]}:
     {choices:[{message:call?{role:"assistant",content:null,
       tool_calls:[{id,type:"function",function:{name:call.name,arguments:JSON.stringify(call.args)}}]}:
       {role:"assistant",content:text}}]};
@@ -429,7 +426,7 @@ function scriptedReply(provider:string,text:string,call?:ScriptCall,id=""){
 // The script knows the synthetic lookup keys, never a production search hint.
 async function protocolReadChecks(opts:DirectAgentOptions) {
   const observations=[];
-  for(const provider of ["openai","anthropic","openai-compatible"] as const){
+  for(const provider of ["anthropic","openai-compatible"] as const){
     const settings={...opts.settings,provider,baseUrl:provider==="openai-compatible"?
       opts.settings.baseUrl:defaultBaseUrl(provider)};
     for(const [index,query,wanted,correct] of answerPairs){
@@ -492,7 +489,7 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
 
 async function protocolChecks(opts:DirectAgentOptions) {
   const tests=[];
-  for(const provider of ["openai","anthropic","openai-compatible"] as const) {
+  for(const provider of ["anthropic","openai-compatible"] as const) {
     let bad=0,controls=0,calls=0;
     const cases=[...wrongReplies,["Сколько собрано на грядке 3 в Маяке?",
       "Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."]];

@@ -208,8 +208,6 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
       const payload=JSON.parse(outbound) as Record<string,unknown>;
       if(typeof payload.max_tokens==="number")
         payload.max_tokens=Math.min(payload.max_tokens,MAX_PAID_OUTPUT_TOKENS);
-      if(typeof payload.max_output_tokens==="number")
-        payload.max_output_tokens=Math.min(payload.max_output_tokens,MAX_PAID_OUTPUT_TOKENS);
       if(totalPaidCalls>=budget)throw Error("PAID_TOTAL_CALL_BUDGET_EXCEEDED");
       // The request MUST target the configured provider, never a model-supplied URL.
       const target=new URL(String(input));

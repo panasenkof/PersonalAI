@@ -35,7 +35,7 @@ const REPORT_PATH = process.env.PERSAI_ARCH3_REPORT_PATH || "arch3-live-tool-cho
 
 function providerConfig() {
   const provider = process.env.PERSAI_ARCH3_PROVIDER as Provider;
-  if (!["openai", "openai-compatible", "anthropic"].includes(provider))
+  if (!["openai-compatible", "anthropic"].includes(provider))
     throw Error("ARCH3_PROVIDER_NOT_ALLOWED");
   const apiKey = process.env.PERSAI_ARCH3_API_KEY || "";
   const model = process.env.PERSAI_ARCH3_MODEL || "";
@@ -47,8 +47,6 @@ function providerConfig() {
     /^(?:\d{1,3}\.){3}\d{1,3}$/.test(url.hostname) || url.hostname.includes(":"))
     throw Error("ARCH3_PUBLIC_HTTPS_ENDPOINT_REQUIRED");
   // Prevent a mistaken secret from leaving to an arbitrary third party.
-  if (provider === "openai" && url.hostname !== "api.openai.com")
-    throw Error("ARCH3_OPENAI_ENDPOINT_MISMATCH");
   if (provider === "anthropic" && url.hostname !== "api.anthropic.com")
     throw Error("ARCH3_ANTHROPIC_ENDPOINT_MISMATCH");
   return { provider, apiKey, model, baseUrl, origin: url.origin,
@@ -121,9 +119,6 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
 
 type CapturedTool = { name: string; args: unknown };
 function parseCalls(data: any, provider: Provider): CapturedTool[] {
-  if (provider === "openai") return (data.output || [])
-    .filter((x: any) => x.type === "function_call")
-    .map((x: any) => ({ name: x.name, args: parseArguments(x.arguments) }));
   if (provider === "anthropic") return (data.content || [])
     .filter((x: any) => x.type === "tool_use")
     .map((x: any) => ({ name: x.name, args: x.input }));
@@ -144,8 +139,7 @@ function bodyTools(body: Record<string, any>, provider: Provider): string[] {
     provider === "openai-compatible" ? x.function?.name : x.name).filter(Boolean);
 }
 function bodySystem(body: Record<string, any>, provider: Provider): string {
-  const text = provider === "openai" ? body.input?.[0]?.content :
-    provider === "anthropic" ? body.system : body.messages?.[0]?.content;
+  const text = provider === "anthropic" ? body.system : body.messages?.[0]?.content;
   return typeof text === "string" ? text : "";
 }
 function evaluateChoice(c: ToolChoiceCase, calls: CapturedTool[], advertised: string[]): string[] {
@@ -188,8 +182,7 @@ async function firstDecision(c: ToolChoiceCase, config: ReturnType<typeof provid
     if (attempted || budget.calls >= MAX_CALLS) throw Error("ARCH3_PAID_CALL_BUDGET_EXCEEDED");
     attempted = true;
     const url = new URL(String(input));
-    const expectedPath = config.path + (config.provider === "openai" ? "/responses" :
-      config.provider === "anthropic" ? "/messages" : "/chat/completions");
+    const expectedPath = config.path + (config.provider === "anthropic" ? "/messages" : "/chat/completions");
     if (url.origin !== config.origin || url.pathname !== expectedPath)
       throw Error("ARCH3_MODEL_ENDPOINT_MISMATCH");
     const raw = String(init?.body || "");
@@ -201,10 +194,9 @@ async function firstDecision(c: ToolChoiceCase, config: ReturnType<typeof provid
       throw Error("ARCH3_FIXTURE_DID_NOT_ADVERTISE_REQUIRED_TOOL:" + c.id);
     if (JSON.stringify(advertised) !== JSON.stringify(sentTools))
       throw Error("provider_advertised_catalog_mismatch");
-    const limit = config.provider === "openai" ? "max_output_tokens" : "max_tokens";
-    if (body.stream || !Number.isSafeInteger(body[limit]) || body[limit] < 1)
+    if (body.stream || !Number.isSafeInteger(body.max_tokens) || body.max_tokens < 1)
       throw Error("ARCH3_INVALID_REQUEST_BUDGET");
-    body[limit] = Math.min(body[limit], MAX_OUTPUT_TOKENS);
+    body.max_tokens = Math.min(body.max_tokens, MAX_OUTPUT_TOKENS);
     budget.calls++;
     const response = await send(input, {...init,body:JSON.stringify(body)});
     if (!response.ok) throw Error("ARCH3_PROVIDER_HTTP_ERROR");
@@ -228,17 +220,15 @@ async function firstDecision(c: ToolChoiceCase, config: ReturnType<typeof provid
   return {calls, sentTools, promptChars};
 }
 
-test.each(["openai", "openai-compatible", "anthropic"] as const)(
+test.each(["openai-compatible", "anthropic"] as const)(
   "ARCH-11 offline: all 15 first requests advertise the real tools and stop before execution (%s)", async provider => {
-    const origin = provider === "anthropic" ? "https://api.anthropic.com" :
-      provider === "openai" ? "https://api.openai.com" : "https://model.example.invalid";
+    const origin = provider === "anthropic" ? "https://api.anthropic.com" : "https://model.example.invalid";
     const config = {provider, origin, path:"/v1", baseUrl:origin+"/v1", apiKey:"synthetic", model:"fixture"};
     const budget = {calls:0};
     for (const c of TOOL_CHOICE_CASES) {
       const name = "search_local_notes", args = {query:"лаванда"};
       const decision = {name,arguments:JSON.stringify(args)};
-      const reply = provider === "openai" ? {output:[{type:"function_call",call_id:"t",...decision}]} :
-        provider === "anthropic" ? {content:[{type:"tool_use",id:"t",name,input:args}]} :
+      const reply = provider === "anthropic" ? {content:[{type:"tool_use",id:"t",name,input:args}]} :
         {choices:[{message:{tool_calls:[{id:"t",type:"function",function:decision}]}}]};
       const send = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
         ({ok:true,text:async()=>JSON.stringify(reply)}) as Response);
@@ -246,10 +236,10 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
       expect(send).toHaveBeenCalledTimes(1);
       const body = JSON.parse(String(send.mock.calls[0][1]?.body));
       expect(body.stream).toBeFalsy();
-      expect(body.max_output_tokens ?? body.max_tokens).toBe(MAX_OUTPUT_TOKENS);
-      expect(JSON.stringify(body.input ?? body.messages)).toContain(c.prompt);
+      expect(body.max_tokens).toBe(MAX_OUTPUT_TOKENS);
+      expect(JSON.stringify(body.messages)).toContain(c.prompt);
       if (c.fixture === "read" || c.fixture === "move")
-        expect(JSON.stringify(body.input ?? body.messages)).toContain(syntheticNote.id);
+        expect(JSON.stringify(body.messages)).toContain(syntheticNote.id);
       if (c.firstTool) expect(result.sentTools).toContain(c.firstTool);
       expect(result.promptChars).toBeGreaterThan(0);
       expect(result.calls).toEqual([{name,args}]);

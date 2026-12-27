@@ -148,7 +148,7 @@ test("rejects unknown schema, malformed secrets, endpoint or wrong active connec
 
 test("only an exact earlier choice of the service is restored, everything else reads on the phone", async () => {
   const raw = JSON.parse(await capturePortableBackupSettings("guest"));
-  for (const media of [{ photoTextMode: "online", fileAsrMode: "online", visionId: "deepseek" }, { mode: "always" }, undefined])
+  for (const media of [{ photoTextMode: "online", fileAsrMode: "online", visionId: "deepseek" }, { mode: "always" }, {}])
     expect(parsePortableBackupSettings(JSON.stringify({ ...raw, media })).media).toEqual({ mode: "device", connectionId: "" });
 });
 

@@ -36,7 +36,7 @@ const collection = (id: string, sensitivity: string) => sqlite.prepare(
 const photo = (id: string, { section = "open", sensitivity = "inherit", mime = "image/jpeg", status = "active" } = {}) => {
   sqlite.prepare(`INSERT INTO memory_entities(id,collection_id,domain,payload_json,source_kind,sensitivity,record_status,record_version,created_at,updated_at)
     VALUES(?,?,'notes','{}','user',?,?,1,?,?)`).run("note-" + id, section, sensitivity, status, now, now);
-  sqlite.prepare("INSERT INTO memory_attachments(id,entity_id,name,mime,size,storage_path,created_at) VALUES(?,?,?,?,1,'x',?)")
+  sqlite.prepare("INSERT INTO memory_attachments(id,entity_id,name,mime,size,created_at) VALUES(?,?,?,?,1,?)")
     .run(id, "note-" + id, id, mime, now);
 };
 const prepared = (id: string) => sqlite.prepare(
