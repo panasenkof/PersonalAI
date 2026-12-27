@@ -1,6 +1,6 @@
 import {telegramSavedAlreadyImported,telegramSavedAlbumAlreadyImported,telegramSavedReceiptFingerprint} from '../attachments';
 import { SqliteMemoryRepository } from '../../local-memory/repository';
-import { appendNoteAttachments, writeOriginal, materializeAttachment, saveMediaNote, savedOriginalRevision, applyRecognitionCandidate, MAX_ORIGINAL_BYTES, MAX_ORIGINALS_PER_NOTE } from '../attachments';
+import { appendNoteAttachments, removeNoteAttachment, writeOriginal, materializeAttachment, saveMediaNote, savedOriginalRevision, applyRecognitionCandidate, MAX_ORIGINAL_BYTES, MAX_ORIGINALS_PER_NOTE } from '../attachments';
 import { SCHEMA_SQL } from '../../local-memory/storage';
 import { reindexAll } from '../../local-memory/search-index';
 const { DatabaseSync } = require('node:sqlite');
@@ -244,6 +244,20 @@ test('append preserves text, classification and provenance; PDF bytes survive re
   expect(mockFiles.get(uri)).toEqual(mockFiles.get(pdf.uri));
   await expect(appendNoteAttachments('guest', before.id, before.record_version, [pdf])).rejects.toThrow('stale_memory_version');
   expect(sqlite.prepare('SELECT COUNT(*) n FROM memory_attachments').get().n).toBe(2);
+});
+test('removing a file deletes its bytes and search words, keeps the text and refuses a stale card', async () => {
+  const before = await savedNote(), pdf = {uri:'file:///doc.pdf', name:'doc.pdf', mimeType:'application/pdf'};
+  mockFiles.set(pdf.uri, new Uint8Array([37, 80, 68, 70, 45, 49]));
+  const both = await appendNoteAttachments('guest', before.id, before.record_version, [pdf]);
+  const file = sqlite.prepare("SELECT id FROM memory_attachments WHERE name='doc.pdf'").get();
+  await expect(removeNoteAttachment('guest', before.id, before.record_version, file.id)).rejects.toThrow('stale_memory_version');
+  await expect(removeNoteAttachment('guest', before.id, both.record_version, 'other')).rejects.toThrow('Файл не найден');
+  expect(sqlite.prepare('SELECT COUNT(*) n FROM memory_attachments').get().n).toBe(2);
+  const after = await removeNoteAttachment('guest', before.id, both.record_version, file.id);
+  expect(after.payload).toMatchObject({ body: 'Keep my text', source_files: ['photo.png'], source_unread_files: [0] });
+  expect(sqlite.prepare('SELECT name FROM memory_attachments').all()).toEqual([{ name: 'photo.png' }]);
+  expect(sqlite.prepare('SELECT COUNT(*) n FROM memory_attachment_parts WHERE attachment_id=?').get(file.id).n).toBe(0);
+  expect(sqlite.prepare('SELECT body FROM memory_search_fts').all().map((r: any) => r.body).join()).not.toContain('doc');
 });
 test('failed second append file rolls back revision, index and every new original', async () => {
   const note = await savedNote(), before = snapshot();

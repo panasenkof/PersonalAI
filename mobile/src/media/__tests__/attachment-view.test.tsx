@@ -2,6 +2,7 @@ import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { AttachmentView } from "../AttachmentView";
 import { attachmentPreviewKind, readableAttachmentSize } from "../attachmentPresentation";
+import { Text } from "react-native";
 import { attachmentsForEntity, materializeAttachment } from "../attachments";
 import { localExtractionEvidence } from "../../local-memory/extractions";
 import { renderPdfPage, deletePdfPagePreview } from "../pdf-page-preview";
@@ -16,6 +17,7 @@ const mockAudioPlayer = {
   addListener: () => ({ remove: jest.fn() }),
   pause: mockPause, play: mockPlay,
 };
+jest.mock("../../components/BottomSheet", () => ({ BottomSheet: ({ visible, children }: any) => visible ? children : null }));
 jest.mock("expo-file-system", () => ({
   File: class {
     uri: string;
@@ -333,19 +335,31 @@ test("photo search keeps its exact source without disclosure", async () => {
   expect(ui.queryByText("голос.mp3")).toBeNull();
 });
 
-test("a file row opens the preview and recognition together, without decrypting before", async () => {
+test("reading again stands under the text it produced, without opening the original", async () => {
+  (attachmentsForEntity as jest.Mock).mockResolvedValue([items[0]]);
   const recognize = jest.fn();
-  const screen = render(<AttachmentView profile="guest" entityId="note" onRecognize={recognize} />);
-  await waitFor(() => screen.getByText("снимок.jpg"));
-  expect(screen.queryByText("Распознать заново")).toBeNull();
-  expect(materializeAttachment).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
-  await waitFor(() => screen.getByLabelText("Просмотр изображения снимок.jpg"));
-  fireEvent.press(screen.getByLabelText("Распознать заново снимок.jpg"));
+  const screen = render(<AttachmentView profile="guest" entityId="note" onRecognize={recognize}><Text>Итого 350</Text></AttachmentView>);
+  fireEvent.press(await screen.findByText("Распознать заново"));
   expect(recognize).toHaveBeenCalledWith(items[0]);
-  fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
-  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("file:///preview/photo"));
-  expect(screen.queryByText("Распознать заново")).toBeNull();
+  expect(materializeAttachment).not.toHaveBeenCalled();
+  // Nothing was read yet: the same action has its plain name.
+  screen.rerender(<AttachmentView profile="guest" entityId="note" onRecognize={recognize} />);
+  expect(screen.getByText("Распознать")).toBeTruthy();
+  screen.rerender(<AttachmentView profile="guest" entityId="note" />);
+  expect(screen.queryByTestId("note-recognize")).toBeNull();
+});
+
+test("text without files stays visible and offers nothing to read; a video is never offered", async () => {
+  (attachmentsForEntity as jest.Mock).mockResolvedValue([]);
+  const screen = render(<AttachmentView profile="guest" entityId="note" onRecognize={jest.fn()}><Text>Текст ссылки</Text></AttachmentView>);
+  await waitFor(() => expect(screen.queryByText("Файлы")).toBeNull());
+  expect(screen.getByText("Текст ссылки")).toBeTruthy();
+  expect(screen.queryByTestId("note-recognize")).toBeNull();
+  screen.unmount();
+  (attachmentsForEntity as jest.Mock).mockResolvedValue([{ ...items[0], name: "клип.mp4", mime: "video/mp4" }]);
+  const video = render(<AttachmentView profile="guest" entityId="note" onRecognize={jest.fn()} />);
+  expect(await video.findByText("клип.mp4")).toBeTruthy();
+  expect(video.queryByTestId("note-recognize")).toBeNull();
 });
 
 test("X013: reading, gaps and retry follow the actual original even when names and list order differ",async()=>{
@@ -363,9 +377,19 @@ test("X013: reading, gaps and retry follow the actual original even when names a
   expect(await screen.findByText(/нет текста для поиска/)).toBeTruthy();
   expect(screen.getByText(/Без извлечённого текста: стр. 2/)).toBeTruthy();
   expect(screen.queryByText(/OCR пока не выполнялся/)).toBeNull();
-  // The action belongs to the opened file, the closed rows stay short.
-  expect(screen.queryByText("Распознать заново")).toBeNull();
-  fireEvent.press(screen.getAllByLabelText("Открыть PDF билет.pdf")[1]);
-  fireEvent.press(await screen.findByLabelText("Распознать заново файл 1 билет.pdf"));
+  // Several files share one text, so the action asks which original to read.
+  fireEvent.press(screen.getByTestId("note-recognize"));
+  expect(onRecognize).not.toHaveBeenCalled();
+  fireEvent.press(await screen.findByLabelText("Распознать файл 1 билет.pdf"));
   expect(onRecognize).toHaveBeenCalledWith(unread);
+});
+
+test("each file has its own delete button that neither opens nor deletes by itself", async () => {
+  const remove = jest.fn();
+  const screen = render(<AttachmentView profile="guest" entityId="note" onRemove={remove} />);
+  fireEvent.press(await screen.findByLabelText("Удалить голос.mp3"));
+  expect(remove).toHaveBeenCalledWith(items[1], items);
+  expect(materializeAttachment).not.toHaveBeenCalled();
+  screen.rerender(<AttachmentView profile="guest" entityId="note" />);
+  expect(screen.queryByLabelText("Удалить голос.mp3")).toBeNull();
 });

@@ -6,8 +6,10 @@ import type { CorrectionProposal } from "./note-correction";
 // neither model-supplied IDs nor access rights. N/S range validation stays
 // with article-citations. Never infer a source from words in the answer.
 const marker=/\[\[([MH])(\d+)\]\]/gu;
+// «рыбалку [[M1]].» must not leave a space before the full stop.
+const spacedLabels=/[ \t]+(?:\[\[[MH]\d+\]\][ \t]*)+(?=[.,;:!?…)]|$)/gmu;
 export function withoutSourceLabels(text:string) {
-  return text.replace(marker,"").replace(/\[\[[MH]\d*\]?$/u,"");
+  return text.replace(spacedLabels,"").replace(marker,"").replace(/\[\[[MH]\d*\]?$/u,"");
 }
 
 function markedSources(text:string,available:ReadonlyMap<string,UsedNote>,history:Set<number>){
