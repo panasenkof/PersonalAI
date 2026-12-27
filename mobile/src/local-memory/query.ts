@@ -95,7 +95,7 @@ export function requiredSearchEvidence(query: string): string[] {
 
 // Re-check what can actually reach the model after rewriting, excerpting
 // or a second tool search. Generated words and hidden fields are not proof.
-export function matchingSnippets<T extends {title:string;body:string;eventText?:string}>(query:string, notes:T[], search=query) {
+export function matchingSnippets<T extends {title:string;body:string}>(query:string, notes:T[], search=query) {
   // Explicit lookups can target an earlier fact. Preserve the owner's exact
   // identifiers, but require dates and negations of the lookup itself.
   const ids=searchIdentifiers(query);
@@ -103,7 +103,7 @@ export function matchingSnippets<T extends {title:string;body:string;eventText?:
   if (!ids.length && !required.length) return notes;
   const words=(s:string)=>" "+foldText(s).toLowerCase().replace(/[^\p{L}\d]+/gu," ").trim()+" ";
   return notes.filter(n=>{
-    const sources=[n.title||"",n.body,n.eventText||""];
+    const sources=[n.title||"",n.body];
     if (ids.length && !sources.some(s=>evidenceOffset(s,ids)>=0)) return false;
     return required.every(t=>sources.some(s=>words(s).includes(words(t))));
   });

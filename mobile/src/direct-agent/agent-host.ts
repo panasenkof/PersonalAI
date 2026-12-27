@@ -7,7 +7,7 @@ import { mergeTaskReceipts } from "./task-state";
 import { runDirectAgent } from "./engine";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
 import { savedPhotoCounts } from "../media/saved-photos";
-import { searchApprovedNotes, readApprovedNote, readApprovedObservations, readApprovedVersions, verifyNoteSources } from "./memory";
+import { searchApprovedNotes, readApprovedNote, readApprovedVersions, verifyNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
@@ -149,10 +149,6 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       return found;
     },
     read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget,undefined,prompt)),
-    readObservations: (id,version,offset,budget) => catalogRead(async db=>{
-      await catalog.observe(db,{eventsOf:id});
-      return readApprovedObservations(new SqliteMemoryRepository(db),id,version,prompt,offset,budget);
-    }),
     readVersions: (id,version,budget) => catalogRead(db=>
       readApprovedVersions(new SqliteMemoryRepository(db),id,version,prompt,budget)),
     searchSources: (query, limit, offset) => checkedRead(()=>searchLocalApprovedSourceSegments(profile,query,limit,offset)),

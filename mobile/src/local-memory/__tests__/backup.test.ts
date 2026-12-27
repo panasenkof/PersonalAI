@@ -390,7 +390,7 @@ test("restore refuses to overwrite a profile with any existing collection", asyn
 
 test("restore imports the five record tables atomically on the unlocked connection and rebuilds the search index", async () => {
   const restored = await restoreEncryptedBackup("guest", "file:///backup.db", code);
-  expect(restored).toEqual({ collections: 1, entities: 2, observations: 1, settingsRestored: false, settingsWarning: false });
+  expect(restored).toEqual({ collections: 1, entities: 2, settingsRestored: false, settingsWarning: false });
   expect(mockDb.runAsync).toHaveBeenCalledWith("ATTACH DATABASE ? AS pia_import KEY ?", [
     "/cache/pia-encrypted-random-id.db", code,
   ]);

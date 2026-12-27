@@ -55,7 +55,7 @@ export const corpus=[
   note("D02","Интервью",saved,{source_media:"audio",source_files:["a.ogg","b.ogg"],
     extracted_text:"Начало интервью.",source_unread_files:[1]}),
   note("D03","Пролог."+"я".repeat(12000)+" В финале маяк."),
-  note("D04","Список наблюдений"),
+  note("D04","Список наблюдений\n01.03.2026 — Петуния 5 мая"),
   note("D05","Архив СИГНАЛ808"),note("D06","Личное СИГНАЛ808"),
   ...articles,
 ];

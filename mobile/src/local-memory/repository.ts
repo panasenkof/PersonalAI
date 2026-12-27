@@ -19,7 +19,7 @@ import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImag
 import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, type NoteAccess, correctNote, type NoteCorrection, setEntityStatus, revisions, aliases, setAliases, entitiesByAlias } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteAccess } from "./repository/entities";
-import { observation, observations, createObservation, reviseObservation, linkToPerson } from "./repository/observations";
+import { linkToPerson } from "./repository/person-links";
 import { stageTemporalCandidateWithReview, listTemporalKnowledgeHistory } from "./temporal-store";
 import { listTemporalReviewInbox as readTemporalReviewInbox } from "./temporal-review-inbox";
 import { decideTemporalReview, undoTemporalReview } from "./temporal-decisions";
@@ -36,8 +36,8 @@ import { ftsPhrase, requiredSearchEvidence, searchSteps } from "./query";
 import { MIN_SIMILARITY, VECTOR_DIM, cosine, embeddingHash, embeddingText, fromBlob, fuseRanks, isCurrentVectorSpace, toBlob } from "./vectors";
 import { type ImageVectorHit, attachmentImageMatches, saveAttachmentImageVector } from "./attachment-vectors";
 import type {
-  CollectionRecord, EntityRecord, MemoryHit, MemoryPage, MemoryRepository, NewEntity, NewObservation,
-  ObservationRecord, RevisionRecord, RecordSensitivity,
+  CollectionRecord, EntityRecord, MemoryHit, MemoryPage, MemoryRepository, NewEntity,
+  RevisionRecord, RecordSensitivity,
 } from "./types";
 import { MemoryAccessError, MemoryConflictError } from "./types";
 import { CURRENT_MODEL_TERMS, AUTO_SEARCH_VERSION, enrichable, type EnrichmentSnapshot, type SearchMetadataSuggestion } from "./enrichment-policy";
@@ -70,12 +70,11 @@ export class SqliteMemoryRepository implements MemoryRepository {
   private async referencesCurrent(sources:readonly NoteSource[]) {
     const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
       FROM json_each(?) s JOIN memory_entities e ON e.id=json_extract(s.value,'$.id')
-      LEFT JOIN memory_observations o ON o.id=json_extract(s.value,'$.event.id') AND o.entity_id=e.id
       WHERE e.record_version=json_extract(s.value,'$.version') AND e.record_status='active'
         AND e.domain='notes' AND e.sensitivity IN ('standard','inherit')
         AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}
         AND (json_type(s.value,'$.segment') IS NULL OR
-          (json_type(s.value,'$.event') IS NULL AND EXISTS (
+          EXISTS (
             SELECT 1 FROM memory_extraction_segments g
               JOIN memory_extractions r ON r.id=g.extraction_id
               JOIN memory_attachments a ON a.id=r.attachment_id
@@ -83,9 +82,7 @@ export class SqliteMemoryRepository implements MemoryRepository {
               AND r.id=json_extract(s.value,'$.segment.extractionId')
               AND a.id=json_extract(s.value,'$.segment.attachmentId') AND a.entity_id=e.id
               AND r.source_version=json_extract(s.value,'$.segment.sourceVersion')
-              AND r.status IN ('complete','partial'))))
-        AND (json_type(s.value,'$.event') IS NULL OR
-          (o.sensitivity IN ('standard','inherit') AND o.record_version=json_extract(s.value,'$.event.version')))`,
+              AND r.status IN ('complete','partial')))`,
       [JSON.stringify(sources)]);
     return valid?.n===sources.length;
   }
@@ -201,15 +198,6 @@ export class SqliteMemoryRepository implements MemoryRepository {
     return setEntityStatus(this.db,id,expectedVersion,status);
   }
 
-  observation(id: string): Promise<ObservationRecord | null> { return observation(this.db, id); }
-  observations(entityId: string, scope?:"standard"): Promise<ObservationRecord[]> {
-    return observations(this.db, entityId, key => this.entity(key),scope);
-  }
-  createObservation(item: NewObservation): Promise<ObservationRecord> { return createObservation(this.db, item, id => this.entity(id)); }
-  reviseObservation(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string): Promise<ObservationRecord> {
-    return reviseObservation(this.db, id, expectedVersion, payload, reason);
-  }
-
   /** Explicit user-only proof; existing canonical relation ID. */
   confirmUserRelationProof(request: ConfirmRelationInput) {
     return confirmUserRelationEvidence(this.db,request);
@@ -256,7 +244,7 @@ export class SqliteMemoryRepository implements MemoryRepository {
     return linkToPerson(this.db, noteId, personId, id => this.entity(id));
   }
 
-  revisions(type: "entity"|"observation", id: string): Promise<RevisionRecord[]> { return revisions(this.db,type,id); }
+  revisions(type: "entity", id: string): Promise<RevisionRecord[]> { return revisions(this.db,type,id); }
   aliases(entityId: string): Promise<string[]> { return aliases(this.db,entityId); }
   setAliases(entityId: string, names: string[]): Promise<string[]> { return setAliases(this.db,entityId,names); }
   entitiesByAlias(name: string,kind?: MemoryKind): Promise<EntityRecord[]> { return entitiesByAlias(this.db,name,kind); }

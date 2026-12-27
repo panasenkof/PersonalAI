@@ -31,7 +31,7 @@ export type MemoryReviewImpact = {
   eligible: boolean;
   reasons: string[];
   dependencies: {
-    attachments: number; attachmentBytes: number; observations: number;
+    attachments: number; attachmentBytes: number;
     inboundRelations: number; outboundRelations: number;
     revisions: number; receivedShares: number; searchChunks: number;
   };
@@ -57,7 +57,7 @@ export type MemoryReviewBatchPreview={
 };
 
 const EMPTY_DEPENDENCIES = {
-  attachments: 0, attachmentBytes: 0, observations: 0,
+  attachments: 0, attachmentBytes: 0,
   inboundRelations: 0, outboundRelations: 0, revisions: 0,
   receivedShares: 0, searchChunks: 0,
 };
@@ -291,22 +291,21 @@ export class MemoryHygieneService {
       const dep = { ...EMPTY_DEPENDENCIES };
       if (row) {
         const counts = await this.db.getFirstAsync<{
-          attachments: number; attachment_bytes: number; observations: number;
+          attachments: number; attachment_bytes: number;
           inbound_relations: number; outbound_relations: number;
           revisions: number; received_shares: number; search_chunks: number;
         }>(`SELECT
            (SELECT count(*) FROM memory_attachments WHERE entity_id=?) AS attachments,
            (SELECT coalesce(sum(size),0) FROM memory_attachments WHERE entity_id=?) AS attachment_bytes,
-           (SELECT count(*) FROM memory_observations WHERE entity_id=?) AS observations,
            (SELECT count(*) FROM memory_relations WHERE target_entity_id=?) AS inbound_relations,
            (SELECT count(*) FROM memory_relations WHERE source_entity_id=?) AS outbound_relations,
            (SELECT count(*) FROM memory_revisions WHERE entity_id=?) AS revisions,
            (SELECT count(*) FROM memory_received_shares WHERE entity_id=?) AS received_shares,
            (SELECT count(*) FROM memory_chunks WHERE entity_id=?) AS search_chunks`,
-        Array(8).fill(target.id));
+        Array(7).fill(target.id));
         if (counts) Object.assign(dep, {
           attachments: counts.attachments, attachmentBytes: counts.attachment_bytes,
-          observations: counts.observations, inboundRelations: counts.inbound_relations,
+          inboundRelations: counts.inbound_relations,
           outboundRelations: counts.outbound_relations, revisions: counts.revisions,
           receivedShares: counts.received_shares, searchChunks: counts.search_chunks,
         });

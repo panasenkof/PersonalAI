@@ -15,6 +15,7 @@ import type * as SQLite from "expo-sqlite";
 import { LOCAL_MEMORY_SCHEMA_VERSION, withLocalMemoryDatabase } from "./storage";
 import { withUnlockedTransaction } from "./transaction";
 import { reindexAll } from "./search-index";
+import { foldEvents } from "./fold-events";
 import { OWN_MEMORY_COUNT_SQL, deleteSections, validCollectionParents } from "./sections";
 import { capturePortableBackupSettings, parsePortableBackupSettings, applyPortableBackupSettings, type PortableBackupSettings } from "./backup-settings";
 
@@ -36,7 +37,7 @@ const V3_TABLES = {
 const USER_SEARCH_TABLES = Object.keys(V3_TABLES) as Array<keyof typeof V3_TABLES>;
 const ENTITY_COLUMNS = "id,collection_id,domain,schema_version,title,payload_json,record_status,sensitivity," +
   "source_kind,source_ref,valid_from,valid_until,created_at,updated_at,record_version";
-export const RESTORABLE_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+export const RESTORABLE_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
 const LEGACY_MAX_BACKUP_BYTES = 2 * 1024 * 1024 * 1024;
 const MANIFEST_FORMAT_VERSION = 9;
 const SETTINGS_TABLE = "persai_backup_settings" as const;
@@ -372,7 +373,7 @@ export async function shareEncryptedBackup(profileId: string, recoveryCode: stri
 }
 
 export type BackupRestoreStats = {
-  collections: number; entities: number; observations: number;
+  collections: number; entities: number;
   settingsRestored?: boolean;
   settingsWarning?: boolean;
 };
@@ -785,6 +786,8 @@ export async function restoreEncryptedBackup(
                 actual.review_proposals!==verifiedProposal.review_proposals)
               throw new Error("backup_review_proposal_count_mismatch");
           }
+          // Every count above matched the archive. Older ones still hold separate events.
+          await foldEvents(tx);
           const violation = await tx.getFirstAsync("PRAGMA foreign_key_check");
           if (violation !== null) throw new Error("invalid_backup_references");
         });
@@ -793,9 +796,6 @@ export async function restoreEncryptedBackup(
             "SELECT count(*) AS n FROM memory_collections",
           ))?.n ?? 0,
           entities: incoming.n,
-          observations: (await db.getFirstAsync<{ n: number }>(
-            "SELECT count(*) AS n FROM memory_observations",
-          ))?.n ?? 0,
         };
       } catch (error) {
         restoreFailed = true;

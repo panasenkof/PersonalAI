@@ -20,9 +20,6 @@ export type CollectionRecord = {
   sensitivity: MemorySensitivity; created_at: string; parent_id?: string | null;
 };
 /** Coordinates only. Text is re-read under the current profile on open. */
-export type EventSource = {
-  id:string;version:number;field:"text"|"body";startChar:number;endChar:number;
-};
 export type NoteRange = {startChar:number;endChar:number};
 export type SegmentSource = {attachmentId:string;extractionId:string;segmentId:string;sourceVersion:string};
 /** Retain coordinates only, both on a host response and after chat restore. */
@@ -34,7 +31,7 @@ export function segmentSource(value:unknown):SegmentSource|undefined {
       typeof sourceVersion==="string" && /^[0-9a-f]{64}$/.test(sourceVersion))
     return {attachmentId,extractionId,segmentId,sourceVersion};
 }
-export type NoteSource = {id:string;version:number;event?:EventSource;range?:NoteRange;segment?:SegmentSource};
+export type NoteSource = {id:string;version:number;range?:NoteRange;segment?:SegmentSource};
 export type EntityRecord = {
   id: string; collection_id: string; domain: string; schema_version: string;
   payload: Record<string, unknown>; title: string | null; record_status: RecordStatus;
@@ -60,15 +57,8 @@ export type MemoryHit = { entity: EntityRecord; chunk: string; score: number;
   /** Only verified relation→participant results carry a proof; plain FTS never does. */
   proof?: { relativeId: string; relationEvidenceId: string; participantEvidenceId: string; truncated: boolean };
 };
-export type ObservationRecord = {
-  id: string; entity_id: string; kind: string; payload: Record<string, unknown>;
-  occurred_at: string; created_at: string; sensitivity: RecordSensitivity;
-  valid_from: string | null; valid_until: string | null;
-  source_kind: string | null; source_ref: string | null; confidence: number | null;
-  record_version: number;
-};
 export type RevisionRecord = {
-  id: string; record_type: "entity" | "observation"; record_id: string;
+  id: string; record_type: "entity"; record_id: string;
   version: number; reason: string; actor_kind: string;
   before_state: Record<string, unknown>; after_state: Record<string, unknown>;
   created_at: string;
@@ -82,11 +72,6 @@ export type NewEntity = {
   kind?: MemoryKind;
   /** When the fact starts to hold, e.g. the date of an event (ISO). */
   valid_from?: string | null;
-};
-export type NewObservation = {
-  entity_id: string; kind: string; payload: Record<string, unknown>;
-  occurred_at: string; sensitivity?: RecordSensitivity;
-  source_kind?: string | null; source_ref?: string | null;
 };
 export interface MemoryRepository {
   listCollections(): Promise<CollectionRecord[]>;
@@ -102,10 +87,6 @@ export interface MemoryRepository {
   createEntity(item: NewEntity): Promise<EntityRecord>;
   reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string): Promise<EntityRecord>;
   setEntityStatus(id: string, expectedVersion: number, status: "active" | "archived"): Promise<EntityRecord>;
-  observation(id: string): Promise<ObservationRecord | null>;
-  observations(entityId: string, scope?:"standard"): Promise<ObservationRecord[]>;
-  createObservation(item: NewObservation): Promise<ObservationRecord>;
-  reviseObservation(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string): Promise<ObservationRecord>;
   /** User-facing typed memory workflow, never a blind LLM approval path. */
   stageTypedTemporalFact(candidate: TemporalClaimCandidate): Promise<TemporalStagedReview>;
   temporalReviewInbox(query: TemporalInboxQuery): Promise<TemporalInboxPage>;

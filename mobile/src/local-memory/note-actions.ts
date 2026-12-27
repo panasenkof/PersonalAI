@@ -149,13 +149,12 @@ export async function changeNotes(db: SQL, action: NoteAction, selection: NoteSe
       if (rows.some(r => r.domain !== 'notes'))
         throw new MemoryConflictError('merge_only_notes');
       // A superseded source loses its active search/identity. Never silently
-      // strand personal relations, observations, temporal claims or evidence
+      // strand personal relations, temporal claims or evidence
       // under that now-hidden identity. Remapping those requires independent
       // user review, not automatic merge or an alternative relation writer.
       const hasSourceDependencies = `
         SELECT 1 AS linked FROM memory_entities e WHERE e.id=? AND (
-          EXISTS(SELECT 1 FROM memory_observations o WHERE o.entity_id=e.id)
-          OR EXISTS(SELECT 1 FROM memory_aliases a WHERE a.entity_id=e.id)
+          EXISTS(SELECT 1 FROM memory_aliases a WHERE a.entity_id=e.id)
           OR EXISTS(SELECT 1 FROM memory_index_terms t WHERE t.entity_id=e.id AND t.source='user')
           OR EXISTS(SELECT 1 FROM memory_cleanup_preferences p
              WHERE p.entity_id=e.id AND p.guard IN ('pinned','never_suggest'))

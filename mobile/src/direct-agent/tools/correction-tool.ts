@@ -53,9 +53,9 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   }
   function searched(note:MemorySnippet) {
     // A person's record may hold nothing but the name. It has no text to quote, but may get another name.
-    if(!note.event && note.version && !note.body.trim() && options.previewCorrection && options.verifyNotes)
+    if(note.version && !note.body.trim() && options.previewCorrection && options.verifyNotes)
       passages.push({id:note.id,version:note.version,offset:0,content:""});
-    if(!note.event && note.version && (!note.excerptOnly || note.excerptStartChar!=null))
+    if(note.version && (!note.excerptOnly || note.excerptStartChar!=null))
       remember(note.id,note.version,note.excerptStartChar??0,note.body,
         note.excerptOnly ? undefined : noteReadOrigin({},[note.body]));
   }

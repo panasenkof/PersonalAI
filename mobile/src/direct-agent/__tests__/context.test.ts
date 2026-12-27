@@ -170,7 +170,6 @@ test("Event order preserves relevance on ties and for mixed or partial evidence"
   for(const other of [
     {...sameDay,noteEventDate:undefined}, {...sameDay,noteEventDate:"2026-02-29"},
     {...sameDay,excerptOnly:true},
-    {...sameDay,event:{id:"observation",version:1,field:"text" as const,startChar:0,endChar:1}},
   ]){
     expect(inEventOrder([latest,other,first])).toEqual([latest,other,first]);
   }

@@ -83,7 +83,7 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
     // Record tasks spend one more on the memory search.
     maxRequests: item.fixture === "read" || item.fixture === "move" ? 3 : 2,
     verifyNotes: async refs => {
-      if (refs.some(r => r.id !== syntheticNote.id || r.version !== syntheticNote.version || r.event || r.segment))
+      if (refs.some(r => r.id !== syntheticNote.id || r.version !== syntheticNote.version || r.segment))
         throw Error("ARCH3_UNEXPECTED_SOURCE");
     },
   };

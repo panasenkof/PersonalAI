@@ -34,7 +34,6 @@ async function seed(db:NodeSqlite,repo:SqliteMemoryRepository) {
     if(n.id==="D05")await repo.setEntityStatus(n.id,1,"archived");
     db.sqlite.prepare("UPDATE memory_entities SET created_at=?,updated_at=? WHERE id=?").run(n.created,n.created,n.id);
   }
-  await repo.createObservation({entity_id:"D04",kind:"note_event",occurred_at:"2026-03-01",payload:{text:"Петуния 5 мая"}});
   return hidden.id;
 }
 
@@ -321,7 +320,7 @@ async function measure(db:NodeSqlite) {
     nextTurn:next.error??next.metadataCoverage,dateArgs:filtered.error??filtered.metadataCoverage,
     savedCount,savedCoverage:coverage,scopeDelta,
     savedVsEvent:intersect(keys(saved),expected.gardenRecords),empty:missing.count,closed:denied.error,exclusions},
-    evidence:{eventInSearch:!!event[0]?.event,eventInParent:String(head.content).includes("Петуния"),
+    evidence:{eventInSearch:event[0]?.id==="D04",eventInParent:String(head.content).includes("Петуния"),
       pdf:pdf.readCoverage,pdfGapVisible:JSON.stringify(pdf).includes("missing_pages"),
       audio:audio.readCoverage,unreadFileVisible:JSON.stringify(audio).includes("source_unread_files"),spans,
       shown:keys(restored.memory??[]),dependencies:keys(restored.noteSources??[])},

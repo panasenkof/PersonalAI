@@ -374,7 +374,7 @@ test("GAP-2: ordinary inline links survive reload only with current-turn note de
     noteSources,articleReadReport:{kind:"cited_note_reads",selectedCount:entries.length,entries}}]}))!.rows[0];
   expect(read([source]).articleReadReport?.entries).toEqual([entry]);
   for(const refs of [undefined,[],[{...source,originRowId:"other"}],[{...source,version:5}],
-      [{...source,id:"another"}],[source,null],[{...source,event:{id:"event",version:2,field:"body",startChar:0,endChar:1}}]])
+      [{...source,id:"another"}],[source,null]])
     expect(read(refs).articleReadReport).toBeUndefined();
   for(const entries of [[{...entry,verifiedChars:4}],[entry,{...entry,selectedIndex:1}],
     [{...entry,status:"link_only"}],[{...entry,ranges:undefined}],[]])

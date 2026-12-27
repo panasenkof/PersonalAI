@@ -4,6 +4,7 @@ import * as SQLite from "expo-sqlite";
 import * as FileSystem from "expo-file-system/legacy";
 
 import { waitForUnlockedTransaction, withUnlockedTransaction } from "./transaction";
+import { foldEvents } from "./fold-events";
 import { OWN_MEMORY_COUNT_SQL } from "./sections";
 import { withBiometricPrompt } from "./authentication";
 import { MEMORY_KINDS, indexEntity, LEGACY_MIXED_TERMS, reindexAll } from "./search-index";
@@ -43,7 +44,7 @@ export function onLocalMemorySessionChange(listener: (unlocked: boolean) => void
 }
 export const localMemorySessionUnlocked = () => applicationSessionUnlocked;
 const requireApplicationSession = () => { if (!applicationSessionUnlocked) throw new Error("application_locked"); };
-export const LOCAL_MEMORY_SCHEMA_VERSION = 20;
+export const LOCAL_MEMORY_SCHEMA_VERSION = 21;
 const KIND_CHECK = `CHECK(kind IN (${MEMORY_KINDS.map(k => `'${k}'`).join(",")}))`;
 
 /** All memory (including full-text indexes, revisions, and WAL) is in SQLCipher. */
@@ -157,6 +158,7 @@ END;
 CREATE TABLE IF NOT EXISTS memory_received_shares (
   fingerprint TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES memory_entities(id) ON DELETE CASCADE
 );
+-- Retired by v21 (fold-events.ts): nothing reads or writes it, kept for the backup format.
 CREATE TABLE IF NOT EXISTS memory_observations (
   id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES memory_entities(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, payload_json TEXT NOT NULL, occurred_at TEXT NOT NULL,
@@ -687,6 +689,8 @@ async function initialize(profileId: string): Promise<SQLite.SQLiteDatabase> {
             WHERE json_valid(e.payload_json) AND (json_array_length(e.payload_json,'$.tags')>0 OR ${LEGACY_MIXED_TERMS})`);
           for (const row of affected) await indexEntity(tx,row.id);
         }
+        // v21 retires separate events: they become lines of their note.
+        await foldEvents(tx);
         await tx.execAsync(`PRAGMA user_version = ${LOCAL_MEMORY_SCHEMA_VERSION}`);
       });
     }

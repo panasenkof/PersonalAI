@@ -16,7 +16,6 @@ jest.mock("../../local-memory/source-retrieval",()=>({
   ...jest.requireActual("../../local-memory/source-retrieval"),
   readLocalApprovedSourceSegment:(...args:unknown[])=>mockSegment(...args),
 }));
-const mockObservation=jest.fn();
 const mockUnlocked=jest.fn(()=>true);
 let mockSession:(unlocked:boolean)=>void;
 const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
@@ -31,7 +30,7 @@ jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
   changeNotes:mockChange,undoNotes:mockUndo,
-  reviseEntity:mockRevise,observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:mockSection}],aliases:async()=>[],indexTerms:async()=>[]})}));
+  reviseEntity:mockRevise,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:mockSection}],aliases:async()=>[],indexTerms:async()=>[]})}));
 jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
 jest.mock("../../local-memory/sections",()=>({...jest.requireActual("../../local-memory/sections"),ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:mockSection}]}));
 jest.mock("../../components/BottomSheet",()=>({BottomSheet:({visible,children}:any)=>visible?children:null}));
@@ -119,27 +118,22 @@ test("a range from a chat opens at the checked version and never substitutes ano
   } finally {delete mockParams.eventSource;}
 });
 
-test.each(["version","owner","event","permission","range","lock"])("D04: %s invalidates the source before rendering note actions",async failure=>{
+test.each(["version","permission","range","lock"])("D04: %s invalidates the source before rendering note actions",async failure=>{
   (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
-  mockParams.eventSource={id:"n",version:failure==="version"?2:1,event:{
-    id:"o",version:1,field:"text",startChar:0,endChar:failure==="range"?99:13}};
-  mockObservation.mockResolvedValue({id:"o",entity_id:failure==="owner"?"other":"n",
-    record_version:failure==="event"?2:1,occurred_at:"2026-03-01",payload:{text:"Петуния 5 мая"}});
+  mockParams.eventSource={id:"n",version:failure==="version"?2:1,range:{startChar:1,endChar:failure==="range"?99:4}};
   mockCurrent.mockResolvedValue(failure!=="permission");
   mockUnlocked.mockReturnValue(failure!=="lock");
   try {
     const ui=render(<MemoryNoteScreen/>);
-    expect(await ui.findByText("Событие изменилось или больше недоступно.")).toBeTruthy();
+    expect(await ui.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
     expect(ui.queryByTestId("note-text")).toBeNull();
-    expect(ui.queryByText(/Петуния|Отпуск|Бронь/)).toBeNull();
+    expect(ui.queryByText(/Отпуск|Бронь/)).toBeNull();
   } finally {delete mockParams.eventSource;mockUnlocked.mockReturnValue(true);}
 });
 
-test.each([true,false])("D04: event access must remain uninterrupted up to rendering (%s)",async interrupted=>{
+test.each([true,false])("D04: source access must remain uninterrupted up to rendering (%s)",async interrupted=>{
   (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
-  mockParams.eventSource={id:"n",version:1,event:{id:"o",version:1,field:"text",startChar:0,endChar:13}};
-  mockObservation.mockResolvedValue({id:"o",entity_id:"n",record_version:1,occurred_at:"2026-03-01",
-    payload:{text:"Петуния 5 мая. Другая фраза"}});
+  mockParams.eventSource={id:"n",version:1,range:{startChar:1,endChar:4}};
   let allow!:(v:boolean)=>void;
   const gate=new Promise<boolean>(resolve=>{allow=resolve;});
   mockCurrent.mockClear().mockReturnValueOnce(gate);
@@ -150,13 +144,12 @@ test.each([true,false])("D04: event access must remain uninterrupted up to rende
     if (interrupted) act(()=>{mockSession(false);mockSession(true);});
     await act(async()=>allow(true));
     if(interrupted){
-      expect(await ui.findByText("Событие изменилось или больше недоступно.")).toBeTruthy();
+      expect(await ui.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
       expect(ui.queryByTestId("note-text")).toBeNull();
-      expect(ui.queryByText(/Петуния|Бронь|Отпуск/)).toBeNull();
+      expect(ui.queryByText(/Бронь|Отпуск/)).toBeNull();
       return;
     }
-    expect(await ui.findByText(/Событие.*01\.03\.2026.*Петуния 5 мая/)).toBeTruthy();
-    expect(ui.queryByText(/Другая фраза/)).toBeNull();
+    expect(await ui.findByText("Фрагмент из ответа · тпу")).toBeTruthy();
     expect(ui.getByTestId("note-text")).toBeTruthy();
   } finally {delete mockParams.eventSource;}
 });

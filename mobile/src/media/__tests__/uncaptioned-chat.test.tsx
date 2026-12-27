@@ -143,12 +143,12 @@ test("the model's private mark is shown before saving and the owner has the last
   expect(onPrivate).toHaveBeenCalledWith("d",false);
 });
 
-test("D04: a parent report keeps the event link and every checked version on navigation",()=>{
+test("D04: a parent report keeps the passage link and every checked version on navigation",()=>{
   const open=jest.fn();
-  const event={id:"e",version:2,field:"text" as const,startChar:0,endChar:13};
+  const range={startChar:0,endChar:13};
   const props:React.ComponentProps<typeof ChatRowView>={
     t,item:{id:"row",viewKey:"row",role:"assistant",text:"Два основания",
-      memory:[{id:"n",title:"Окно",version:3,event,via:"assistant"},
+      memory:[{id:"a",title:"Окно",version:3,range,via:"assistant"},
         {id:"b",title:"Полив",version:5,via:"assistant"},
         {id:"c",title:"Капельница",version:7,range:{startChar:1,endChar:4},via:"assistant"}],
       articleReadReport:{kind:"selected_saved_note_reads",selectedCount:1,
@@ -159,7 +159,7 @@ test("D04: a parent report keeps the event link and every checked version on nav
   };
   const ui=render(<ChatRowView {...props}/>);
   fireEvent.press(ui.getByLabelText("Открыть запись Окно"));
-  expect(open).toHaveBeenLastCalledWith("n",undefined,{id:"n",version:3,event});
+  expect(open).toHaveBeenLastCalledWith("a",undefined,{id:"a",version:3,range});
   fireEvent.press(ui.getByLabelText("Открыть запись Полив"));
   expect(open).toHaveBeenLastCalledWith("b",undefined,{id:"b",version:5});
   fireEvent.press(ui.getByText("Ещё источники (1)"));
