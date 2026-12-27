@@ -21,7 +21,7 @@ export function ChatComposer({
   normalizationNormalized, normalizationAlternate, canSend, settings,
   folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
-  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
+  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onDownloads, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
 }: {
   t: ReturnType<typeof useTheme>;
@@ -59,6 +59,7 @@ export function ChatComposer({
   onVoiceChange: (value: string) => void;
   onVoiceError: (message: string) => void;
   onVoiceSetup: () => void;
+  onDownloads: () => void;
   onVoiceBegin: () => void;
   onVoicePhaseChange: (phase: NebulaVoicePhase) => void;
   onToggleNormalization: () => void;
@@ -80,7 +81,7 @@ export function ChatComposer({
       </Text> : null}
       {failedFiles.length ? <ChatAttachmentIssues issues={failedFiles}
         disabled={!ready || busy || cameraBusy || pickingAttachment || dictating}
-        onImportFile={onImportFile} onVoiceSetup={onVoiceSetup} onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
+        onImportFile={onImportFile} onDownloads={onDownloads} onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
       {attachments?.length ? <>
         <ChatAttachmentList folderFor={folderFor} files={attachments} disabled={busy || cameraBusy || pickingAttachment}
           onPreview={onPreview}

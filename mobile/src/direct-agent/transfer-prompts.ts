@@ -5,9 +5,8 @@ import * as SecureStore from "expo-secure-store";
  * never widens access, so closed notes, disabled web search and AppLock keep
  * their own checks. Like the other send consents, it is not in the backup. */
 export type TransferPrompts = "all" | "sensitive" | "none";
-/** `original` is a saved file sent to a service; `reading` stays on the phone. */
-export type TransferKind = "photo" | "web" | "document" | "audio" | "original" | "reading" | "inbox" | "section";
-const SENSITIVE: readonly TransferKind[] = ["photo", "document", "audio", "original", "inbox"];
+export type TransferKind = "photo" | "web" | "document" | "audio" | "inbox" | "section";
+const SENSITIVE: readonly TransferKind[] = ["photo", "document", "audio", "inbox"];
 
 const key = (profile: string) => {
   if (!/^[a-zA-Z0-9_-]{1,120}$/.test(profile)) throw new Error("invalid_local_profile");

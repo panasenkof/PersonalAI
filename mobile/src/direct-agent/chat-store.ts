@@ -498,7 +498,7 @@ export class DirectChatStore {
     this.update(id,{busy:true,webSent:undefined,accepting:"original",progress:"Проверяю лимит обращений…"});
     let accepted = false;
     let admissionError = "Не удалось прочитать лимит обращений к LLM. Откройте Настройки → Работа ИИ и сохраните лимит.";
-    const host = hostOf(settings.baseUrl || "https://api.openai.com/v1");
+    const host = hostOf(settings.baseUrl);
     trace("turn.start", { provider: settings.provider, model: settings.model, host, promptChars: prompt.length,
       historyTurns: history.length, previousSources: previousSources.length }, { prompt });
     trace("turn.history", historyEvidence(submitted.rows, history));

@@ -30,7 +30,7 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
     onCancelAttachmentPreparation:noop,onPickAttachment:noop,onDismissFailure:noop,
     onPreview:preview,onRemoveAttachment:remove,onQuestionChange:noop,onClearQuestion:noop,
     onFocusChange:noop,onCaptureCamera:noop,onVoiceChange:noop,onVoiceError:noop,
-    onVoiceSetup:noop,onVoiceBegin:noop,onVoicePhaseChange:noop,onToggleNormalization:noop,
+    onVoiceSetup:noop,onDownloads:noop,onVoiceBegin:noop,onVoicePhaseChange:noop,onToggleNormalization:noop,
     settings:{...testModel,model:"test-model",apiKey:"",webSearchKey:""},onSendOrStop:send,
   };
   const ui=render(<ChatComposer {...props}/>);

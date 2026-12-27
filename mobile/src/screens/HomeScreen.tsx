@@ -48,7 +48,7 @@ import { NebulaHomeThemeProvider, useTheme } from "../theme";
 import { useDraftNormalization } from "../direct-agent/use-draft-normalization";
 import { prepareAssistantReplyNote } from "../direct-agent/chat-response-note";
 import { planDialogueSummary, type DialogueSummaryScope } from "../direct-agent/dialogue-summary";
-const SEARCH_SERVICE = {deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily", builtin:"OpenAI"};
+const SEARCH_SERVICE = {deepseek:"DeepSeek", yandex:"Яндекс", tavily:"Tavily"};
 
 export function HomeScreen() {
   return <NebulaHomeThemeProvider><NebulaHomeContent /></NebulaHomeThemeProvider>;
@@ -555,7 +555,8 @@ function NebulaHomeContent() {
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}
-      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "offline" }); }}
+      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "voice" }); }}
+      onDownloads={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "offline" }); }}
       onVoiceBegin={() => { normalization.reset(); setNotice(""); }}
       onVoicePhaseChange={setVoicePhase}
       onToggleNormalization={() => { void normalization.toggle(settings); }}
