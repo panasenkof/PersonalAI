@@ -4,7 +4,7 @@ import { requireOptionalNativeModule } from "expo-modules-core";
 /** Google ML Kit on the phone. The system owns the model, so it is downloaded
  * from here but cannot be deleted from here. */
 type Native = { status(): Promise<string>; download(): Promise<void>; transcribe(uri: string): Promise<string>; cancel(): void };
-export type GoogleSpeechStatus = { state: "checking" | "absent" | "downloading" | "ready" | "unsupported"; error: string };
+export type GoogleSpeechStatus = { state: "checking" | "absent" | "downloading" | "ready" | "unsupported"; error: string; upgradeAvailable?: boolean };
 
 let status: GoogleSpeechStatus = { state: "checking", error: "" };
 const listeners = new Set<() => void>();
@@ -16,7 +16,8 @@ export async function refreshGoogleSpeech(): Promise<GoogleSpeechStatus> {
   if (status.state === "downloading") return status;
   const found = await native()?.status().catch(() => "unsupported");
   if (status.state as string !== "downloading")
-    publish({ state: found === "available" ? "ready" : found === "absent" ? "absent" : "unsupported", error: status.error });
+    publish(found === "upgrade" ? { state: "ready", upgradeAvailable: true, error: status.error } :
+      { state: found === "available" ? "ready" : found === "absent" ? "absent" : "unsupported", error: status.error });
   return status;
 }
 export async function downloadGoogleSpeech(): Promise<void> {
@@ -49,7 +50,7 @@ export async function transcribeWithGoogle(uri: string, signal?: AbortSignal): P
   try {
     const text = (await module.transcribe(uri)).trim();
     check();
-    if (!text) throw new Error("В записи не найдена речь.");
+    if (!text) throw Object.assign(new Error("Google не вернул текст."), { code: "E_SPEECH_EMPTY" });
     return text;
   } finally { signal?.removeEventListener("abort", stop); }
 }

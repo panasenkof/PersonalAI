@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Build
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.common.audio.AudioSource
 import com.google.mlkit.genai.speechrecognition.SpeechRecognition
 import com.google.mlkit.genai.speechrecognition.SpeechRecognizer
@@ -28,6 +29,7 @@ import kotlinx.coroutines.currentCoroutineContext
 class PersaiSpeechFileModule : Module() {
   private companion object {
     const val AVAILABLE = "available"
+    const val UPGRADE = "upgrade"
     const val ABSENT = "absent"
     const val UNSUPPORTED = "unsupported"
     val MODES = listOf(SpeechRecognizerOptions.Mode.MODE_ADVANCED, SpeechRecognizerOptions.Mode.MODE_BASIC)
@@ -84,9 +86,13 @@ class PersaiSpeechFileModule : Module() {
     Name("PersaiSpeechFile")
 
     AsyncFunction("status") Coroutine { ->
-      when (preferred()?.second) {
-        null -> UNSUPPORTED
-        FeatureStatus.AVAILABLE -> AVAILABLE
+      // An optional advanced download must not hide a working basic model.
+      val choice = preferred()
+      when {
+        choice == null -> UNSUPPORTED
+        choice.second == FeatureStatus.AVAILABLE -> AVAILABLE
+        choice.first == SpeechRecognizerOptions.Mode.MODE_ADVANCED &&
+          statusOf(SpeechRecognizerOptions.Mode.MODE_BASIC) == FeatureStatus.AVAILABLE -> UPGRADE
         else -> ABSENT
       }
     }
@@ -112,19 +118,26 @@ class PersaiSpeechFileModule : Module() {
         val mode = ready() ?: throw CodedException("E_SPEECH_ABSENT", "The speech model is not downloaded", null)
         val context = appContext.reactContext ?: throw CodedException("E_SPEECH_CONTEXT", "The app is closing", null)
         val recognizer = client(mode)
-        val source = AudioSource.fromUri(context, Uri.parse(uri))
         val parts = mutableListOf<String>()
         try {
-          recognizer.startRecognition(speechRecognizerRequest { audioSource = source }).collect { response ->
-            when (response) {
-              is SpeechRecognizerResponse.FinalTextResponse -> response.text.trim().takeIf { it.isNotEmpty() }?.let(parts::add)
-              // A half-read recording must never look like a whole one.
-              is SpeechRecognizerResponse.ErrorResponse -> throw CodedException("E_SPEECH_FILE", "Could not read the recording", response.e)
-              else -> Unit
+          AudioSource.fromUri(context, Uri.parse(uri)).use { source ->
+            recognizer.startRecognition(speechRecognizerRequest { audioSource = source }).collect { response ->
+              when (response) {
+                is SpeechRecognizerResponse.FinalTextResponse -> response.text.trim().takeIf { it.isNotEmpty() }?.let(parts::add)
+                // Discard any partial transcript on failure.
+                is SpeechRecognizerResponse.ErrorResponse -> throw response.e
+                else -> Unit
+              }
             }
           }
+        } catch (e: GenAiException) {
+          // The native message may contain the private URI. Only pass the SDK code.
+          throw CodedException("E_SPEECH_MLKIT_${e.errorCode}", "Recognition failed", null)
+        } catch (e: java.io.IOException) {
+          throw CodedException("E_SPEECH_INPUT", "Cannot read audio", null)
+        } catch (e: IllegalArgumentException) {
+          throw CodedException("E_SPEECH_INPUT", "Invalid audio input", null)
         } finally {
-          source.close()
           recognizer.close()
         }
         parts.joinToString(" ")

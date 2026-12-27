@@ -30,6 +30,13 @@ test("a file can only be read by a reader of its kind", () => {
   expect(validProducer("text", service)).toBe(false);
 });
 
+test("Google diagnostics are not stored in the extraction or in the searchable text", () => {
+  const result = { ...read(voice, WHISPER), speechNotice: "Сервис распознавания Google занят." };
+  expect(checkedRecognitions([voice], [result])).toEqual([
+    { index: 0, status: "success", text: "Текст", producer: WHISPER },
+  ]);
+});
+
 test("times belong to audio and pages to documents, both in order", () => {
   const bad = (file: typeof photo, producer: string, segments: FileRecognition["segments"]) =>
     expect(() => checkedRecognitions([file], [read(file, producer, { segments })])).toThrow("invalid_recognition_segments");
