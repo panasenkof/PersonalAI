@@ -748,6 +748,7 @@ test("a rejected correction names one cause, and only the code reaches the diagn
     [{original:"Олег"},"quote_repeated"],
     [{replacement:"я".repeat(401)},"too_long"],
     [{newTitle:"я".repeat(161)},"too_long"],
+    [{newName:"я".repeat(81)},"too_long"],
     [{kind:"transition",replacement:"Заплатил 14 200"},"owner_sentence_not_found"],
     [{original:null},"invalid_arguments"],
     [{original:null,replacement:null},"invalid_arguments"],
@@ -757,7 +758,23 @@ test("a rejected correction names one cause, and only the code reaches the diagn
   rejected="no_title";
   expect(await catalog.run("propose_note_correction",{...base,original:null,replacement:null,newTitle:"ТО — 14 200"}))
     .toMatchObject({reason:"no_title"});
+  rejected="name_taken";
+  expect(await catalog.run("propose_note_correction",{...base,original:null,replacement:null,newName:"Санёк"}))
+    .toMatchObject({reason:"name_taken"});
   const log=diagnostic.mock.calls.filter(([event])=>event==="tool.outcome_verified");
   expect(log.map(([,data])=>data.reason)).toContain("owner_sentence_not_found");
   expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/12 400|14 200|Олег/);
+});
+
+test("a person's record without text can still get another name",async()=>{
+  const ref={id:"p",version:1,title:"Александр",body:""};
+  const previewCorrection=jest.fn(async (request:object)=>({title:"Александр",sources:[{id:"p",version:1}],
+    change:{id:"p",version:1,collectionId:"c",alias:"Санёк",request}}));
+  const catalog=createToolCatalog({settings,prompt:"Санёк приедет в пятницу",history:[],lookup:jest.fn(async()=>[ref]),propose:jest.fn(),
+    verifyNotes:jest.fn(),previewCorrection:previewCorrection as never},[]);
+  await catalog.run("search_local_notes",{query:"Александр"});
+  catalog.forRequest(9);
+  const result=await catalog.run("propose_note_correction",{id:"p",version:1,kind:"error",original:null,replacement:null,newTitle:null,newName:"Санёк"});
+  expect(result).not.toHaveProperty("error");
+  expect(previewCorrection.mock.calls[0][0]).toEqual({id:"p",version:1,newName:"Санёк"});
 });

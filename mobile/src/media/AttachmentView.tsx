@@ -8,7 +8,7 @@ import { File } from "expo-file-system";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useApplicationVisible } from "../security/visibility";
 import { useTheme } from "../theme";
-import { nebulaRadii, nebulaSpacing, nebulaTouch } from "../design/nebula/tokens";
+import { nebulaRadii, nebulaSpacing, nebulaTouch, nebulaTypography } from "../design/nebula/tokens";
 import { NebulaAction } from "../design/nebula/components";
 import { attachmentsForEntity, materializeAttachment } from "./attachments";
 import { localExtractionEvidence } from "../local-memory/extractions";
@@ -17,7 +17,6 @@ import type { ExtractionEvidence } from "../local-memory/extractions";
 import type { Attachment } from "./attachments";
 import { attachmentSourceIndex } from "./batch-recognition";
 import { pdfCoverageMessage } from "./pdf-pages";
-import type { VerifiedOriginalLocator } from "../local-memory/types";
 import { attachmentKindLabel, attachmentPreviewKind, readableAttachmentSize } from "./attachmentPresentation";
 import type { AttachmentPreviewKind } from "./attachmentPresentation";
 
@@ -268,7 +267,7 @@ function readingDetails(payload:Record<string,unknown>, file:Attachment) {
       extractedPageCount:row.extracted_page_count,totalPageCount:row.total_page_count},"result");
 }
 
-export function AttachmentView({ profile, entityId, payload, reading, verifiedOriginal, photoAttachmentId, onRecognize, collapsedByDefault = false }: { payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; verifiedOriginal?: VerifiedOriginalLocator; photoAttachmentId?: string; collapsedByDefault?: boolean }) {
+export function AttachmentView({ profile, entityId, payload, reading, photoAttachmentId, onRecognize }: { payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; photoAttachmentId?: string }) {
   const t = useTheme();
   const focused = useIsFocused();
   const appVisible = useApplicationVisible();
@@ -276,62 +275,47 @@ export function AttachmentView({ profile, entityId, payload, reading, verifiedOr
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [allShown, setAllShown] = useState(false);
-  const [rowsExpanded, setRowsExpanded] = useState(!collapsedByDefault);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    setOpenId(null); setAllShown(false); setRowsExpanded(!collapsedByDefault); setAttachments([]); setError(""); setLoading(true);
+    setOpenId(null); setAllShown(false); setAttachments([]); setError(""); setLoading(true);
     void attachmentsForEntity(profile, entityId)
       .then(items => { if (alive) setAttachments(items); })
       .catch(e => { if (alive) setError(memoryErrorMessage(e)); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [profile, entityId, retry, collapsedByDefault]);
+  }, [profile, entityId, retry]);
 
-  // A search-proven source may display ONLY the original that the proof returned.
-  // Missing/stale metadata never silently falls back to other note attachments.
-  const scoped = verifiedOriginal ? attachments.filter(item =>
-    item.id === verifiedOriginal.attachmentId &&
-    item.entity_id === verifiedOriginal.recordId &&
-    item.entity_id === entityId) : photoAttachmentId ? attachments.filter(item => item.id === photoAttachmentId && item.entity_id === entityId) : attachments;
-  const missingVerified = Boolean((verifiedOriginal || photoAttachmentId) && !loading && !error && scoped.length !== 1);
-  // A proven original always has its exact one-item scope. Ordinary notes start
+  // A photo opened from an answer shows only that original and never falls back to another.
+  const scoped = photoAttachmentId ? attachments.filter(item => item.id === photoAttachmentId && item.entity_id === entityId) : attachments;
+  const missingPhoto = Boolean(photoAttachmentId && !loading && !error && scoped.length !== 1);
+  // Notes start
   // with two compact file rows; disclosure never fetches or decrypts anything.
-  const hasMore = !verifiedOriginal && !photoAttachmentId && scoped.length > 2;
+  const hasMore = !photoAttachmentId && scoped.length > 2;
   const listed = hasMore && !allShown ? scoped.slice(0, 2) : scoped;
   // Background, navigation away and app lock immediately disable all previews.
   useEffect(() => { if (!visible) setOpenId(null); }, [visible]);
-  useEffect(() => { setOpenId(null); }, [verifiedOriginal?.attachmentId, verifiedOriginal?.recordVersion]);
 
-  if (!loading && !error && scoped.length === 0 && !verifiedOriginal && !photoAttachmentId) return null;
+  if (!loading && !error && scoped.length === 0 && !photoAttachmentId) return null;
   return <View style={{ gap: nebulaSpacing.sm }}>
-    {collapsedByDefault && !missingVerified ? <Pressable testID="note-attachment-details" accessibilityRole="button"
-      accessibilityLabel={rowsExpanded ? "Скрыть сведения о вложениях" : "Показать оригиналы и распознавание"}
-      accessibilityState={{ expanded: rowsExpanded }} onPress={() => { setRowsExpanded(v => !v); setOpenId(null); }}
-      style={{ flexDirection: "row", alignItems: "center", minHeight: nebulaTouch.minimum, gap: nebulaSpacing.sm, paddingHorizontal: nebulaSpacing.sm, borderRadius: nebulaRadii.field, backgroundColor: t.soft }}>
-      <Feather name="paperclip" size={19} color={t.secondary} />
-      <Text style={{ flex: 1, color: t.secondary, fontWeight: "600" }}>Оригиналы{scoped.length ? " · " + scoped.length : ""}</Text>
-      <Feather name={rowsExpanded ? "chevron-up" : "chevron-down"} size={21} color={t.secondary} />
-    </Pressable> : <Text accessibilityRole="header" style={{ color: t.text, fontSize: 18, fontWeight: "700" }}>Вложения{scoped.length ? " · " + scoped.length : ""}</Text>}
-    {reading ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Сохранено. Читаю вложения…</Text> :
-      !rowsExpanded && payload && scoped.some(a=>readingDetails(payload,a)) ?
-        <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Не всё удалось прочитать. Откройте оригиналы для проверки.</Text> : null}
+    <Text accessibilityRole="header" style={{ color: t.muted, ...nebulaTypography.label }}>Файлы{scoped.length ? " · " + scoped.length : ""}</Text>
+    {reading ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Сохранено. Читаю вложения…</Text> : null}
     {loading ? <Text style={{ color: t.muted }}>Загружаю список вложений…</Text> : null}
     {error ? <>
       <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text>
       <NebulaAction icon="refresh-cw" label="Повторить загрузку" size="compact"
         accessibilityLabel="Повторить загрузку вложений" onPress={() => setRetry(x => x + 1)} />
     </> : null}
-    {missingVerified ? <Text accessibilityRole="alert" style={{ color: t.err }}>Источник изменён или недоступен. Повторите поиск.</Text> : null}
-    {rowsExpanded ? listed.map(attachment => <OneAttachment key={attachment.id} onRecognize={onRecognize} profile={profile} attachment={attachment} verified={verifiedOriginal}
+    {missingPhoto ? <Text accessibilityRole="alert" style={{ color: t.err }}>Источник изменён или недоступен. Повторите поиск.</Text> : null}
+    {listed.map(attachment => <OneAttachment key={attachment.id} onRecognize={onRecognize} profile={profile} attachment={attachment}
       detail={payload && !reading ? readingDetails(payload,attachment) : undefined}
       position={duplicatePosition(payload,attachment)}
       expanded={visible && (openId === attachment.id || (openId === null && attachment.id === photoAttachmentId))} visible={visible}
-      onToggle={() => setOpenId(id => id === attachment.id || (id === null && attachment.id === photoAttachmentId) ? "" : attachment.id)} />) : null}
-    {rowsExpanded && hasMore ? <NebulaAction size="compact" testID="note-attachments-expand"
+      onToggle={() => setOpenId(id => id === attachment.id || (id === null && attachment.id === photoAttachmentId) ? "" : attachment.id)} />)}
+    {hasMore ? <NebulaAction size="compact" testID="note-attachments-expand"
       icon={allShown ? "chevron-up" : "layers"}
       label={allShown ? "Свернуть вложения" : `Показать остальные · ${scoped.length - 2}`}
       onPress={() => {
@@ -343,13 +327,12 @@ export function AttachmentView({ profile, entityId, payload, reading, verifiedOr
   </View>;
 }
 
-function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle, verified, onRecognize }: {
+function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle, onRecognize }: {
   profile: string;
   attachment: Attachment;
   detail?: string;
   position: number;
   onRecognize?: (attachment: Attachment) => void;
-  verified?: VerifiedOriginalLocator;
   expanded: boolean;
   visible: boolean;
   onToggle: () => void;
@@ -380,7 +363,7 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
     setLoading(active);
     if (active) {
       setError("");
-      void materializeAttachment(profile, attachment, controller.signal, verified)
+      void materializeAttachment(profile, attachment, controller.signal)
         .then(value => {
           temporary = value;
           if (alive && !controller.signal.aborted) setUri(value);
@@ -394,38 +377,40 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
       controller.abort();
       if (temporary) deleteTemporary(temporary);
     };
-  }, [active, attachment, profile, attempt, verified]);
+  }, [active, attachment, profile, attempt]);
 
-  const action = kind === "image" ? "Открыть фото" : kind === "audio" ? "Прослушать аудио" : kind === "document" ? "Открыть PDF" : "Открыть видео";
-  return <View style={{ padding: nebulaSpacing.md, gap: nebulaSpacing.sm, borderWidth: 1, borderColor: t.line,
-    backgroundColor: t.panel, borderRadius: nebulaRadii.card }}>
-    <Text style={{ color: t.text, fontWeight: "700" }} numberOfLines={3}>{position>0 ? "Файл "+position+" · " : ""}{attachment.name}</Text>
-    {detail ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>{detail}</Text> : null}
-    <Text style={{ color: t.muted }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}{reader ? " · Прочитано " + reader : ""}</Text>
-    {supported ? <Pressable accessibilityRole="button" accessibilityLabel={action + " " + attachment.name}
-      accessibilityState={{ expanded }} onPress={() => {
-        if (expanded && error) { setAttempt(n => n + 1); return; }
-        onToggle();
-      }} style={({ pressed }) => ({
-        alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: nebulaSpacing.xs,
-        minHeight: nebulaTouch.minimum, minWidth: nebulaTouch.minimum,
-        paddingHorizontal: nebulaSpacing.md, borderWidth: 1, borderColor: t.line,
-        borderRadius: nebulaRadii.field, backgroundColor: t.soft, opacity: pressed ? .8 : 1,
+  const action = kind === "image" ? "Открыть фото" : kind === "audio" ? "Прослушать аудио" : kind === "document" ? "Открыть PDF" : kind === "video" ? "Открыть видео" : "Открыть файл";
+  return <View style={{ borderWidth: 1, borderColor: t.line, backgroundColor: t.panel, borderRadius: nebulaRadii.card }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={action + " " + attachment.name}
+      accessibilityState={{ expanded }} onPress={onToggle} style={({ pressed }) => ({
+        flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm, minHeight: nebulaTouch.minimum,
+        padding: nebulaSpacing.sm, opacity: pressed ? .8 : 1,
       })}>
-      <Feather name={expanded ? "chevron-up" : kind === "audio" ? "play-circle" :
-        kind === "image" ? "image" : kind === "document" ? "file-text" : "video"}
-        color={t.secondary} size={19} />
-      <Text style={{ color: t.secondary, fontWeight: "700" }}>{expanded ? error ? "Повторить просмотр" : "Закрыть просмотр" : action}</Text>
-    </Pressable> : <Text style={{ color: t.muted }}>Оригинал сохранён в зашифрованной памяти. Встроенный просмотр этого формата пока не поддерживается.</Text>}
-    {onRecognize ? <NebulaAction icon="refresh-cw" label="Распознать заново" size="compact"
-      accessibilityLabel={"Распознать заново " + (position>0 ? "файл "+position+" " : "") + attachment.name} onPress={() => onRecognize(attachment)} /> : null}
-    {active && loading ? <Text style={{ color: t.muted }}>Подготавливаю защищённый просмотр…</Text> : null}
-    {active && uri && !loading && !error ? kind === "image" ? <Image accessibilityLabel={"Просмотр изображения " + attachment.name}
-      source={{ uri }} resizeMode="contain" onError={() => setError("Не удалось показать изображение. Оригинал сохранён.")}
-      style={{ width: "100%", height: 280, borderRadius: nebulaRadii.field }} />
-      : kind === "audio" ? <AudioPreview uri={uri} profile={profile} attachment={attachment} onError={setError} />
-      : kind === "video" ? <VideoPreview uri={uri} onError={setError} />
-      : kind === "document" ? <View style={{ gap: nebulaSpacing.md }}><PdfOriginalPages uri={uri} /><PdfTextPreview profile={profile} attachment={attachment} ready={active && Boolean(uri)} /></View> : null : null}
-    {active && error ? <><Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text><Text style={{ color: t.muted }}>Для повторной попытки нажмите «Повторить просмотр».</Text></> : null}
+      <Feather name={kind === "audio" ? "play-circle" : kind === "image" ? "image" : kind === "video" ? "video" : "file-text"}
+        color={t.secondary} size={20} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={{ color: t.text, fontWeight: "600" }} numberOfLines={2}>{position>0 ? "Файл "+position+" · " : ""}{attachment.name}</Text>
+        {detail ? <Text accessibilityLiveRegion="polite" style={{color:t.muted, ...nebulaTypography.label}}>{detail}</Text> : null}
+      </View>
+      <Feather name={expanded ? "chevron-up" : "chevron-down"} color={t.secondary} size={20} />
+    </Pressable>
+    {expanded ? <View style={{ paddingHorizontal: nebulaSpacing.sm, paddingBottom: nebulaSpacing.sm, gap: nebulaSpacing.sm }}>
+      <Text style={{ color: t.muted, ...nebulaTypography.label }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}{reader ? " · Прочитано " + reader : ""}</Text>
+      {!supported ? <Text style={{ color: t.muted }}>Оригинал сохранён в зашифрованной памяти. Встроенный просмотр этого формата пока не поддерживается.</Text> : null}
+      {active && loading ? <Text style={{ color: t.muted }}>Подготавливаю защищённый просмотр…</Text> : null}
+      {active && uri && !loading && !error ? kind === "image" ? <Image accessibilityLabel={"Просмотр изображения " + attachment.name}
+        source={{ uri }} resizeMode="contain" onError={() => setError("Не удалось показать изображение. Оригинал сохранён.")}
+        style={{ width: "100%", height: 280, borderRadius: nebulaRadii.field }} />
+        : kind === "audio" ? <AudioPreview uri={uri} profile={profile} attachment={attachment} onError={setError} />
+        : kind === "video" ? <VideoPreview uri={uri} onError={setError} />
+        : kind === "document" ? <View style={{ gap: nebulaSpacing.md }}><PdfOriginalPages uri={uri} /><PdfTextPreview profile={profile} attachment={attachment} ready={active && Boolean(uri)} /></View> : null : null}
+      {active && error ? <>
+        <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text>
+        <NebulaAction icon="refresh-cw" label="Повторить просмотр" size="compact"
+          accessibilityLabel={"Повторить просмотр " + attachment.name} onPress={() => setAttempt(n => n + 1)} />
+      </> : null}
+      {onRecognize ? <NebulaAction icon="refresh-cw" label="Распознать заново" size="compact"
+        accessibilityLabel={"Распознать заново " + (position>0 ? "файл "+position+" " : "") + attachment.name} onPress={() => onRecognize(attachment)} /> : null}
+    </View> : null}
   </View>;
 }

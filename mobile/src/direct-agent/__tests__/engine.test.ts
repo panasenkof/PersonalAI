@@ -327,7 +327,7 @@ test("legacy tool names still work, model-selected destinations are ignored", as
   await start({}, request, { propose });
   expect(propose).toHaveBeenCalledWith({ title: "Аня", body: "Сестра, день рождения 3 мая" });
   const tool = JSON.parse(request.mock.calls[0][1].body).tools.find((t: any) => t.function.name === "draft_memory_fact").function;
-  expect(tool.parameters.required).toEqual(["title", "body", "copyFrom", "copyTo", "kind", "person", "date", "private"]);
+  expect(tool.parameters.required).toEqual(["title", "body", "copyFrom", "copyTo", "kind", "person", "personAlias", "date", "private"]);
   expect(tool.parameters.properties.kind.enum).not.toContain("document");
   expect(tool.parameters.properties.section).toBeUndefined();
   const system = JSON.parse(request.mock.calls[0][1].body).messages[0].content;
@@ -596,7 +596,6 @@ test("declining a proposed search is final for this answer, including repeated t
 
 test.each([
   {prompt:"Какие изменения в афише?",maxRequests:1},
-  {prompt:"Определи тему",contextOnly:true},
 ])("do not offer a search when it cannot be answered: $prompt", async extra => {
   const confirmWeb = jest.fn(async () => true);
   const request = jest.fn().mockResolvedValue(final());

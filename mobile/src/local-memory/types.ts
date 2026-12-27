@@ -67,10 +67,6 @@ export type ObservationRecord = {
   source_kind: string | null; source_ref: string | null; confidence: number | null;
   record_version: number;
 };
-export type RelationRecord = {
-  id: string; source_entity_id: string; target_entity_id: string; kind: string;
-  source_kind: string | null; source_ref: string | null; created_at: string;
-};
 export type RevisionRecord = {
   id: string; record_type: "entity" | "observation"; record_id: string;
   version: number; reason: string; actor_kind: string;
@@ -139,10 +135,8 @@ export interface MemoryRepository {
   confirmedRelativeConversationPaths(query: {
     ownerPersonId: string; relationKind: DirectPersonRelation;
   }): Promise<RelativeConversationResult>;
-  linkEntities(sourceId: string, targetId: string, kind: string): Promise<RelationRecord>;
-  relationsForEntity(id: string): Promise<RelationRecord[]>;
+  linkToPerson(noteId: string, personId: string): Promise<void>;
   revisions(type: "entity" | "observation", id: string): Promise<RevisionRecord[]>;
-  setEntityKind(id: string, expectedVersion: number, kind: MemoryKind): Promise<EntityRecord>;
   aliases(entityId: string): Promise<string[]>;
   setAliases(entityId: string, aliases: string[]): Promise<string[]>;
   entitiesByAlias(name: string, kind?: MemoryKind): Promise<EntityRecord[]>;

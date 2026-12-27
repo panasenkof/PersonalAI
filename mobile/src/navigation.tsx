@@ -20,7 +20,6 @@ import { IncomingShares } from "./media/IncomingShares";
 import { TelegramAutoSync } from "./telegram/TelegramAutoSync";
 import { SettingsDetailScreen, PhotoSearchSettingsScreen, type SettingsTopic } from "./screens/SettingsDetailScreen";
 import { clearAttachmentPreviews } from "./media/attachments";
-import type { VerifiedOriginalLocator } from "./local-memory/types";
 import type { ChatReplyLocator } from "./direct-agent/chat-response-note";
 
 import { HomeScreen } from "./screens/HomeScreen";
@@ -46,12 +45,12 @@ export type RootStackParams = {
   LocalMemory: undefined;
   /** `presetId` adds and selects a ready-made provider (first-run setup). */
   ModelConnections: { presetId?: string;web?:boolean;guided?:boolean;help?:boolean } | undefined;
-  MemoryNote: { eventSource?:import("./local-memory/types").NoteSource; fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; verifiedOriginal?: VerifiedOriginalLocator; chatReply?: ChatReplyLocator; edit?: boolean };
+  MemoryNote: { eventSource?:import("./local-memory/types").NoteSource; fromChat?: boolean; entityId?: string; collectionId?: string; photoAttachmentId?: string; chatReply?: ChatReplyLocator };
   PhotoSearchSettings: undefined;
   SettingsDetail: { topic: SettingsTopic; step?:"history"|"semantic"|"terms"; single?:boolean };
   MemoryBackup: {restore?:boolean}|undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;

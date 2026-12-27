@@ -188,7 +188,7 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
         },
       });
       recordIds.set(item.id,entity.id);
-      if(item.owner)await repo.linkEntities(entity.id,personIds.get(item.owner)!,"about");
+      if(item.owner)await repo.linkToPerson(entity.id,personIds.get(item.owner)!);
     }
     const reportIntro={suite:process.env.PERSAI_EVAL_LLM_SUITE||"smoke",
       model:process.env.PERSAI_EVAL_LLM_MODEL!,scenarioCount:selected.length,

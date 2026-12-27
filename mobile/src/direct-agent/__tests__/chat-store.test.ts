@@ -369,8 +369,7 @@ test("editing a proposal changes only its text and one approval links the actual
   await store.initialize();
   store.setQuestion("Запомни"); await store.send(settings);
   const c = store.getSnapshot().conversations[0], original = c.drafts[0];
-  store.editDraft(original.id, "title", "Исправлено");
-  store.editDraft(original.id, "body", "Новый текст");
+  store.editDraft(original.id, "Новый текст");
   await store.checkpoint("active");
   expect(records.get(c.id)?.drafts[0]).toMatchObject({body:"Новый текст", section:"documents"});
   expect(saveApprovedNote).not.toHaveBeenCalled();
@@ -380,12 +379,12 @@ test("editing a proposal changes only its text and one approval links the actual
   await Promise.all([store.approve(reviewed), store.approve(reviewed)]);
   await store.checkpoint();
   expect(saveApprovedNote).toHaveBeenCalledTimes(1);
-  expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, title:"Исправлено", body:"Новый текст" },undefined,{conversationId:c.id,draftId:original.id});
-  expect(records.get(c.id)?.rows.at(-1)).toMatchObject({role:"info", memory:[{id:"note", title:"Исправлено"}]});
+  expect(saveApprovedNote).toHaveBeenCalledWith("guest", { ...original, body:"Новый текст", titleCheck:true },undefined,{conversationId:c.id,draftId:original.id});
+  expect(records.get(c.id)?.rows.at(-1)).toMatchObject({role:"info", memory:[{id:"note", title:"Заголовок"}]});
   expect(records.get(c.id)?.drafts).toEqual([]);
   expect(records.get(c.id)?.taskState?.evidence).toContainEqual(
     expect.objectContaining({subject:original.id,outcome:"saved",excerpt:""}));
-  expect(JSON.stringify(records.get(c.id)?.taskState)).not.toMatch(/Исправлено|Новый текст/);
+  expect(JSON.stringify(records.get(c.id)?.taskState)).not.toMatch(/Новый текст/);
   expect(runner).toHaveBeenCalledTimes(1);
   store.dispose();
 });
@@ -400,7 +399,7 @@ test("discarding local edits never sends them with a follow-up or stores a note"
   const store = new DirectChatStore("guest", repo, runner);
   await store.initialize(); store.setQuestion("Запомни"); await store.send(settings);
   const original = store.getSnapshot().conversations[0].drafts[0];
-  store.editDraft(original.id,"title","Частная правка");
+  store.editDraft(original.id,"Частная правка");
   store.dismiss(store.getSnapshot().conversations[0].drafts[0]);
   store.setQuestion("Ещё"); await store.send(settings);
   expect(JSON.stringify(runner.mock.calls[1][0])).not.toContain("Частная правка");
@@ -717,11 +716,11 @@ test("one allowed model request keeps ordinary answer available and does not off
   store.dispose();
 });
 
-test("text corrections require a new decision on the date and person, even across a restart", async () => {
+test("an edited draft drops the date, person and name the model took from the old text, even across a restart", async () => {
   jest.useFakeTimers();
   const { repo } = repository();
   const runner = jest.fn(async (opts: any) => {
-    const id = opts.propose({ title:"Билет", body:"Встреча 11 декабря", date:"2026-12-11", person:"Лина" });
+    const id = opts.propose({ title:"Билет", body:"Встреча 11 декабря", date:"2026-12-11", person:"Полина", personAlias:"Лина" });
     return { text:"Проверьте.", proposalIds:[id], sources:[], requests:1 };
   });
   const store = new DirectChatStore("guest", repo, runner);
@@ -730,25 +729,34 @@ test("text corrections require a new decision on the date and person, even acros
     await store.initialize();
     store.setQuestion("Запомни"); await store.send(settings);
     const original = store.getSnapshot().conversations[0].drafts[0];
-    store.editDraft(original.id, "body", "Встреча 18 декабря");
-    store.setQuestion("Ещё один");
-    store.setQuestion("Ещё один вопрос");
+    expect(original.personAlias).toBe("Лина");
+    store.editDraft(original.id, "Встреча 18 декабря");
     await jest.advanceTimersByTimeAsync(300);
     store.dispose();
     await reopened.initialize();
-    const current = reopened.getSnapshot().conversations[0];
-    expect(current.question).toBe("Ещё один вопрос");
-    expect(current.drafts[0]).toMatchObject({body:"Встреча 18 декабря", reviewDate:true, reviewPerson:true});
-    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
-    reopened.editDraft(original.id, "date", "2026-12-18");
-    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
-    expect(saveApprovedNote).not.toHaveBeenCalled();
-    reopened.editDraft(original.id, "person", "");
-    await reopened.approve(reopened.getSnapshot().conversations[0].drafts[0]);
-    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({date:"2026-12-18",person:undefined}),undefined,{conversationId:reopened.getSnapshot().activeId,draftId:original.id});
-    await jest.advanceTimersByTimeAsync(300);
-    expect(reopened.getSnapshot().conversations[0].drafts).toEqual([]);
+    const current = reopened.getSnapshot().conversations[0].drafts[0];
+    expect(current).toMatchObject({title:"Билет", body:"Встреча 18 декабря", titleCheck:true});
+    for (const field of ["date", "person", "personAlias"] as const) expect(current[field]).toBeUndefined();
+    await reopened.approve(current);
+    expect(saveApprovedNote).toHaveBeenCalledWith("guest", expect.objectContaining({body:"Встреча 18 декабря",titleCheck:true}),
+      undefined,{conversationId:reopened.getSnapshot().activeId,draftId:original.id});
+    const saved = (saveApprovedNote as jest.Mock).mock.calls.at(-1)[1];
+    expect([saved.person, saved.personAlias, saved.date]).toEqual([undefined, undefined, undefined]);
   } finally { store.dispose(); reopened.dispose(); jest.useRealTimers(); }
+});
+
+test("removing the guessed name keeps the draft text and saves no link", async () => {
+  const { repo } = repository();
+  const store = new DirectChatStore("guest", repo, jest.fn(async (opts: any) => ({ text:"Проверьте.", sources:[], requests:1,
+    proposalIds:[opts.propose({ title:"Увлечение", body:"Санёк любит рыбалку", person:"Александр", personAlias:"Санёк" })] })));
+  await store.initialize();
+  store.setQuestion("Санёк любит рыбалку"); await store.send(settings);
+  const chat = () => store.getSnapshot().conversations[0];
+  store.dropDraftPerson(chat().drafts[0].id);
+  await store.approve(chat().drafts[0]);
+  expect(saveApprovedNote).toHaveBeenLastCalledWith("guest", expect.objectContaining({ body:"Санёк любит рыбалку",
+    person:undefined, personAlias:undefined }), undefined, expect.anything());
+  store.dispose();
 });
 
 test("switching flushes the old composer immediately and a pending timer cannot undo Send", async () => {

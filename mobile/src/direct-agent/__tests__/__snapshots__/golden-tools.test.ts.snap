@@ -1,6 +1,6 @@
 // Jest Snapshot v1, https://goo.gl/fbAQLP
 
-exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
+exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
 [
   {
     "name": "minimum",
@@ -28,11 +28,11 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "properties": {
             "title": {
               "type": "string",
-              "description": "Коротко, о чём запись"
+              "description": "Коротко, о чём запись. Пользователь его не видит"
             },
             "body": {
               "type": "string",
-              "description": "Содержание записи, составленное тобой, или короткая подпись пользователя. При копировании — пустая строка"
+              "description": "Содержание записи, составленное тобой, или короткая подпись пользователя. Текст должен быть понятен без title. При копировании — пустая строка"
             },
             "copyFrom": {
               "type": [
@@ -64,7 +64,14 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Имя человека, о котором факт, если он не о самом пользователе; иначе null"
+              "description": "Имя человека, о котором факт, если он не о самом пользователе; иначе null. Если этот человек уже записан в памяти под другим именем, передай имя из памяти"
+            },
+            "personAlias": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Как человека назвали в разговоре, если в памяти он записан иначе: person — «Александр», personAlias — «Санёк». Решай по памяти и разговору. Иначе null"
             },
             "private": {
               "type": "boolean",
@@ -85,6 +92,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "copyTo",
             "kind",
             "person",
+            "personAlias",
             "date",
             "private"
           ],
@@ -721,11 +729,11 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
           "properties": {
             "title": {
               "type": "string",
-              "description": "Коротко, о чём запись"
+              "description": "Коротко, о чём запись. Пользователь его не видит"
             },
             "body": {
               "type": "string",
-              "description": "Содержание записи, составленное тобой, или короткая подпись пользователя. При копировании — пустая строка"
+              "description": "Содержание записи, составленное тобой, или короткая подпись пользователя. Текст должен быть понятен без title. При копировании — пустая строка"
             },
             "copyFrom": {
               "type": [
@@ -757,7 +765,14 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Имя человека, о котором факт, если он не о самом пользователе; иначе null"
+              "description": "Имя человека, о котором факт, если он не о самом пользователе; иначе null. Если этот человек уже записан в памяти под другим именем, передай имя из памяти"
+            },
+            "personAlias": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Как человека назвали в разговоре, если в памяти он записан иначе: person — «Александр», personAlias — «Санёк». Решай по памяти и разговору. Иначе null"
             },
             "private": {
               "type": "boolean",
@@ -778,6 +793,7 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "copyTo",
             "kind",
             "person",
+            "personAlias",
             "date",
             "private"
           ],
@@ -812,45 +828,6 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "goal",
             "selection",
             "openQuestions"
-          ],
-          "additionalProperties": false
-        }
-      }
-    ]
-  },
-  {
-    "name": "context-only",
-    "definitions": [
-      {
-        "name": "set_conversation_context",
-        "description": "Определить тему и существующий раздел импортируемой заметки.",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "topic": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 80,
-              "description": "Короткое содержательное название темы на языке пользователя."
-            },
-            "sectionSlug": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "Разрешённый slug или null. "
-            },
-            "reason": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 180,
-              "description": "Основание по сообщению или реально прочитанному вложению."
-            }
-          },
-          "required": [
-            "topic",
-            "sectionSlug",
-            "reason"
           ],
           "additionalProperties": false
         }

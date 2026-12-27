@@ -81,19 +81,12 @@ test("ARCH-3c2: chat-compatible and Anthropic send IDENTICAL instructions for id
 });
 
 test.each(["openai-compatible", "anthropic"] as const)(
-  "ARCH-3c2: %s only mentions present tools in normal and restricted calls", async provider => {
+  "ARCH-3c2: %s only mentions present tools ", async provider => {
     const ordinary = await request(provider);
     expect(ordinary.system).toContain("search_local_notes");
     for (const absent of [
       "search_local_photos", "read_local_note", "read_web_page",
       "propose_move_local_note"    ]) expect(ordinary.system).not.toContain(absent);
-
-    const contextOnly = await request(provider, { contextOnly: true });
-    expect(contextOnly.system).toContain("set_conversation_context");
-    expect(contextOnly.system).not.toContain("search_local_notes");
-    expect(contextOnly.system).not.toContain("read_local_note");
-    expect(contextOnly.system).not.toContain("draft_memory_fact");
-    expect(contextOnly.body.tools).toHaveLength(1);
 
   },
 );

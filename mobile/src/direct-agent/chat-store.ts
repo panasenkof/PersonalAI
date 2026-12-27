@@ -25,12 +25,14 @@ import { saveApprovedNote, verifyNoteSources } from "./memory";
 import { memoryErrorMessage } from "../local-memory/errors";
 
 import { conversationRepository } from "./conversations";
-import type { ChatDraft, DraftField, ConversationRepository, SavedConversation, HistorySource } from "./conversations";
+import type { ChatDraft, ConversationRepository, SavedConversation, HistorySource } from "./conversations";
 import type { DirectAgentSettings } from "./settings";
 import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
 import { rowProposal, rowReceipt, targetsInbox } from "./proposals";
+import { splitNoteText } from "../local-memory/note-text";
+import { draftNamesShown, draftNote, draftText } from "./draft-text";
 import { expireCorrection } from "./note-correction";
 import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
@@ -763,16 +765,25 @@ export class DirectChatStore {
   stop(id = this.snapshot.activeId) { if (id && this.requests.has(id)) { this.update(id, { progress: "Останавливаю запрос…" }); this.requests.get(id)?.abort(); } }
   // Manual corrections stay local. Model-facing receipts carry only the
   // proposal ID and decision. The note itself still requires an authorized read.
-  editDraft(id: string, field: DraftField, value: string) {
+  // A new text drops the date and the person the model inferred from the old one.
+  editDraft(id: string, value: string) {
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     if (!c || c.deleting || c.savingDraft || this.disposed || !c.drafts.some(d => d.id === id)) return;
     this.updateDraft(c.id, { draftError:undefined, drafts: c.drafts.map(d => {
       if (d.id !== id) return d;
-      if (field === "date") return { ...d, date:value || undefined, reviewDate:undefined };
-      if (field === "person") return { ...d, person:value || undefined, reviewPerson:undefined };
-      if (value === d[field]) return d;
-      return { ...d, [field]:value, ...(d.date ? {reviewDate:true} : {}), ...(d.person ? {reviewPerson:true} : {}) };
+      const shown = draftText(d);
+      if (value === shown.text) return d;
+      const {title,body,check} = splitNoteText(value, draftNote(d), shown, !d.private);
+      return { ...d, title:value.trim() ? title : "", body, date:undefined, person:undefined, personAlias:undefined,
+        ...(check ? {titleCheck:true as const} : {titleCheck:undefined}) };
     }) });
+  }
+  /** The model guessed the person wrong: keep the note, drop the link and the name. */
+  dropDraftPerson(id: string) {
+    const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
+    if (!c || c.deleting || c.savingDraft || this.disposed) return;
+    this.updateDraft(c.id, { draftError:undefined,
+      drafts: c.drafts.map(d => d.id === id ? { ...d, person:undefined, personAlias:undefined } : d) });
   }
   private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"undo",
     outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict") {
@@ -1008,10 +1019,6 @@ export class DirectChatStore {
       this.update(c.id, { draftError:{id,message:"Черновик изменился. Проверьте его и подтвердите ещё раз."} });
       return;
     }
-    if (draft.reviewDate || draft.reviewPerson) {
-      this.update(c.id, { draftError:{id, message:"Проверьте данные после правки текста."} });
-      return;
-    }
     // A photo decision belongs to this tap only. A stale caller cannot
     // silently downgrade a photo draft to text or reuse an old opt-in.
     if (draft.photos && includeOriginals===undefined) {
@@ -1036,7 +1043,7 @@ export class DirectChatStore {
           draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))
         throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
       const noteId = includeOriginals ? await this.notePhotos.save(this.profile,c.id,draft,documents)
-        : await saveApprovedNote(this.profile, draft, undefined, {conversationId:c.id,draftId:id});
+        : await saveApprovedNote(this.profile, draftNamesShown(draft, linked.length > 0) ? draft : {...draft, personAlias:undefined}, undefined, {conversationId:c.id,draftId:id});
       this.traceDecision(c.id,id,"create","applied");
       this.recordSavedDraft(c.id,draft,noteId,draft.title);
       this.afterSave?.();

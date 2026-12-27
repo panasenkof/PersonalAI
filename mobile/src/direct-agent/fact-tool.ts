@@ -2,7 +2,7 @@
  * saved only after the user confirms it. Pure: no storage imports. */
 import { SECTIONS, sectionBySlug, collectionPath } from "../local-memory/sections";
 import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
-import { isMemoryKind } from "../local-memory/search-index";
+import { isMemoryKind, normalizeAlias } from "../local-memory/search-index";
 import type { MemoryKind } from "../local-memory/search-index";
 import type { CollectionRecord } from "../local-memory/types";
 
@@ -10,6 +10,10 @@ import type { CollectionRecord } from "../local-memory/types";
 export type NoteProposal = {
   title: string; body: string; section?: string; newSection?: string;
   kind?: ProposableKind; person?: string; date?: string;
+  /** What the person was called in the chat, when `person` is their recorded name. */
+  personAlias?: string;
+  /** The hidden title may no longer match the text the owner edited. */
+  titleCheck?: true;
   /** The model or the owner marked the note as private. */
   private?: true;
 };
@@ -58,26 +62,32 @@ export function proposableSections(collections: CollectionRecord[]): MemorySecti
 export const FACT_TOOL_PARAMETERS = {
   type: "object",
   properties: {
-      title: { type: "string", description: "Коротко, о чём запись" },
-      body: { type: "string", description: "Содержание записи, составленное тобой, или короткая подпись пользователя. При копировании — пустая строка" },
+      title: { type: "string", description: "Коротко, о чём запись. Пользователь его не видит" },
+      body: { type: "string", description: "Содержание записи, составленное тобой, или короткая подпись пользователя. Текст должен быть понятен без title. При копировании — пустая строка" },
       copyFrom: { type: ["string", "null"], description: "Чтобы сохранить готовый текст пользователя без изменений: первые 3–10 слов нужного фрагмента дословно, без самой просьбы. Приложение скопирует оригинал из сообщения или текстового вложения. Иначе null" },
       copyTo: { type: ["string", "null"], description: "Последние 3–10 слов копируемого фрагмента дословно. null — до конца сообщения или файла" },
       kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
-      person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
+      person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null. Если этот человек уже записан в памяти под другим именем, передай имя из памяти" },
+      personAlias: { type: ["string", "null"], description: "Как человека назвали в разговоре, если в памяти он записан иначе: person — «Александр», personAlias — «Санёк». Решай по памяти и разговору. Иначе null" },
       private: { type: "boolean", description: "true — личная запись: ИИ не будет её находить, её файлы читает только телефон. Реши сам по содержанию и словам пользователя. Перед сохранением он видит отметку и может её изменить" },
       date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
   },
-  required: ["title", "body", "copyFrom", "copyTo", "kind", "person", "date", "private"], additionalProperties: false,
+  required: ["title", "body", "copyFrom", "copyTo", "kind", "person", "personAlias", "date", "private"], additionalProperties: false,
 };
 
 export const validDate = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(value + "T00:00:00Z")) && new Date(value + "T00:00:00Z").toISOString().startsWith(value);
 const text = (value: unknown, cap: number) => typeof value === "string" ? value.slice(0, cap).trim() : "";
 function optional(args: Record<string, unknown>) {
-  const person = text(args.person, 80).replace(/\s+/g, " ");
+  const name = (value: unknown) => {
+    const found = text(value, 80).replace(/\s+/g, " ");
+    return found.toLowerCase() === "null" ? "" : found;
+  };
+  const person = name(args.person), alias = name(args.personAlias);
   return {
     ...(isMemoryKind(args.kind) && (PROPOSABLE_KINDS as readonly string[]).includes(args.kind) ? { kind: args.kind as ProposableKind } : {}),
-    ...(person && person.toLowerCase() !== "null" ? { person } : {}),
+    ...(person ? { person } : {}),
+    ...(person && alias && normalizeAlias(alias) !== normalizeAlias(person) ? { personAlias: alias } : {}),
     ...(validDate(args.date) ? { date: args.date } : {}),
     ...(args.private === true ? { private: true as const } : {}),
   };

@@ -4,18 +4,15 @@ import { nebulaSpacing, nebulaTouch, nebulaTypography } from "../design/nebula/t
 import { useTheme } from "../theme";
 
 /** The one private mark of a note, wherever a note is written. */
-export function PrivateSwitch({ value, onChange, disabled, sectionPrivate = false }: {
+export function PrivateSwitch({ value, onChange, disabled }: {
   value: boolean; onChange: (value: boolean) => void; disabled?: boolean;
-  /** The chosen section is private by itself. */
-  sectionPrivate?: boolean;
 }) {
   const t = useTheme();
   return <View style={{ flexDirection: "row", alignItems: "center", gap: nebulaSpacing.md, minHeight: nebulaTouch.minimum }}>
     <View style={{ flex: 1 }}>
       <Text style={{ color: t.text, ...nebulaTypography.body, fontWeight: "600" }}>Личная</Text>
       <Text style={{ color: t.muted, ...nebulaTypography.label }}>
-        {value ? "Запись и файлы не передаются ИИ. Файлы читает только телефон." +
-          (sectionPrivate ? " Так задано разделом: если выключить, запись перейдёт в «Заметки»." : "")
+        {value ? "Запись и файлы не передаются ИИ. Файлы читает только телефон."
           : "ИИ может находить запись и отвечать по ней."}
       </Text>
     </View>

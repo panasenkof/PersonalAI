@@ -110,11 +110,12 @@ test("R1: editor stops on stale origin or session, owner can still edit a privat
   try{
     const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
     const payload={body:"Сталь",extracted_text:"  МАРКЕР  \n",custom_detail:"только здесь"};
-    const item=await repo.createEntity({collection_id:c.id,domain:"notes",payload,title:"Материал"},undefined,
-      {kind:"note",aliases:["Секция Б"],userTerms:["лист"]});
+    const item=await repo.createEntity({collection_id:c.id,domain:"notes",payload,title:"Материал"});
+    await repo.setAliases(item.id,["Секция Б"]);
+    await repo.setIndexTerms(item.id,["лист"],"user");
     const source={id:item.id,version:1};
     const save=(guard:{active:()=>boolean;source?:typeof source})=>repo.reviseEntity(item.id,1,
-      {...payload,body:"Алюминий"},"Редактирование записи",c.id,undefined,undefined,undefined,guard);
+      {...payload,body:"Алюминий"},"Редактирование записи",c.id,undefined,undefined,guard);
     await expect(save({active:()=>true,source:{...source,id:"another"}})).rejects.toThrow();
     let count=0;
     await expect(save({active:()=>++count<2,source})).rejects.toThrow("correction_cancelled");
@@ -188,5 +189,45 @@ test.each([
     await expect(reopened.correctNote(only.change,()=>true)).rejects.toThrow("stale_memory_version");
     await reopened.correctNote({id:item.id,collectionId:c.id,version:4,undoRevision:second.revisionId},()=>true);
     expect(await reopened.entity(item.id)).toMatchObject({title,record_version:5,payload});
+  }finally{db.close();}
+});
+
+test("another name of a person is kept without a new note, finds the same person and is undone alone",async()=>{
+  const {inspectCorrection}=require("../../direct-agent/note-correction");
+  const {saveApprovedNote}=require("../../direct-agent/memory");
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Люди",slug:"people",sensitivity:"standard"});
+    const add=(title:string,kind:"person"|"note"="person")=>repo.createEntity({collection_id:c.id,domain:"notes",
+      title,kind,source_kind:"user",source_ref:"device",payload:{body:""}});
+    const person=await add("Александр"),other=await add("Олег"),note=await add("Рыбалка","note");
+    const ask=(item:{id:string},newName:string,version=1)=>
+      inspectCorrection(repo,{id:item.id,version,newName},[{id:item.id,version}]);
+    expect(await ask(note,"Санёк")).toEqual({rejected:"not_a_person"});
+    expect(await ask(person,"олег")).toEqual({rejected:"name_taken"});
+    expect(await ask(person,"АЛЕКСАНДР")).toEqual({rejected:"nothing_changed"});
+    expect(await ask(person,"я".repeat(81))).toEqual({rejected:"not_editable"});
+    await repo.setAliases(person.id,["Саша"]);
+    const now=(await repo.entity(person.id))!.record_version;
+    const preview=await ask(person," Санёк ",now);
+    expect(preview.change).toMatchObject({id:person.id,alias:"Санёк"});
+    await expect(repo.correctNote({...preview.change,id:note.id,version:1},()=>true)).rejects.toThrow();
+    const saved=await repo.correctNote(preview.change,()=>true,preview.sources);
+    expect(await repo.aliases(person.id)).toEqual(expect.arrayContaining(["Саша","Санёк"]));
+    expect((await repo.entitiesByAlias("санёк","person")).map(p=>p.id)).toEqual([person.id]);
+    expect((await repo.entities({domain:"notes"})).items).toHaveLength(3);
+    await repo.correctNote({id:person.id,collectionId:c.id,version:saved.record_version,undoRevision:saved.revisionId},()=>true);
+    expect(await repo.aliases(person.id)).toEqual(["Саша"]);
+
+    // The same name confirmed on a draft: the note is linked to the known person.
+    await repo.createCollection({name:"Заметки",slug:"notes",sensitivity:"standard"});
+    const draft={title:"Увлечение",body:"Санёк любит рыбалку",person:"Александр",personAlias:"Санёк"};
+    await saveApprovedNote("guest",draft,repo);
+    expect((await repo.entitiesByAlias("Санёк")).map(p=>p.id)).toEqual([person.id]);
+    expect(await repo.aliases(person.id)).toHaveLength(2);
+    const before=(await repo.entities({domain:"notes"})).items.length;
+    await expect(saveApprovedNote("guest",{...draft,person:"Олег"},repo)).rejects.toThrow("уже относится к другому человеку");
+    expect((await repo.entities({domain:"notes"})).items).toHaveLength(before);
+    expect(await repo.aliases(other.id)).toEqual([]);
   }finally{db.close();}
 });

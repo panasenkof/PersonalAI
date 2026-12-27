@@ -52,7 +52,7 @@ test("S9-1b: bad arguments and context-only turns never create an Inbox grant", 
     expect(await catalog.run("request_inbox_triage_access",args)).toHaveProperty("error");
   }
   expect(request).not.toHaveBeenCalled();
-  for(const options of [{contextOnly:true},{skipLocalMemory:true}]){
+  for(const options of [{skipLocalMemory:true}]){
     const {catalog:c}=harness(options);
     expect(c.definitions.map(d=>d.name)).not.toContain("request_inbox_triage_access");
   }

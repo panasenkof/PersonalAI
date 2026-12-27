@@ -141,7 +141,7 @@ test("add menu passes collection to the existing import screen", async () => {
  const v = render(<LocalMemoryScreen />); await waitFor(() => v.getByLabelText("Открыть заметку Первая"));
  await openSections(v); fireEvent.press(v.getByLabelText("Раздел Заметки")); fireEvent.press(v.getByLabelText("Добавить в память"));
  await act(async () => { fireEvent.press(v.getByLabelText("Галерея")); });
- expect(mockNavigate).toHaveBeenCalledWith("MemoryImport", { source: "gallery", collectionId: "a", manual: true });
+ expect(mockNavigate).toHaveBeenCalledWith("MemoryImport", { source: "gallery", collectionId: "a" });
 });
 
 
@@ -152,13 +152,13 @@ test("selection actions are contextual and stay in one menu", async () => {
  fireEvent.press(v.getByLabelText("Выбрать заметку Первая"));
  expect(v.queryByText("Перенести")).toBeNull();
  fireEvent.press(v.getByLabelText("Действия с выбранными записями"));
- expect(v.getByText("Редактировать")).toBeTruthy();
+ expect(v.getByText("Открыть запись")).toBeTruthy();
  expect(v.queryByText("Объединить записи")).toBeNull();
  expect(v.getByText("В корзину")).toBeTruthy();
  fireEvent.press(v.getByLabelText("Закрыть панель Действия с записью"));
  fireEvent.press(v.getByLabelText("Выбрать заметку Вторая"));
  fireEvent.press(v.getByLabelText("Действия с выбранными записями"));
- expect(v.queryByText("Редактировать")).toBeNull();
+ expect(v.queryByText("Открыть запись")).toBeNull();
  expect(v.getByText("Объединить записи")).toBeTruthy();
  fireEvent.press(v.getByText("Перенести"));
  expect(v.queryByText("Объединить записи")).toBeNull();
@@ -390,12 +390,12 @@ test("the trash opens the shared cleanup dialog with the trash selected and relo
   await waitFor(()=>expect(ui.queryByLabelText("Очистить всю корзину")).toBeNull());
 });
 
-test("editing an active note from its menu opens the editor in one navigation, not the viewer", async () => {
+test("the menu opens the note itself, where its text is edited", async () => {
  const v = render(<LocalMemoryScreen />);
  await waitFor(() => v.getByLabelText("Действия с заметкой Первая"));
  fireEvent.press(v.getByLabelText("Действия с заметкой Первая"));
- fireEvent.press(v.getByText("Редактировать"));
- expect(mockNavigate).toHaveBeenCalledWith("MemoryNote", { entityId: "one", edit: true });
+ fireEvent.press(v.getByText("Открыть запись"));
+ expect(mockNavigate).toHaveBeenCalledWith("MemoryNote", { entityId: "one" });
  expect(mockNavigate).toHaveBeenCalledTimes(1);
 });
 test("trash menu opens the read-only note and never bypasses restore", async () => {

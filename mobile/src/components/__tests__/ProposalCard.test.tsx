@@ -60,9 +60,21 @@ test("a correction card shows the old and the new title separately, also when on
     correctionProposal:{title:title.before,sources:[{id:"n",version:1}],change:{...ref,title,...change}}});
   const ui=render(<ChatProposalCards row={row({original:"12 400",replacement:"14 200",left:"",right:" ₽",startChar:0,endChar:6}) as never}
     {...callbacks} busy={false} working={false}/>);
-  for(const line of ["Было — «12 400» ₽","Станет — «14 200» ₽","Заголовок был — «ТО — 12 400 ₽»","Заголовок станет — «ТО — 14 200 ₽»"])
+  for(const line of ["Было — «12 400» ₽","Станет — «14 200» ₽","Название было — «ТО — 12 400 ₽»","Название станет — «ТО — 14 200 ₽»"])
     expect(ui.getByText(line)).toBeTruthy();
   ui.rerender(<ChatProposalCards row={row({}) as never} {...callbacks} busy={false} working={false}/>);
   expect(ui.queryByText(/^Было/)).toBeNull();
-  expect(ui.getByText("Заголовок станет — «ТО — 14 200 ₽»")).toBeTruthy();
+  expect(ui.getByText("Название станет — «ТО — 14 200 ₽»")).toBeTruthy();
+});
+
+test("another name of a person needs one confirmation and shows both names",()=>{
+  const onConfirm=jest.fn();
+  const row={id:"a",role:"assistant" as const,text:"",correctionProposal:{title:"Александр",sources:[{id:"p",version:1}],
+    change:{id:"p",version:1,collectionId:"c",alias:"Санёк"}}};
+  const ui=render(<ChatProposalCards row={row as never} onConfirm={onConfirm} onDismiss={jest.fn()} onOpenNote={jest.fn()}
+    onUndo={jest.fn()} busy={false} working={false}/>);
+  expect(ui.getByText("Запомнить имя?")).toBeTruthy();
+  expect(ui.getByText("Санёк — это Александр")).toBeTruthy();
+  fireEvent.press(ui.getByText("Запомнить"));
+  expect(onConfirm).toHaveBeenCalledTimes(1);
 });

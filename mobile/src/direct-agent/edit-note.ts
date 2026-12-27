@@ -21,7 +21,7 @@ export function parseNoteEdit(answer: string): NoteDraft {
 /** Only the explicit note draft and instruction, never attachments, search or other notes. */
 export async function editNote(settings: DirectAgentSettings, draft: NoteDraft, instruction: string,
   options: { allowed: boolean; signal?: AbortSignal; transport?: typeof fetch }): Promise<NoteDraft> {
-  if (!options.allowed) throw new Error("Эта запись закрыта для модели. Доступ можно изменить в свойствах записи.");
+  if (!options.allowed) throw new Error("Эта запись закрыта для модели. Чтобы открыть её, выключите «Личная».");
   if (!instruction.trim()) throw new Error("Напишите или произнесите, что изменить.");
   if (instruction.length > 2000 || draft.title.length + draft.body.length > MAX_NOTE_EDIT_CHARS)
     throw new Error("Для ИИ-редактирования: заметка до 16 000 символов, команда до 2000. Текст не обрезан.");

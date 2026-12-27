@@ -76,13 +76,17 @@ export async function applyIndexEnrichment(db:SQL, snapshot: EnrichmentSnapshot,
           titleHint:metadata.titleHint,places:metadata.places,dates:metadata.dates,
           people:metadata.people,
         };
-        const payload={...entity.payload,model_search:nextHints};
+        const {title_check:checked,...kept}=entity.payload;
+        // The flag and the text belong to this exact version, so a later edit is never renamed.
+        const title=checked===true && entity.kind!=="person" && metadata.title || entity.title;
+        const payload={...(metadata.title?kept:entity.payload),model_search:nextHints,
+          ...(title!==entity.title && typeof entity.payload.title==="string"?{title}:{})};
         const changed=await tx.runAsync(
-          "UPDATE memory_entities SET payload_json=?,updated_at=?,record_version=record_version+1 WHERE id=? AND record_version=?",
-          [validPayload(payload),timestamp,entity.id,entity.record_version]);
+          "UPDATE memory_entities SET payload_json=?,title=?,updated_at=?,record_version=record_version+1 WHERE id=? AND record_version=?",
+          [validPayload(payload),title,timestamp,entity.id,entity.record_version]);
         if(changed.changes!==1)throw new MemoryConflictError("stale_memory_version");
         storedVersion++;
-        const after={...entity,payload,record_version:storedVersion,updated_at:timestamp};
+        const after={...entity,payload,title,record_version:storedVersion,updated_at:timestamp};
         await tx.runAsync(
           "INSERT INTO memory_revisions(id,record_type,entity_id,observation_id,version,reason,actor_kind,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
           [uid(),"entity",entity.id,null,storedVersion,"Поисковые подсказки ИИ","model",

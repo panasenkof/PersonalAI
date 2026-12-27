@@ -12,10 +12,10 @@ import type { ChatArticleReadReport } from "../direct-agent/conversations";
 
 /** Only completed chat replies opt in. Other views keep one selectable text. */
 type MarkdownProps = { tables?:boolean;
-  text:string; style?:TextStyle; numberOfLines?:number;
+  text:string; style?:TextStyle; numberOfLines?:number; onPress?:()=>void;
   articleReadReport?:ChatArticleReadReport; onArticleSourcePress?:(id:string,source:import("../local-memory/types").NoteSource)=>void;
 };
-export function MarkdownText({ text, style, numberOfLines, articleReadReport, onArticleSourcePress, tables }:MarkdownProps) {
+export function MarkdownText({ text, style, numberOfLines, onPress, articleReadReport, onArticleSourcePress, tables }:MarkdownProps) {
   const t = useTheme();
   if(tables && text.includes("|") && !numberOfLines){
     const parts=tableParts(text);
@@ -27,7 +27,7 @@ export function MarkdownText({ text, style, numberOfLines, articleReadReport, on
   const mono = Platform.OS === "ios" ? "Menlo" : "monospace";
   // Even without a trusted report, an invented marker must not look clickable.
   const citationMode=!!onArticleSourcePress;
-  if (!hasMarkdown(text,citationMode)) return <Text selectable numberOfLines={numberOfLines} style={style}>{text}</Text>;
+  if (!hasMarkdown(text,citationMode)) return <Text selectable onPress={onPress} numberOfLines={numberOfLines} style={style}>{text}</Text>;
   const plain = (s: Span) => !s.bold && !s.italic && !s.code && !s.url && !s.citation;
   const spans = (items: Span[], prefix: string) => items.length === 1 && plain(items[0]) ? items[0].text : items.map((s, i) => {
     if (s.citation) {
@@ -48,7 +48,7 @@ export function MarkdownText({ text, style, numberOfLines, articleReadReport, on
       ...(s.code ? { fontFamily: mono, backgroundColor: t.soft } : {}), ...(s.url ? { color: t.accent, textDecorationLine: "underline" as const } : {}) }}>{s.text}</Text>;
   });
   const blocks = parseMarkdown(text,citationMode);
-  return <Text selectable numberOfLines={numberOfLines} style={style}>
+  return <Text selectable onPress={onPress} numberOfLines={numberOfLines} style={style}>
     {blocks.map((b, i) => {
       const nl = i < blocks.length - 1 ? "\n" : "";
       const key = "b" + i;

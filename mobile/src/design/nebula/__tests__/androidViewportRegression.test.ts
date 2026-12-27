@@ -27,19 +27,18 @@ describe("Android viewport regressions from real device recordings", () => {
     const saveButton = note.indexOf('testID="note-save-button"');
     expect(saveButton).toBeGreaterThan(endScroll);
     expect(note).toContain("Keyboard.dismiss(); void save();");
-    expect(note).toContain('testID="note-edit-action"');
     expect(note).toContain("Math.max(insets.bottom, 24) + nebulaSpacing.xl");
     expect(note).not.toContain("Keyboard.dismiss(); if (editing) void save(); else setEditing(true);");
     expect(note).toContain('testID="note-save-button"');
     expect(smoke).toContain('id: "note-save-button"');
     expect(smoke).not.toContain('element: "Сохранить запись"');
   });
-  it("uses stable accessibility labels for both note edit steps", () => {
+  it("uses stable accessibility labels for the one note text", () => {
     expect(note).toContain('accessibilityLabel="Текст заметки"');
-    expect(note).toContain('testID="note-title-input"');
+    expect(note).toContain('testID="note-text"');
     expect(note).toContain('testID="note-body-input"');
     expect(smoke).toContain('id: "note-body-input"');
-    expect(smoke).toContain('id: "note-title-input"');
+    expect(smoke).toContain('id: "note-text"');
     expect(smoke).not.toContain('tapOn: "Persisted offline content"');
     expect(smoke).not.toContain('element: "Текст заметки"');
     

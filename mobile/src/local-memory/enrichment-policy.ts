@@ -19,9 +19,10 @@ export type EnrichmentSnapshot = {
 };
 
 // Search-only inferences: never author/date provenance, legal identity, verified
-// relationships, canonical record title/type, or source-derived timestamps.
+// relationships, record type, or source-derived timestamps. `title` alone names the
+// record: it is asked only when the owner edited the text under a kept title.
 export const AUTO_SEARCH_VERSION = 1;
 export type SearchMetadataSuggestion = {
   topic: string; summary: string; titleHint: string;
-  places: string[]; dates: string[]; people: string[];
+  places: string[]; dates: string[]; people: string[]; title?: string;
 };

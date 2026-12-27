@@ -32,7 +32,7 @@ import { ArtworkVisibility, useHomeVisuals } from "../design/nebula/homeVisuals"
 import { DialogueLight } from "../design/nebula/DialogueLight";
 import { NebulaHomeHeader } from "../design/nebula/NebulaHomeHeader";
 import { ConversationHistorySheet } from "../design/nebula/ConversationHistorySheet";
-import type { ChatDraft, DraftField } from "../direct-agent/conversations";
+import type { ChatDraft } from "../direct-agent/conversations";
 import { ChatDraftFooter, ChatEmptyState } from "../components/chat/ChatListExtras";
 import { nebulaEmptyOrbSize } from "../design/nebula/homeArtLayout";
 import { resolveNebulaHomePhase, resolveNebulaStatus, type NebulaVoicePhase } from "../design/nebula/homePhase";
@@ -365,7 +365,8 @@ function NebulaHomeContent() {
       void store.approve(draft,includeOriginals,documentIds);
       });
     },
-    onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
+    onChange: (id: string, value: string) => store.editDraft(id, value),
+    onDropPerson: (id: string) => store.dropDraftPerson(id),
     onDismiss: (draft: ChatDraft) => store.dismiss(draft),
   };
   // Android 35 edge-to-edge does not reliably resize this screen above the IME on its own.

@@ -1,3 +1,4 @@
+import { relationsOf } from "../../test-support/relations";
 import { testModel } from "../../test-support/connection";
 import { SqliteMemoryRepository } from "../../local-memory/repository";
 import { MODEL_TERMS_SOURCE, enrichEntity, enrichPending, parseSuggestion, suggestIndexTerms } from "../enrich";
@@ -72,9 +73,9 @@ test("index words make the record findable by a synonym, and the person named is
   const pass = await enrichPending(repo, settings, { transport: transport as unknown as typeof fetch });
   expect(pass).toEqual({ done: 3, failed: 0 });
   expect((await repo.searchNotes("автомобиль"))[0].id).toBe(car.id);
-  expect(await repo.relationsForEntity(likes.id)).toMatchObject([{ source_entity_id: likes.id, target_entity_id: anya.id, kind: "about" }]);
+  expect(await relationsOf(repo,likes.id)).toMatchObject([{ source_entity_id: likes.id, target_entity_id: anya.id, kind: "about" }]);
   // A record never links to itself, and only to existing people.
-  expect(await repo.relationsForEntity(anya.id)).toHaveLength(1);
+  expect(await relationsOf(repo,anya.id)).toHaveLength(1);
   // Through the person: «сестра» finds Аня, and Аня brings what she likes.
   const hits = await repo.searchMemory("Что любит моя сестра?");
   expect(hits.map(h => h.entity.id)).toContain(likes.id);
@@ -115,7 +116,7 @@ test.each(["edit", "archive", "trash", "delete", "move", "private", "rename", "s
     delayed.finish();
     expect(await work).toBe("skipped");
     expect(await repo.indexTerms(car.id)).toEqual([]);
-    expect(await repo.relationsForEntity(car.id)).toEqual([]);
+    expect(await relationsOf(repo,car.id)).toEqual([]);
     expect(await repo.searchNotes("устаревшее")).toEqual([]);
     if (["edit", "rename"].includes(change)) {
       expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).toContain(car.id);
@@ -147,7 +148,8 @@ test("same-millisecond edits invalidate model terms but preserve user words and 
 
 test.each(["abort", "index-failure"])("%s rolls back words and links together, retaining manual data", async mode => {
   const { repo, db, car, likes } = await setup();
-  const manual = await repo.linkEntities(car.id, likes.id, "about");
+  const manual = { source_entity_id: car.id, target_entity_id: likes.id, kind: "about" };
+  await db.runAsync("INSERT INTO memory_relations(id,source_entity_id,target_entity_id,kind,created_at) VALUES ('manual',?,?,'about','2026')", [car.id, likes.id]);
   await repo.setIndexTerms(car.id, ["ручное"], "user");
   const controller = new AbortController();
   const original = db.runAsync.bind(db);
@@ -161,7 +163,7 @@ test.each(["abort", "index-failure"])("%s rolls back words and links together, r
   const transport = jest.fn(async () => reply('{"terms":["модельное"],"people":["Аня"]}')) as unknown as typeof fetch;
   await expect(enrichEntity(repo, car.id, settings, transport, controller.signal)).rejects.toThrow(mode === "abort" ? "Подбор слов остановлен" : "disk_full");
   expect(await repo.indexTerms(car.id)).toEqual([{ source: "user", terms: ["ручное"] }]);
-  expect(await repo.relationsForEntity(car.id)).toEqual([manual]);
+  expect(await relationsOf(repo,car.id)).toEqual([manual]);
   expect(await repo.searchNotes("модельное")).toEqual([]);
   expect((await repo.searchNotes("ручное"))[0].id).toBe(car.id);
 });
@@ -173,7 +175,7 @@ test("late transport ignores abort, but cancelled enrichment still cannot commit
   const rejected = expect(work).rejects.toThrow();
   await delayed.waiting; controller.abort(); delayed.finish(); await rejected;
   expect(await repo.indexTerms(car.id)).toEqual([]);
-  expect(await repo.relationsForEntity(car.id)).toEqual([]);
+  expect(await relationsOf(repo,car.id)).toEqual([]);
 });
 
 test.each(["ambiguous", "protected"])("%s person is not an inferred target", async mode => {
@@ -182,24 +184,25 @@ test.each(["ambiguous", "protected"])("%s person is not an inferred target", asy
   else await db.runAsync("UPDATE memory_entities SET sensitivity='secret' WHERE id=?", [anya.id]);
   const transport = jest.fn(async () => reply('{"terms":["автомобиль"],"people":["Аня"]}')) as unknown as typeof fetch;
   expect(await enrichEntity(repo, car.id, settings, transport)).toBe("enriched");
-  expect(await repo.relationsForEntity(car.id)).toEqual([]);
+  expect(await relationsOf(repo,car.id)).toEqual([]);
 });
 
 test("re-enrichment replaces only its own links; an edited source no longer expands through old people", async () => {
-  const { repo, car, likes, anya } = await setup();
-  const manual = await repo.linkEntities(car.id, likes.id, "about");
+  const { repo, db, car, likes, anya } = await setup();
+  const manual = { source_entity_id: car.id, target_entity_id: likes.id, kind: "about" };
+  await db.runAsync("INSERT INTO memory_relations(id,source_entity_id,target_entity_id,kind,created_at) VALUES ('manual',?,?,'about','2026')", [car.id, likes.id]);
   const answer = jest.fn(async () => reply('{"terms":[],"people":["Аня"]}')) as unknown as typeof fetch;
   await enrichEntity(repo, car.id, settings, answer);
   await enrichEntity(repo, car.id, settings, answer);
-  expect(await repo.relationsForEntity(car.id)).toHaveLength(2);
+  expect(await relationsOf(repo,car.id)).toHaveLength(2);
   expect((await repo.searchMemory("Аня")).map(h => h.entity.id)).toContain(car.id);
   await repo.reviseEntity(car.id, (await repo.entity(car.id))!.record_version, { body: "Другая машина" }, "Правка");
-  expect(await repo.relationsForEntity(car.id)).toEqual([manual]);
+  expect(await relationsOf(repo,car.id)).toEqual([manual]);
   expect((await repo.searchMemory("Аня")).map(h => h.entity.id)).not.toContain(car.id);
   const empty = jest.fn(async () => reply('{"terms":[],"people":[]}')) as unknown as typeof fetch;
   await enrichEntity(repo, car.id, settings, empty);
-  expect(await repo.relationsForEntity(car.id)).toEqual([manual]);
-  expect(await repo.relationsForEntity(anya.id)).toEqual([]);
+  expect(await relationsOf(repo,car.id)).toEqual([manual]);
+  expect(await relationsOf(repo,anya.id)).toEqual([]);
   expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).not.toContain(car.id);
 });
 
@@ -299,4 +302,37 @@ test("SEARCH-META: explicit opt-out never sends user text and is not pending for
   expect(await enrichEntity(repo,note.id,settings,transport)).toBe("skipped");
   expect(await repo.staleIndexTerms(MODEL_TERMS_SOURCE)).not.toContain(note.id);
   expect(transport).not.toHaveBeenCalled();
+});
+
+test("the title is checked in the same request only after a manual edit", async () => {
+  const { repo, car, anya } = await setup();
+  const title = (await repo.entity(car.id))!.title!;
+  const answer = (value: string) => jest.fn(async () => reply(JSON.stringify({ terms: ["машина"], people: [], title: value }))) as unknown as jest.Mock & typeof fetch;
+  const first = answer("Чужое название");
+  await enrichEntity(repo, car.id, settings, first);
+  expect(JSON.stringify(first.mock.calls)).not.toContain("верни поле title");
+  expect((await repo.entity(car.id))!.title).toBe(title);
+
+  const edit = async (id: string, body: string) => {
+    const now = (await repo.entity(id))!;
+    await repo.reviseEntity(id, now.record_version, { ...now.payload, body, title_check: true }, "Редактирование записи");
+  };
+  await edit(car.id, "Ремонт стоил 9 000 ₽");
+  const second = answer("Ремонт за 9 000 ₽");
+  await enrichEntity(repo, car.id, settings, second);
+  expect(second).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(second.mock.calls)).toContain("верни поле title");
+  const renamed = (await repo.entity(car.id))!;
+  expect(renamed.title).toBe("Ремонт за 9 000 ₽");
+  expect(renamed.payload.title_check).toBeUndefined();
+  expect((await repo.searchNotes("ремонт"))[0].id).toBe(car.id);
+  expect((await repo.revisions("entity", car.id)).at(-1)!.before_state).toMatchObject({ title });
+
+  // An answer without a title leaves the old one, a person is never renamed.
+  await edit(car.id, "Продана");
+  await enrichEntity(repo, car.id, settings, answer(""));
+  expect((await repo.entity(car.id))!.title).toBe("Ремонт за 9 000 ₽");
+  await edit(anya.id, "Переехала");
+  await enrichEntity(repo, anya.id, settings, answer("Переезд"));
+  expect((await repo.entity(anya.id))!.title).toBe(anya.title);
 });

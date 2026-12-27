@@ -49,8 +49,8 @@ test("delete stages only an empty section; does not perform SQLite deletion",asy
   expect(catalog.finish().sectionProposal).toEqual(deletion);
   expect(preview).toHaveBeenCalledWith({kind:"delete",sectionSlug:"section-old",reason:deletion.reason});
 });
-test("private/import-only turns never advertise section mutation tools",()=>{
-  for(const extra of [{skipLocalMemory:true},{contextOnly:true}]){
+test("private turns never advertise section mutation tools",()=>{
+  for(const extra of [{skipLocalMemory:true}]){
     const {catalog}=options(extra);
     expect(catalog.definitions.map(d=>d.name)).not.toEqual(expect.arrayContaining([
       "propose_create_memory_section",

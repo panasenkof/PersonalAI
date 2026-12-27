@@ -21,7 +21,7 @@ test("asks before everything until another choice is saved, separately per profi
 });
 test("the sensitive mode asks before files, documents and the inbox, not before excerpts", async () => {
   await api.saveTransferPrompts("guest", "sensitive");
-  const asks = (["photo", "audio", "document", "inbox", "web", "section"] as const)
+  const asks = (["photo", "audio", "document", "inbox", "web"] as const)
     .filter(kind => api.needsTransferPrompt("guest", kind));
   expect(asks).toEqual(["photo", "audio", "document", "inbox"]);
 });

@@ -55,7 +55,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   // Reserve the existing inline text budget for the new request first.
   const room=Math.min(SEARCH_PAGE_CHARS,MAX_USER_PROMPT_CHARS-options.prompt.length-
     (options.attachments||[]).reduce((n,f)=>n+(f.kind==="text"?f.data.length:0),0));
-  const evidence = !options.skipLocalMemory && !options.contextOnly && !options.listInboxForTriage &&
+  const evidence = !options.skipLocalMemory && !options.listInboxForTriage &&
     options.approvedHistory ? await readApprovedHistory(options,room,!priorList) : undefined;
   check();
   // A local miss is never authorization to forward the user's message to a

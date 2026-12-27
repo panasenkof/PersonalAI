@@ -26,7 +26,7 @@ function fake() {
     observations: jest.fn().mockResolvedValue([]),
     createEntity: jest.fn().mockResolvedValue({ id: "new-note" }),
     entitiesByAlias: jest.fn().mockResolvedValue([]),
-    linkEntities: jest.fn().mockResolvedValue({ id: "relation-1" }),
+    linkToPerson: jest.fn().mockResolvedValue({ id: "relation-1" }),
     createCollection: jest.fn(async (c: any) => ({ id: c.slug, description: null, created_at: "2026-10-14", ...c })),
   };
   return repo;
@@ -244,7 +244,7 @@ test.each([
     title:"Обсуждение поездки",body:"Разговор о дороге",person:first,
   },repo as unknown as MemoryRepository)).rejects.toThrow("Личность неоднозначна");
   expect(repo.createEntity).not.toHaveBeenCalled();
-  expect(repo.linkEntities).not.toHaveBeenCalled();
+  expect(repo.linkToPerson).not.toHaveBeenCalled();
 });
 
 test("restored draft with an unreviewed destination cannot link to public people",async()=>{
@@ -261,7 +261,7 @@ test("restored draft with an unreviewed destination cannot link to public people
   expect(repo.createCollection).not.toHaveBeenCalledWith(
     expect.objectContaining({name:"Новый проект без источников"}));
   expect(repo.createEntity).not.toHaveBeenCalled();
-  expect(repo.linkEntities).not.toHaveBeenCalled();
+  expect(repo.linkToPerson).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -277,7 +277,7 @@ test.each([
     title:"Визит",body:"Поговорил с врачом",person:"Доктор Ирина",
   },repo as unknown as MemoryRepository)).rejects.toThrow("Автоматическая связь");
   expect(repo.createEntity).not.toHaveBeenCalled();
-  expect(repo.linkEntities).not.toHaveBeenCalled();
+  expect(repo.linkToPerson).not.toHaveBeenCalled();
 });
 
 test("a unique standard person is linked by stable ID, not guessed name search",async()=>{
@@ -289,7 +289,7 @@ test("a unique standard person is linked by stable ID, not guessed name search",
     title:"Совещание",body:"Проект и сроки",person:"Мария",
   },repo as unknown as MemoryRepository);
   expect(saved).toBe("new-note");
-  expect(repo.linkEntities).toHaveBeenCalledWith("new-note","person-1","about");
+  expect(repo.linkToPerson).toHaveBeenCalledWith("new-note","person-1");
   expect(repo.createEntity).toHaveBeenCalledTimes(1);
 });
 
@@ -301,7 +301,7 @@ test("person in a sensitive section requires explicit resolution; no half-saved 
   },repo as unknown as MemoryRepository)).rejects.toThrow("нужен отдельный доступ");
   expect(repo.createEntity).not.toHaveBeenCalled();
   expect(repo.entitiesByAlias).not.toHaveBeenCalled();
-  expect(repo.linkEntities).not.toHaveBeenCalled();
+  expect(repo.linkToPerson).not.toHaveBeenCalled();
 });
 
 test("new name with no candidates creates a separate person and links through legacy canonical relation",async()=>{
@@ -312,7 +312,7 @@ test("new name with no candidates creates a separate person and links through le
   },repo as unknown as MemoryRepository);
   expect(id).toBe("fact-1");
   expect(repo.entitiesByAlias).toHaveBeenCalledWith("Пётр","person");
-  expect(repo.linkEntities).toHaveBeenCalledWith("fact-1","new-person-1","about");
+  expect(repo.linkToPerson).toHaveBeenCalledWith("fact-1","new-person-1");
 });
 
 
@@ -326,7 +326,7 @@ test("TIME-05/SAVE-01: invalid approved event date is rejected before any note, 
   }
   expect(repo.createCollection).not.toHaveBeenCalled();
   expect(repo.createEntity).not.toHaveBeenCalled();
-  expect(repo.linkEntities).not.toHaveBeenCalled();
+  expect(repo.linkToPerson).not.toHaveBeenCalled();
   expect(repo.entitiesByAlias).not.toHaveBeenCalled();
 });
 

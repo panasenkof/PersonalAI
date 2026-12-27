@@ -92,7 +92,7 @@ test("X002/X011/X013: the reviewed camera draft writes one original, rolls back 
   const first=chat().drafts[0];
   expect(first.photos).toEqual({count:1,originals:1});
   expect(mockFiles.has(originalUri)).toBe(true);
-  store.editDraft(first.id,"body","Итого 430 ₽");
+  store.editDraft(first.id,"Итого 430 ₽");
   await store.approve(first,true);
   expect(chat().draftError?.message).toContain("изменился");
   expect(count("memory_entities")).toBe(0);
@@ -814,25 +814,6 @@ test("MSG-6.C: fabricated/local-only/mismatched observations do not write a note
   }
   expect(sqlite.prepare("SELECT count(*) n FROM memory_entities").get().n).toBe(0);
 });
-
-test("IMPORT-AUTO: generated section do not change canonical exact replay identity",async()=>{
-  const repo=new SqliteMemoryRepository(mockDb);
-  const recipes=await repo.createCollection({name:"Рецепты",slug:"recipes",sensitivity:"standard"});
-  const base={...input,title:"Лазанья",body:"Готовим лазанью с томатами",
-    sensitivity:"standard" as const};
-  const first=await saveMediaNote("guest",{...base,
-    receipt:"source://first",collectionId:recipes.id,
-    generatedSection:true});
-  const replay:any[]=[];
-  const second=await saveMediaNote("guest",{...base,
-    receipt:"source://second",onReplay:r=>replay.push(r)});
-  expect(second).toBe(first);
-  expect(replay).toEqual([{entityId:first,recordStatus:"active"}]);
-  const stored=sqlite.prepare("SELECT payload_json FROM memory_entities WHERE id=?").get(first);
-  expect(JSON.parse(stored.payload_json).tags).toBeUndefined();
-  expect(sqlite.prepare("SELECT count(*) AS n FROM memory_entities").get().n).toBe(1);
-});
-
 
 test("TDLib Saved Messages use one canonical source receipt despite later text edits",async()=>{
   const original={

@@ -5,7 +5,7 @@
 import { indexEntity } from "../search-index";
 import { CURRENT_MODEL_TERMS } from "../enrichment-policy";
 import { withUnlockedTransaction } from "../transaction";
-import type { EntityRecord, ObservationRecord, NewObservation, RelationRecord, RecordSensitivity } from "../types";
+import type { EntityRecord, ObservationRecord, NewObservation, RecordSensitivity } from "../types";
 import { MemoryAccessError, MemoryConflictError } from "../types";
 import { now, uid, TEXT, type SQL, type Row } from "./shared";
 import { clone, safeReason, kindAllowed, validPayload } from "./record-core";
@@ -95,46 +95,21 @@ export async function reviseObservation(db: SQL, id: string, expectedVersion: nu
   }
 
 
-export async function linkEntities(db: SQL, sourceId: string, targetId: string, kind: string, lookupEntity: EntityLookup): Promise<RelationRecord> {
-    if (sourceId === targetId) throw new Error("self_relation_not_allowed");
-    kindAllowed(kind);
-    if (!(await lookupEntity(sourceId)) || !(await lookupEntity(targetId))) {
+/** The only link between records: who a note is about. The model names the
+ * person, the draft or the background request writes it. */
+export async function linkToPerson(db: SQL, noteId: string, personId: string, lookupEntity: EntityLookup): Promise<void> {
+    if (noteId === personId) throw new Error("self_relation_not_allowed");
+    if (!(await lookupEntity(noteId)) || (await lookupEntity(personId))?.kind !== "person")
       throw new MemoryAccessError("entity_not_found");
-    }
     const existing = await db.getFirstAsync<Row>(
-      "SELECT id FROM memory_relations WHERE source_entity_id=? AND target_entity_id=? AND kind=?",
-      [sourceId, targetId, kind],
+      "SELECT id FROM memory_relations WHERE source_entity_id=? AND target_entity_id=? AND kind='about'",
+      [noteId, personId],
     );
     if (existing) throw new MemoryConflictError("relation_exists");
-    const record = {
-      id: uid(), source_entity_id: sourceId, target_entity_id: targetId,
-      kind, source_kind: null, source_ref: null, created_at: now(),
-    };
     await db.runAsync(
       `INSERT INTO memory_relations
       (id,source_entity_id,target_entity_id,kind,source_kind,source_ref,created_at)
-      VALUES (?,?,?,?,?,?,?)`,
-      [record.id, sourceId, targetId, kind, null, null, record.created_at],
+      VALUES (?,?,?,'about',NULL,NULL,?)`,
+      [uid(), noteId, personId, now()],
     );
-    return record;
   }
-
-export async function relationsForEntity(db: SQL, id: string, lookupEntity: EntityLookup): Promise<RelationRecord[]> {
-    if (!await lookupEntity(id)) return [];
-    const rows = await db.getAllAsync<Row>(
-      `SELECT r.* FROM memory_relations r JOIN memory_entities e ON e.id=r.source_entity_id
-       JOIN memory_collections c ON c.id=e.collection_id
-       LEFT JOIN memory_index_terms t ON t.entity_id=e.id AND t.source='model:auto'
-       WHERE (r.source_entity_id=? OR r.target_entity_id=?)
-         AND (r.source_kind IS NULL OR r.source_kind<>'model:auto' OR
-           (r.source_ref=CAST(e.record_version AS TEXT) AND ${CURRENT_MODEL_TERMS}))
-       ORDER BY r.created_at, r.id`, [id, id],
-    );
-    return rows.map(r => ({
-      id: String(r.id), source_entity_id: String(r.source_entity_id),
-      target_entity_id: String(r.target_entity_id), kind: String(r.kind),
-      source_kind: TEXT(r.source_kind), source_ref: TEXT(r.source_ref),
-      created_at: String(r.created_at),
-    }));
-  }
-

@@ -129,8 +129,6 @@ export type DirectAgentOptions = {
   context?: ConversationContext;
   /** Only ordinary user chat turns may ask the LLM to classify a dialogue. */
   contextClassificationEnabled?: boolean;
-  /** Restricted mode for explicitly authorized import classification: only the same context tool. */
-  contextOnly?: boolean;
   status?: (text: string) => void;
   transport?: typeof fetch;
   /** Receives the growing answer text while the model streams it. */
