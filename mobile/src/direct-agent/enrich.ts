@@ -80,10 +80,7 @@ export async function enrichEntity(repo: MemoryRepository, entityId: string, set
   const collection = collections.find(c => c.id === entity.collection_id);
   if (!enrichable(entity, collections)) return "skipped";
   // The provider sees only saved readable text, never the original file bytes.
-  const observations = await repo.observations(entityId);
-  const readable = [entity.payload.body, entity.payload.extracted_text,
-    ...observations.filter(o=>o.sensitivity==="inherit"||o.sensitivity==="standard")
-      .flatMap(o=>[o.payload.text,o.payload.body])]
+  const readable = [entity.payload.body, entity.payload.extracted_text]
     .filter((v):v is string=>typeof v==="string"&&Boolean(v.trim())).join("\n\n");
   const title = String(entity.title || "");
   // A link is not a fetched article; do not label its unseen content from URL

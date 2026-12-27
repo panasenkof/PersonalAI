@@ -36,8 +36,8 @@ export function answerSources(available:ReadonlyMap<string,UsedNote>) {
     const links=new Map<string,UsedNote>();
     function add(note?:UsedNote) {
       if(!note)return;
-      // Distinct attachment ranges and events may share the same parent.
-      const key=JSON.stringify([note.id,note.version,note.event,note.segment,note.segment && note.range]);
+      // Distinct attachment ranges may share the same parent.
+      const key=JSON.stringify([note.id,note.version,note.segment,note.segment && note.range]);
       if(!links.has(key))links.set(key,note);
     }
     if(edit)add({id:edit.change.id,version:edit.change.version,title:edit.title,via:"assistant"});

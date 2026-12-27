@@ -5,7 +5,6 @@ import { malformedToolText, visibleProse, turnStatus, type TurnFacts } from "../
 import { DEFAULT_MODEL_CALL_LIMIT } from "../limits";
 import { diagnosticToolArguments, diagnosticMemoryOperation } from "../tool-diagnostics";
 import type { DirectAgentOptions, DirectResult } from "../engine";
-import { OBSERVATION_READ_HINT } from "../context";
 import { FACT_TOOL_NAME } from "../fact-tool";
 import { TOOL_GUIDANCE } from "../prompt";
 import type { ToolOutcome } from "../task-state";
@@ -257,8 +256,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
     if (canonical===FACT_TOOL_NAME) draftAttempted=true;
     if(canonical==="read_local_note" && result.error==="invalid_memory_read_request")
-      result.hint=args?.observations===true && options.readObservations ? OBSERVATION_READ_HINT :
-        "Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
+      result.hint="Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
     if (outcome==="failed" || result.approved===false) operationFailed=true;
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome,
       ...diagnosticMemoryOperation(canonical, args, result) });

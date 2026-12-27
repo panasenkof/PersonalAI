@@ -24,13 +24,6 @@ function noteRange(r:any) {
   if(r && Number.isSafeInteger(r.startChar) && Number.isSafeInteger(r.endChar) && r.startChar>=0 &&
     r.endChar>r.startChar && r.endChar-r.startChar<=6000) return {startChar:r.startChar,endChar:r.endChar};
 }
-function eventLink(v:any):import("../local-memory/types").EventSource|undefined {
-  if(!v || typeof v.id!=="string" || !v.id || v.id.length>128 || !Number.isSafeInteger(v.version) || v.version<1 ||
-    !["text","body"].includes(v.field) || !Number.isSafeInteger(v.startChar) || !Number.isSafeInteger(v.endChar) ||
-    v.startChar<0 || v.endChar<=v.startChar || v.endChar>4000 || v.endChar-v.startChar>900) return;
-  return {id:v.id,version:v.version,field:v.field,startChar:v.startChar,endChar:v.endChar};
-}
-
 // originRowId is local to automatic history selection. It never grants
 // access or changes the validity check for a user-confirmed action.
 export type ChatNoteSource = NoteSource & {originRowId?:string};
@@ -43,12 +36,11 @@ function parseNoteSources(raw:unknown):ChatNoteSource[] {
   for(const item of raw) {
     if(!item || typeof item.id!=="string" || !item.id || item.id.length>128 ||
       !Number.isSafeInteger(item.version) || item.version<1) return [];
-    const event=eventLink(item.event);
     const segment=segmentSource(item.segment);
-    if(("event" in item && !event) || ("segment" in item && (!segment || event))) return [];
+    if("segment" in item && !segment) return [];
     const origin=item.originRowId;
     if(origin!==undefined && (typeof origin!=="string" || !origin || origin.length>128)) return [];
-    result.push({id:item.id,version:item.version,...(event?{event}:{}),...(segment?{segment}:{}),...(origin?{originRowId:origin}:{})});
+    result.push({id:item.id,version:item.version,...(segment?{segment}:{}),...(origin?{originRowId:origin}:{})});
   }
   return result;
 }
@@ -167,12 +159,12 @@ export function parseConversation(json: string): SavedConversation | null {
     // when the same answer is reopened from the encrypted snapshot.
     let photoCount=0;
     const memory = Array.isArray(r.memory) ? r.memory.filter((m: any) => m && typeof m.id === "string" && typeof m.title === "string" && VIA.has(m.via))
-      .filter((m:any)=>!("segment" in m) || (segmentSource(m.segment) && !m.event && !m.photo &&
+      .filter((m:any)=>!("segment" in m) || (segmentSource(m.segment) && !m.photo &&
         Number.isSafeInteger(m.version) && m.version>0 && noteRange(m.range) &&
         m.range.endChar<=6000 && m.range.endChar-m.range.startChar<=4000))
       .filter((m:any)=>m.photo!==true || ++photoCount<=40)
       .map((m: any) => ({ id: m.id, title: m.title.slice(0, 160), via: m.via,
-          ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(eventLink(m.event)?{event:eventLink(m.event)}:noteRange(m.range)?{range:noteRange(m.range)}:{})} : {}),
+          ...(Number.isSafeInteger(m.version) && m.version>0 ? {version:m.version,...(noteRange(m.range)?{range:noteRange(m.range)}:{})} : {}),
           ...(m.segment ? {segment:segmentSource(m.segment)} : {}),
           ...(m.photo === true ? { photo: true } : {}), ...(typeof m.photoAttachmentId === "string" && /^[A-Za-z0-9-]{1,128}$/.test(m.photoAttachmentId) ? { photoAttachmentId: m.photoAttachmentId } : {}), ...(typeof m.section === "string" ? { section: m.section.slice(0, 60) } : {}) })) : undefined;
     const selected=r.articlePage?.selected;
@@ -190,7 +182,7 @@ export function parseConversation(json: string): SavedConversation | null {
     const ordinary=rr?.kind==="cited_note_reads" && Array.isArray(rr.entries) &&
       rr.entries.length>0 && refs && rr.entries.length<=refs.length &&
       new Set(rr.entries.map((e:any)=>e?.id)).size===rr.entries.length;
-    const handles=ordinary ? rr.entries.map((e:any)=>refs?.find(n=>!n.originRowId && !n.event && !n.segment &&
+    const handles=ordinary ? rr.entries.map((e:any)=>refs?.find(n=>!n.originRowId && !n.segment &&
       n.id===e?.id && n.version===e?.version)) :
       rr?.kind==="selected_saved_note_reads" ? articlePage?.selected : undefined;
     const validStatuses = new Set<ArticleCoverageStatus>([

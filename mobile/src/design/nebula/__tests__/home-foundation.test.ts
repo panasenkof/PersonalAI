@@ -48,7 +48,7 @@ describe("Nebula Home native B+C screen contracts", () => {
     expect(home).toContain('onOpenNote(result.id, original ? result.photoAttachmentId : undefined)');
     // Every versioned source, including a complete note, keeps its revision.
     expect(home).toContain('onOpenNote(m.id,undefined,m.version ? {id:m.id,version:m.version');
-    expect(home).toContain('...(m.event ? {event:m.event}:m.range ? {range:m.range');
+    expect(home).toContain('...(m.range ? {range:m.range');
     expect(home).toContain('onOpen={(id,version)=>onOpenNote(id,undefined,{id,version})}');
     expect(home).toContain('navigation.navigate("MemoryNote",');
     expect(home).toContain("needsSetup");

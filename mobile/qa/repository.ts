@@ -5,7 +5,7 @@ const notes: EntityRecord[] = JSON.parse(localStorage.getItem("qa.notes") || "[]
 const collections: any[] = JSON.parse(localStorage.getItem("qa.collections") || "[]");
 const aliases = new Map<string,string[]>(JSON.parse(localStorage.getItem("qa.aliases") || "[]"));
 const userTerms = new Map<string,string[]>(JSON.parse(localStorage.getItem("qa.userTerms") || "[]"));
-const history: any[] = []; const events: any[] = []; const relations: any[] = [];
+const history: any[] = []; const relations: any[] = [];
 // The scripted chat reloads its page between creation and editing.
 const save = () => {
   localStorage.setItem("qa.notes", JSON.stringify(notes));
@@ -23,12 +23,9 @@ export async function localMemoryRepository(_profile: string): Promise<any> {
       return refs.length>0 && refs.every(ref=>{
         const n=notes.find(row=>row.id===ref.id);
         return n?.domain==="notes" && n.record_status==="active" && allowed.has(n.collection_id) &&
-          ["standard","inherit"].includes(n.sensitivity) && n.record_version===ref.version &&
-          (!ref.event || events.some(e=>e.id===ref.event?.id && e.entity_id===n.id &&
-            e.record_version===ref.event?.version && ["standard","inherit"].includes(e.sensitivity)));
+          ["standard","inherit"].includes(n.sensitivity) && n.record_version===ref.version;
       });
     },
-    observation: async (id:string) => events.find(e=>e.id===id) || null,
     lastNoteOperation: async () => "",
     entity: async (id: string) => notes.find(n => n.id === id) || null,
     searchNotes: async (term: string, limit = 50, offset = 0, filter: any = {}) => notes.filter(n => n.record_status === (filter.status || "active") && (!filter.collectionId || filter.collectionId === n.collection_id) && (!term || JSON.stringify(n).toLowerCase().includes(term.toLowerCase()))).slice(offset, offset + limit),
@@ -112,9 +109,7 @@ export async function localMemoryRepository(_profile: string): Promise<any> {
       await repo.changeNotes("restore", lastTrash);
       lastTrash = [];
     },
-    observations: async (entityId: string) => events.filter(e => e.entity_id === entityId),
     revisions: async (_type: string, id: string) => history.filter(r => r.entityId === id),
-    createObservation: async (item: any) => { const e = { sensitivity:"inherit", ...item, record_version:1, id: crypto.randomUUID() }; events.push(e); return e; },
     aliases: async (id: string) => aliases.get(id) || [],
     setAliases: async (id: string, names: string[]) => { aliases.set(id, names); return names; },
     entitiesByAlias: async (name: string) => notes.filter(n => (aliases.get(n.id) || []).some(a => a.toLowerCase() === name.toLowerCase()) || String(n.title).toLowerCase() === name.toLowerCase()),

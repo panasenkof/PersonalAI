@@ -3,8 +3,8 @@ import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/r
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { contactExcerpt, contactIn, foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
-import { isCalendarDate, isRecordedInstant, observationTime } from "../local-memory/temporal-claims";
-import type { EntityRecord, EventSource, MemoryRepository, ObservationRecord } from "../local-memory/types";
+import { isCalendarDate, isRecordedInstant } from "../local-memory/temporal-claims";
+import type { EntityRecord, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, memoryTextParts, normalizeAlias as normalizeName } from "../local-memory/search-index";
@@ -25,7 +25,7 @@ function noteTimes(entity:EntityRecord, wholeNote:boolean):NoteTimes {
     ? {versionRecordedAt:entity.updated_at}:{})};
 }
 
-export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number;
+export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number;
   /** Saved photos of this note the model may ask to see. */
   photos?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
@@ -62,82 +62,6 @@ export { wordStem } from "../local-memory/query";
 export type QueryEmbedder = (text: string) => Promise<Float32Array | null>;
 /** On the phone the question is also compared by meaning, when the model is downloaded. */
 const deviceEmbedder: QueryEmbedder = text => (require("../media/embedder") as typeof import("../media/embedder")).embedQuery(text);
-
-// Observations have their own revision, clock and source coordinates. Share
-// the same text projection between a ranked hit and an explicit page read.
-function* eventFields(events:ObservationRecord[],id:string) {
-  for(const event of events) {
-    if(event.entity_id!==id || !["standard","inherit"].includes(event.sensitivity))continue;
-    for(const field of ["text","body"] as const) {
-      const value=event.payload[field];
-      if(typeof value==="string" && value.trim())yield {event,field,value};
-    }
-  }
-}
-
-function eventPassage(row:ObservationRecord,field:EventSource["field"],startChar:number,eventText:string) {
-  const when=observationTime(row.occurred_at);
-  return {eventText,...(row.record_version===1 && isRecordedInstant(row.created_at)?{eventRecordedAt:row.created_at}:{}),
-    ...(when?{eventOccurredAt:when}:{}),
-    event:{id:row.id,version:row.record_version,field,startChar,endChar:startChar+eventText.length}};
-}
-
-// Resolve an indexed event to its own revision. A mixed FTS chunk can
-// include the note, structured fields and several events: never send it as
-// though all those characters belonged to the parent body.
-async function matchingEvent(db:MemoryRepository,id:string,chunk:string,query:string,owner:string) {
-  const fold=(s:string)=>foldText(s).toLowerCase();
-  const terms=searchSteps(query).filter(s=>s.column!=="terms" && s.term).map(s=>fold(s.term));
-  const fragment=fold(chunk);
-  const candidates=terms.filter(t=>fragment.includes(t));
-  if(!candidates.length) return;
-  const events=await db.observations(id,"standard");
-  for(const term of candidates) for(const {event,field,value} of eventFields(events,id)) {
-    const at=fold(value.slice(0,4000)).indexOf(term);
-    if(at<0)continue;
-    const range=contactExcerpt(value,owner,at);
-    if(range===null)continue;
-    const start=Math.max(range?.start??0,at-240);
-    return eventPassage(event,field,start,value.slice(start,Math.min(range?.end??4000,4000,start+EXCERPT_CHARS)));
-  }
-}
-
-// Called inside the host's guarded catalogue transaction. The cursor counts
-// visible passages only. Never return the raw payload or a hidden row count.
-export async function readApprovedObservations(db:SqliteMemoryRepository,id:string,version:number,
-  owner:string,offset:number,budget:number) {
-  if(!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(budget) ||
-     budget<EXCERPT_CHARS || budget>6000 || !await db.noteSourcesCurrent([{id,version}]))
-    throw new Error("memory_read_not_available");
-  const entries:(ReturnType<typeof eventPassage> & {observation:number})[]=[];
-  let index=0,partial=false,observation=0,previous:string|undefined;
-  for(const {event,field,value} of eventFields(await db.observations(id,"standard"),id)){
-    const range=contactExcerpt(value,owner);
-    if(range===null)continue;
-    // The existing index and restorable EventSource cover the first 4000
-    // characters of each field, in individually verifiable passages of 900.
-    const end=Math.min(4000,range?.end??value.length);
-    let at=range?.start??0;
-    if(range || end<value.length)partial=true;
-    if(at>=end)continue;
-    if(previous!==event.id){observation++;previous=event.id;}
-    while(at<end){
-      let next=Math.min(end,at+EXCERPT_CHARS);
-      if(next<value.length && /[\uDC00-\uDFFF]/.test(value.charAt(next)))next--;
-      if(next<=at)break;
-      if(index>=offset){
-        if(entries.length>=SEARCH_PAGE_SIZE || budget<next-at)
-          return {entries,partial,hasMore:true,nextOffset:index};
-        entries.push({observation,...eventPassage(event,field,at,value.slice(at,next))});
-        budget-=next-at;
-      }
-      at=next;
-      index++;
-    }
-  }
-  if(offset>0 && !entries.length)throw new Error("invalid_memory_read_range");
-  return {entries,partial,hasMore:false};
-}
 
 /** Earlier texts of one current note, newest first, from the same revision
  * journal that the note screen shows. Read only. An earlier text needs the
@@ -220,11 +144,9 @@ export async function searchApprovedNotes(
     for (const [index,{entity,chunk}] of allowed.entries()) {
       const body=memoryText(entity.payload);
       const original=chunk && body.includes(chunk) ? chunk : undefined;
-      const match=chunk && !original ? await matchingEvent(db,entity.id,chunk,query,owner) : undefined;
       const range=contactExcerpt(body,owner);
-      if(range===null && !match)continue;
-      const visible=range===undefined ? original||body : range ? body.slice(range.start,range.end) : "";
-      remaining-=match?.eventText.length || 0;
+      if(range===null)continue;
+      const visible=range===undefined ? original||body : body.slice(range.start,range.end);
       const {text,complete,start}=searchWindow(body,visible,range===undefined,remaining,
         allowed.length-index-1,()=>evidenceOffset(visible,ids));
       // A hit in the tail of a 60k note must not force the LLM to read from
@@ -233,7 +155,7 @@ export async function searchApprovedNotes(
       const sourceOffset=!complete && text ? (range ? range.start+start : body.indexOf(text)) : -1;
       remaining-=text.length;
       snippets.push({
-        id:entity.id, ...noteTimes(entity,complete && !match && range===undefined), ...match,
+        id:entity.id, ...noteTimes(entity,complete && range===undefined),
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
         title:range!==undefined || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0,160),
         body:text,

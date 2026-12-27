@@ -176,7 +176,7 @@ afterEach(()=>{
 
 test("MSG-6/BKP: real v18 SQL restore preserves Share, merged source, tags, binary parts and evidence; Undo works",async()=>{
   const result=await restoreEncryptedBackup("guest","file:///synthetic-archive.db",recoveryCode);
-  expect(result).toMatchObject({collections:1,entities:2,observations:0,settingsRestored:false});
+  expect(result).toMatchObject({collections:1,entities:2,settingsRestored:false});
   expect(withLocalMemoryDatabase).toHaveBeenCalledTimes(1);
   const main=destination!;
   const get=(query:string,...params:unknown[])=>main.prepare(query).get(...(params as any[]));
@@ -259,4 +259,19 @@ test("restore replaces empty built-in sections but never the owner's own section
   await repo.purgeNotes((await repo.purgeSnapshot("trash")).items);
   expect(await restore()).toMatchObject({collections:1,entities:2});
   expect(destination!.prepare("SELECT id FROM memory_collections").all()).toEqual([{id:saved.sectionId}]);
+});
+
+test("an older archive with separate events restores them as lines of the note",async()=>{
+  const archive=new DatabaseSync(archivePath);
+  archive.prepare(`INSERT INTO memory_observations(id,entity_id,kind,payload_json,occurred_at,created_at)
+    VALUES ('event',?,'note_event',?,'2026-05-17',?)`).run(saved.primaryId,JSON.stringify({text:"Запуск спутника"}),issuedAt);
+  archive.exec("UPDATE persai_backup_manifest SET observations=1");
+  archive.close();
+  await restoreEncryptedBackup("guest","file:///synthetic-archive.db",recoveryCode);
+  const repo=new SqliteMemoryRepository(mockActiveDb as never);
+  const before=JSON.parse(saved.archiveMainPayload);
+  expect((await repo.entity(saved.primaryId))?.payload)
+    .toEqual({...before,body:before.body+"\n17.05.2026 — Запуск спутника"});
+  expect((await repo.searchNotes("Запуск")).map(row=>row.id)).toEqual([saved.primaryId]);
+  expect(destination!.prepare("SELECT count(*) AS n FROM memory_observations").get()).toEqual({n:0});
 });

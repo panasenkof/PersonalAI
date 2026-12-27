@@ -7,7 +7,7 @@ import { parseListing, type ChatListing } from "../conversations";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { matchingSnippets } from "../../local-memory/query";
-import { inEventOrder, usedNotes,OBSERVATION_READ_HINT } from "../context";
+import { inEventOrder, usedNotes } from "../context";
 import { EXCERPT_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
@@ -144,10 +144,7 @@ export function memoryTools(
 ): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];readonly lastListing?:ChatListing;duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly answerOverride?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
-  const readEvents=options.verifyNotes && options.verifyCatalog && options.readObservations;
   const readVersions=options.verifyNotes && options.readVersions;
-  // A continuation belongs to this note and this turn. Never persist page text.
-  const eventPages=new Map<string,{version:number;nextOffset?:number;partial:boolean}>();
   const citations:CatalogHandle[]=[];
   const values=new Map<string,Quantity>();
   let incompleteValues=false;
@@ -294,7 +291,7 @@ export function memoryTools(
     }
     const selected=[...before,...keep,...after];
     const refs=selected.flatMap(i=>i.refs);
-    if(refs.some(ref=>!last.noteSources?.some(n=>n.id===ref.id && n.version===ref.version && !n.event && !n.segment)))return fail;
+    if(refs.some(ref=>!last.noteSources?.some(n=>n.id===ref.id && n.version===ref.version && !n.segment)))return fail;
     // Bound the complete operation before its first read, even for many short rows.
     if(refs.reduce((sum,r)=>sum+r.endChar-r.startChar,0)>6000){
       shownReply="Список слишком велик для одной проверки. Уточните, какие строки оставить.";
@@ -370,12 +367,10 @@ export function memoryTools(
         // This is a hint, never a capability. verifiedNoteRead still checks the source.
         const one=found.length===1 && options.read ? found[0] : undefined;
         const limited=matches.length>=SEARCH_PAGE_SIZE && !!options.list;
-        const hints=[...(limited ? [SEARCH_LIMIT_HINT] : []),
-          ...(options.readObservations && found.some(n=>n.event) ? ["eventText показывает одно совпадение. "+OBSERVATION_READ_HINT] : [])];
         return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))),
-          ...(limited?{limitReached:true}:{}), ...(hints.length?{hint:hints.join(" ")}:{}), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
+          ...(limited?{limitReached:true}:{}), ...(limited?{hint:SEARCH_LIMIT_HINT}:{}), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
-              ...(readEvents?{observations:one.event?true:null}:{}),...(readVersions?{versions:null}:{}),
+              ...(readVersions?{versions:null}:{}),
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
           : {}) };
       }, verify: r => Array.isArray(r.notes) ? r.notes.length ? "found" : "empty" : "failed" },
@@ -392,8 +387,6 @@ export function memoryTools(
             description:"Для смены формы или исключения строк одного последнего показанного списка или расчёта. Сохраняет оговорки, пересчитывает подытог. exclude — номера с 1, [] сохраняет состав. Остальные поля null. Уточни при неоднозначности. Приложение само покажет проверенный список без записи. Для обычного чтения shown=null.",
             properties:{exclude:{type:"array",items:{type:"integer"}},format:{type:"string",enum:["numbered","table","bullet"]}},
             required:["exclude","format"],additionalProperties:false}}:{}),
-          ...(readEvents?{observations:{type:["boolean","null"],description:
-            "true — текстовые наблюдения одной записи. Один id/version, без периода, offset=0, далее nextOffset. Одинаковый observation объединяет фрагменты события. При partial=true укажи пропуски. Цитируй linkAs. Для чтения самой заметки null."}}:{}),
           ...(readVersions?{versions:{type:["boolean","null"],description:
             "true — прежние тексты одной записи с version больше 1, от новых к старым. Один id/version, остальные поля null. recordedAt и replacedAt — время записи и замены текста, не дата события. Замена не говорит, была ли это поправка или смена состояния. При partial=true укажи пропуски. Для чтения самой записи null."}}:{}),
           additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
@@ -401,15 +394,13 @@ export function memoryTools(
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
           offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
-        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(readEvents?["observations"]:[]),...(readVersions?["versions"]:[]),...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
+        required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(readVersions?["versions"]:[]),...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
         } };
       },
       effect: "read" as const,
       execute: async (args: Record<string, unknown>) => {
-        if(args.observations!=null && (typeof args.observations!=="boolean" ||
-          (args.observations && (args.totals!=null || args.shown!=null))))return {error:"invalid_memory_read_request"};
         if(args.versions!=null && (typeof args.versions!=="boolean" ||
-          (args.versions && (args.totals!=null || args.shown!=null || args.observations===true))))return {error:"invalid_memory_read_request"};
+          (args.versions && (args.totals!=null || args.shown!=null))))return {error:"invalid_memory_read_request"};
         if(args.correction!=null)return {error:"invalid_memory_read_request"};
         if(args.totals!=null)return options.verifyNotes ? totals(args) : {error:"missing_quantities"};
         if(args.shown!=null)return report ? shown(args) : {error:"missing_shown_list"};
@@ -432,24 +423,6 @@ export function memoryTools(
           // The source opens the current note, where the owner sees the same journal.
           return {scope:"note_versions",...ref,...page,
             ...(page.entries.length?{linkAs:rememberSource({...ref,title:"История записи",via:"assistant"})}:{})};
-        }
-        if(args.observations===true){
-          const prior=eventPages.get(id);
-          if(!readEvents || args.id!==id || turn.noteHandles.get(id)!==version ||
-             args.additional!=null || periodFrom!=null || periodBefore!=null || Number(budget)<EXCERPT_CHARS ||
-             (offset!==0 && (!prior || prior.version!==version || prior.nextOffset!==offset)))
-            return {error:"invalid_memory_read_request"};
-          const page=await readEvents(id,Number(version),Number(offset),Number(budget));
-          const parent={id,version:Number(version)};
-          turn.trackNote(parent);
-          const entries=page.entries.map(({event,...row})=>{
-            const ref={...parent,event};
-            turn.trackNote(ref);
-            const linkAs=rememberSource({...ref,title:"Наблюдение "+row.observation,via:"assistant"});
-            return {...row,field:event.field,startChar:event.startChar,linkAs};
-          });
-          eventPages.set(id,{version:parent.version,nextOffset:page.nextOffset,partial:page.partial});
-          return {scope:"note_observations",...parent,...page,entries};
         }
         const period=periodFrom!=null || periodBefore!=null;
         if(period && (typeof periodFrom!=="string" || typeof periodBefore!=="string" ||
@@ -475,7 +448,7 @@ export function memoryTools(
         return {...result,...cite(id,Number(version),result),
           ...(period?{calendar:calendarMentions(result,String(periodFrom),String(periodBefore))}:{})};
       },
-      verify: (r: Record<string, unknown>) => (r.scope==="note_observations" || r.scope==="note_versions") && Array.isArray(r.entries)
+      verify: (r: Record<string, unknown>) => r.scope==="note_versions" && Array.isArray(r.entries)
         ? (r.entries.length?"read" as const:"empty" as const) : (r.scope==="checked_note_quantities" || r.scope==="shown_note_items" && Number(r.selectedCount)>0)
         && r.contentIncluded===false ? "read" as const : r.scope==="current_note_handles" && Array.isArray(r.entries) &&
         r.checked===r.entries.length ? (r.readTextCount ? "read" as const : "empty" as const) :
@@ -489,8 +462,6 @@ export function memoryTools(
   const pageReviews=new Map<string,{records:CatalogHandle[];complete:boolean}>();
   function coverageWarning(){
     const warnings:string[]=[];
-    if([...eventPages.values()].some(p=>p.nextOffset!=null || p.partial))
-      warnings.push("Наблюдения проверены частично.");
     for(const {records,complete} of pageReviews.values())
       if(!complete)warnings.push("Обход записей не завершён. Просмотрено записей по фильтру — "+records.length+".");
     return [...new Set(warnings)].join(" ");

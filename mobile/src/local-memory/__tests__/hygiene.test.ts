@@ -81,15 +81,12 @@ test("dry-run reports incoming/outgoing graph links, attached bytes, and does no
   native.sqlite.prepare(`INSERT INTO memory_attachments(id,entity_id,name,mime,size,created_at)
     VALUES (?,?,?,?,?,?)`).run("file", original.id, "article.pdf", "application/pdf", 1024, "now");
   native.sqlite.prepare("INSERT INTO memory_attachment_parts VALUES ('file',0,X'010203','sha')").run();
-  native.sqlite.prepare(`INSERT INTO memory_observations
-    (id,entity_id,kind,payload_json,occurred_at,created_at) VALUES (?,?,?,?,?,?)`)
-    .run("obs", original.id, "quote", '{"sentence":"source"}', "now", "now");
   const found = await review.dryRun([{ id: original.id, recordVersion: 1 }], "trash");
   expect(found).toHaveLength(1);
   expect(found[0]).toMatchObject({
     eligible: true, dependencies: {
       attachments: 1, attachmentBytes: 1024, inboundRelations: 1,
-      outboundRelations: 0, observations: 1,
+      outboundRelations: 0,
     }, canPurgeOriginals: false, immediateReclaimableBytes: 0,
   });
   expect(found[0].unverifiedDependencies).toContain("future_claim_evidence");

@@ -32,7 +32,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
   sources:readonly NoteSource[]):Promise<CorrectionProposal|{rejected:CorrectionRejection}>{
   const refuse=(rejected:CorrectionRejection)=>({rejected});
   const {id,version,passage}=request;
-  if(!sources.some(s=>s.id===id && s.version===version && !s.segment && !s.event) ||
+  if(!sources.some(s=>s.id===id && s.version===version && !s.segment) ||
      (!passage && request.newTitle===undefined && request.newName===undefined) ||
      !await repo.noteSourcesCurrent([{id,version}]))return refuse("not_editable");
   const note=await repo.entity(id);

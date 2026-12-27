@@ -9,7 +9,6 @@ import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../searc
 import type { MemoryKind } from "../search-index";
 import { ftsPhrase } from "../query";
 import { changeNotes } from "../note-actions";
-import { observation } from "./observations";
 import { clone, safeReason, validPayload } from "./record-core";
 import { now, uid, TEXT, type SQL, type Row } from "./shared";
 import { MemoryAccessError, MemoryConflictError, type CollectionRecord, type EntityRecord, type MemoryPage, type NewEntity, type RevisionRecord, type RecordSensitivity } from "../types";
@@ -290,12 +289,10 @@ export async function setEntityStatus(db: SQL, id: string, expectedVersion: numb
     return updated;
   }
 
-export async function revisions(db: SQL, type: "entity" | "observation", id: string): Promise<RevisionRecord[]> {
-    const parent = type === "entity" ? await entity(db,id) : await observation(db,id);
-    if (!parent) return [];
-    const column = type === "entity" ? "entity_id" : "observation_id";
+export async function revisions(db: SQL, type: "entity", id: string): Promise<RevisionRecord[]> {
+    if (!await entity(db,id)) return [];
     const rows = await db.getAllAsync<Row>(
-      `SELECT * FROM memory_revisions WHERE record_type=? AND ${column}=? ORDER BY version`,
+      "SELECT * FROM memory_revisions WHERE record_type=? AND entity_id=? ORDER BY version",
       [type, id],
     );
     return rows.map(r => ({

@@ -27,7 +27,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
     }
     const refs=options.noteSources ??= [];
     const prior=refs.find(r=>r.id===n.id && r.version===n.version &&
-      r.event?.id===n.event?.id && r.event?.version===n.event?.version &&
       r.segment?.segmentId===n.segment?.segmentId && r.segment?.extractionId===n.segment?.extractionId &&
       r.segment?.attachmentId===n.segment?.attachmentId && r.segment?.sourceVersion===n.segment?.sourceVersion);
     if(prior) {
@@ -36,7 +35,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
       if(!n.originRowId) delete prior.originRowId;
       return;
     }
-    refs.push({id:n.id,version:n.version,...(n.event?{event:n.event}:{}),...(n.segment?{segment:n.segment}:{}),
+    refs.push({id:n.id,version:n.version,...(n.segment?{segment:n.segment}:{}),
       ...(n.originRowId?{originRowId:n.originRowId}:{})});
   }
   for(const row of options.history) row.noteSources?.forEach(trackNote);
@@ -48,7 +47,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   function rememberSource(note:UsedNote) {
     for(const [label,prior] of used) {
       if(prior.id===note.id && prior.version===note.version &&
-         JSON.stringify([prior.range,prior.event,prior.segment])===JSON.stringify([note.range,note.event,note.segment]))
+         JSON.stringify([prior.range,prior.segment])===JSON.stringify([note.range,note.segment]))
         return label;
     }
     const label=sourceLabel(++nextLabel);

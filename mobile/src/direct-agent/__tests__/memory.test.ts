@@ -23,7 +23,6 @@ function fake() {
         title: "Архив", payload: { body: "Нельзя отправлять" } },
     ].map(entity => ({ entity, chunk: "", score: 1 }))),
     entity: jest.fn().mockResolvedValue(null),
-    observations: jest.fn().mockResolvedValue([]),
     createEntity: jest.fn().mockResolvedValue({ id: "new-note" }),
     entitiesByAlias: jest.fn().mockResolvedValue([]),
     linkToPerson: jest.fn().mockResolvedValue({ id: "relation-1" }),
@@ -438,19 +437,6 @@ test("GAP-1: punctuation inside a second phone number cannot uncover its tail by
   const text="Склад на севере. Телефон +49 12345678. Контакт +41 123. 45 67.";
   const repo=mixedRecord(text);
   await expect(readApprovedNote("guest","mix",5,text.indexOf("45 67"),5,repo)).rejects.toThrow("memory_read_not_available");
-});
-
-test("GAP-1: keep the exact matched observation without a neighbouring contact or a parent substitute",async()=>{
-  const repo=mixedRecord("Учёт работ.");
-  const marker="+380 99 555 55 55",part="Проверены замки.";
-  const before="Телефон "+marker+". ";
-  const hit=(await repo.searchMemory("работы",{}))[0];
-  (repo.searchMemory as jest.Mock).mockResolvedValue([{...hit,chunk:part}]);
-  (repo.observations as jest.Mock).mockResolvedValue([{entity_id:"mix",id:"obs",sensitivity:"inherit",
-    record_version:3,payload:{text:before+part}}]);
-  const hits=await searchApprovedNotes("guest","замки",repo);
-  expect(hits[0]).toMatchObject({eventText:part,event:{id:"obs",version:3,startChar:before.length,endChar:before.length+part.length}});
-  expect(JSON.stringify(hits)).not.toContain(marker);
 });
 
 test("GAP-1: asking for a forgotten contact differs from asking to omit it",async()=>{

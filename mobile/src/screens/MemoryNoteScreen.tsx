@@ -185,8 +185,7 @@ export function MemoryNoteScreen() {
         const excerpt=await noteSourcePassage(profile,db,note,link);
         if (!stillCurrent()) return;
         if (sourceLock.current!==openedAtLock || !localMemorySessionUnlocked())
-          throw new Error(link.event ? "Событие изменилось или больше недоступно." :
-            link.range ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
+          throw new Error(link.range ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
         setLinkedSource(excerpt);
       }
       sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
@@ -380,7 +379,7 @@ export function MemoryNoteScreen() {
     {error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{error}</Text> : null}
   </ScrollView>;
   const startTyping = () => { if (!busy && !trashed) setTyping(true); };
-  const range = route.params?.eventSource?.range, event = route.params?.eventSource?.event;
+  const range = route.params?.eventSource?.range;
   const sourceValid = selected?.record_version === route.params?.eventSource?.version && linkedSource;
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? headerHeight : 0}>
     <ScrollView testID="note-editor-scroll" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: Math.max(insets.bottom, 24) + nebulaSpacing.xl, gap: nebulaSpacing.sm }}>
@@ -395,9 +394,8 @@ export function MemoryNoteScreen() {
 
       {!loading && repository.current ? <>
         {selected && route.params?.fromChat && <Hint id="source"/>}
-        {selected && (range || event) ? <Text selectable style={{color:t.text}}>
-          {range ? sourceValid ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."
-            : sourceValid ? "Событие из ответа ИИ · "+linkedSource : "Событие изменилось или больше недоступно."}
+        {selected && range ? <Text selectable style={{color:t.text}}>
+          {sourceValid ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."}
         </Text> : null}
         {profile && selected ? route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading}
           key={selected.record_version + ":" + route.params.photoAttachmentId} profile={profile} entityId={selected.id}

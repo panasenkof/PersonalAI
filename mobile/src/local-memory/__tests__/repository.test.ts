@@ -571,7 +571,7 @@ test('batch archive/unarchive preserve originals, rollback stale batches and sup
   await expect(repo.undoNotes(token)).rejects.toThrow();
 });
 
-test("search projection tracks allowlisted metadata, observations and attachment filenames", async () => {
+test("search projection tracks allowlisted metadata and attachment filenames", async () => {
   const db = new FakeSqlite();
   const repo = new SqliteMemoryRepository(db as never);
   const col = await repo.createCollection({ name: "Заметки", slug: "notes", sensitivity: "standard" });
@@ -581,16 +581,6 @@ test("search projection tracks allowlisted metadata, observations and attachment
   expect((await repo.searchMemory("Ростов")).map(v => v.entity.id)).toContain(note.id);
   expect((await repo.searchMemory("Warranty")).map(v => v.entity.id)).toContain(note.id);
   expect(await repo.searchMemory("secretNeverIndex842")).toEqual([]);
-  const o = await repo.createObservation({ entity_id: note.id, kind: "event",
-    payload: { text: "Поменял фильтры", hidden: "neverSearch554" }, occurred_at: "2025-10-10T10:00:00Z" });
-  expect((await repo.searchMemory("фильтры")).map(v => v.entity.id)).toContain(note.id);
-  await repo.reviseObservation(o.id, 1, { text: "Поменял свечи" }, "Исправление");
-  expect(await repo.searchMemory("фильтры")).toEqual([]);
-  expect((await repo.searchMemory("свечи")).map(v => v.entity.id)).toContain(note.id);
-  expect(await repo.searchMemory("neverSearch554")).toEqual([]);
-  await repo.createObservation({ entity_id: note.id, kind: "private",
-    payload: { text: "секретноеисследование999" }, occurred_at: "2024-03-01T10:00:00Z", sensitivity: "secret" });
-  expect(await repo.searchMemory("секретноеисследование999")).toEqual([]);
 });
 
 test("attachment metadata is searchable on create and append only after atomic commit", async () => {
@@ -1964,7 +1954,7 @@ test("MSG-6.C8: undo cannot steal a moved original or silently restore a missing
   expect((await db.getFirstAsync<any>("SELECT entity_id FROM memory_attachments WHERE id='attachment-from-second'"))?.entity_id).toBe(first.id);
 });
 
-test("MSG-6.C8: superseding a source with links, observations or temporal evidence is rejected before any write",async()=>{
+test("MSG-6.C8: superseding a source with links or temporal evidence is rejected before any write",async()=>{
   const db=new FakeSqlite(),repo=new SqliteMemoryRepository(db as never);
   const c=await repo.createCollection({name:"Notes",slug:"guard-msg6c8"});
   const target=await repo.createEntity({collection_id:c.id,domain:"notes",payload:{body:"Main"}});
@@ -1974,10 +1964,6 @@ test("MSG-6.C8: superseding a source with links, observations or temporal eviden
   await expect(repo.changeNotes("merge",[target,linked])).rejects.toThrow("merge_source_has_links_review_required");
   expect((await repo.entity(linked.id))?.record_status).toBe("active");
   await db.runAsync("DELETE FROM memory_relations WHERE id=?",["merge-rel"]);
-  await db.runAsync("INSERT INTO memory_observations(id,entity_id,kind,payload_json,occurred_at,created_at) VALUES (?,?,?,?,?,?)",
-    ["obs",linked.id,"note",JSON.stringify({body:"linked fact"}),"now","now"]);
-  await expect(repo.changeNotes("merge",[target,linked])).rejects.toThrow("merge_source_has_links_review_required");
-  await db.runAsync("DELETE FROM memory_observations WHERE id=?",["obs"]);
   await db.runAsync("INSERT INTO memory_temporal_claims(id,entity_id,source_record_version,predicate,context,value,temporal_kind,modality,negated,cardinality,end_confirmed,knowledge_recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
     ["claim",linked.id,1,"owns","family","house","state","asserted",0,"single",0,"now"]);
   await expect(repo.changeNotes("merge",[target,linked])).rejects.toThrow("merge_source_has_links_review_required");

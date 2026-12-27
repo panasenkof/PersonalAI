@@ -8,9 +8,6 @@ import { missingSearchKey } from "./web-tools";
 import { taskContext } from "./task-state";
 import { dialogueHistory, webAllowed } from "./dialogue";
 
-export const OBSERVATION_READ_HINT =
-  'Для истории наблюдений вызови read_local_note без периода. К id и version из выдачи добавь {"observations":true,"additional":null,"periodFrom":null,"periodBefore":null,"offset":0,"budget":null}. При hasMore=true продолжай с offset=nextOffset. Учитывай partial.';
-
 /** Memory data and search results go to the model in the user's turn, marked
  * as data; the system instruction holds only the rules. */
 export const withData = (context: string, prompt: string) =>
@@ -20,8 +17,7 @@ export const withData = (context: string, prompt: string) =>
 export type UsedNote = Partial<import("../local-memory/types").NoteSource> & { id: string; title: string; via: "search" | "assistant" };
 export const usedNotes = (notes: MemorySnippet[], via: UsedNote["via"]): UsedNote[] =>
   notes.map(n => ({ id: n.id, title: n.title || n.body.slice(0, 60), via,
-    ...(n.version ? {version:n.version} : {}),...(n.event ? {event:n.event} :
-      n.version && n.body && n.excerptStartChar!==undefined
+    ...(n.version ? {version:n.version} : {}),...(n.version && n.body && n.excerptStartChar!==undefined
         ? {range:{startChar:n.excerptStartChar,endChar:n.excerptStartChar+n.body.length}} : {}) }));
 
 // Position is assigned by the host before the first request. Tool results
@@ -33,7 +29,7 @@ export const sourceLabel=(position:number)=>"[[M"+position+"]]";
 // Only reorder presentation, after ranking, selection and source binding.
 export function inEventOrder<T extends MemorySnippet>(rows:T[]):T[] {
   // Preserve the ranked order for mixed evidence, partial texts and unknown dates.
-  if(rows.length<2 || !rows.every(n=>!n.event && !n.excerptOnly && isCalendarDate(n.noteEventDate ?? "")))return rows;
+  if(rows.length<2 || !rows.every(n=>!n.excerptOnly && isCalendarDate(n.noteEventDate ?? "")))return rows;
   return [...rows].sort((a,b)=>a.noteEventDate! < b.noteEventDate! ? -1 : a.noteEventDate! > b.noteEventDate! ? 1 : 0);
 }
 

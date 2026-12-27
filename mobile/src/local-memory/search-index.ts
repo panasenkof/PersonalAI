@@ -99,19 +99,8 @@ export async function indexEntity(db: SQL, entityId: string, timestamp = new Dat
     const payload = JSON.parse(String(entity.payload_json)) as Record<string, unknown>;
     body = [memoryText(payload), searchableStructuredText(payload)].filter(Boolean).join("\n");
   } catch { /* an unreadable payload is still found by its title */ }
-  // Only public/inherited observations enter the parent note's index; secret
-  // observation text must never leak through a standard note's cloud scope.
-  const observations = await db.getAllAsync<Row>(
-    "SELECT payload_json FROM memory_observations WHERE entity_id=? AND sensitivity IN ('standard','inherit') ORDER BY occurred_at,id",
-    [entityId]);
-  const observationText = observations.flatMap(row => {
-    try {
-      const p = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
-      return [p.text, p.body].filter((v): v is string => typeof v === "string").map(v => v.slice(0, 4000));
-    } catch { return []; }
-  }).join("\n");
   const files = await db.getAllAsync<Row>("SELECT name FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id", [entityId]);
-  body = [body, observationText, ...files.map(f => String(f.name).slice(0, 240))].filter(Boolean).join("\n");
+  body = [body, ...files.map(f => String(f.name).slice(0, 240))].filter(Boolean).join("\n");
   const title = foldText(String(entity.title ?? ""));
   const texts = chunkText(body);
   if (!texts.length) texts.push("");
