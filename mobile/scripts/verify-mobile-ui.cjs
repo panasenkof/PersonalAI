@@ -57,6 +57,9 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     build.onResolve({ filter: /^expo-(secure-store|local-authentication|constants|file-system(?:\/legacy)?|sharing|document-picker|video|image-manipulator|speech-recognition)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
   } }] });
   fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}*{box-sizing:border-box}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><script>window.process={env:{NODE_ENV:"production",EXPO_OS:"web"}}</script><script src="entry.js"></script></body></html>');
+  const chatReply = text => ({choices:[{finish_reason:'stop',message:{role:'assistant',content:text}}]});
+  // Short helper requests carry only instructions and one text, never tools or history.
+  const isHelper = body => !body.tools && body.messages?.length === 2;
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent((req.url || '/').split('?')[0]);
     const file = path.join(output, name === '/' ? 'index.html' : path.basename(name));
@@ -147,11 +150,11 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         await doc.route("https://**/*",async route=>{
           calls.push(route.request().postDataJSON());
           if(calls.length===1)return route.fulfill({status:400,json:{error:{message:"test interruption"}}});
-          await route.fulfill({json:{status:"completed",output:[{type:"message",
-            content:[{type:"output_text",text:"Сверка завершена"}]}]}});
+          await route.fulfill({json:chatReply("Сверка завершена")});
         });
         await doc.goto("http://127.0.0.1:"+server.address().port);
         await click("Открыть настройки");await click("Модели и подключения");
+        await doc.getByLabel("Адрес API LLM",{exact:true}).fill("https://api.openai.com/v1");
         await doc.getByLabel("API-ключ LLM",{exact:true}).fill("qa-doc-key");
         await doc.getByLabel("Название модели",{exact:true}).fill("gpt-4.1");
         await doc.getByText("Сохранить настройки",{exact:true}).click();
@@ -231,6 +234,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           assert.deepEqual(Object.keys(input).sort(), ['instruction', 'note']);
           await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ title: input.note.title, body: 'Чеснок, паприка и перец' }) } }] } }); return;
         }
+        if (!isHelper(body)) {
+          replyNumber++;
+          if (replyNumber === 1)
+            assert(JSON.stringify(body.messages).includes('Рецепт: индейка'), 'Real transport receives the attached text');
+          await new Promise(resolve => { releaseReply = resolve; });
+          await route.fulfill({ json: chatReply('Ответ ' + replyNumber) }); return;
+        }
         if (!body.messages?.[0]?.content?.includes('normalized_text')) {
           await route.fulfill({ json: { choices: [{ message: { content: '{"queries":[],"terms":[],"people":[]}' } }] } }); return;
         }
@@ -245,15 +255,6 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         }
         const normalized = draft.trim().charAt(0).toUpperCase() + draft.trim().slice(1) + '.';
         await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ normalized_text: normalized }) } }] } }).catch(() => {});
-      });
-      await page.route('**/v1/responses', async route => {
-        replyNumber++;
-        if (replyNumber === 1) {
-          const body = route.request().postDataJSON();
-          assert(JSON.stringify(body.input).includes('Рецепт: индейка'), 'Real Responses transport receives the attached text');
-        }
-        await new Promise(resolve => { releaseReply = resolve; });
-        await route.fulfill({ json: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'Ответ ' + replyNumber }] }] } });
       });
       // Browser speech fixture simulates a prior explicit Settings consent.
       // Consent UI/denial paths have separate Jest tests; never grant in app code.
@@ -314,12 +315,14 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Модели и подключения', { exact: true }).click();
       await page.getByLabel('Название модели', { exact: true }).waitFor();
       await page.clock.runFor(500);
+      await page.getByLabel('Шаблон OpenAI', { exact: true }).click();
       await page.getByLabel('API-ключ LLM', { exact: true }).fill('qa-key');
       assert.equal(await page.getByLabel(/Учитывать прошлые беседы/).count(),0);
       await page.getByLabel('Название модели', { exact: true }).fill('gpt-4.1');
-      await page.getByLabel('Подключение Anthropic', { exact: true }).click();
+      await page.getByLabel('Добавить подключение', { exact: true }).click();
       await page.getByLabel('Адрес API LLM', { exact: true }).fill('https://gateway.example/v1');
       await page.getByLabel('API-ключ LLM', { exact: true }).fill('qa-anthropic');
+      await page.getByLabel('Название модели', { exact: true }).fill('qa-second');
       await page.getByLabel('Подключение OpenAI', { exact: true }).click();
       assert.equal(await page.getByLabel('Название модели', { exact: true }).inputValue(), 'gpt-4.1');
       assert.equal(await page.getByLabel('Разрешить чтение локальной памяти', { exact: true }).count(), 0);
@@ -342,7 +345,11 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText('Сохранить настройки', { exact: true }).click();
       await page.getByLabel("Настройки работы с памятью",{exact:true}).click();
       await page.getByText("Дополнительные слова для поиска",{exact:true}).waitFor();
-      await page.getByText("Поиск по смыслу",{exact:true}).waitFor();
+      await page.getByLabel("Загрузки для работы офлайн",{exact:true}).click();
+      await page.getByText("Поиск по фото",{exact:true}).waitFor();
+      assert.equal(await page.getByText("Речь, Google",{exact:true}).count(),1);
+      if(process.env.SCREENSHOT_DIR)await page.screenshot({animations:"disabled",path:path.join(process.env.SCREENSHOT_DIR,`offline-models-${width}.png`)});
+      await page.getByLabel(/, back/i).last().click();
       await captureAction("memory-access","Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com");
       const historyGrant=page.getByLabel(/Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com/);
       await historyGrant.waitFor();
@@ -602,14 +609,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel(/Настройки, back/i).click();
       // Settings is now an index of real screen-sized actions. A detail is
       // immediately expanded and Back returns to the same index, not the chat.
-      await page.getByLabel('Распознавание файлов', { exact: true }).click();
+      await page.getByLabel('Чтение фото, аудио и сканов', { exact: true }).click();
       await page.getByTestId('settings-detail').waitFor();
-      const photoProvider = page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true });
-      await photoProvider.waitFor();
-      await photoProvider.click();
-      await page.getByText('Выбор для медиа сохранён.', { exact: true }).waitFor();
-      assert.equal(await photoProvider.getAttribute('aria-checked'), 'true', 'The media choice uses one canonical writer');
-      assert.equal(await page.getByText('Сохранить выбор для медиа', { exact: true }).count(), 0, 'There is no duplicate Save');
+      const online = page.getByLabel('Через ИИ в интернете', { exact: true });
+      assert.equal(await page.getByLabel('На телефоне, офлайн', { exact: true }).getAttribute('aria-checked'), 'true', 'The phone reads until the owner chooses otherwise');
+      await online.click();
+      await page.getByText('Кто читает', { exact: true }).waitFor();
+      assert.equal(await online.getAttribute('aria-checked'), 'true', 'One press saves the choice');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-media-${width}.png`) });
       await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
@@ -667,9 +673,9 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.reload();
       await page.getByText('Ответ 1', { exact: true }).waitFor();
       await openSettings();
-      await page.getByLabel('Распознавание файлов', { exact: true }).click();
-      await page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true }).waitFor();
-      assert.equal(await page.getByLabel('Изображения и кадры видео: Anthropic', { exact: true }).getAttribute('aria-checked'), 'true',
+      await page.getByLabel('Чтение фото, аудио и сканов', { exact: true }).click();
+      await page.getByText('Кто читает', { exact: true }).waitFor();
+      assert.equal(await page.getByLabel('Через ИИ в интернете', { exact: true }).getAttribute('aria-checked'), 'true',
         'Media selection persists after app reload');
       await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();
@@ -950,18 +956,15 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       const authenticationCount = await page.evaluate(() => window.__qa.auth);
       await page.getByLabel('Файл', { exact: true }).click();
       await page.getByText('note.txt', { exact: true }).waitFor();
-      // Visible selected privacy cards: a change of classification never uploads
-      // a file or silently grants provider access.
-      const personal = page.getByRole('radio', { name: 'Личные — только на телефоне', exact: true });
-      const ordinary = page.getByRole('radio', { name: 'Обычные — доступны агенту и разбору у провайдера', exact: true });
-      assert.equal(await ordinary.getAttribute('aria-checked'), 'true', 'Standard is selected initially');
+      // One switch keeps the note and its files on the phone.
+      const personal = page.getByLabel('Личная запись', { exact: true });
+      assert.equal(await personal.isChecked(), false, 'An ordinary note is the default');
       await personal.click();
-      assert.equal(await personal.getAttribute('aria-checked'), 'true', 'Personal selection is explicit');
-      assert.equal(await ordinary.getAttribute('aria-checked'), 'false');
-      await ordinary.click();
-      assert.equal(await ordinary.getAttribute('aria-checked'), 'true', 'Returning to standard remains explicit');
+      await page.getByText(/не передаются ИИ. Файлы читает только телефон/).waitFor();
+      await personal.click();
+      assert.equal(await personal.isChecked(), false);
       assert.equal(await page.evaluate(() => window.__qa.auth), authenticationCount, 'A short file-picker switch must not ask for biometrics');
-      assert.equal(await page.getByLabel('Извлечь сведения из файла', { exact: true }).count(), 0, 'Recognition is optional and collapsed');
+      assert.equal(await page.getByText(/Распозна|Описать фото/).count(), 0, 'Import asks nothing about recognition');
       assert.equal(await page.getByLabel('Название импортируемой заметки', { exact: true }).count(), 0, 'Metadata is collapsed');
       for (const bottom of [0, 24, 48]) {
         await page.evaluate(value => window.__insets(value), bottom);
@@ -980,26 +983,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.evaluate(() => window.__insets(24));
       await page.setViewportSize({ width, height: 900 });
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `import-compact-${width}.png`) });
-      await page.getByLabel('Распознавание', { exact: true }).click();
-      await page.getByLabel('Извлечь сведения из файла', { exact: true }).click();
-      await page.waitForFunction(() => document.querySelector('[aria-label="Распознанное содержимое файла"]').value.includes('индейка'));
-      const resultBox = await page.getByLabel('Распознанное содержимое файла', { exact: true }).boundingBox();
-      assert(resultBox && resultBox.height <= 190, 'Recognized text field must not expand the import form without bound');
-      await page.getByLabel('Распознанное содержимое файла', { exact: true }).fill('Исправлено вручную');
-      await page.getByLabel('Распознать заново', { exact: true }).click();
-      await page.getByLabel('Применить новый', { exact: true }).waitFor();
-      assert.equal(await page.getByLabel('Распознанное содержимое файла', { exact: true }).inputValue(), 'Исправлено вручную');
-      await page.getByLabel('Оставить текущий', { exact: true }).click();
-      assert.equal(await page.getByLabel('Распознанное содержимое файла', { exact: true }).inputValue(), 'Исправлено вручную');
-      await page.getByLabel('Распознать заново', { exact: true }).click();
-      await page.getByLabel('Применить новый', { exact: true }).waitFor();
-      await page.clock.runFor(600);
-      await captureAction('import-replace-confirm', 'Применить новый');
-      const replaceBox = await page.getByLabel('Применить новый', { exact: true }).boundingBox();
-      assert(replaceBox && replaceBox.height >= 48 && replaceBox.x >= 0 && replaceBox.x + replaceBox.width <= width,
-        'Import destructive confirmation has a real reachable 48dp Nebula button');
-      await page.getByLabel('Применить новый', { exact: true }).click();
-      await page.waitForFunction(() => document.querySelector('[aria-label="Распознанное содержимое файла"]').value.includes('индейка'));
+      await page.getByLabel('Сведения из файла', { exact: true }).fill('Рецепт: индейка');
       await page.getByLabel('Сохранить сведения в память', { exact: true }).click();
       await page.getByLabel(/Открыть заметку Рецепт: индейка/).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `Overflow at ${width}px`);
@@ -1193,7 +1177,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel(/Выбрать раздел записи|Теги заметки/).count(),0);
       await page.close();
       // Exercise the same entry point without a model first, then connect a
-      // scripted Responses provider. No pre-seeded assistant rows or note IDs.
+      // scripted provider. No pre-seeded assistant rows or note IDs.
       const entry = await browser.newPage({viewport:{width,height:800},colorScheme:width===390?'dark':'light'});
       currentPage = entry;
       entry.on('pageerror', error => errors.push(error.message));
@@ -1216,37 +1200,31 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           await route.fulfill({json:{results:[]}});
           return;
         }
-        if (url.endsWith('/chat/completions')) {
+        const request = route.request().postDataJSON();
+        if (isHelper(request)) {
           await route.fulfill({json:{choices:[{message:{content:'{"queries":[]}'}}]}});
           return;
         }
         const item = replies.shift();
-        if (!item || !url.endsWith('/responses')) {await route.abort();return;}
-        const request = route.request().postDataJSON();
+        if (!item || !url.endsWith('/chat/completions')) {await route.abort();return;}
         assert.doesNotMatch(JSON.stringify(request), /Дела и проекты|Разделы памяти пользователя/);
         if (item.tool === 'search_local_notes') assert.match(JSON.stringify(request), /сам найди их через search_local_notes/);
         if (item.source) {
-          const output=request.input.findLast(i=>i.type==="function_call_output");
-          const found=JSON.parse(output.output).notes.find(n=>n.id===item.source);
+          const output=request.messages.findLast(m=>m.role==="tool");
+          const found=JSON.parse(output.content).notes.find(n=>n.id===item.source);
           assert(found,"Target note reached the scripted provider");
           assert.match(found.linkAs,/^\[\[M[1-9]\d*\]\]$/);
           item.answer+=" "+found.linkAs;
         }
         if (item.dictated) {
           assert.match(JSON.stringify(request), /сразу подготовь запись для подтверждения/);
-          assert(JSON.stringify(request.input).includes(item.dictated));
+          assert(JSON.stringify(request.messages).includes(item.dictated));
           assert.doesNotMatch(JSON.stringify(request), /input_audio|940 ₽/);
         }
-        if (item.native !== undefined)
-          assert.equal(request.tools.some(t => t.type === "web_search"), item.native);
-        if (item.publicQuery) {
-          assert.deepEqual(request.input.slice(1), [{role:'user',content:item.publicQuery}]);
-          assert.deepEqual(request.tools.map(tool=>tool.type),['web_search']);
-        }
-        const output = item.tool
-          ? {type:'function_call',name:item.tool,call_id:'step-'+requests.length,arguments:JSON.stringify(item.args)}
-          : {type:'message',content:[{type:'output_text',text:item.answer}]};
-        await route.fulfill({json:{status:'completed',output:[output]}});
+        await route.fulfill({json:item.tool
+          ? {choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[{id:'step-'+requests.length,
+              type:'function',function:{name:item.tool,arguments:JSON.stringify(item.args)}}]}}]}
+          : chatReply(item.answer)});
       });
       await entry.goto(`http://127.0.0.1:${server.address().port}`);
       const unsent = 'Только в этом чате. Я ещё пишу…';
@@ -1334,12 +1312,12 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.deepEqual(requests,[]);
       await action('Открыть настройки').click();
       await action('Модели и подключения').click();
+      await action('Адрес API LLM').fill('https://api.openai.com/v1');
       await action('API-ключ LLM').fill('qa-key');
       await action('Название модели').fill('gpt-4.1');
       if (width === 320 || width === 390) {
         await entry.getByText('Сохранить настройки',{exact:true}).click();
         await action('Интернет-поиск').click();
-        await action('Разрешить веб-поиск').click();
         await action('Поиск Tavily').click();
         await action('Ключ Tavily').fill('tvly-qa-only');
       }
@@ -1508,47 +1486,6 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         }
         assert.equal(replies.length,0);
         console.log(`PASS ${width}px: scripted search denial and exact single-query approval, intercepted transport`);
-      }
-      if (width === 390) {
-        await action('Открыть настройки').click();
-        await action('Интернет-поиск').click();
-        await action('Поиск Встроенный OpenAI').click();
-        await entry.getByText('Сохранить настройки',{exact:true}).click();
-        await entry.getByLabel(/Чат, back/i).click();
-        await action('Новый диалог').click();
-        for (const native of [true,false]) {
-          const answer = native ? "Поиск разрешён" : "Ответ без поиска";
-          // Even an explicit command goes through the consent card with the exact query.
-          if (native) replies.push({native:false,tool:'request_online_access',args:{query:"Время заката"}},
-            {native:true,publicQuery:"Время заката",answer:'Результат поиска'});
-          replies.push({native:false, answer});
-          await composer.fill(native ? "Найди в интернете время заката" : "Что мы обсуждали?");
-          await action('Отправить запрос').click();
-          if (native) {
-            await action('Статус помощника: Жду подтверждения').waitFor();
-            await captureAction("native-consent", "Разрешить для этого ответа", entry);
-            await action('Разрешить для этого ответа').click();
-          }
-          await entry.getByText(answer,{exact:true}).waitFor();
-        }
-        for (const allow of [false, true]) {
-          const question = allow ? "Во сколько сегодня закат?" : "Когда откроется выставка?";
-          const answer = allow ? "Закат проверен" : "Расписание не проверено";
-          const query=allow ? 'Время заката в Казани' : 'Часы работы выставки';
-          replies.push({native:false,tool:'request_online_access',args:{query}});
-          if (allow) replies.push({native:true,publicQuery:query,answer:'Результат поиска'});
-          replies.push({native:false,answer});
-          await composer.fill(question);
-          await action('Отправить запрос').click();
-          await action('Статус помощника: Жду подтверждения').waitFor();
-          await entry.getByText(/Разрешить OpenAI поиск для этого ответа/).waitFor();
-          await entry.getByText(query,{exact:true}).waitFor();
-          await action(allow ? 'Разрешить для этого ответа' : 'Продолжить без интернета').click();
-          await entry.getByText(answer,{exact:true}).waitFor();
-        }
-        assert.equal(replies.length,0);
-        console.log("PASS 390px: native search for explicit and ordinary questions, scoped approval and refusal");
-
       }
       // A separate restored fixture exercises navigation, not model selection.
       if ([320,390,430].includes(width)) {

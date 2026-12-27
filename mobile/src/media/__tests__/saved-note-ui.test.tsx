@@ -23,9 +23,10 @@ const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
 jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:mockBack}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
 jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:16})}));
-let mockAsk=true,mockSection="sensitive";
-const mockVision={provider:"openai-compatible",model:"deepseek-flash"},mockUpload=jest.fn(async(..._args:unknown[])=>"Итого 1 240 ₽");
-jest.mock("../../direct-agent/transfer-prompts",()=>({useTransferPrompts:()=>mockAsk?"all":"none",needsTransferPrompt:()=>mockAsk}));
+let mockSection="sensitive";
+// The stand-in asks permission exactly like the real reader does.
+const mockRead=jest.fn(async(_profile:string,_file:unknown,_signal:AbortSignal,maySend:()=>Promise<boolean>)=>
+  await maySend() ? {text:"Итого 1 240 ₽",producer:"service:api.deepseek.com"} : {text:"Поезд 145",producer:"android-tesseract-5-rus"});
 jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
@@ -48,18 +49,15 @@ jest.mock("../AttachmentView",()=>({AttachmentView:({reading,onRecognize}:any)=>
 }}));
 jest.mock("../attachments",()=>({materializeAttachment:async()=>"file:///preview.txt",
   savedOriginalRevision:async()=>"fingerprint",applyRecognitionCandidate:jest.fn()}));
-let mockOnline=false;
-jest.mock("../preferences",()=>({mediaConnections:async()=>{if(!mockOnline)throw new Error("Offline");return {vision:mockVision,speech:mockVision,fileAsrMode:"device"};}}));
-jest.mock("../extract",()=>({savedPhotoConnection:async()=>mockOnline?mockVision:null,extractMedia:(...args:unknown[])=>mockUpload(...args),savedReadingMode:async()=>"text",readSavedMedia:async()=>({text:"Поезд 145"})}));
+jest.mock("../extract",()=>({readFile:(...args:Parameters<typeof mockRead>)=>mockRead(...args)}));
 
-test("X013: reading finishes while the note is open, retry stays offline and needs separate acceptance",async()=>{
+test("X013: reading finishes while the note is open, a private note is read by the phone and needs separate acceptance",async()=>{
   let finish!:(n:unknown)=>void;
   (pendingAttachmentText as jest.Mock).mockReturnValue({profile:"guest",id:"n",version:1,done:new Promise(resolve=>{finish=resolve;})});
   const screen=render(<MemoryNoteScreen/>);
   expect(await screen.findByText("Читаю")).toBeTruthy();
   await act(async()=>finish(undefined));
   fireEvent.press(await screen.findByText("Повторить"));
-  fireEvent.press(await screen.findByText("Распознать"));
   expect(await screen.findByText("Поезд 145")).toBeTruthy();
   expect(applyRecognitionCandidate).not.toHaveBeenCalled();
   (applyRecognitionCandidate as jest.Mock).mockResolvedValue({...mockNote,record_version:2,payload:{...mockNote.payload,extracted_text:"Поезд 145"}});
@@ -201,7 +199,7 @@ test.each(["title","body"])("R1: manual %s edit does not normalize other fields 
     fireEvent.press(screen.getByTestId("note-save-button"));
     await waitFor(()=>expect(mockRevise).toHaveBeenCalledTimes(1));
     const [id,version,payload,,collection,allow,files,metadata,guard]=mockRevise.mock.calls[0];
-    expect([id,version,collection,allow,files,metadata]).toEqual(["n",1,"c",false,undefined,undefined]);
+    expect([id,version,collection,allow,files,metadata]).toEqual(["n",1,"c",undefined,undefined,undefined]);
     expect(payload).toEqual({...full,[field]:"Правка"});
     expect(guard.active()).toBe(true);
     act(()=>mockSession(false));
@@ -256,36 +254,17 @@ test("lock cancels the confirmation and a stale version never offers undo",async
   expect(mockUndo).not.toHaveBeenCalled();
 });
 
-test("with prompts off a repeated reading starts at once, replacing the text still needs acceptance",async()=>{
-  mockAsk=false;
-  (applyRecognitionCandidate as jest.Mock).mockClear();
+test.each(["open","private note","private section"])("a repeated reading follows the one setting and the note's access: %s",async access=>{
+  const note={...mockNote};
   (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  (applyRecognitionCandidate as jest.Mock).mockClear();
+  mockNote.sensitivity=access==="private note"?"sensitive":"standard";
+  mockSection=access==="private section"?"sensitive":"standard";
   try {
     const screen=render(<MemoryNoteScreen/>);
     fireEvent.press(await screen.findByText("Повторить"));
-    expect(await screen.findByText("Поезд 145")).toBeTruthy();
-    expect(screen.queryByText("Распознать")).toBeNull();
+    expect(await screen.findByText(access==="open"?"Итого 1 240 ₽":"Поезд 145")).toBeTruthy();
     expect(applyRecognitionCandidate).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Применить новый текст")).toBeTruthy();
-  } finally {mockAsk=true;}
-});
-
-test.each(["open","closed"])("a repeated photo reading asks before using the chosen model, %s note",async access=>{
-  const note={...mockNote},file={...mockFile};
-  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
-  Object.assign(mockFile,{name:"чек.jpg",mime:"image/jpeg"});
-  mockOnline=true;
-  if(access==="open"){mockNote.sensitivity="standard";mockSection="standard";}
-  try {
-    const screen=render(<MemoryNoteScreen/>);
-    fireEvent.press(await screen.findByText("Повторить"));
-    const confirm=await screen.findByText("Распознать");
-    expect(mockUpload).not.toHaveBeenCalled();
-    if(access==="open")expect(screen.getByText(/будет передан провайдеру.*deepseek-flash/)).toBeTruthy();
-    else expect(screen.getByText(/Файл останется на телефоне/)).toBeTruthy();
-    fireEvent.press(confirm);
-    expect(await screen.findByText(access==="open"?"Итого 1 240 ₽":"Поезд 145")).toBeTruthy();
-    expect(mockUpload).toHaveBeenCalledTimes(access==="open"?1:0);
-    if(access==="open")expect(mockUpload.mock.calls[0][8]).toBe("document-text");
-  } finally {Object.assign(mockNote,note);Object.assign(mockFile,file);mockSection="sensitive";mockOnline=false;mockUpload.mockClear();}
+  } finally {Object.assign(mockNote,note);mockSection="sensitive";}
 });

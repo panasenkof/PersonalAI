@@ -1,13 +1,11 @@
 import { MAX_NOTE_BODY_CHARS } from "../local-memory/note-limits";
 import { useBeforeWrite } from "../setup/FirstWrite";
-import { useOptionalChatStore } from "../direct-agent/ChatContext";
 import { useNavigation, useRoute, usePreventRemove } from "@react-navigation/native";
 import type { NavigationAction } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { localMemoryRepository } from "../local-memory/repository";
 import { ensureSections, orderCollections } from "../local-memory/sections";
 import type { CollectionRecord } from "../local-memory/types";
-import { loadMediaPreferences, type FileAsrMode } from "../media/preferences";
 import { onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import * as ImagePicker from "expo-image-picker";
 import { importLink, linkImportErrorMessage, publicImportUrl, type HtmlPublicationClaim } from "../media/link-import";
@@ -17,10 +15,6 @@ import { SourceProvenanceCard } from "../design/nebula/SourceProvenanceCard";
 import { classifyImportCollectionWithAgent, classificationExcerpt, type ImportClassification } from "../media/import-llm-classifier";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
 import { needsTransferPrompt, useTransferPrompts } from "../direct-agent/transfer-prompts";
-import { pdfCoverageMessage } from "../media/pdf-pages";
-import { useRussianOcrStatus } from "../media/russian-ocr";
-import { RussianOcrControls } from "../media/RussianOcrControls";
-import type { PdfPageCoverage } from "../media/pdf-pages";
 import * as Crypto from "expo-crypto";
 import { File, Directory, Paths } from "expo-file-system";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -31,30 +25,23 @@ import * as FileSystem from "expo-file-system/legacy";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
-import { loadDirectConnections, anonymousLocalAllowed, defaultDirectPreferences } from "../direct-agent/settings";
+import { loadDirectConnections, anonymousLocalAllowed } from "../direct-agent/settings";
 import type { DirectConnection } from "../direct-agent/settings";
 import { MAX_ORIGINALS_PER_NOTE, MAX_TOTAL_ORIGINAL_BYTES, saveMediaNote, type ShareReplay } from "../media/attachments";
 import { NoteAiEditor } from "../components/NoteAiEditor";
-import { replaceFileText, combinedRecognitionText, recognizeFilesSequentially, type FileRecognition } from "../media/batch-recognition";
-import { analyzeFilesTogether } from "../media/joint-recognition";
-import { extractMedia, mediaKind, officialAudioProvider } from "../media/extract";
-import type { ImageExtractionMode } from "../media/extract";
-import { incomingName } from "../media/kinds";
-import type { ImportFile } from "../media/extract";
+import { incomingName, mediaKind, newOriginalKind, ORIGINAL_TYPES, type ImportFile } from "../media/kinds";
+import { PrivateSwitch } from "../components/PrivateSwitch";
+import { NoteEditorSection } from "../design/nebula/NoteEditorSection";
 import type { RootStackParams } from "../navigation";
 import { withNativeInteraction } from "../security/native-interaction";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { useTheme } from "../theme";
 import { BottomSheet } from "../components/BottomSheet";
 import { NebulaConfirmSheet } from "../components/NebulaConfirmSheet";
-import { NoteEditorSection } from "../design/nebula/NoteEditorSection";
 import { NebulaAction } from "../design/nebula/components";
 import { ImportFileSummary } from "../design/nebula/ImportFileSummary";
-import Feather from "@expo/vector-icons/Feather";
-import { useWhisperStatus } from "../media/whisper";
 import { scheduleIndexTerms } from "../direct-agent/enrich-runner";
 import { scheduleVectors } from "../media/vector-runner";
-import { autoIndexNotePhotos83 } from "../media/auto-index-note-photos";
 
 const IMPORT_KIND_LABELS: Record<string, string> = {
   image: "Фото", document: "Документ", audio: "Аудио", video: "Видео", text: "Текст",
@@ -62,28 +49,13 @@ const IMPORT_KIND_LABELS: Record<string, string> = {
 
 export function MemoryImportScreen() {
   const route = useRoute<RouteProp<RootStackParams, "MemoryImport">>();
-  const chat=useOptionalChatStore();
-  const draftId=route.params?.chatDraftId;
-  const originalIds=route.params?.originalIds;
-  const fromChat=useMemo(()=>draftId ? chat?.originalForImport(draftId,originalIds) : undefined,[chat,draftId,originalIds]);
-  function originalsCurrent(){
-    if(!fromChat)return false;
-    const live=chat?.originalForImport(fromChat.draft.id,originalIds);
-    return live?.draft===fromChat.draft && live.files.length===fromChat.files.length &&
-      live.files.every((file,i)=>file===fromChat.files[i]);
-  }
-  // Use the ordinary local Share reader and import preview. Navigation gets
-  // only the draft and selected file IDs. No file handles or chat contents enter route history.
-  const incoming = useMemo(()=>fromChat ? fromChat.files.map(f=>({
-    shareType:"file" as const,value:f.uri,mimeType:f.mimeType || "",
-  })) : route.params?.incoming,[fromChat,route.params?.incoming]);
+  const incoming = route.params?.incoming;
   const manual = route.params?.manual && !incoming;
   // One Android Share event containing files (including an optional caption)
   // is one proposed note. Text-only multi-item Share keeps the existing
   // sequential confirmation workflow.
   const groupedIncoming = Boolean(incoming && incoming.length > 1 &&
     incoming.some(item => item.shareType !== "text" && item.shareType !== "url"));
-  const [keepOriginal, setKeepOriginal] = useState(true);
   const [publicationClaim,setPublicationClaim] = useState<HtmlPublicationClaim|null>(null);
   const [sourceUrl, setSourceUrl] = useState(""); // Confirmed provenance only.
   const [sourceCoverage, setSourceCoverage] = useState<SourceCoverage | null>(null);
@@ -92,8 +64,6 @@ export function MemoryImportScreen() {
   const [linkOnly, setLinkOnly] = useState(false); // Confirmed draft without fetched content.
   const [sourceChoice, setSourceChoice] = useState(route.params?.source);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(true);
-  const [processingOptionsOpen, setProcessingOptionsOpen] = useState(false);
-  const [recognitionOpen, setRecognitionOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sectionOpen, setSectionOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -114,8 +84,6 @@ export function MemoryImportScreen() {
   const [skipApproval, setSkipApproval] = useState<{ profile: string; position: number } | null>(null);
   const [prepareAttempt, setPrepareAttempt] = useState(0);
   const [preparing, setPreparing] = useState(false);
-  const whisper = useWhisperStatus();
-  const russianOcr = useRussianOcrStatus();
   const t = useTheme();
   // Shared visual treatment for mutually exclusive choices in this form.
   // Selection changes only the user's existing local draft, never saves or
@@ -137,15 +105,7 @@ export function MemoryImportScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const [files, setFiles] = useState<ImportFile[]>([]);
   const file = files[0] || null;
-  const [recognitionResults, setRecognitionResults] = useState<FileRecognition[]>([]);
-  const [recognizingIndex, setRecognizingIndex] = useState(-1);
-  const [recognitionMode, setRecognitionMode] = useState<"sequential" | "joint">("sequential");
-  const [imageExtractionMode, setImageExtractionMode] = useState<ImageExtractionMode>("describe");
-  const [jointAnalyzing, setJointAnalyzing] = useState(false);
-  const [connections, setConnections] = useState<DirectConnection[]>([]);
-  const [connectionId, setConnectionId] = useState("");
-  const [speechConnectionId, setSpeechConnectionId] = useState("");
-  const [fileAsrMode, setFileAsrMode] = useState<FileAsrMode>("device");
+  const [active, setActive] = useState<DirectConnection>();
   const [classification, setClassification] = useState<"sensitive" | "standard">("standard");
   const captionTitle=(text:string)=>text.trim().split("\n",1)[0].slice(0,160);
   const [title, setTitle] = useState("");
@@ -158,16 +118,14 @@ export function MemoryImportScreen() {
   }, [body, extractedText, title]);
   const [notice, setNotice] = useState("");
   const [aiField, setAiField] = useState<"body" | "extracted" | null>(null);
-  const [comparison, setComparison] = useState<{ scope: string; result: FileRecognition; updated: string } | null>(null);
-  const [audioApproval, setAudioApproval] = useState<{ scope: string; service: string; model: string; index?: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   const controller = useRef<AbortController | null>(null);
   const ownedFiles = useRef<string[]>([]);
   useEffect(() => {
     alive.current = true;
-    if (profile) void Promise.all([loadDirectConnections(profile), loadMediaPreferences(profile)]).then(([v, prefs]) => {
-      if (alive.current) { setConnections(v.connections); setConnectionId(prefs.visionId || v.activeId); setSpeechConnectionId(prefs.speechId || v.activeId); setFileAsrMode(prefs.fileAsrMode); }
+    if (profile) void loadDirectConnections(profile).then(v => {
+      if (alive.current) setActive(v.connections.find(c => c.id === v.activeId));
     }).catch(() => { if (alive.current) setNotice("Не удалось прочитать подключения. Откройте настройки модели."); });
     return () => {
       alive.current = false; controller.current?.abort();
@@ -186,9 +144,6 @@ export function MemoryImportScreen() {
     }
   }).catch(() => { if (alive.current) setNotice("Не удалось открыть память."); }); }, [profile]);
   useEffect(() => {
-    if (draftId && !fromChat) {
-      setNotice("Оригинал недоступен. Вернитесь в чат и выберите файл заново.");return;
-    }
     const payload = incoming?.[position]; if (!payload) return;
     let cancelled = false; const staged: File[] = [];
     const cleanup = () => { for (const copy of staged) {
@@ -199,12 +154,10 @@ export function MemoryImportScreen() {
       cancelled = true; cleanup(); setFiles([]); setPreparing(false);
       setNotice("Подготовка прервана блокировкой. Повторите приём после разблокировки.");
     });
-    setPreparing(true); setTitle(""); setFiles([]); setRecognitionResults([]); setRecognizingIndex(-1); setBody(""); setExtractedText(""); setNotice(""); setSourceUrl(""); setSourceCoverage(null); setTelegramObservation(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setProcessingOptionsOpen(false); setKeepOriginal(true);
+    setPreparing(true); setTitle(""); setFiles([]); setBody(""); setExtractedText(""); setNotice(""); setSourceUrl(""); setSourceCoverage(null); setTelegramObservation(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false);
     void (async () => {
       if (incoming!.length > 30) throw new Error("Отправляйте не более 30 материалов за один раз.");
-      if (groupedIncoming || fromChat) {
-        if(fromChat && !originalsCurrent())
-          throw new Error("Срок доступа к оригиналу истёк. Выберите его заново.");
+      if (groupedIncoming) {
         // MSG-2.A: the existing canonical saveMediaNote(files) handles every
         // original in ONE note. No per-file note writes, no external fetch.
         const captions: string[] = [];
@@ -231,13 +184,10 @@ export function MemoryImportScreen() {
           const size = target.size;
           if (!Number.isFinite(size) || size < 0 || (bytes += size) > MAX_TOTAL_ORIGINAL_BYTES)
             throw new Error("Суммарный размер оригиналов превышает 80 МБ.");
-          const original=fromChat?.files[assets.length];
-          if (original && (size!==original.size || target.md5!==original.md5))
-            throw new Error("Файл изменился после отправки в чат. Выберите его заново.");
           const asset: ImportFile = {
-            uri: target.uri, name: original?.name || incomingName(source.name,item.mimeType,assets.length,"uri"), mimeType: item.mimeType,
+            uri: target.uri, name: incomingName(source.name,item.mimeType,assets.length,"uri"), mimeType: item.mimeType,
           };
-          mediaKind(asset);
+          newOriginalKind(asset);
           assets.push(asset);
         }
         const caption = captions.join("\n\n");
@@ -247,10 +197,10 @@ export function MemoryImportScreen() {
         // for every file in the album. It remains ordinary user-provided text.
         ownedFiles.current.push(...staged.map(copy => copy.uri));
         setFiles(assets);
-        setBody(fromChat?.draft.body || caption);
-        setTitle(fromChat?.draft.title || caption.split("\n").find(line => line.trim())?.slice(0, 160) ||
+        setBody(caption);
+        setTitle(caption.split("\n").find(line => line.trim())?.slice(0, 160) ||
           (assets.length > 1 ? "Полученные материалы" : assets[0]?.name.slice(0, 160) || "Материал"));
-        setNotice(fromChat ? "Проверьте текст и оригиналы. После сохранения черновик в чате закроется." : "Один черновик для всех файлов и подписи. Сохранение только после подтверждения.");
+        setNotice("Один черновик для всех файлов и подписи. Сохранение только после подтверждения.");
         return;
       }
       const text = payload.shareType === "text" || payload.shareType === "url";
@@ -266,7 +216,7 @@ export function MemoryImportScreen() {
             const checked=publicImportUrl(link.url);
             if(link.kind!=="restricted"){
               setSourceUrl(checked);setSourceCoverage("url_only");setLinkDraft(checked);setLinkOnly(true);
-              setKeepOriginal(false);
+             
             }else{
               setNotice("Ссылка-приглашение или закрытая ссылка не является публичным постом. Откройте сообщение и выберите «Поделиться». Содержимое не загружено.");
             }
@@ -285,10 +235,10 @@ export function MemoryImportScreen() {
       if (cancelled) { cleanup(); return; }
       ownedFiles.current.push(target.uri);
       const asset = { uri: target.uri, name: incomingName(source.name,payload.mimeType,0,"uri"), mimeType: payload.mimeType };
-      mediaKind(asset); setFiles([asset]); setRecognitionResults([]); setTitle(asset.name.slice(0, 160));
+      newOriginalKind(asset); setFiles([asset]); setTitle(asset.name.slice(0, 160));
     })().catch(e => { cleanup(); if (!cancelled) setNotice(memoryErrorMessage(e)); }).finally(() => { if (!cancelled) setPreparing(false); });
     return () => { cancelled = true; off(); cleanup(); };
-  }, [incoming, position, prepareAttempt, chat, draftId, fromChat]);
+  }, [incoming, position, prepareAttempt]);
   usePreventRemove(!leaving && Boolean(incoming || file || body || extractedText || linkDraft.trim()), ({ data }) => {
     if (busy || preparing) { setNotice("Дождитесь завершения операции или остановите её."); return; }
     leaveAction.current = data.action;
@@ -305,41 +255,24 @@ export function MemoryImportScreen() {
   useEffect(() => onLocalMemorySessionChange(unlocked => {
     if (!unlocked) {
       controller.current?.abort(); leaveAction.current = null;
-      setLeaveApproval(false); setSkipApproval(null); setAudioApproval(null); setComparison(null); setAiField(null);
+      setLeaveApproval(false); setSkipApproval(null); setAiField(null);
     }
   }), []);
   useEffect(() => {
     leaveAction.current = null; setLeaveApproval(false);
-    setSkipApproval(null); setAudioApproval(null); setComparison(null); setAiField(null);
+    setSkipApproval(null); setAiField(null);
   }, [profile]);
-  useEffect(() => { setSkipApproval(null); setAudioApproval(null); setComparison(null); setAiField(null); setModelCollectionHint(null); }, [position, prepareAttempt, profile]);
+  useEffect(() => { setSkipApproval(null); setAiField(null); setModelCollectionHint(null); }, [position, prepareAttempt, profile]);
   // Both target record AND collection must permit provider egress.
   const inboxCollection = collections.find(c => c.slug === "inbox");
-  const collectionAllowsProvider = (collectionId
-    ? collections.find(c => c.id === collectionId)?.sensitivity
-    : incoming ? inboxCollection?.sensitivity : undefined) === "standard";
-  const prompts = useTransferPrompts(profile);
+  // Android Share keeps its private "Входящие" even before that section exists.
+  const sectionSensitivity = collectionId ? collections.find(c => c.id === collectionId)?.sensitivity
+    : incoming ? inboxCollection?.sensitivity ?? "sensitive" : "standard";
+  const collectionAllowsProvider = sectionSensitivity === "standard";
+  useTransferPrompts(profile);
   const providerApproved = classification === "standard" && collectionAllowsProvider;
-  const selected = connections.find(c => c.id === connectionId);
+  const isPrivate = !providerApproved;
   const kind = file ? mediaKind(file) : null;
-  const localAudio = kind === "audio" && fileAsrMode === "device";
-  const missingWhisper=fileAsrMode==="device" && whisper.state!=="ready" &&
-    files.some(item=>["audio","video"].includes(mediaKind(item)));
-  const speechSelected = connections.find(c => c.id === speechConnectionId);
-  const processor = kind === "audio" ? speechSelected : selected;
-  const canExtractFile = (item: ImportFile) => {
-    const currentKind = mediaKind(item);
-    if (missingWhisper && (currentKind==="audio" || currentKind==="video")) return false;
-    const currentProcessor = currentKind === "audio" ? speechSelected : selected;
-    if (imageExtractionMode === "offline-ocr" && (currentKind === "document" || currentKind === "image"))
-      return russianOcr.ready;
-    return currentKind === "text" || currentKind === "document" ||
-      (currentKind === "audio" && fileAsrMode === "device" && whisper.state === "ready") ||
-      (currentKind === "video" && fileAsrMode === "device" && whisper.state === "ready") ||
-      Boolean(currentProcessor && providerApproved && (currentProcessor.apiKey || anonymousLocalAllowed(currentProcessor)) &&
-        (currentKind !== "audio" || (fileAsrMode === "online" && officialAudioProvider(currentProcessor))));
-  };
-  const canExtract = files.some(canExtractFile);
   const field = { color: t.text, backgroundColor: t.panel, borderWidth: 1, borderColor: t.line, borderRadius: 16, padding: 14, minHeight: 50 };
   const button = { backgroundColor: t.accent, padding: 14, borderRadius: 17, minHeight: 50, justifyContent: "center" as const, alignItems: "center" as const };
 
@@ -357,7 +290,7 @@ export function MemoryImportScreen() {
       setNotice("Для определения раздела добавьте подпись или распознайте текст. ИИ не читает оригиналы автоматически.");
       return;
     }
-    const connection = selected;
+    const connection = active;
     if (!connection || (!connection.apiKey && !anonymousLocalAllowed(connection))) {
       setNotice("Сначала настройте подключение модели в настройках.");
       return;
@@ -434,7 +367,7 @@ export function MemoryImportScreen() {
       }
       if (!alive.current) { for (const copy of copies) await FileSystem.deleteAsync(copy.uri, { idempotent: true }); return; }
       ownedFiles.current.push(...copies.map(copy => copy.uri));
-      setFiles(copies); setRecognitionResults([]); setTitle(""); setSourceUrl(""); setSourceCoverage(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setProcessingOptionsOpen(false); setKeepOriginal(true); setExtractedText(""); setBody("");
+      setFiles(copies); setTitle(""); setSourceUrl(""); setSourceCoverage(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setExtractedText(""); setBody("");
     } catch (e) {
       for (const copy of copies) await FileSystem.deleteAsync(copy.uri, { idempotent: true }).catch(() => {});
       if (alive.current) setNotice(memoryErrorMessage(e));
@@ -456,8 +389,8 @@ export function MemoryImportScreen() {
       finally { await FileSystem.deleteAsync(asset.uri, { idempotent: true }); }
       if (!alive.current) { if (target.exists) target.delete(); return; }
       ownedFiles.current.push(target.uri);
-      setFiles([{ uri: target.uri, name: asset.fileName || "camera.jpg", mimeType: asset.mimeType || "image/jpeg" }]); setRecognitionResults([]);
-      setTitle("Снимок"); setSourceUrl(""); setSourceCoverage(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setProcessingOptionsOpen(false); setKeepOriginal(true); setExtractedText(""); setBody("");
+      setFiles([{ uri: target.uri, name: asset.fileName || "camera.jpg", mimeType: asset.mimeType || "image/jpeg" }]);
+      setTitle("Снимок"); setSourceUrl(""); setSourceCoverage(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setExtractedText(""); setBody("");
     } catch (e) { if (alive.current) setNotice(memoryErrorMessage(e)); }
     finally { if (alive.current) setPreparing(false); }
   }
@@ -480,13 +413,9 @@ export function MemoryImportScreen() {
       setLinkDraft(source);
       setLinkOnly(true);
       setFiles([]);
-      setRecognitionResults([]);
-      setRecognizingIndex(-1);
       setExtractedText("");
-      setKeepOriginal(false);
       setTitle(current => file || !current.trim() ? "Ссылка · " + domain : current);
       setSourcePickerOpen(false);
-      setProcessingOptionsOpen(false);
       setNotice("Сохранится только адрес и ваша заметка. Содержимое сайта не загружено.");
       // body is the user's annotation and must survive failed and retried imports.
     } catch (error) { setNotice(linkImportErrorMessage(error)); }
@@ -497,14 +426,13 @@ export function MemoryImportScreen() {
     try {
       const result = await importLink(linkDraft, aborter.signal);
       if (!alive.current || aborter.signal.aborted) { if (result.file) await FileSystem.deleteAsync(result.file.uri, { idempotent: true }); return; }
-      if (result.file) { ownedFiles.current.push(result.file.uri); setFiles([result.file]); setExtractedText(""); setKeepOriginal(true); setTitle(result.file.name); }
-      else { setFiles([]); setExtractedText(result.text || ""); setKeepOriginal(false); setTitle(result.title || "Материал по ссылке"); }
-      setRecognitionResults([]);
+      if (result.file) { ownedFiles.current.push(result.file.uri); setFiles([result.file]); setExtractedText(""); setTitle(result.file.name); }
+      else { setFiles([]); setExtractedText(result.text || ""); setTitle(result.title || "Материал по ссылке"); }
       setLinkOnly(false); setPublicationClaim(result.publicationClaim || null);
       setTelegramObservation(result.telegramObservation || null);
       setSourceCoverage(result.file ? "file_downloaded" :
         result.textCoverage === "telegram_post_text_only" ? "telegram_post_text_only" : "web_text_unverified");
-      setSourceUrl(result.source); setLinkDraft(result.source); setSourcePickerOpen(false); setProcessingOptionsOpen(false);
+      setSourceUrl(result.source); setLinkDraft(result.source); setSourcePickerOpen(false);
       if (result.text) setNotice((result.textCoverage === "telegram_post_text_only"
         ? "Текст именно этого сообщения Telegram найден в публичном HTML. Фото, видео, вложения, автор и дата не подтверждены и не загружены. Сохранится только доступный текст и ссылка."
         : result.partial
@@ -519,7 +447,7 @@ export function MemoryImportScreen() {
     setNotice("");
     try {
       const result = await withNativeInteraction(() => DocumentPicker.getDocumentAsync({
-        type: ["image/*", "audio/*", "video/*", "text/*", "application/json", "application/pdf"], copyToCacheDirectory: true, multiple: true,
+        type: ORIGINAL_TYPES, copyToCacheDirectory: true, multiple: true,
       }));
       if (result.canceled || !result.assets.length) { cancelPicker(); return; }
       if (!alive.current) return;
@@ -528,165 +456,43 @@ export function MemoryImportScreen() {
         name:incomingName(asset.name,asset.mimeType,index),
       }));
       if (chosen.length > MAX_ORIGINALS_PER_NOTE) throw new Error("Не более 10 вложений в одной заметке.");
-      chosen.forEach(mediaKind);
+      chosen.forEach(newOriginalKind);
       const knownBytes = chosen.reduce((sum, item) => sum + (item.size || 0), 0);
       if (knownBytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error("Суммарный размер вложений — не более 80 МБ.");
       for (const asset of chosen) {
         if (FileSystem.cacheDirectory && asset.uri.startsWith(FileSystem.cacheDirectory)) ownedFiles.current.push(asset.uri);
       }
-      setFiles(chosen); setRecognitionResults([]); setRecognizingIndex(-1);
-      setSourceUrl(""); setSourceCoverage(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false); setProcessingOptionsOpen(false);
-      setKeepOriginal(true); setTitle(chosen[0].name.slice(0, 160)); setBody(""); setExtractedText(""); setClassification("standard");
+      setFiles(chosen);
+      setSourceUrl(""); setSourceCoverage(null); setPublicationClaim(null); setLinkDraft(""); setLinkOnly(false); setSourcePickerOpen(false);
+      setTitle(chosen[0].name.slice(0, 160)); setBody(""); setExtractedText(""); setClassification("standard");
     } catch (e) { if (alive.current) setNotice((e as Error).message); }
     finally { if (alive.current) setPreparing(false); }
   }
-  // Ephemeral scope for a particular draft, set of originals, extraction method
-  // and current user edits. No consent is persisted or carried between files.
-  const replacementScope = () => JSON.stringify({ profile,
-    files: files.map(item => [item.uri, item.name, item.size]), extractedText,
-    imageExtractionMode, recognitionMode, classification, collectionId,
-    connectionId, speechConnectionId, fileAsrMode,
-    speechService: speechSelected?.name, speechModel: speechSelected?.transcriptionModel,
-  });
-  async function extract(index?: number, onlineConsent = false) {
-    const source = index === undefined ? file : files[index];
-    if (!source || !canExtract || busy || controller.current) return;
-    const sourceKind = mediaKind(source);
-    const targets = index === undefined ? files : [source];
-    if ((targets.length===1 || recognitionMode==="joint") && missingWhisper && targets.some(item=>["audio","video"].includes(mediaKind(item)))) {
-      setNotice("Скачайте Whisper или выберите онлайн-распознавание.");return;
-    }
-    if (fileAsrMode === "online" && targets.some(item => ["audio", "video"].includes(mediaKind(item))) && !onlineConsent) {
-      if (!speechSelected || !officialAudioProvider(speechSelected)) {
-        setNotice("Для онлайн-распознавания аудиофайла выберите официальное подключение OpenAI."); return;
-      }
-      if (needsTransferPrompt(profile, "audio")) {
-        setAudioApproval({ scope: replacementScope(), service: speechSelected.name,
-          model: speechSelected.transcriptionModel || "gpt-transcribe", index });
-        return;
-      }
-    }
-    const aborter = new AbortController(); controller.current = aborter; setBusy(true); setNotice("");
-    try {
-      const vision = selected || { ...defaultDirectPreferences, apiKey: "", webSearchKey: "" };
-      const speechBase = connections.find(c => c.id === speechConnectionId) || selected;
-      const speech = speechBase ? { ...speechBase, fileAsrMode } : { ...vision, fileAsrMode };
-      if (targets.length === 1) {
-        let timedSegments: FileRecognition["segments"];
-        let pdfCoverage: PdfPageCoverage | undefined;
-        const text = await extractMedia(source, vision, providerApproved, aborter.signal, undefined, speech,
-          segments => { timedSegments = segments; }, coverage => { pdfCoverage = coverage; }, imageExtractionMode);
-        if (alive.current && !aborter.signal.aborted) {
-          const result: FileRecognition = { index: index ?? 0, name: source.name, status: "success", text,
-            ...(sourceKind === "audio" ? { asrProducerId: fileAsrMode === "device" ? "local-whisper" : "openai:" + (speech.transcriptionModel || "gpt-transcribe") } : {}),
-            ...(timedSegments ? { segments: timedSegments } : {}),
-            ...(pdfCoverage ? { pdfCoverage } : {}),
-            ...((sourceKind === "image" || (sourceKind === "document" && imageExtractionMode === "offline-ocr")) ? { imageMode: imageExtractionMode } : {}) };
-          if (index !== undefined) {
-            setComparison({scope: replacementScope(), result, updated: replaceFileText(extractedText, files.map(item => item.name), index, text)});
-          } else {
-            setRecognitionResults([result]); setExtractedText(text);
-          }
-          setNotice(pdfCoverage ? pdfCoverageMessage(pdfCoverage,imageExtractionMode==="offline-ocr" ? "result" : "text-layer") :
-            kind === "image" && imageExtractionMode === "document-text"
-              ? "ИИ предложил текст фотографии, но не подтвердил точность. Проверьте все числа и исправьте ошибки перед сохранением."
-              : "Проверьте и отредактируйте текст. В памяти он появится после сохранения.");
-        }
-      } else {
-        const segmentsByFile = new Map<number, NonNullable<FileRecognition["segments"]>>();
-        const pdfByFile = new Map<number, PdfPageCoverage>();
-        const rawResults = await recognizeFilesSequentially(files,
-          async (item, index) => {
-            if(!canExtractFile(item)){
-              if(missingWhisper && ["audio","video"].includes(mediaKind(item)))
-                throw new Error("Пропущено. Установите Whisper для распознавания речи.");
-              throw new Error("Пропущено. Проверьте доступ и настройки распознавания.");
-            }
-            return extractMedia(item, vision, providerApproved,
-            aborter.signal, undefined, speech, segments => { segmentsByFile.set(index, segments); },
-            coverage => { pdfByFile.set(index, coverage); }, imageExtractionMode);
-          },
-          aborter.signal, (done, current) => {
-            if (alive.current) {
-              setRecognitionResults(done);
-              setRecognizingIndex(current < files.length ? current : -1);
-              try { setExtractedText(combinedRecognitionText(done, files.length)); } catch { /* final length check reports failure */ }
-            }
-          });
-        const results = rawResults.map(item => item.status === "success"
-          ? { ...item,
-              ...(mediaKind(files[item.index]) === "audio" ? { asrProducerId: fileAsrMode === "device" ? "local-whisper" : "openai:" + (speech.transcriptionModel || "gpt-transcribe") } : {}), ...(segmentsByFile.has(item.index) ? { segments: segmentsByFile.get(item.index)! } : {}),
-              ...(pdfByFile.has(item.index) ? { pdfCoverage: pdfByFile.get(item.index)! } : {}),
-              ...((mediaKind(files[item.index]) === "image" || (mediaKind(files[item.index]) === "document" && imageExtractionMode === "offline-ocr")) ? { imageMode: imageExtractionMode } : {}) } : item);
-        if (alive.current && !aborter.signal.aborted) {
-          setRecognitionResults(results);
-          const text = combinedRecognitionText(results, files.length);
-          // Keep the original per-file text, even when the additional joint
-          // request fails; that failure must never erase recognized sources.
-          setExtractedText(text);
-          const errors = results.filter(r => r.status === "error").length;
-          if (recognitionMode === "joint" && results.some(r => r.status === "success")) {
-            if (!providerApproved) throw new Error("Для совместного анализа нужно разрешить передачу текста выбранной модели.");
-            setJointAnalyzing(true);
-            try {
-              const analysis = await analyzeFilesTogether(results.filter(r => r.status === "success" && r.text).map(r => ({ index: r.index, name: r.name, text: r.text! })),
-                vision, providerApproved, aborter.signal);
-              if (alive.current && !aborter.signal.aborted) {
-                const merged = text + "\n\nСовместный анализ материалов:\n" + analysis;
-                if (merged.length > 60_000) throw new Error("Результат совместного анализа превышает 60 000 символов.");
-                setExtractedText(merged);
-                setNotice(errors ? `Общий анализ готов по ${results.length - errors} из ${files.length} файлов, ${errors} не распознано. Проверьте текст.` :
-                  "Все материалы сопоставлены одной моделью. Проверьте итог и сохраните заметку.");
-              }
-            } catch (e) {
-              if (alive.current && !aborter.signal.aborted) setNotice("Исходные результаты сохранены, но совместный анализ не получился: " + (e as Error).message);
-              else throw e;
-            } finally { if (alive.current) setJointAnalyzing(false); }
-          } else {
-            setNotice(errors ? `Готово: ${results.length - errors} из ${files.length}. Не распознано: ${errors}. Результаты сохраните после проверки.` :
-              "Все файлы распознаны по очереди. Проверьте общий текст и сохраните заметку.");
-          }
-        }
-      }
-    } catch (e) { if (alive.current) setNotice(aborter.signal.aborted ? "Разбор остановлен." : (e as Error).message); }
-    finally { if (alive.current) { setBusy(false); setRecognizingIndex(-1); } if (controller.current === aborter) controller.current = null; }
-  }
-  const missingOriginal=Boolean(draftId && (!fromChat || !keepOriginal || files.length!==fromChat.files.length));
   async function save(allowSeparateCopy = false) {
-    if (missingOriginal) { setNotice("Вернитесь в чат. Выбор нового документа создаст отдельную запись."); return; }
-    if (!keepOriginal && !body.trim() && !extractedText.trim() && !linkOnly) { setNotice("Добавьте текст или распознайте материал перед сохранением без оригинала."); return; }
     if (!profile || (!file && !body.trim() && !extractedText.trim() && !(linkOnly && sourceUrl)) || busy || preparing || controller.current) return;
     const aborter = new AbortController(); controller.current = aborter;
     setBusy(true); setNotice("");
     try {
-      // Saving the original is independent of reading it locally. Only an
-      // explicit preview can supply recognition evidence before this commit.
+      // The original is saved at once. Reading starts right after the save.
       const content = extractedText;
       const metadata = manual ? modelCollectionHint : null;
       const aiSelectedSection = Boolean(metadata?.collectionId && collectionId === metadata.collectionId);
       let replay: ShareReplay | null = null;
-      if (draftId && (!fromChat || !originalsCurrent() || files.some((item,index)=>{
-        const local=new File(item.uri);
-        const expected=fromChat.files[index];
-        return item.name!==expected.name || local.size!==expected.size || local.md5!==expected.md5;
-      })))
-        throw new Error("Черновик изменился или больше недоступен. Вернитесь в чат.");
       // Share resolves Inbox in the canonical writer. For a direct import the
       // default Notes collection may be missing until the first confirmed save.
       const destination=collectionId || (!incoming ?
         (await ensureSections(await localMemoryRepository(profile))).find(c=>c.slug==="notes")?.id : undefined);
       if(aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked())return;
       const savedId = await saveMediaNote(profile, {
-        ...(keepOriginal && files.length > 1 ? { files } : { file: keepOriginal ? file || undefined : undefined }),
+        files,
         title, body, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
         ...(aiSelectedSection ? {generatedSection:true} : {}), extractedText: content,
-        ...(keepOriginal && recognitionResults.length ? { recognitions: recognitionResults } : {}),
         sourceUrl: sourceUrl || undefined, sourceCoverage: sourceCoverage || undefined,
         ...(telegramObservation && sourceCoverage === "telegram_post_text_only" && content.trim() ? {telegramObservation} : {}),
-        ...(sourceUrl && !linkOnly && publicationClaim && !keepOriginal ? {publicationClaim} : {}),
+        ...(sourceUrl && !linkOnly && publicationClaim && !file ? {publicationClaim} : {}),
         sensitivity: classification, collectionId: destination,
         ...(incoming ? {
-          receipt: fromChat ? JSON.stringify(["chat-document",fromChat.chatId,fromChat.draft.id]) : JSON.stringify(groupedIncoming ? incoming : incoming[position]),
+          receipt: JSON.stringify(groupedIncoming ? incoming : incoming[position]),
           ...(allowSeparateCopy ? { allowSeparateCopy: true } : {}),
           onReplay: (existing: ShareReplay) => { replay = existing; },
         } : {}),
@@ -705,21 +511,7 @@ export function MemoryImportScreen() {
           ]);
         return;
       }
-      if(fromChat) chat?.finishOriginalImport(fromChat.chatId,fromChat.draft,savedId,title);
       scheduleIndexTerms(profile); scheduleVectors(profile);
-      // Derived visual vectors are written only after the note commits.
-      // A failed model must never imply the original note was not saved.
-      if (keepOriginal && files.some(item=>mediaKind(item)==="image")) {
-        try {
-          const indexed = await autoIndexNotePhotos83(profile, savedId, aborter.signal);
-          if (indexed.pending || indexed.failed) {
-            Alert.alert("Заметка сохранена", "Не все фотографии удалось подготовить для поиска. Повторите индексацию в настройках фото.");
-          }
-        } catch {
-          Alert.alert("Заметка сохранена", "Фото сохранено, но индексация не завершена. Повторите её в настройках.");
-        }
-      }
-      if (!keepOriginal) for (const item of files) { await FileSystem.deleteAsync(item.uri, { idempotent: true }).catch(() => {}); }
       if (alive.current) { if (incoming && !groupedIncoming && position + 1 < incoming.length) setPosition(p => p + 1); else setLeaving(true); }
     } catch (e) { if (alive.current) setNotice("Не удалось сохранить: " + memoryErrorMessage(e)); }
     finally { if (controller.current === aborter) controller.current = null; if (alive.current) setBusy(false); }
@@ -727,31 +519,21 @@ export function MemoryImportScreen() {
   const incomingLink=incoming?.[position]?sharedLinkPreview(incoming[position]):null;
   const sourceDescription = describeSourceProvenance({
     sourceUrl,coverage:sourceCoverage,observation:telegramObservation,
-    sourceRef:incoming && !fromChat?"android-share":"device-import",
+    sourceRef:incoming?"android-share":"device-import",
     publicationDate:publicationClaim?.date,
     publicationEvidence:publicationClaim?.evidence,
     publicationAttribute:publicationClaim?.sourceAttribute,
   });
-  if(draftId && !fromChat)return <View style={{padding:18,gap:12}}>
-    <Text accessibilityRole="alert" style={{color:t.err}}>Оригиналы недоступны. Вернитесь к черновику в чате. Выбор нового файла создаст отдельную запись.</Text>
-    <NebulaAction label="Вернуться в чат" onPress={()=>navigation.goBack()}/>
-  </View>;
   const hasMaterial = Boolean(file || extractedText || linkOnly || (incoming && !preparing));
-  const saveDisabled = missingOriginal || busy || preparing || (!body.trim() && !extractedText.trim() && !(file && keepOriginal) && !(linkOnly && sourceUrl));
+  const saveDisabled = busy || preparing || (!body.trim() && !extractedText.trim() && !file && !(linkOnly && sourceUrl));
   return <View style={{ flex: 1, backgroundColor: t.bg, paddingBottom: keyboardOpen ? 0 : insets.bottom }}>
     {firstWrite.sheet}
   <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? header : 0}>
     <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: 18, gap: 15, paddingBottom: 24 }}>
-      <Text accessibilityRole="header" style={{ color: t.text, fontSize: 25, fontWeight: "800" }}>{fromChat ? "Новая заметка из чата" : incoming ? (groupedIncoming ? "Новая заметка · альбом" : `Новая заметка · ${position + 1}/${incoming.length}`) : file || extractedText ? "Проверьте и сохраните" : sourceChoice === "link" ? "Добавить ссылку" : sourceChoice === "file" ? "Файл" : sourceChoice === "camera" ? "Камера" : sourceChoice === "gallery" ? "Галерея" : "Выберите материал"}</Text>
-      {fromChat && originalIds && file ? <Text style={{color:t.secondary}}>
-        {"Оригиналы из сообщения\n"+fromChat.files.map(f=>{
-          const position=chat?.originalCandidates(fromChat.draft.id)?.files.indexOf(f);
-          return (position!==undefined && position>=0 ? (position+1)+" · " : "")+f.name;
-        }).join("\n")}
-      </Text> : null}
-      {!hasMaterial && !sourceChoice ? <Text style={{ color: t.muted, lineHeight: 21 }}>Фото, документы и ссылки сохраняются в заметку. Распознавание — по вашему выбору.</Text> : null}
+      <Text accessibilityRole="header" style={{ color: t.text, fontSize: 25, fontWeight: "800" }}>{incoming ? (groupedIncoming ? "Новая заметка · альбом" : `Новая заметка · ${position + 1}/${incoming.length}`) : file || extractedText ? "Проверьте и сохраните" : sourceChoice === "link" ? "Добавить ссылку" : sourceChoice === "file" ? "Файл" : sourceChoice === "camera" ? "Камера" : sourceChoice === "gallery" ? "Галерея" : "Выберите материал"}</Text>
+      {!hasMaterial && !sourceChoice ? <Text style={{ color: t.muted, lineHeight: 21 }}>Фото, документы, аудио и ссылки сохраняются в заметку. Текст из файлов прочитается сам.</Text> : null}
 
-      {incoming && !fromChat ? <Text style={{ color: t.muted }}>Получено через «Поделиться». Сохранение — только после подтверждения.</Text> : null}
+      {incoming ? <Text style={{ color: t.muted }}>Получено через «Поделиться». Сохранение — только после подтверждения.</Text> : null}
       {!incoming && (file || extractedText || linkOnly) && !sourcePickerOpen ? <Pressable disabled={busy || preparing} accessibilityRole="button" accessibilityLabel="Заменить вложение" onPress={() => { setSourceChoice(undefined); setSourcePickerOpen(true); }}
         style={{ minHeight: 48, justifyContent: "center", padding: 12, backgroundColor: t.panel, borderColor: t.line, borderWidth: 1, borderRadius: 14 }}>
         <Text style={{ color: t.secondary, fontWeight: "700" }}>Заменить вложение</Text>
@@ -792,16 +574,14 @@ export function MemoryImportScreen() {
         files={files.map(item => ({ id: item.uri, name: item.name, kind: IMPORT_KIND_LABELS[mediaKind(item)] || "Файл" }))}
         preview={kind === "image" ? <Image source={{ uri: file.uri }} resizeMode="contain"
           style={{ width: "100%", height: 180, borderRadius: 14 }} /> : undefined} /> : null}
-      {missingWhisper && !recognitionOpen ? <NebulaAction label="Выбрать способ распознавания речи" icon="mic"
-        disabled={busy} onPress={()=>setRecognitionOpen(true)}/> : null}
       {busy ? <View style={{ gap: 8 }}><ActivityIndicator />
-        <NebulaAction icon="square" label="Остановить разбор" variant="danger"
+        <NebulaAction icon="square" label="Остановить" variant="danger"
           onPress={() => controller.current?.abort()} />
       </View> : null}
       {groupedIncoming && files.length ? <Text style={{ color: t.muted, fontSize: 13 }}>
         Файлов в одной заметке: {files.length}. Подпись можно отредактировать перед сохранением.
       </Text> : null}
-      {incoming && !preparing && (!fromChat || !file) ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      {incoming && !preparing ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <NebulaAction icon="refresh-cw" label="Повторить подготовку" size="compact" disabled={busy}
           onPress={() => setPrepareAttempt(n => n + 1)} />
         {!groupedIncoming && position + 1 < incoming.length ? <NebulaAction icon="skip-forward" label="Пропустить материал" size="compact"
@@ -829,149 +609,29 @@ export function MemoryImportScreen() {
             ИИ предложил: «{modelCollectionHint.sectionName || "Раздел не определён"}». Можно исправить перед сохранением.
             {modelCollectionHint.excerptTruncated ? " Использован только фрагмент текста." : ""}
           </Text> : <Text style={{ color: t.muted, fontSize: 12 }}>
-            Подбор доступен только с вашего разрешения. Для фото без подписи/распознанного текста ИИ не угадывает содержимое. Личные записи и оригиналы не отправляются.
+            Модель увидит только подпись или текст страницы. Файлы и личные записи не отправляются.
           </Text>}
         </View>
         </> : null}
-        <View testID="import-access-options" style={{ gap: 8 }}>
-          <Text accessibilityRole="header" style={{ color: t.text, fontWeight: "700" }}>Доступ к записи</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {([
-              ["sensitive", "Личные", "Только на телефоне", "lock", "Личные — только на телефоне"],
-              ["standard", "Обычные", "Агент может использовать текст; отправка оригинала — по подтверждению", "globe", "Обычные — доступны агенту и разбору у провайдера"],
-            ] as const).map(([id, title, description, icon, label]) => {
-              const checked = classification === id;
-              return <Pressable key={id} accessibilityRole="radio" accessibilityLabel={label}
-                accessibilityState={{ checked, disabled: busy }} aria-checked={checked} disabled={busy}
-                onPress={() => { setClassification(id); setModelCollectionHint(null); if (id === "sensitive") setRecognitionMode("sequential"); }}
-                style={{ flexGrow: 1, flexBasis: 130, minHeight: 84, padding: 10, gap: 5,
-                  borderRadius: 14, borderWidth: checked ? 2 : 1,
-                  borderColor: checked ? t.accent : t.line, backgroundColor: checked ? t.soft : t.panel }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <Feather name={icon} size={17} color={checked ? t.secondary : t.muted} />
-                  <Text style={{ flex: 1, color: t.text, fontWeight: "700" }}>{title}</Text>
-                  <Feather name={checked ? "check-circle" : "circle"} size={17} color={checked ? t.secondary : t.muted} />
-                </View>
-                <Text style={{ color: t.muted, fontSize: 12, lineHeight: 17 }}>{description}</Text>
-              </Pressable>;
-            })}
-          </View>
-          {!collectionAllowsProvider
-            ? <Text style={{ color: t.muted }}>Текст останется на телефоне независимо от настройки записи.</Text> : null}
-        </View>
-        {file ? <NoteEditorSection title="Распознавание" summary={missingWhisper ? "Нужен Whisper или онлайн-распознавание" : extractedText ? "Текст получен · можно повторить" : keepOriginal ? "После сохранения попробуем прочитать на телефоне" : "Можно прочитать до сохранения"} expanded={recognitionOpen} onToggle={() => setRecognitionOpen(v => !v)}>
-        <Text style={{ color: t.muted, fontSize: 12 }}>{kind === "video" ? "Речь и пять выборочных кадров обрабатываются отдельно. Максимум 10 минут; частичные результаты явно отмечены." : kind === "audio" ? (fileAsrMode === "device" ? "На телефоне · Whisper. Без сети и без автоматического переключения." : "Онлайн · только официальный OpenAI. Оригинал звука уйдёт провайдеру "+(prompts==="none"?"без дополнительного вопроса":"после подтверждения")+", возможна оплата.") : kind === "text" ? "Текстовый файл читается на телефоне, без отправки в интернет." : kind === "document" ? "PDF читается локально: Android 15+ или Android 12–14 с расширением S v13+. У сканов без текстового слоя страницы останутся непрочитанными; оригинал сохранится." : "Выбранная модель должна поддерживать изображения."}</Text>
-        {files.some(item => mediaKind(item) === "image") ? <View style={{ gap: 6 }}>
-          <Text style={{ color: t.text, fontWeight: "700" }}>Что сделать с фотографией</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Описать фотографию" accessibilityState={{ selected: imageExtractionMode === "describe" }} disabled={busy}
-            onPress={() => setImageExtractionMode("describe")} style={choiceStyle(imageExtractionMode === "describe", busy)}>
-            <Text style={{ color: imageExtractionMode === "describe" ? t.secondary : t.text }}>{imageExtractionMode === "describe" ? "● " : "○ "}Описать содержание фото</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Прочитать текст фотографии через ИИ" accessibilityState={{ selected: imageExtractionMode === "document-text" }} disabled={busy}
-            onPress={() => setImageExtractionMode("document-text")} style={choiceStyle(imageExtractionMode === "document-text", busy)}>
-            <Text style={{ color: imageExtractionMode === "document-text" ? t.secondary : t.text }}>{imageExtractionMode === "document-text" ? "● " : "○ "}Прочитать текст документа (ИИ)</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Прочитать фотографию на телефоне" accessibilityState={{ selected: imageExtractionMode === "offline-ocr" }} disabled={busy}
-            onPress={() => setImageExtractionMode("offline-ocr")} style={choiceStyle(imageExtractionMode === "offline-ocr", busy)}>
-            <Text style={{ color: imageExtractionMode === "offline-ocr" ? t.secondary : t.text }}>{imageExtractionMode === "offline-ocr" ? "● " : "○ "}Прочитать русский текст на телефоне (OCR)</Text>
-          </Pressable>
-          {imageExtractionMode === "document-text" ? <Text accessibilityRole="text" style={{ color: t.muted, fontSize: 13, lineHeight: 19 }}>
-            Фото отправится выбранной модели по вашему нажатию на кнопку разбора. Это не локальное OCR: возможны ошибки в буквах и цифрах; проверьте результат. Если доступ ограничен, сохраните оригинал без распознавания.
-          </Text> : null}
-        </View> : null}
-        {kind === "document" ? <View style={{ gap: 6 }}>
-          <Text style={{ color: t.text, fontWeight: "700" }}>Чтение PDF</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Только текстовый слой PDF"
-            accessibilityState={{ selected: imageExtractionMode !== "offline-ocr" }} disabled={busy}
-            onPress={() => setImageExtractionMode("describe")} style={choiceStyle(imageExtractionMode !== "offline-ocr", busy)}>
-            <Text style={{ color: imageExtractionMode !== "offline-ocr" ? t.secondary : t.text }}>○ Текстовый слой — быстро, без OCR</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Распознать сканы PDF на телефоне"
-            accessibilityState={{ selected: imageExtractionMode === "offline-ocr" }} disabled={busy}
-            onPress={() => setImageExtractionMode("offline-ocr")} style={choiceStyle(imageExtractionMode === "offline-ocr", busy)}>
-            <Text style={{ color: imageExtractionMode === "offline-ocr" ? t.secondary : t.text }}>○ Добавить локальное OCR отсутствующих страниц</Text>
-          </Pressable>
-          <Text style={{ color: t.muted, fontSize: 12 }}>
-            До 8 сканированных страниц за порцию; текстовый слой не повторяется. Русский OCR не гарантирует точность чисел. Сканы не отправляются провайдеру.
-          </Text>
-        </View> : null}
-        {imageExtractionMode === "offline-ocr" && (kind === "image" || kind === "document")
-          ? <RussianOcrControls /> : null}
-        {files.length > 1 ? <View style={{ gap: 6 }}>
-          <Text style={{ color: t.text, fontWeight: "700" }}>Режим распознавания</Text>
-          <Pressable disabled={busy} accessibilityRole="button" accessibilityLabel="Распознавать по очереди"
-            accessibilityState={{ selected: recognitionMode === "sequential" }} onPress={() => setRecognitionMode("sequential")}
-            style={choiceStyle(recognitionMode === "sequential", busy)}>
-            <Text style={{ color: recognitionMode === "sequential" ? t.secondary : t.text }}>{recognitionMode === "sequential" ? "● " : "○ "}По очереди — результат каждого файла отдельно</Text>
-          </Pressable>
-          <Pressable disabled={busy || !providerApproved} accessibilityRole="button" accessibilityLabel="Распознавать вместе"
-            accessibilityState={{ selected: recognitionMode === "joint", disabled: !providerApproved }} onPress={() => setRecognitionMode("joint")}
-            style={choiceStyle(recognitionMode === "joint", busy || !providerApproved)}>
-            <Text style={{ color: recognitionMode === "joint" ? t.secondary : t.text }}>{recognitionMode === "joint" ? "● " : "○ "}Вместе — дополнительно сопоставить все материалы</Text>
-          </Pressable>
-          <Text style={{ color: t.muted, fontSize: 12 }}>
-            В режиме «Вместе» сначала распознаём каждый файл, затем отправляем полученный текст выбранной LLM для общего анализа. Это дополнительный запрос, время и возможные расходы. При ограниченном доступе этот режим недоступен.
-          </Text>
-        </View> : null}
-        {(files.length > 1 || (kind !== "text" && kind !== "document" && !localAudio)) ? <NoteEditorSection testID="import-processing-options" title="Параметры распознавания" summary="Модель и подключение" expanded={processingOptionsOpen} onToggle={() => setProcessingOptionsOpen(v => !v)}>
-          <Text style={{ color: t.muted, fontSize: 12 }}>Для локального OCR файлы не отправляются. Для прочих режимов выбранная модель может получить файл или кадры.</Text>
-          <Text style={{ color: t.text, fontWeight: "600" }}>Подключение для разбора</Text>
-          {connections.map(c => <Pressable disabled={busy} key={c.id} accessibilityRole="button" accessibilityLabel={"Разобрать через " + c.name} accessibilityState={{selected:connectionId === c.id,disabled:busy}} style={choiceStyle(connectionId === c.id, busy)} onPress={() => setConnectionId(c.id)}>
-            <Text style={{ color: connectionId === c.id ? t.secondary : t.text }}>{connectionId === c.id ? "● " : "○ "}{c.name} · {c.model}</Text>
-          </Pressable>)}
-        </NoteEditorSection> : null}
-        {files.some(item => ["audio", "video"].includes(mediaKind(item))) ? <View style={{ gap: 6 }}>
-          <Text style={{ color: t.text, fontWeight: "700" }}>Распознавание речи из файла</Text>
-          {([ ["device", "На телефоне · Whisper"], ["online", "Онлайн · OpenAI" ] ] as const).map(([id, label]) => <Pressable key={id} accessibilityRole="radio" accessibilityLabel={"Способ распознавания аудиофайла: " + label}
-            accessibilityState={{ checked: fileAsrMode === id, disabled: busy }} disabled={busy} onPress={() => setFileAsrMode(id)}
-            style={choiceStyle(fileAsrMode === id, busy)}><Text style={{ color: fileAsrMode === id ? t.secondary : t.text }}>{fileAsrMode === id ? "● " : "○ "}{label}</Text></Pressable>)}
-          {fileAsrMode === "online" ? <>
-            <Text style={{ color: t.muted, fontSize: 12 }}>Будет отправлен исходный звук{prompts==="none" ? ", без дополнительного вопроса" : "; требуется разрешение на каждый запрос"}. Для личных и закрытых записей отправка запрещена.</Text>
-            <Text style={{ color: t.text }}>Подключение для распознавания</Text>
-            {connections.filter(c => officialAudioProvider(c)).map(c => <Pressable key={c.id} accessibilityRole="radio" accessibilityLabel={"Аудио через " + c.name}
-              accessibilityState={{ checked: c.id === speechConnectionId, disabled: busy }} disabled={busy}
-              onPress={() => setSpeechConnectionId(c.id)} style={choiceStyle(c.id === speechConnectionId, busy)}>
-              <Text style={{ color: c.id === speechConnectionId ? t.secondary : t.text }}>{c.id === speechConnectionId ? "● " : "○ "}{c.name} · {c.transcriptionModel || "gpt-transcribe"}</Text>
-            </Pressable>)}
-            {!speechSelected || !officialAudioProvider(speechSelected) ? <Text style={{ color: t.err }}>Выберите подключение OpenAI с поддержкой аудиофайлов. Произвольный LLM/DeepSeek не подходит.</Text> : null}
-          </> : missingWhisper ? <>
-            {files.map((item,i)=>["audio","video"].includes(mediaKind(item)) ?
-              <Text key={i} style={{color:t.secondary}}>{i+1}. {item.name} — речь будет пропущена</Text> : null)}
-            <Text accessibilityRole="alert" style={{color:t.muted,lineHeight:20}}>Распознавание речи недоступно. Установите Whisper или выберите «Онлайн · OpenAI». Оригинал можно сохранить без распознавания.</Text>
-            <NebulaAction icon="download" label="Настроить Whisper" disabled={busy}
-              onPress={()=>navigation.navigate("SettingsDetail",{topic:"voice"})}/>
-          </> : null}
-        </View> : null}
-        {!extractedText && (!missingWhisper || (recognitionMode==="sequential" && canExtract)) && <Pressable disabled={busy || !canExtract} accessibilityRole="button" accessibilityLabel="Извлечь сведения из файла" style={[button, { opacity: canExtract ? 1 : .5 }]} onPress={() => void extract()}>
-          <Text style={{ color: "#fff", fontWeight: "700" }}>{files.length > 1 ? recognitionMode === "joint" ? "Распознать и сопоставить" : missingWhisper ? "Прочитать доступные файлы без речи" : "Распознать все по очереди" : kind === "text" ? "Прочитать текст на телефоне" : kind === "image" && imageExtractionMode === "offline-ocr" ? "Прочитать фото без интернета" : kind === "image" && imageExtractionMode === "document-text" ? "Отправить фото модели и прочитать текст" : kind === "document" && imageExtractionMode === "offline-ocr" ? "Распознать сканы PDF на телефоне" : kind === "document" ? "Прочитать страницы PDF на телефоне" : localAudio ? "Распознать речь на телефоне" : kind==="video" && fileAsrMode==="device" ? "Распознать речь на телефоне и разобрать кадры" : "Передать файл провайдеру и разобрать"}</Text>
-        </Pressable>}
-        {jointAnalyzing ? <Text accessibilityLiveRegion="polite" style={{ color: t.secondary }}>Сопоставляю результаты всех файлов…</Text> : null}
-        {recognizingIndex >= 0 ? <Text accessibilityLiveRegion="polite" style={{ color: t.secondary }}>
-          Распознаю файл {recognizingIndex + 1} из {files.length}: {files[recognizingIndex]?.name}
-        </Text> : null}
-        {recognitionResults.length > 0 && files.length > 1 ? recognitionResults.map(item =>
-          <Text key={item.index} style={{ color: item.status === "error" ? t.err : t.muted }}>
-            {item.index + 1}. {item.name}: {item.status === "success"
-              ? item.pdfCoverage ? pdfCoverageMessage(item.pdfCoverage,item.imageMode==="offline-ocr" ? "result" : "text-layer") : "Распознано" : "Не распознано — " + item.error}
-          </Text>) : null}
-        </NoteEditorSection> : null}
+        <PrivateSwitch value={isPrivate} disabled={busy} sectionPrivate={!collectionAllowsProvider} onChange={next => {
+          if (!next && !collectionAllowsProvider) void localMemoryRepository(profile).then(ensureSections).then(orderCollections).then(all => {
+            if (alive.current) { setCollections(all); setCollectionId(all.find(c => c.slug === "notes")?.id || ""); }
+          }).catch(e => { if (alive.current) setNotice(memoryErrorMessage(e)); });
+          setClassification(next ? "sensitive" : "standard"); setModelCollectionHint(null);
+        }} />
+        {file ? <Text style={{ color: t.muted, fontSize: 13 }}>{files.length > 1 ? "Файлы сохранятся" : "Файл сохранится"} сразу, текст прочитаю следом. Его можно будет исправить или распознать заново в записи.</Text> : null}
         {extractedText ? <>
-          <Text style={{ color: t.text }}>Распознанный текст</Text>
-          <TextInput accessibilityLabel="Распознанное содержимое файла" editable={!busy} multiline
+          <Text style={{ color: t.text }}>Текст страницы</Text>
+          <TextInput accessibilityLabel="Текст страницы" editable={!busy} multiline
             scrollEnabled value={extractedText} onChangeText={setExtractedText} maxLength={60_000}
             style={[field, { minHeight: 140, maxHeight: 188, textAlignVertical: "top" }]} />
-          <NebulaAction icon="zap" label="Улучшить текст файла с ИИ" size="compact" disabled={busy} onPress={() => setAiField("extracted")} />
-          {files.map((source, index) => <NebulaAction key={source.uri} icon="refresh-cw" size="compact"
-            label={files.length === 1 ? "Распознать заново" : "Распознать заново · " + source.name}
-            disabled={busy || !canExtractFile(source)} onPress={() => void extract(index)} />)}
+          <NebulaAction icon="zap" label="Улучшить текст с ИИ" size="compact" disabled={busy} onPress={() => setAiField("extracted")} />
         </> : null}
-        <NoteEditorSection title="Дополнительные параметры" summary="Название и сохранение оригинала" expanded={detailsOpen} onToggle={() => setDetailsOpen(v => !v)}>
+        <NoteEditorSection title="Дополнительные параметры" summary="Название" expanded={detailsOpen} onToggle={() => setDetailsOpen(v => !v)}>
           <Text style={{ color: t.text }}>Название — необязательно</Text>
           <TextInput accessibilityLabel="Название импортируемой заметки" editable={!busy} value={title} onChangeText={setTitle} style={field} />
-        {file && !fromChat ? <Pressable disabled={busy} accessibilityRole="checkbox" accessibilityState={{ checked: !keepOriginal }} onPress={() => setKeepOriginal(v => !v)} style={{ minHeight: 44 }}><Text style={{ color: t.secondary }}>{keepOriginal ? "□" : "☑"} Не сохранять оригинал — оставить только текст</Text></Pressable> : null}
           <Text style={{ color: t.muted, fontSize: 13 }}>Оригиналы хранятся зашифрованными. До 10 файлов и 80 МБ в одной записи.</Text>
         </NoteEditorSection>
-        {file && !keepOriginal && !body.trim() && !extractedText.trim() ? <Text accessibilityRole="alert" style={{ color: t.muted }}>Добавьте подпись или распознайте файл, чтобы сохранить только текст.</Text> : null}
       </> : null}
     </ScrollView>
     {hasMaterial ? <View testID="import-save-bar" style={{ padding: 12, backgroundColor: t.bg, borderTopWidth: 1, borderTopColor: t.line }}>
@@ -997,39 +657,11 @@ export function MemoryImportScreen() {
         !incoming || position + 1 >= incoming.length || busy || preparing) return;
       setPosition(p => p + 1);
     }} />
-  <NebulaConfirmSheet visible={audioApproval !== null}
-    title="Передать исходный звук?"
-    message={`Выбранные аудио/видеофайлы будут отправлены через ${audioApproval?.service || "сервис"} (модель ${audioApproval?.model || "—"}). Возможны оплата и расход трафика (до 20 МБ на аудиофайл). Согласие только на этот запуск.`}
-    confirmLabel="Отправить и распознать" cancelLabel="Не отправлять" disabled={busy || preparing}
-    onCancel={() => setAudioApproval(null)}
-    onConfirm={() => {
-      const approval = audioApproval; setAudioApproval(null);
-      if (!approval || !profile || approval.scope !== replacementScope() || busy || preparing || !file ||
-        !files.some(item => ["audio", "video"].includes(mediaKind(item))) ||
-        !speechSelected || !officialAudioProvider(speechSelected) || fileAsrMode !== "online" ||
-        !providerApproved || !canExtract) {
-        setNotice("Файл, подключение или доступ изменились. Проверьте параметры и подтвердите передачу заново.");
-        return;
-      }
-      void extract(approval.index, true);
-    }} />
   {aiField && profile ? <NoteAiEditor key={profile + position + aiField} profile={profile}
     allowed={providerApproved} draft={{title: "", body: aiField === "body" ? body : extractedText}}
     onClose={() => setAiField(null)} onApply={draft => {
       if (providerApproved) (aiField === "body" ? setBody : setExtractedText)(draft.body);
     }} /> : null}
-  <BottomSheet visible={Boolean(comparison && comparison.scope === replacementScope())}
-    title={"Сравнить текст · " + (comparison?.result.name ?? "")} onClose={() => setComparison(null)}>
-    <NebulaAction icon="check" label="Применить новый" variant="primary" onPress={() => {
-      if (!comparison || comparison.scope !== replacementScope()) return;
-      setExtractedText(comparison.updated);
-      setRecognitionResults(previous => [...previous.filter(item => item.index !== comparison.result.index), comparison.result].sort((a,b) => a.index-b.index));
-      setComparison(null);
-    }} />
-    <NebulaAction icon="x" label="Оставить текущий" onPress={() => setComparison(null)} />
-    <Text style={{color:t.secondary}}>Текущий текст</Text><Text selectable style={{color:t.text}}>{extractedText}</Text>
-    <Text style={{color:t.secondary}}>После замены</Text><Text selectable style={{color:t.text}}>{comparison?.updated}</Text>
-  </BottomSheet>
   {manual ? <BottomSheet visible={sectionOpen} title="Коллекция для записи" onClose={() => setSectionOpen(false)}>
         {collections.map(c =>
           <Pressable key={c.id} disabled={busy} accessibilityRole="button"

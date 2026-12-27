@@ -226,7 +226,7 @@ test("protected follow-up: outbound body stays identical with diagnostics off, m
     try {
       await store.initialize();
       await store.send({provider:"openai-compatible",apiKey:"HIDDEN_KEY",model:"fixture-model",
-        baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false});
+        baseUrl:"https://api.deepseek.com/v1",webSearchKey:""});
       expect(transport).toHaveBeenCalledTimes(1);
       expect(bodies.at(-1)).not.toContain("HIDDEN_PRIOR");
       expect(bodies.at(-1)).toContain("Первый вопрос");
@@ -262,7 +262,7 @@ test("the published reply and a failed final save are independently observable w
   try {
     await store.initialize();
     await store.send({provider:"openai-compatible",apiKey:"HIDDEN_KEY",model:"fixture-model",
-      baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false});
+      baseUrl:"https://api.deepseek.com/v1",webSearchKey:""});
     expect(save).toHaveBeenCalledTimes(2);
     expect(store.getSnapshot().error).toMatch(/Не удалось сохранить историю/);
     const [file] = await listDiagnosticFiles("alpha");

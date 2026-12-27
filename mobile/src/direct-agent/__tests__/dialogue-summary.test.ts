@@ -1,11 +1,11 @@
+import { testModel } from "../../test-support/connection";
 import { planDialogueSummary, runDialogueSummary } from "../dialogue-summary";
 import { prepareAssistantReplyNote } from "../chat-response-note";
 import { parseConversation, type SavedConversation } from "../conversations";
-import { defaultDirectPreferences } from "../settings";
 import type { DirectAgentOptions } from "../engine";
 import { TRUNCATED_NOTE } from "../limits";
 
-const settings={...defaultDirectPreferences,apiKey:"test",webSearchKey:"",allowWeb:true};
+const settings={...testModel,apiKey:"test",webSearchKey:""};
 function conversation(rows:SavedConversation["rows"]):SavedConversation {
   return {id:"conversation",title:"Диалог об обработке PDF",createdAt:"2026-11-02",
     updatedAt:"2026-11-03",rows,drafts:[],question:""};
@@ -57,7 +57,6 @@ test("H-SAVE1b: small dialogue uses a single isolated LLM call, returns editable
   expect(runner).toHaveBeenCalledTimes(1);
   expect(runner.mock.calls[0][0]).toMatchObject({skipLocalMemory:true,maxRequests:1,
     history:[],attachments:[],sections:[]});
-  expect(runner.mock.calls[0][0].settings.allowWeb).toBe(false);
   expect(result.body).toContain("4 текстовых сообщений из 4");
   expect(result.body).toContain("Оригиналы 1 вложений не читались");
   expect(result.body).toContain("**Решение:** проверить сборку.");
@@ -102,7 +101,7 @@ test("H-SAVE1b: oversized source is refused instead of silently clipping",()=>{
 test("H-SAVE1b: summary provenance round-trips through the existing encrypted chat parser and editor",()=>{
   const origin={scope:"all" as const,includedRows:4,totalRows:4,omittedAttachments:1,
     sourceChars:123,parts:1,firstRowId:"u1",lastRowId:"a2",model:"gpt-4.1",
-    provider:"openai",createdAt:"2026-11-03T08:00:00.000Z"};
+    provider:"openai-compatible",createdAt:"2026-11-03T08:00:00.000Z"};
   const c=conversation([...rows(),{id:"summary",role:"assistant",text:"# Итог\n\nПолный текст",
     dialogueSummary:origin}]);
   const restored=parseConversation(JSON.stringify(c));

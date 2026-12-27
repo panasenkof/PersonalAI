@@ -8,7 +8,7 @@
 import { DEFAULT_TIMEOUTS, ModelRequestError, connectTimeoutError, hostOf, httpError, idleTimeoutError, nativeError, providerDetail, totalTimeoutError } from "./net";
 import type { Timeouts } from "./net";
 
-export type Protocol = "responses" | "chat" | "anthropic";
+export type Protocol = "chat" | "anthropic";
 export type SseEvent = { event?: string; data: string };
 type XhrLike = Pick<XMLHttpRequest, "open" | "setRequestHeader" | "send" | "abort" | "status" | "responseText"> & {
   readyState?: number; onreadystatechange?: ((this: any, ev: any) => any) | null;
@@ -44,18 +44,6 @@ export function parseSse(buffer: string): { events: SseEvent[]; rest: string } {
 export function streamAccumulator(protocol: Protocol, onText: (text: string) => void) {
   let text = "";
   const emit = (piece: unknown) => { if (typeof piece === "string" && piece) { text += piece; onText(text); } };
-  if (protocol === "responses") {
-    let final: unknown = null;
-    return {
-      add(event: SseEvent) {
-        const data = safeJson(event.data); if (!data) return;
-        if (data.type === "response.output_text.delta") emit(data.delta);
-        else if (["response.completed", "response.incomplete", "response.failed"].includes(data.type)) final = data.response;
-        else if (data.type === "error") final = { error: data.error || { message: "stream_error" }, status: "failed" };
-      },
-      result: () => final,
-    };
-  }
   if (protocol === "chat") {
     let content = ""; let finish: string | null = null; let seen = false;
     const tools = new Map<number, { id: string; type: "function"; function: { name: string; arguments: string } }>();

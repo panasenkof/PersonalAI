@@ -1,6 +1,6 @@
 /** Local adapter for the agent's photo tool. Only verified handles and
  * status leave the device. Query images and vectors stay inside this call. */
-import { photoSearchReadiness83 } from "./vision-index-pages";
+import { photoSearchReadiness83 } from "./photo-readiness";
 import { loadPhotoResultCount, DEFAULT_PHOTO_RESULT_COUNT } from "./photo-result-preferences";
 import type { ChatAttachment } from "../direct-agent/chat-attachments";
 import type { MemoryHit } from "../local-memory/types";

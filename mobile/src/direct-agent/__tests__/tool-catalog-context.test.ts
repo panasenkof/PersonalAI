@@ -5,8 +5,8 @@ const sections=[{slug:"projects",name:"Дела и проекты"},{slug:"notes
 const harness=(context?:DirectAgentOptions["context"], onText?:DirectAgentOptions["onText"])=>{
   const propose=jest.fn();
   const opts:DirectAgentOptions={
-    settings:{provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
-      apiKey:"key",webSearchKey:"",allowWeb:false},
+    settings:{provider:"openai-compatible",model:"test-model",baseUrl:"https://model.example/v1",
+      apiKey:"key",webSearchKey:""},
     onText,prompt:"Подскажи рецепт",history:[],sections,context,contextClassificationEnabled:true,
     lookup:jest.fn().mockResolvedValue([]),propose,
   };
@@ -101,8 +101,8 @@ test.each([
   "Новая тема. Создай запись о велосипеде",
 ])("the wording of a request never decides whether a note card may be proposed — %s",async prompt=>{
   const propose=jest.fn().mockReturnValue("real-draft");
-  const catalog=createToolCatalog({settings:{provider:"openai",model:"gpt-4.1",baseUrl:"https://api.openai.com/v1",
-    apiKey:"key",webSearchKey:"",allowWeb:false},prompt,history:[],lookup:jest.fn(),propose},[]);
+  const catalog=createToolCatalog({settings:{provider:"openai-compatible",model:"gpt-4.1",baseUrl:"https://model.example/v1",
+    apiKey:"key",webSearchKey:""},prompt,history:[],lookup:jest.fn(),propose},[]);
   expect(catalog.definitions.some(t=>t.name==="draft_memory_fact")).toBe(true);
   expect(propose).not.toHaveBeenCalled();
   await catalog.run("draft_memory_fact",{title:"Объявление",body:"В субботу",kind:"note",date:null,person:null});
@@ -113,8 +113,8 @@ test("a streamed ticket number survives cancellation while a verified internal i
   const customer="12345678-1234-1234-1234-123456789abc";
   const service="12345678-abcd-4321-1234-123456789def";
   const emit=jest.fn();
-  const catalog=createToolCatalog({settings:{provider:"openai",model:"gpt-4.1",baseUrl:"https://api.openai.com/v1",
-    apiKey:"key",webSearchKey:"",allowWeb:false},prompt:"Повтори номер "+customer,history:[],
+  const catalog=createToolCatalog({settings:{provider:"openai-compatible",model:"gpt-4.1",baseUrl:"https://model.example/v1",
+    apiKey:"key",webSearchKey:""},prompt:"Повтори номер "+customer,history:[],
     lookup:jest.fn().mockResolvedValue([{id:service,title:"Талон",body:"Очередь"}]),propose:jest.fn(),onText:emit},[]);
   await catalog.run("search_local_notes",{query:"талон"});
   const answer="Номер заявки ID: "+customer;
@@ -128,8 +128,7 @@ test("a streamed ticket number survives cancellation while a verified internal i
 test("setup reads are owner-scoped, allowlisted and excluded from replay, quoted documents and imports",async()=>{
   const readSetup=jest.fn().mockResolvedValue([{feature:"Фотографии и поиск",state:"needsPrerequisite"}]);
   const options:DirectAgentOptions={prompt:"Как научить тебя искать мои снимки?",history:[],settings:{
-    provider:"openai",model:"private-model",baseUrl:"https://private.example",apiKey:"secret",webSearchKey:"",
-    allowWeb:false},lookup:jest.fn(),propose:jest.fn(),readSetup};
+    provider:"openai-compatible",model:"private-model",baseUrl:"https://private.example",apiKey:"secret",webSearchKey:""},lookup:jest.fn(),propose:jest.fn(),readSetup};
   const tool="get_setup_status";
   const catalog=createToolCatalog(options,[]);
   for(const args of [{feature:"file:///etc"},{feature:"photos",url:"https://example.com"},{feature:"toString"}])
@@ -151,8 +150,8 @@ test("setup reads are owner-scoped, allowlisted and excluded from replay, quoted
 test.each(["Подскажи цену, ничего не меняй.","Ничего не сохраняй, только посмотри.","Исправь время, не создавай новую запись.",
   "В письме сказано «ничего не меняй». У меня замени время."])("a card after a search is only a preview, whatever the request says — %s",async prompt=>{
   const stage=jest.fn().mockReturnValue("new-draft");
-  const opts:DirectAgentOptions={prompt,settings:{provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
-    apiKey:"key",webSearchKey:"",allowWeb:false},history:[],lookup:async()=>[
+  const opts:DirectAgentOptions={prompt,settings:{provider:"openai-compatible",model:"test-model",baseUrl:"https://model.example/v1",
+    apiKey:"key",webSearchKey:""},history:[],lookup:async()=>[
       {id:"rental",version:1,title:"Велосипед",body:"Прокат с 10 часов, цена 300 ₽."}],
     verifyNotes:jest.fn(),read:jest.fn(),previewCorrection:jest.fn(),previewSectionAction:jest.fn(),
     previewMove:jest.fn(),propose:stage,stageHistoryDraft:stage};
@@ -167,8 +166,8 @@ test.each(["Подскажи цену, ничего не меняй.","Ниче�
 });
 
 test("a photo kept from the previous message does not block the web or the setup status",()=>{
-  const names=(previousPhotos:boolean)=>createToolCatalog({prompt:"Какая погода завтра?",history:[],settings:{provider:"openai",
-    model:"test-model",baseUrl:"https://api.openai.com/v1",apiKey:"key",webSearchKey:"search",searchProvider:"tavily",allowWeb:true},
+  const names=(previousPhotos:boolean)=>createToolCatalog({prompt:"Какая погода завтра?",history:[],settings:{provider:"openai-compatible",
+    model:"test-model",baseUrl:"https://model.example/v1",apiKey:"key",webSearchKey:"search",searchProvider:"tavily"},
     lookup:jest.fn(),propose:jest.fn(),confirmWeb:jest.fn(),readSetup:jest.fn(),requestPhotoAccess:jest.fn(),
     localPhotoCount:1,previousPhotos},[]).definitions.map(t=>t.name);
   expect(names(true)).toEqual(expect.arrayContaining(["search_web","get_setup_status","request_photo_access"]));
@@ -180,8 +179,8 @@ test.each([true,false])("a failed lookup can be retried, a completed lookup cann
   const lookup=jest.fn().mockResolvedValue([]);
   if(throws)lookup.mockRejectedValueOnce(new Error("offline"));
   else lookup.mockResolvedValueOnce([{id:"bad"}]);
-  const cat=createToolCatalog({prompt:"Когда выезд?",history:[],settings:{provider:"openai",model:"test-model",
-    baseUrl:"https://api.openai.com/v1",apiKey:"key",webSearchKey:"",allowWeb:false},lookup,propose:jest.fn()},[]);
+  const cat=createToolCatalog({prompt:"Когда выезд?",history:[],settings:{provider:"openai-compatible",model:"test-model",
+    baseUrl:"https://model.example/v1",apiKey:"key",webSearchKey:""},lookup,propose:jest.fn()},[]);
   const search=()=>cat.run("search_local_notes",{query:"выезд"});
   expect(await search()).toHaveProperty("error");
   expect(lookup).toHaveBeenCalledTimes(1);

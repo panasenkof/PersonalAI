@@ -12,8 +12,8 @@ function scenario(payload: Record<string, unknown>, sensitivity = "standard") {
     listCollections: async () => [{ id:"c", slug:"notes", sensitivity }],
   } as unknown as MemoryRepository;
   return createToolCatalog({
-    settings:{provider:"openai",apiKey:"offline",model:"offline",baseUrl:"https://example.test",
-      allowWeb:false,webSearchKey:""},
+    settings:{provider:"openai-compatible",apiKey:"offline",model:"offline",baseUrl:"https://example.test",
+      webSearchKey:""},
     prompt:"Сравни публикации",history:[],lookup:async()=>[],propose:jest.fn(),
     list:async()=>({scope:"standard_active_notes",records:[{id:"a",version:1}],hasMore:false,
       contentIncluded:false,metadataCoverage:"complete_for_filter"}),verifyNotes:async()=>{},

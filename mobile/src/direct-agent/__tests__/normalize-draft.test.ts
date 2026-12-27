@@ -1,7 +1,7 @@
+import { testModel } from "../../test-support/connection";
 import { MAX_NORMALIZATION_CHARS, NORMALIZATION_TIMEOUT_MS, normalizeDraft, parseNormalizedDraft } from "../normalize-draft";
-import { defaultDirectPreferences } from "../settings";
 
-const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://llm.example.org/v1", model: "some-model", apiKey: "sk-test-key-123", webSearchKey: "" };
+const settings = { ...testModel, provider: "openai-compatible" as const, baseUrl: "https://llm.example.org/v1", model: "some-model", apiKey: "sk-test-key-123", webSearchKey: "" };
 const reply = (text: string, finish_reason = "stop") => ({ ok: true, status: 200, json: async () => ({ choices: [{ finish_reason, message: { content: text } }] }) });
 
 test("one bounded request contains only instructions and the exact draft, without tools or history", async () => {

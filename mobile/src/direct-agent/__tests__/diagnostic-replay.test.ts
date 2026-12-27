@@ -7,7 +7,7 @@ import {runDirectAgent, type DirectAgentOptions} from "../engine";
 const prompt="Исключи ещё одну покупку";
 const previous="REPLY_CANARY";
 const date="2026-01-02T03:04:05.000Z";
-const providers=["openai-compatible","openai","anthropic"] as const;
+const providers=["openai-compatible","anthropic"] as const;
 function chat(dependent:boolean):LiveConversation {
   return {id:"chat",createdAt:date,updatedAt:date,title:"",drafts:[],busy:false,question:"",progress:"",
     rows:[{id:"old-question",role:"user",text:"QUESTION_CANARY"},
@@ -24,21 +24,19 @@ async function replay(provider:typeof providers[number], dependent:boolean, logg
   const events=jest.fn();
   const diagnostic=logging?events:undefined;
   const {history}=prepareTurnHistory(chat(dependent),prompt);
-  const responses=provider==="openai";
-  const data=responses?{status:"completed",output:[{type:"message",content:[{type:"output_text",text:"Готово"}]}]}:
-    provider==="anthropic"?{content:[{type:"text",text:"Готово"}],stop_reason:"end_turn"}:
+  const data=provider==="anthropic"?{content:[{type:"text",text:"Готово"}],stop_reason:"end_turn"}:
     {choices:[{message:{role:"assistant",content:"Готово"},finish_reason:"stop"}]};
   const transport=jest.fn(async(_url:unknown,_init:any)=>({ok:true,status:200,json:async()=>data}));
   const options:DirectAgentOptions & {now:Date}={settings:{provider,apiKey:"fixture-only",model:"fixture-model",
-    allowWeb:false,webSearchKey:"",baseUrl:provider==="anthropic"?"https://api.anthropic.com/v1":
-      responses?"https://api.openai.com/v1":"https://api.deepseek.com/v1"},
+    webSearchKey:"",baseUrl:provider==="anthropic"?"https://api.anthropic.com/v1":
+      "https://api.deepseek.com/v1"},
     now:new Date(date),history,prompt,lookup:async()=>[],verifyNotes:async()=>{},propose:jest.fn(),
     transport:transport as unknown as typeof fetch,diagnostic,...extra};
   const answer=await runDirectAgent(options);
   expect(transport).toHaveBeenCalledTimes(1);
   const body=transport.mock.calls[0][1].body;
   const payload=JSON.parse(body);
-  const rows=(payload.input??payload.messages).filter((m:any)=>m.role!=="system");
+  const rows=payload.messages.filter((m:any)=>m.role!=="system");
   return {answer,events,body,rows};
 }
 
@@ -62,7 +60,7 @@ test.each(providers)("%s: check actual transport with diagnostics on and off",as
 
 
 const recipient={provider:"openai-compatible" as const,apiKey:"fixture",model:"fixture-model",
-  allowHistory:true,baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false};
+  allowHistory:true,baseUrl:"https://api.deepseek.com/v1",webSearchKey:""};
 
 test("a reply without visible history links remains protected even with no fresh matches",async()=>{
   const {history}=prepareTurnHistory(chat(true),prompt,true);
@@ -127,7 +125,7 @@ test("revoked note sources remove only dependent messages before dispatch", asyn
 });
 
 test("restricted scope is distinct from a failed note check",async()=>{
-  const {events,body}=await replay("openai",false,true,{skipLocalMemory:true});
+  const {events,body}=await replay("openai-compatible",false,true,{skipLocalMemory:true});
   expect(events).toHaveBeenCalledWith("agent.history",expect.objectContaining({
     removedByScope:2,removedByNoteCheck:0,validatedRoles:[],
   }));
@@ -153,7 +151,7 @@ test("failed authorization logs a planned request, but no transport attempt",asy
   const diagnostic=jest.fn(),transport=jest.fn();
   await expect(requestModel({
     settings:{provider:"openai-compatible",apiKey:"fixture",model:"fixture-model",
-      baseUrl:"https://api.deepseek.com/v1",webSearchKey:"",allowWeb:false},
+      baseUrl:"https://api.deepseek.com/v1",webSearchKey:""},
     diagnostic,transport,history:[],prompt,lookup:async()=>[],propose:jest.fn(),
     noteSources:[{id:"n",version:1}],verifyNotes:async()=>{throw new Error("stale_memory_version");},
   },"https://api.deepseek.com/v1/chat/completions",{},{messages:[]},"chat")).rejects.toThrow();

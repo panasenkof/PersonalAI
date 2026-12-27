@@ -4,6 +4,7 @@
  * the Expo->SQLite native bridge are controlled. No network or LLM credentials.
  * The scripted provider does NOT measure live-model understanding/accuracy.
  */
+import { testModel } from "../../test-support/connection";
 import {createCatalogGuard,listAllowedNotes} from "../../local-memory/agent-catalog";
 import {runDirectAgent} from "../engine";
 import {saveApprovedNote,searchApprovedNotes,readApprovedNote,readApprovedObservations,readApprovedVersions,verifyNoteSources} from "../memory";
@@ -48,9 +49,9 @@ type LLMReply={
 } & ({tool:string;args:Record<string,unknown>}|{answer:string});
 const response=(data:unknown)=>({ok:true,status:200,json:async()=>data});
 const settings={
-  ...defaultDirectPreferences,provider:"openai-compatible" as const,
+  ...testModel,provider:"openai-compatible" as const,
   baseUrl:"https://api.example.test/v1",model:"fixture-model",apiKey:"fixture-only",
-  allowWeb:false,webSearchKey:"",
+  webSearchKey:"",
 };
 
 function fixture(){
@@ -337,7 +338,7 @@ test.each(everydayCases)("X002/X011/X014: %s — approve once, recover one sourc
 
 test.each(everydayCases)("X016: %s — typed and dictated caption, source and return to draft",async(title,body,question,query,other)=>{
   const f=fixture(), records=new Map<string,SavedConversation>();
-  const enabled={...settings,allowWeb:true,webSearchKey:"fixture-only"};
+  const enabled={...settings,webSearchKey:"fixture-only"};
   const confirmWeb=jest.fn(async()=>false);
   const store=new DirectChatStore("dialogue-fixture",{
     load:async()=>[...records.values()],
@@ -1107,10 +1108,10 @@ test("X006: an earlier text keeps the access and contact limits of its own time"
     const closed=await f.repo.createCollection({name:"Личное",slug:"private",sensitivity:"sensitive"});
     const id=await saveApprovedNote("dialogue-fixture",{title:"Ирис",body:"Склад на юге."},f.repo);
     const standard=(await f.repo.entity(id))!.collection_id;
-    const edit=async(version:number,body:string,collection?:string,allowAgent=false)=>
-      f.repo.reviseEntity(id,version,{...(await f.repo.entity(id))!.payload,body},"Правка",collection,allowAgent);
+    const edit=async(version:number,body:string,collection?:string,access?:"open"|"private")=>
+      f.repo.reviseEntity(id,version,{...(await f.repo.entity(id))!.payload,body},"Правка",collection,access);
     await edit(1,"Тайный шифр 4471.",closed.id);
-    await edit(2,"Склад на западе. Телефон +7 912 345-67-89.",standard,true);
+    await edit(2,"Склад на западе. Телефон +7 912 345-67-89.",standard,"open");
     await edit(3,"Склад на севере.");
     const page=await readApprovedVersions(f.repo,id,4,"Где был склад?",6000);
     expect(page.partial).toBe(true);

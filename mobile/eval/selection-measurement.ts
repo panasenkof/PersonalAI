@@ -71,7 +71,7 @@ async function measure(db:NodeSqlite) {
   const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
   const options:DirectAgentOptions={
     settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-      model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+      model:"test",apiKey:"offline",webSearchKey:""},
     prompt:"Собери мои записи",history:[],propose:()=>{throw Error("unexpected write");},
     lookup:q=>searchApprovedNotes("eval",q,repo),verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
     read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
@@ -414,10 +414,7 @@ async function checkEqualAmounts(turn:Factory){
 
 type ScriptCall={name:string;args:object};
 function scriptedReply(provider:string,text:string,call?:ScriptCall,id=""){
-  const data=provider==="openai"?{status:"completed",output:[call?
-    {type:"function_call",name:call.name,call_id:id,arguments:JSON.stringify(call.args)}:
-    {type:"message",content:[{type:"output_text",text}]}]}:
-    provider==="anthropic"?{content:[call?{type:"tool_use",id,name:call.name,input:call.args}:{type:"text",text}]}:
+  const data=provider==="anthropic"?{content:[call?{type:"tool_use",id,name:call.name,input:call.args}:{type:"text",text}]}:
     {choices:[{message:call?{role:"assistant",content:null,
       tool_calls:[{id,type:"function",function:{name:call.name,arguments:JSON.stringify(call.args)}}]}:
       {role:"assistant",content:text}}]};
@@ -429,7 +426,7 @@ function scriptedReply(provider:string,text:string,call?:ScriptCall,id=""){
 // The script knows the synthetic lookup keys, never a production search hint.
 async function protocolReadChecks(opts:DirectAgentOptions) {
   const observations=[];
-  for(const provider of ["openai","anthropic","openai-compatible"] as const){
+  for(const provider of ["anthropic","openai-compatible"] as const){
     const settings={...opts.settings,provider,baseUrl:provider==="openai-compatible"?
       opts.settings.baseUrl:defaultBaseUrl(provider)};
     for(const [index,query,wanted,correct] of answerPairs){
@@ -492,7 +489,7 @@ async function protocolReadChecks(opts:DirectAgentOptions) {
 
 async function protocolChecks(opts:DirectAgentOptions) {
   const tests=[];
-  for(const provider of ["openai","anthropic","openai-compatible"] as const) {
+  for(const provider of ["anthropic","openai-compatible"] as const) {
     let bad=0,controls=0,calls=0;
     const cases=[...wrongReplies,["Сколько собрано на грядке 3 в Маяке?",
       "Подтверждено 2 кг. Ещё две корзины без массы. Общий вес неизвестен."]];
@@ -594,7 +591,7 @@ test("X001: selected metadata can be read in bounded groups, including the unkno
     const prompt="Какие работы были в теплице за май?";
     const reader=createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
@@ -628,7 +625,7 @@ test.each([false,true])("X008: a shown order persists independently of the SQLit
     const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
     const turn=(prompt:string,history:DirectAgentOptions["history"])=>createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history,propose:()=>{throw Error("unexpected write");},lookup:async()=>{throw Error("unexpected search");},
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
@@ -685,7 +682,7 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
     const prompt=harvest?"Какой вес собрали на третьей грядке?":"Оплаты поездки по чекам";
     const options:DirectAgentOptions={
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
@@ -777,7 +774,7 @@ test("X001: one public page walk can review independent phrases, including an un
     const prompt=probes[0][0];
     const c=createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
@@ -844,7 +841,7 @@ test.each(["text","image","audio","document","link"])("X009: same counted range 
     const count=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
     const turn=(history:DirectAgentOptions["history"])=>createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        model:"test",apiKey:"offline",webSearchKey:""},
       prompt:"Сколько провода получено?",history,lookup:async()=>[],propose:()=>{throw Error("write");},
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
@@ -894,7 +891,7 @@ test("Different topic: cross-page copies, ambiguous codes and dates cannot certi
     }
     const reader=createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
-        model:"test",apiKey:"offline",allowWeb:false,webSearchKey:""},
+        model:"test",apiKey:"offline",webSearchKey:""},
       prompt:"Какие были осмотры лифта в феврале?",history:[],lookup:async()=>[],propose:()=>{throw Error("write");},
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
       read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),

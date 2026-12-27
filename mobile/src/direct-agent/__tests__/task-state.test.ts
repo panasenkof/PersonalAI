@@ -1,7 +1,7 @@
+import { testModel } from "../../test-support/connection";
 import { beginTask, parseTaskState, updateTaskInterpretation, mergeTaskReceipts, recordEvidence } from "../task-state";
 import { createToolCatalog } from "../tool-catalog";
-import { defaultDirectPreferences } from "../settings";
-const options = () => ({ confirmWeb: async () => true, settings: { ...defaultDirectPreferences, apiKey: "test", webSearchKey: "", allowWeb: true }, prompt: "Продолжай", history: [], lookup: jest.fn(async () => []), propose: jest.fn(() => "draft-1") });
+const options = () => ({ confirmWeb: async () => true, settings: { ...testModel, apiKey: "test", webSearchKey: ""}, prompt: "Продолжай", history: [], lookup: jest.fn(async () => []), propose: jest.fn(() => "draft-1") });
 test("the selection survives trimmed history and restoration", () => {
   const state = updateTaskInterpretation(beginTask(undefined, "Ужин"), { goal: "Выбрать ужин", selection: "Форель", openQuestions: ["Порции?"] });
   const restored = beginTask(parseTaskState(JSON.parse(JSON.stringify(state))), "На двоих");

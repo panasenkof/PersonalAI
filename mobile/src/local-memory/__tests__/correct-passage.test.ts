@@ -114,7 +114,7 @@ test("R1: editor stops on stale origin or session, owner can still edit a privat
       {kind:"note",aliases:["Секция Б"],userTerms:["лист"]});
     const source={id:item.id,version:1};
     const save=(guard:{active:()=>boolean;source?:typeof source})=>repo.reviseEntity(item.id,1,
-      {...payload,body:"Алюминий"},"Редактирование записи",c.id,false,undefined,undefined,guard);
+      {...payload,body:"Алюминий"},"Редактирование записи",c.id,undefined,undefined,undefined,guard);
     await expect(save({active:()=>true,source:{...source,id:"another"}})).rejects.toThrow();
     let count=0;
     await expect(save({active:()=>++count<2,source})).rejects.toThrow("correction_cancelled");

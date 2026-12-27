@@ -14,8 +14,8 @@ jest.mock("../move-proposal",()=>({
 }));
 jest.mock("expo-crypto",()=>({randomUUID:()=>"id-"+Math.random().toString(36).slice(2)}));
 jest.mock("../agent-preferences",()=>({loadModelCallLimit:jest.fn(async()=>4)}));
-const settings={provider:"openai",apiKey:"not-actually-sent",model:"remote",
-  baseUrl:"https://api.openai.com/v1",allowWeb:false} as any;
+const settings={provider:"openai-compatible",apiKey:"not-actually-sent",model:"remote",
+  baseUrl:"https://model.example/v1"} as any;
 const preview:ChatMoveProposal={
   noteId:"note-1",expectedVersion:2,title:"Рецепт лазаньи",
   fromCollectionId:"c-notes",fromName:"Заметки",

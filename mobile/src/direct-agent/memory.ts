@@ -25,7 +25,9 @@ function noteTimes(entity:EntityRecord, wholeNote:boolean):NoteTimes {
     ? {versionRecordedAt:entity.updated_at}:{})};
 }
 
-export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number };
+export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; event?:EventSource; eventText?:string; eventOccurredAt?:string; eventRecordedAt?:string; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number;
+  /** Saved photos of this note the model may ask to see. */
+  photos?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
   repository?:SqliteMemoryRepository) {
   const db=repository || await localMemoryRepository(profile);
@@ -332,9 +334,12 @@ export async function saveApprovedNote(
       throw new Error("Доступ к памяти ограничен. Запись не сохранена.");
     const legacyFallback = !previous && Boolean(proposal.section || proposal.newSection);
     const allowed = standardCollectionIds(all);
-    const plannedSensitivity = legacyFallback || !allowed.has(col.id) ? "sensitive" : "standard";
+    const plannedSensitivity = proposal.private || legacyFallback || !allowed.has(col.id) ? "sensitive" : "standard";
     const kind = proposal.kind && (PROPOSABLE_KINDS as readonly string[]).includes(proposal.kind) ? proposal.kind : undefined;
-    const person = proposal.person?.trim();
+    // A private note gets no link: the person record is open to the model.
+    const name = proposal.person?.trim();
+    const person = proposal.private && kind !== "person" ? undefined : name;
+    const text = name && !person && !body.includes(name) ? [body, name].filter(Boolean).join("\n") : body;
     // Resolve identity BEFORE writing any note. A name match is not a stable ID.
     // Never infer a person from a private collection in a standard LLM flow.
     let target: Awaited<ReturnType<MemoryRepository["entitiesByAlias"]>>[number] | undefined;
@@ -357,7 +362,7 @@ export async function saveApprovedNote(
     }
     const saved = await db.createEntity({
       collection_id: col.id, domain: "notes", title,
-      payload: { type: "note", title, body, ...(proposal.date ? { date: proposal.date } : {}) },
+      payload: { type: "note", title, body: text, ...(proposal.date ? { date: proposal.date } : {}) },
       sensitivity: plannedSensitivity, source_kind: "user", source_ref: "device-approved-agent",
       ...(kind ? { kind } : {}),
       ...(proposal.date ? { valid_from: proposal.date } : {}),
@@ -388,7 +393,8 @@ export async function saveApprovedNote(
   if (approval && (!approval.conversationId || !approval.draftId)) throw new Error("invalid_draft_identity");
   const key=approval ? {
     id:await hash(["chat-draft-v1",approval.conversationId,approval.draftId]),
-    digest:await hash([title,body,proposal.date,proposal.person,proposal.kind,proposal.section,proposal.newSection]),
+    digest:await hash([title,body,proposal.date,proposal.person,proposal.kind,proposal.section,proposal.newSection,
+      ...(proposal.private ? ["private"] : [])]),
   } : undefined;
   return (repo as SqliteMemoryRepository).commitDraft(key,write);
 }

@@ -1,6 +1,7 @@
 import { appendExtractionInTransaction, type ExtractionSegmentInput } from "../local-memory/extractions";
 import { mediaKind, type ImportFile, type MediaKind } from "./kinds";
 import type { FileRecognition } from "./batch-recognition";
+import { producerKind, validProducer } from "./producers";
 
 /** UTF-16-safe bounded segments; avoids fabricating PDF pages or audio times.
  * <=3000 codepoints keeps UTF-16 .length <=6000 even with astral characters.
@@ -32,25 +33,14 @@ export function checkedRecognitions(originals: ImportFile[], values?: FileRecogn
     }
     if (typeof item.text !== 'string' || !item.text.trim()) throw new Error('invalid_recognition_sources');
     const text = item.text.trim();
-    // Only offline OCR is allowed to produce PDF page evidence; image-only
-    // modes cannot be forged for audio/documents.
-    if (item.imageMode !== undefined &&
-      !((mediaKind(originals[item.index]) === 'image' &&
-         ['describe','document-text','offline-ocr'].includes(item.imageMode)) ||
-        (mediaKind(originals[item.index]) === 'document' && item.imageMode === 'offline-ocr')))
-      throw new Error('invalid_image_recognition_mode');
-    if (item.asrProducerId !== undefined &&
-        ((mediaKind(originals[item.index]) !== 'audio' &&
-          !(mediaKind(originals[item.index]) === 'video' && item.asrProducerId === 'local-whisper')) ||
-         !['local-whisper','openai:gpt-transcribe','openai:whisper-1','openai:gpt-4o-transcribe','openai:gpt-4o-mini-transcribe'].includes(item.asrProducerId)))
-      throw new Error('invalid_asr_producer');
+    const sourceKind = mediaKind(originals[item.index]);
+    if (!item.producer || !validProducer(sourceKind, item.producer)) throw new Error('invalid_recognition_producer');
     total += text.length;
     if (total > 60_000) throw new Error('recognition_source_text_too_large');
     // Timestamp ranges are accepted only for audio and only when a processor
     // supplied ALL of them. They mark source intervals, not word-level proof.
     const segments = item.segments;
     if (segments !== undefined) {
-      const sourceKind=mediaKind(originals[item.index]);
       if (!['audio','document'].includes(sourceKind) ||
           !Array.isArray(segments) || !segments.length || segments.length > 128) {
         throw new Error('invalid_recognition_segments');
@@ -78,7 +68,6 @@ export function checkedRecognitions(originals: ImportFile[], values?: FileRecogn
     // Only the trusted document extraction's reported pages may be persisted.
     const pdf = item.pdfCoverage;
     if (pdf !== undefined) {
-      const sourceKind = mediaKind(originals[item.index]);
       const actualPages = new Set(segments?.filter(part => part.location.kind === 'page')
         .map(part => part.location.kind === 'page' ? part.location.page : 0));
       const reported = pdf.totalPageCount;
@@ -95,11 +84,10 @@ export function checkedRecognitions(originals: ImportFile[], values?: FileRecogn
       if (pdf.missingPages.length !== expectedMissing.length ||
           pdf.missingPages.some((page,i)=>page !== expectedMissing[i])) throw new Error('invalid_pdf_page_coverage');
     }
-    return { index: item.index, status: 'success' as const, text,
+    return { index: item.index, status: 'success' as const, text, producer: item.producer,
       ...(segments ? { segments } : {}),
       ...(pdf ? { pdfCoverage: pdf } : {}),
-      ...(item.imageMode ? { imageMode: item.imageMode } : {}),
-      ...(item.asrProducerId ? { asrProducerId: item.asrProducerId } : {}) };
+    };
   });
 }
 
@@ -117,19 +105,7 @@ export async function writeRecognition(tx:Parameters<typeof appendExtractionInTr
   attachmentId:string,kind:MediaKind,run:Extract<Checked,{status:"success"}>) {
   await appendExtractionInTransaction(tx, {
     attachmentId,
-    producerKind: kind === 'audio' || run.asrProducerId ? 'asr' : kind === 'document' ? 'pdf' :
-      kind === 'image' ? (run.imageMode === 'offline-ocr' ? 'ocr' : 'vision') : kind === 'text' ? 'text' : 'unknown',
-    producerId: run.asrProducerId ? run.asrProducerId :
-      kind === 'document' && run.imageMode === 'offline-ocr' ? 'android-tesseract-5-rus' :
-      kind === 'image' && run.imageMode === 'offline-ocr' ? 'android-tesseract-5-rus' :
-      run.segments && kind === 'document' ? 'android-pdf-text' :
-      run.segments ? 'openai-whisper-1' : 'persai-media-extract',
-    producerRevision: run.asrProducerId ? 'file-asr-v1' :
-      kind === 'document' && run.imageMode === 'offline-ocr' ? 'native-page-and-russian-ocr-v1' :
-      kind === 'image' && run.imageMode === 'offline-ocr' ? 'local-tesseract-rus-v1' :
-      run.segments && kind === 'document' ? 'native-page-v1' :
-      run.segments ? 'official-segment-time-v1' :
-      kind === 'image' && run.imageMode === 'document-text' ? 'provider-photo-document-text-v1' : 'source-text-v1',
+    producerKind: producerKind(kind, run.producer), producerId: run.producer, producerRevision: 'file-reading-v2',
     status: 'partial', coverage: run.pdfCoverage ? 'partial' : 'unknown',
     segments: run.segments || unknownSegments(run.text),
   });

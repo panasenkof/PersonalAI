@@ -2,23 +2,22 @@ import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import { savedMemoryProfile } from "../security/active-profile";
 
-export type DirectProvider = "openai" | "openai-compatible" | "anthropic";
+/** The wire format, not a vendor. */
+export type DirectProvider = "openai-compatible" | "anthropic";
 export type DirectAgentPreferences = {
   provider: DirectProvider;
   baseUrl: string;
   model: string;
-  allowWeb: boolean;
-  transcriptionModel?: string;
   searchProvider?: SearchProvider;
   /** Yandex Cloud folder ID for Yandex Search API; not a secret. */
   searchFolderId?: string;
 };
-export type SearchProvider = "tavily" | "yandex" | "deepseek" | "builtin";
-export const SEARCH_PROVIDERS: SearchProvider[] = ["tavily", "yandex", "deepseek", "builtin"];
-/** Bing ("public") and Brave were removed: a saved choice becomes Tavily, and a
- * Brave key is never sent to another service. */
+export type SearchProvider = "tavily" | "yandex" | "deepseek";
+export const SEARCH_PROVIDERS: SearchProvider[] = ["tavily", "yandex", "deepseek"];
+/** Bing ("public"), Brave and the search built into OpenAI were removed: a saved
+ * choice becomes Tavily, and a Brave key is never sent to another service. */
 export function migrateSearchProvider(value: unknown): { provider: SearchProvider; dropKey: boolean } {
-  if (value === "tavily" || value === "yandex" || value === "deepseek" || value === "builtin") return { provider: value, dropKey: false };
+  if (value === "tavily" || value === "yandex" || value === "deepseek") return { provider: value, dropKey: false };
   return { provider: "tavily", dropKey: value === "brave" || value === undefined };
 }
 const validFolder = (value: unknown) => typeof value === "string" && /^[a-z0-9]{1,50}$/i.test(value.trim()) ? value.trim() : "";
@@ -31,8 +30,7 @@ export type DirectAgentSettings = DirectAgentPreferences & {
   /** One key per search service; switching services keeps each key. */
   searchKeys?: SearchKeys;
 };
-export type KeyedSearch = "tavily" | "yandex" | "deepseek";
-export type SearchKeys = Partial<Record<KeyedSearch, string>>;
+export type SearchKeys = Partial<Record<SearchProvider, string>>;
 /** The stored search secret: JSON with one key per service, or (before October
  * 2026) a bare key that belonged to the connection's selected service. */
 export function parseSearchKeys(raw: string | null, provider: SearchProvider): SearchKeys {
@@ -49,7 +47,6 @@ export function parseSearchKeys(raw: string | null, provider: SearchProvider): S
  * DeepSeek search may use the connection's own key when the connection is
  * DeepSeek itself: the same account pays for both. */
 export function searchKeyOf(settings: Pick<DirectAgentSettings, "searchKeys" | "webSearchKey"> & Partial<Pick<DirectAgentSettings, "apiKey" | "baseUrl">>, provider: SearchProvider): string {
-  if (provider === "builtin") return "";
   const own = settings.searchKeys ? settings.searchKeys[provider] || "" : settings.webSearchKey;
   return own || (provider === "deepseek" && settings.apiKey && isDeepSeekApi(settings.baseUrl || "") ? settings.apiKey : "");
 }
@@ -59,25 +56,15 @@ export const isDeepSeekApi = (baseUrl: string): boolean => {
   try { const host = new URL(baseUrl).host.toLowerCase(); return host === "api.deepseek.com" || host.endsWith(".deepseek.com"); } catch { return false; }
 };
 
-/** The user picks one of two API types; an OpenAI-compatible connection to
- * api.openai.com uses OpenAI's own Responses protocol (and its built-in search). */
-export type ApiType = "openai" | "anthropic";
-export const apiTypeOf = (provider: DirectProvider): ApiType => provider === "anthropic" ? "anthropic" : "openai";
-export function providerFor(type: ApiType, baseUrl: string): DirectProvider {
-  if (type === "anthropic") return "anthropic";
-  try { return new URL(baseUrl.trim()).hostname.toLowerCase() === "api.openai.com" ? "openai" : "openai-compatible"; }
-  catch { return "openai-compatible"; }
-}
 const LEGACY_KEY = "pia.direct.openai.key.v1";
 const CREDENTIAL_PREFIX = "pia.direct.credentials.v2.";
 const SEARCH_KEY_PREFIX = "pia.direct.web-search.v1.";
 const PREF_PREFIX = "pia.direct.prefs.v1.";
-export const DEFAULT_DIRECT_MODEL = "gpt-4.1-mini";
+/** Nothing is connected until the owner chooses a service. */
 export const defaultDirectPreferences: DirectAgentPreferences = {
-  provider: "openai",
-  baseUrl: "https://api.openai.com/v1",
-  model: DEFAULT_DIRECT_MODEL,
-  allowWeb: false,
+  provider: "openai-compatible",
+  baseUrl: "",
+  model: "",
 };
 const keyForProfile = (profile: string) => {
   if (!/^(guest|[a-zA-Z0-9_-]{1,120})$/.test(profile)) throw new Error("invalid_local_profile");
@@ -86,11 +73,14 @@ const keyForProfile = (profile: string) => {
 const preferenceKey = (profile: string) => PREF_PREFIX + keyForProfile(profile);
 const credentialKey = (profile: string) => CREDENTIAL_PREFIX + keyForProfile(profile);
 const searchKey = (profile: string) => SEARCH_KEY_PREFIX + keyForProfile(profile);
-export const defaultBaseUrl = (provider: DirectProvider): string =>
-  provider === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1";
+/** Addresses earlier releases filled in by themselves. */
+const SEEDED = ["https://api.openai.com/v1", "https://api.anthropic.com/v1"];
+export const defaultBaseUrl = (provider: DirectProvider): string => provider === "anthropic" ? SEEDED[1] : "";
 
 export function validateProvider(value: unknown): DirectProvider {
-  if (value !== "openai" && value !== "openai-compatible" && value !== "anthropic") {
+  // Earlier releases stored api.openai.com under a protocol of its own.
+  if (value === "openai") return "openai-compatible";
+  if (value !== "openai-compatible" && value !== "anthropic") {
     throw new Error("Выберите протокол подключения LLM");
   }
   return value;
@@ -98,7 +88,7 @@ export function validateProvider(value: unknown): DirectProvider {
 export function validateBaseUrl(raw: string, provider: DirectProvider): string {
   const value = raw.trim().replace(/\/+$/, "");
   let url: URL;
-  try { url = new URL(value || defaultBaseUrl(provider)); }
+  try { url = new URL(value || defaultBaseUrl(provider)); } // An empty address is never a default service.
   catch { throw new Error("Укажите корректный адрес API модели"); }
   const host = url.hostname.toLowerCase();
   const ip = host.split(".").map(Number);
@@ -133,6 +123,9 @@ function validateSecret(key: string): string {
 }
 const identityOf = (settings: Pick<DirectAgentPreferences, "provider" | "baseUrl">) =>
   settings.provider + "|" + validateBaseUrl(settings.baseUrl, settings.provider);
+/** A key stays bound to the address it was entered for, also under the old protocol name. */
+const sameIdentity = (saved: string | undefined, settings: Pick<DirectAgentPreferences, "provider" | "baseUrl">) =>
+  saved?.replace(/^openai\|/, "openai-compatible|") === identityOf(settings);
 
 async function loadLegacySettings(profile: string): Promise<DirectAgentSettings> {
   const [raw, credentialRaw, webSearchKey] = await Promise.all([
@@ -143,21 +136,20 @@ async function loadLegacySettings(profile: string): Promise<DirectAgentSettings>
   let saved: Partial<DirectAgentPreferences> = {};
   try { saved = raw ? JSON.parse(raw) as Partial<DirectAgentPreferences> : {}; }
   catch { /* Never grant web-search permission when preferences are corrupt. */ }
-  const provider = validateProvider(saved.provider ?? "openai");
-  const baseUrl = validateBaseUrl(saved.baseUrl ?? defaultBaseUrl(provider), provider);
+  const provider = validateProvider(saved.provider ?? "openai-compatible");
+  const baseUrl = validateBaseUrl(saved.baseUrl ?? (provider === "anthropic" ? SEEDED[1] : SEEDED[0]), provider);
   const preferences = {
     provider, baseUrl,
-    model: typeof saved.model === "string" ? validateModel(saved.model) : DEFAULT_DIRECT_MODEL,
-    allowWeb: saved.allowWeb === true,
+    model: typeof saved.model === "string" ? validateModel(saved.model) : "",
   };
   let apiKey = "";
   try {
     const credential = credentialRaw ? JSON.parse(credentialRaw) as { identity?: string; apiKey?: string } : {};
-    if (credential.identity === identityOf(preferences) && typeof credential.apiKey === "string") {
+    if (sameIdentity(credential.identity, preferences) && typeof credential.apiKey === "string") {
       apiKey = credential.apiKey;
     }
   } catch { /* old/invalid credentials never get sent to another endpoint */ }
-  if (!credentialRaw && provider === "openai" && baseUrl === defaultBaseUrl("openai") && profile === await savedMemoryProfile()) {
+  if (!credentialRaw && baseUrl === SEEDED[0] && profile === await savedMemoryProfile()) {
     apiKey = (await SecureStore.getItemAsync(LEGACY_KEY)) || "";
     if (apiKey) {
       // Claim the old unscoped key for the current profile exactly once. A later
@@ -173,7 +165,6 @@ export async function saveDirectPreferences(profile: string, prefs: DirectAgentP
   await SecureStore.setItemAsync(preferenceKey(profile), JSON.stringify({
     provider, baseUrl: validateBaseUrl(prefs.baseUrl, provider),
     model: validateModel(prefs.model),
-    allowWeb: prefs.allowWeb === true,
   }));
 }
 export async function saveDirectApiKey(profile: string, key: string, settings: DirectAgentPreferences): Promise<void> {
@@ -204,10 +195,7 @@ const validId = (value: unknown): value is string => typeof value === "string" &
 
 export function newDirectConnection(provider: DirectProvider, id = Crypto.randomUUID()): DirectConnection {
   return {
-    ...defaultDirectPreferences, id, name: provider === "anthropic" ? "Anthropic" :
-      provider === "openai-compatible" ? "Совместимая модель" : "OpenAI",
-    provider, baseUrl: defaultBaseUrl(provider),
-    model: provider === "anthropic" ? "claude-sonnet-4-5" : DEFAULT_DIRECT_MODEL,
+    id, name: "Новое подключение", provider, baseUrl: defaultBaseUrl(provider), model: "",
     apiKey: "", webSearchKey: "", searchProvider: "tavily",
   };
 }
@@ -216,12 +204,10 @@ export async function loadDirectConnections(profile: string, activeOnly=false): 
   const raw = await SecureStore.getItemAsync(manifestKey(profile));
   if (!raw) {
     const legacy = await loadLegacySettings(profile);
-    const connections = (["openai", "openai-compatible", "anthropic"] as const)
-      .map(provider => newDirectConnection(provider, "default-" + provider));
-    const active = connections.find(c => c.provider === legacy.provider)!;
+    const active = newDirectConnection(legacy.provider, "default-" + legacy.provider);
     // The only legacy search key was a Brave key; it is not reused for Tavily.
-    Object.assign(active, legacy, { searchProvider: "tavily", webSearchKey: "" });
-    return { generation:null, activeId: active.id, connections };
+    if (legacy.apiKey || legacy.model) Object.assign(active, legacy, { name: new URL(legacy.baseUrl).host, webSearchKey: "" });
+    return { generation:null, activeId: active.id, connections: [active] };
   }
   try {
     const index = JSON.parse(raw) as { activeId: string; ids: string[]; generation: string };
@@ -242,12 +228,12 @@ export async function loadDirectConnections(profile: string, activeOnly=false): 
       const search = migrateSearchProvider(item.searchProvider);
       connections.push({
         id, name: String(item.name || "Модель").slice(0, 60), provider, baseUrl,
-        model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), allowWeb: item.allowWeb === true,
+        model: validateModel(item.model),
         // Earlier grants explicitly allowed at most five excerpts per answer.
         ...(item.allowHistory === true && item.historyScope==="pages" &&
-          item.credentialIdentity === identityOf({provider,baseUrl}) ? {allowHistory:true} : {}),
+          sameIdentity(item.credentialIdentity,{provider,baseUrl}) ? {allowHistory:true} : {}),
         searchProvider: search.provider, searchFolderId: validFolder(item.searchFolderId),
-        apiKey: item.credentialIdentity === identityOf({ provider, baseUrl }) ? savedApiKey || "" : "",
+        apiKey: sameIdentity(item.credentialIdentity, { provider, baseUrl }) ? savedApiKey || "" : "",
         ...(() => {
           const searchKeys = search.dropKey ? {} : parseSearchKeys(savedSearch, search.provider);
           return { searchKeys, webSearchKey: searchKeyOf({ searchKeys, webSearchKey: "" }, search.provider) };
@@ -256,7 +242,7 @@ export async function loadDirectConnections(profile: string, activeOnly=false): 
     }
     // Placeholders the app created by itself (never given a key, not active, default
     // address) are hidden; the next save removes them.
-    const useful = connections.filter(c => !(c.id.startsWith("default-") && !c.apiKey && c.id !== index.activeId && c.baseUrl === defaultBaseUrl(c.provider)));
+    const useful = connections.filter(c => !(c.id.startsWith("default-") && !c.apiKey && c.id !== index.activeId && SEEDED.includes(c.baseUrl)));
     return { generation:index.generation, activeId: index.activeId, connections: useful };
   } catch {
     // Do not silently fall back to another credential/endpoint after corruption.
@@ -314,6 +300,9 @@ export async function saveDirectConnections(profile: string, value: DirectConnec
 }
 
 async function writeConnections(profile:string,value:DirectConnections,source?:"owner",current=()=>true) {
+  // The empty connection of a fresh installation gives way to the first real one.
+  value = {...value, connections: value.connections.filter(c =>
+    c.id === value.activeId || !c.id.startsWith("default-") || c.apiKey || c.baseUrl || c.model)};
   if (value.connections.length < 1 || value.connections.length > 20 ||
       new Set(value.connections.map(c => c.id)).size !== value.connections.length ||
       !value.connections.some(c => c.id === value.activeId)) throw new Error("Выберите активное подключение");
@@ -330,21 +319,16 @@ async function writeConnections(profile:string,value:DirectConnections,source?:"
     if (!SEARCH_PROVIDERS.includes(searchProvider)) throw new Error("Выберите способ поиска");
     // Older callers pass only webSearchKey: it belongs to the selected service.
     const rawKeys: SearchKeys = item.searchKeys ? { ...item.searchKeys } :
-      searchProvider !== "builtin" && item.webSearchKey ? { [searchProvider]: item.webSearchKey } : {};
+      item.webSearchKey ? { [searchProvider]: item.webSearchKey } : {};
     const searchKeys: SearchKeys = {};
     for (const id of ["tavily", "yandex", "deepseek"] as const) if (rawKeys[id]?.trim()) searchKeys[id] = validateSecret(rawKeys[id]!);
-    const activeSearchKey = searchKeyOf({ searchKeys, webSearchKey: "", apiKey: item.apiKey, baseUrl: item.baseUrl }, searchProvider);
-    if (item.allowWeb && searchProvider === "deepseek" && !activeSearchKey) throw new Error("Введите ключ DeepSeek для поиска или выберите подключение DeepSeek");
-    if (item.allowWeb && searchProvider === "tavily" && !activeSearchKey) throw new Error("Введите ключ Tavily");
-    if (item.allowWeb && searchProvider === "yandex" && !activeSearchKey) throw new Error("Введите API-ключ Yandex Cloud для поиска");
     const searchFolderId = (item.searchFolderId || "").trim();
     if (searchFolderId && !validFolder(searchFolderId)) throw new Error("Идентификатор каталога Yandex Cloud — латинские буквы и цифры, например b1g…");
-    if (item.allowWeb && searchProvider === "yandex" && !searchFolderId) throw new Error("Введите идентификатор каталога Yandex Cloud (folder ID)");
-    if (item.allowWeb && searchProvider === "builtin" && provider !== "openai") throw new Error("Встроенный поиск доступен через OpenAI Responses");
-    const { allowMemory: _legacyMemoryFlag, ...current } = item as DirectConnection & { allowMemory?: boolean };
+    const { allowMemory: _memory, allowWeb: _web, transcriptionModel: _speech, ...current } =
+      item as DirectConnection & { allowMemory?: boolean; allowWeb?: boolean; transcriptionModel?: string };
     return { ...current, allowHistory:source==="owner" && item.allowHistory===true ? true : undefined,
       name: item.name.trim().slice(0, 60), provider, baseUrl,
-      model: validateModel(item.model), transcriptionModel: validateModel(item.transcriptionModel || "whisper-1"), searchProvider, searchFolderId,
+      model: validateModel(item.model), searchProvider, searchFolderId,
       apiKey: item.apiKey.trim() ? validateSecret(item.apiKey) : "",
       webSearchKey: "", searchKeys, searchSecret: JSON.stringify(searchKeys),
       credentialIdentity: identityOf({ provider, baseUrl }),
@@ -479,17 +463,19 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     hint: "Ключ API и ID каталога — в Yandex AI Studio. Замените <ID-каталога> в названии модели на свой." },
   { id: "deepseek", name: "DeepSeek", provider: "openai-compatible", baseUrl: "https://api.deepseek.com", model: "deepseek-flash",
     hint: "Ключ — в личном кабинете platform.deepseek.com." },
-  { id: "openrouter", name: "OpenRouter", provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4.1-mini",
+  { id: "openrouter", name: "OpenRouter", provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "",
     hint: "Один ключ openrouter.ai даёт доступ к моделям разных компаний; название модели — как в каталоге OpenRouter." },
   { id: "local", name: "Локальная модель (Ollama, LM Studio)", provider: "openai-compatible", baseUrl: "http://192.168.1.10:11434/v1", model: "qwen2.5:7b",
     hint: "Укажите адрес компьютера в вашей сети. Ключ не нужен; модель работает на компьютере, а не на телефоне." },
-  { id: "openai", name: "OpenAI", provider: "openai", baseUrl: "https://api.openai.com/v1", model: DEFAULT_DIRECT_MODEL,
+  { id: "openai", name: "OpenAI", provider: "openai-compatible", baseUrl: "https://api.openai.com/v1", model: "",
     hint: "Ключ — на platform.openai.com. Из России сервис может быть недоступен." },
   { id: "anthropic", name: "Anthropic (Claude)", provider: "anthropic", baseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-4-5",
     hint: "Ключ — в console.anthropic.com. Из России сервис может быть недоступен." },
 ];
 export function connectionFromPreset(preset: ProviderPreset, id = Crypto.randomUUID()): DirectConnection {
-  return { ...newDirectConnection(preset.provider, id), name: preset.name, baseUrl: preset.baseUrl, model: preset.model };
+  return { ...newDirectConnection(preset.provider, id), name: preset.name, baseUrl: preset.baseUrl, model: preset.model,
+    // The same account pays for the model and its search.
+    ...(isDeepSeekApi(preset.baseUrl) ? { searchProvider: "deepseek" as const } : {}) };
 }
 /** A placeholder left in a preset model name, e.g. "<ID-каталога>". */
 export const hasModelPlaceholder = (model: string) => /[<>]/.test(model);

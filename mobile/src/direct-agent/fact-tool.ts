@@ -10,6 +10,8 @@ import type { CollectionRecord } from "../local-memory/types";
 export type NoteProposal = {
   title: string; body: string; section?: string; newSection?: string;
   kind?: ProposableKind; person?: string; date?: string;
+  /** The model or the owner marked the note as private. */
+  private?: true;
 };
 /** Section metadata for separately authorized organization. */
 export type MemorySection = { slug: string; name: string; path?: string; hint?: string; own?: boolean };
@@ -62,9 +64,10 @@ export const FACT_TOOL_PARAMETERS = {
       copyTo: { type: ["string", "null"], description: "Последние 3–10 слов копируемого фрагмента дословно. null — до конца сообщения или файла" },
       kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
       person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null" },
+      private: { type: "boolean", description: "true — личная запись: ИИ не будет её находить, её файлы читает только телефон. Реши сам по содержанию и словам пользователя. Перед сохранением он видит отметку и может её изменить" },
       date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
   },
-  required: ["title", "body", "copyFrom", "copyTo", "kind", "person", "date"], additionalProperties: false,
+  required: ["title", "body", "copyFrom", "copyTo", "kind", "person", "date", "private"], additionalProperties: false,
 };
 
 export const validDate = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -76,6 +79,7 @@ function optional(args: Record<string, unknown>) {
     ...(isMemoryKind(args.kind) && (PROPOSABLE_KINDS as readonly string[]).includes(args.kind) ? { kind: args.kind as ProposableKind } : {}),
     ...(person && person.toLowerCase() !== "null" ? { person } : {}),
     ...(validDate(args.date) ? { date: args.date } : {}),
+    ...(args.private === true ? { private: true as const } : {}),
   };
 }
 

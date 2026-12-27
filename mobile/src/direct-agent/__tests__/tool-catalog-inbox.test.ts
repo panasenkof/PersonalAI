@@ -4,8 +4,8 @@ import type { InboxTriagePage } from "../inbox-triage";
 import { parseConversation } from "../conversations";
 
 const settings: DirectAgentOptions["settings"] = {
-  provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
-  apiKey:"test-key",webSearchKey:"",allowWeb:false,
+  provider:"openai-compatible",model:"test-model",baseUrl:"https://model.example/v1",
+  apiKey:"test-key",webSearchKey:"",
 };
 const approval = {
   conversationId:"conversation-A",limit:2,

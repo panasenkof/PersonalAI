@@ -6,6 +6,7 @@ import * as Crypto from "expo-crypto";
 import { mergeTaskReceipts } from "./task-state";
 import { runDirectAgent } from "./engine";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
+import { savedPhotoCounts } from "../media/saved-photos";
 import { searchApprovedNotes, readApprovedNote, readApprovedObservations, readApprovedVersions, verifyNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { withUnlockedTransaction } from "../local-memory/transaction";
@@ -49,6 +50,7 @@ export type AgentHostInput = {
   pendingPhotoDraft?: string;
   bindPhotos: (draftId:string, photos:ChatAttachment[]) => ChatDraft["photos"];
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
+  requestSavedPhotos?: AgentOptions["requestSavedPhotos"];
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
   trace: NonNullable<AgentOptions["diagnostic"]>;
@@ -95,18 +97,25 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
   }
   const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
-  return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
+  return { settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
     history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
       d.historyAnswerId===undefined && (localPhotos.length ? d.id===input.pendingPhotoDraft : !d.photos)),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
+    requestSavedPhotos: input.requestSavedPhotos,
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
     }, signal: signal, onText, context:current.context,
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
-    lookup: query => checkedRead(()=>searchApprovedNotes(profile, query,undefined,undefined,prompt)),
+    lookup: query => checkedRead(async()=>{
+      const notes=await searchApprovedNotes(profile, query,undefined,undefined,prompt);
+      if (!input.requestSavedPhotos || !notes.length) return notes;
+      // Losing the photo hint must not lose the notes. checkedRead rechecks the session.
+      const counts=await savedPhotoCounts(profile,[...new Set(notes.map(n=>n.id))]).catch(()=>new Map<string,number>());
+      return notes.map(n=>counts.has(n.id) ? {...n,photos:counts.get(n.id)} : n);
+    }),
     verifyNotes: refs=>checkedRead(()=>verifyNoteSources(profile,refs)),
     previewSectionAction: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())

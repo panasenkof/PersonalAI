@@ -8,7 +8,7 @@ import {PROVIDER_PRESETS} from "../direct-agent/settings";
 import {useProfile} from "../profile/ProfileContext";
 import {SetupOrb as Orb} from "../setup/SetupOrb";
 import {NebulaSurface,NebulaSettingRow as Row,NebulaAction} from "../design/nebula/components";
-import {SmartSearchCard} from "../components/SmartSearchCard";
+import {OfflineModels} from "../components/OfflineModels";
 import {BottomSheet} from "../components/BottomSheet";
 import {TransferPromptsCard} from "../components/TransferPromptsCard";
 import {useTransferPrompts} from "../direct-agent/transfer-prompts";
@@ -79,12 +79,12 @@ function Privacy({facts}:{facts:SetupFacts}){
       {action("memory")}
       <Copy>Поисковая фраза и возможное чтение страниц {prompts==="all"?"после согласия":"без вопроса"} · {c.web}</Copy>
       {action("web")}
-      {(c.vision||c.speech) && <Copy>{prompts==="none"?"Без вопроса":"После подтверждения"} · {c.vision?"изображения и сканы ":""}{c.speech&&facts.online?"аудиофайлы":""}</Copy>}
+      {c.reads && <Copy>Читает фото, аудио и сканы обычных записей</Copy>}
     </Card>)}
     <Card icon="mic" title="Речь и файлы">
       <Copy>{facts.system?"Системная диктовка может передать речь внешней службе.":"Whisper обрабатывает речь на телефоне."} Доступ к микрофону · {facts.mic===undefined?"Не удалось проверить":facts.mic?"разрешён":"не выдан"}.</Copy>
       {action("voice")}
-      <Copy>Подготовка поиска по фото происходит на телефоне. Отправка выбранного файла модели требует отдельного действия.</Copy>
+      <Copy>Поиск по фото работает на телефоне. Сохранённые файлы уходят в сервис ИИ, только если вы выбрали это в настройке чтения, личные записи не уходят никогда.</Copy>
       {action("files")}
     </Card>
     <Card icon="send" title="Telegram"><Copy>{facts.account} · {facts.channel}. Импорт из «Избранного» и сообщения боту настраиваются отдельно.</Copy>{action("telegram")}</Card>
@@ -177,9 +177,8 @@ export function SetupScreen(){
       {button("Продолжить настройку",()=>openSetup(n,"memory"))}{chat}
     </>}
     {page==="memory" && <>
-      {title("Поиск на телефоне")}
-      <Copy>Ищите записи своими словами. Для самого поиска ваши записи остаются на устройстве.</Copy>
-      <SmartSearchCard/>
+      {title("Что скачать на телефон")}
+      <OfflineModels/>
       <Row icon="sliders" title="Все настройки памяти" summary="Доступ к беседам и автоматический подбор слов."
         onPress={()=>n.getState().routes.some(r=>r.name==="SettingsDetail" && (r.params as {topic?:string})?.topic==="smart-search")?n.goBack():features.memory.open(n)}/>
       {button("Продолжить",()=>first||n.getState().routes.some(r=>r.name==="Setup" && (r.params as {page?:string})?.page==="overview")?openSetup(n,"options"):n.goBack())}

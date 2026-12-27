@@ -1,4 +1,5 @@
 import { memoryErrorMessage } from "../local-memory/errors";
+import { readerLabel } from "./producers";
 import React, { useEffect, useState } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { Image, Pressable, Text, View } from "react-native";
@@ -315,7 +316,7 @@ export function AttachmentView({ profile, entityId, payload, reading, verifiedOr
       <Text style={{ flex: 1, color: t.secondary, fontWeight: "600" }}>Оригиналы{scoped.length ? " · " + scoped.length : ""}</Text>
       <Feather name={rowsExpanded ? "chevron-up" : "chevron-down"} size={21} color={t.secondary} />
     </Pressable> : <Text accessibilityRole="header" style={{ color: t.text, fontSize: 18, fontWeight: "700" }}>Вложения{scoped.length ? " · " + scoped.length : ""}</Text>}
-    {reading ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Сохранено. Читаю вложения на телефоне…</Text> :
+    {reading ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Сохранено. Читаю вложения…</Text> :
       !rowsExpanded && payload && scoped.some(a=>readingDetails(payload,a)) ?
         <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>Не всё удалось прочитать. Откройте оригиналы для проверки.</Text> : null}
     {loading ? <Text style={{ color: t.muted }}>Загружаю список вложений…</Text> : null}
@@ -361,6 +362,15 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
   const [loading, setLoading] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const active = expanded && visible && supported;
+  const [reader, setReader] = useState("");
+  useEffect(() => {
+    let alive = true;
+    setReader("");
+    // Newest reading first: the text in the note is the one accepted last.
+    void localExtractionEvidence(profile, attachment.entity_id, attachment.id, 1)
+      .then(runs => { if (alive && runs[0]) setReader(readerLabel(runs[0].producerId)); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [profile, attachment.entity_id, attachment.id, detail]);
 
   useEffect(() => {
     let alive = true;
@@ -391,7 +401,7 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
     backgroundColor: t.panel, borderRadius: nebulaRadii.card }}>
     <Text style={{ color: t.text, fontWeight: "700" }} numberOfLines={3}>{position>0 ? "Файл "+position+" · " : ""}{attachment.name}</Text>
     {detail ? <Text accessibilityLiveRegion="polite" style={{color:t.muted}}>{detail}</Text> : null}
-    <Text style={{ color: t.muted }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}</Text>
+    <Text style={{ color: t.muted }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}{reader ? " · Прочитано " + reader : ""}</Text>
     {supported ? <Pressable accessibilityRole="button" accessibilityLabel={action + " " + attachment.name}
       accessibilityState={{ expanded }} onPress={() => {
         if (expanded && error) { setAttempt(n => n + 1); return; }

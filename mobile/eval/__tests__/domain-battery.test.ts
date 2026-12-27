@@ -159,7 +159,7 @@ test.each(CASES)("AGENT-$id — $q: real tool dispatch preserves ACL and correct
     })};
   }) as unknown as typeof fetch;
   const result=await runDirectAgent({
-    settings:{...defaultDirectPreferences,provider:"openai-compatible",allowWeb:false,
+    settings:{...defaultDirectPreferences,provider:"openai-compatible",
       baseUrl:"https://eval.example.test/v1",model:"scripted",apiKey:"fictional-key",webSearchKey:""},
     prompt:row.q,history:[],transport,
     lookup:query=>searchApprovedNotes("synthetic-domain",query,f.repo),

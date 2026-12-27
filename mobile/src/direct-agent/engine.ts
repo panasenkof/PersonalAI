@@ -1,24 +1,16 @@
 import type { CatalogHandle, NoteFilter, NotePageOptions } from "../local-memory/agent-catalog";
-import { malformedToolText } from "./reply-policy";
-import { CORRECT_NOTE } from "./tools/correction-tool";
-import { diagnosticToolResultContent } from "./tool-diagnostics";
-import { chatContent, checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
+import { checkedChatAttachments, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentSettings } from "./settings";
-import { anonymousLocalAllowed, validateBaseUrl, validateModel } from "./settings";
+import { anonymousLocalAllowed } from "./settings";
 import { runCompatibleAgent } from "./compatible";
-import { prepareDirectContext, withData } from "./context";
 import type { UsedNote } from "./context";
-import { createToolCatalog, scopeAgentInputs, checkToolBatch, toolArguments } from "./tool-catalog";
-import { REQUEST_BUILTIN } from "./web-tools";
-import { buildAgentSystemPrompt } from "./prompt";
+import { scopeAgentInputs } from "./tool-catalog";
 import type { TaskState } from "./task-state";
-import { dialogueHistory } from "./dialogue";
 import { protectHistoryTurn } from "./history-sources";
-import { requestModel } from "./request";
 import type { Phase, XhrFactory } from "./stream";
 import type { Timeouts } from "./net";
 import type { DiagnosticTrace } from "./diagnostics";
-import { DEFAULT_MODEL_CALL_LIMIT, MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_TOKENS, MAX_USER_PROMPT_CHARS, TRUNCATED_NOTE, isReasoningModel, validateModelCallLimit } from "./limits";
+import { MAX_USER_PROMPT_CHARS } from "./limits";
 import type { MemorySnippet, NoteProposal } from "./memory";
 
 import type { MemorySection } from "./fact-tool";
@@ -48,9 +40,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   correctionProposal?: import("./note-correction").CorrectionProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
-export type WebRequest =
-  | { provider:"builtin"; kind:"builtin"; publicOnly:true; value:string }
-  | { provider:import("./settings").SearchProvider; kind:"search"|"read"; value:string };
+export type WebRequest = { provider:import("./settings").SearchProvider; kind:"search"|"read"; value:string };
 export type DirectAgentOptions = {
   readSetup?:(feature:import("./tools/setup").SetupDestination)=>Promise<readonly {feature:string;state:string}[]>;
   /** Recheck a pending transfer against the same active, unlocked turn. */
@@ -104,6 +94,11 @@ export type DirectAgentOptions = {
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
   requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
+  /** The same one-request capability for photos of a note found in this turn.
+   * Undefined when the note is closed, changed or has no such photo. */
+  requestSavedPhotos?: (noteId:string,photoAttachmentId?:string) => Promise<{
+    ids:string[]; otherIds:string[]; photos?:()=>ChatAttachment[];
+  } | undefined>;
   searchPhotos?: (query: {mode:"text"|"image";description:string}) => Promise<{
     text: string; memory: ChatMemoryRef[];
     photoAction?: "model" | "import" | "prepare";
@@ -154,65 +149,12 @@ export type DirectAgentOptions = {
   maxRequests?: number;
 };
 
-type OutputItem = {
-  type: string;
-  status?: string;
-  name?: string;
-  call_id?: string;
-  arguments?: string;
-  action?: { sources?: Array<{ url?: string }> };
-  content?: Array<{ type?: string; text?: string; annotations?: Array<{ type?: string; url?: string }> }>;
-};
-type Response = {
-  status?: string;
-  incomplete_details?: { reason?: string };
-  output?: OutputItem[];
-  output_text?: string;
-  error?: { message?: string };
-};
-export const MAX_DIRECT_REQUESTS = DEFAULT_MODEL_CALL_LIMIT;
-export { MAX_DIRECT_REPLY_TOKENS, MAX_REASONING_REPLY_TOKENS, TRUNCATED_NOTE, isReasoningModel };
-
-export function collectSources(output: OutputItem[]): string[] {
-  const sources = new Set<string>();
-  for (const item of output) {
-    for (const source of item.action?.sources || []) {
-      if (typeof source.url === "string") {
-        try {
-          const url = new URL(source.url);
-          if (url.protocol === "https:") sources.add(url.toString());
-        } catch { /* untrusted external URL */ }
-      }
-    }
-    for (const content of item.content || []) {
-      for (const ann of content.annotations || []) {
-        if (ann.type === "url_citation" && typeof ann.url === "string") {
-          try {
-            const url = new URL(ann.url);
-            if (url.protocol === "https:") sources.add(url.toString());
-          } catch { /* ignore malformed untrusted URLs */ }
-        }
-      }
-    }
-  }
-  return [...sources].slice(0, 8);
-}
-function extractText(response: Response): string {
-  if (typeof response.output_text === "string" && response.output_text.trim()) return response.output_text.trim();
-  return (response.output || []).filter(i => i.type === "message")
-    .flatMap(i => i.content || [])
-    .filter(c => c.type === "output_text" && typeof c.text === "string")
-    .map(c => c.text || "").join("\n").trim();
-}
-
-/** Stateless Responses API: no backend, no remote conversation store.
- * Native OpenAI requests use Responses; compatible endpoints use their own protocol.
- */
+/** Stateless: the phone keeps the conversation, the service gets one checked turn. */
 export async function runDirectAgent(options: DirectAgentOptions): Promise<DirectResult> {
   const historyInput = options.history.length;
   options=scopeAgentInputs(options);
   const scopedHistory = options.history.length;
-  const { settings, signal, status } = options;
+  const { settings } = options;
   if (!settings.model || (!settings.apiKey && !anonymousLocalAllowed(settings))) throw new Error("Сначала настройте API-ключ и модель");
   // Validate the same complete turn before any lookup or provider-specific work.
   const prompt = options.prompt.trim();
@@ -260,119 +202,5 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     lastHasReport: Boolean(options.history.at(-1)?.articleReadReport),
   });
   options.diagnostic?.("agent.route", { provider: settings.provider, model: settings.model });
-  if (settings.provider !== "openai") return runCompatibleAgent(options);
-  const maxRequests = validateModelCallLimit(options.maxRequests ?? DEFAULT_MODEL_CALL_LIMIT);
-  options.diagnostic?.("agent.call_limit", { maxRequests });
-  const initial = await prepareDirectContext(options);
-  if (initial.protect) options=initial.protect();
-  options.diagnostic?.("agent.context", { chars: initial.context.length });
-  // The same authoritative registry both advertises and executes tools.
-  // Build the model's instructions only AFTER its allowed tools are known.
-  const toolSources: string[] = [];
-  const catalog = createToolCatalog(options, toolSources, initial.offerBuiltin);
-  let publicQuery:string|undefined;
-  const input: unknown[] = [
-    ...dialogueHistory(options.history).map(turn => ({role:turn.role, content:chatContent(turn.content, turn.attachments, "responses")})),
-    { role: "user", content: chatContent(withData(initial.context, prompt), options.attachments, "responses") },
-  ];
-  const collected = new Set<string>();
-  const reasoning = isReasoningModel(settings.model);
-  let maxTokens = reasoning ? MAX_REASONING_REPLY_TOKENS : MAX_DIRECT_REPLY_TOKENS;
-
-  for (let attempt = 1; attempt <= maxRequests; attempt++) {
-    if (signal?.aborted) throw new Error("Запрос остановлен");
-    if (options.transferAvailable?.("web") === false) publicQuery=undefined;
-    const photos = catalog.takePhotos();
-    const {guidance,definitions,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt,!!publicQuery);
-    const tools: object[] = definitions.map(t => ({ type:"function", ...t, strict:true }));
-    if (publicQuery) {
-      guidance.push({ name:"web_search" });
-      tools.push({ type:"web_search", search_context_size:"low", external_web_access:true });
-    }
-    const systemText = buildAgentSystemPrompt({
-      ...evidence,hasHistoryEvidence:!publicQuery && Boolean(initial.historySources?.length),
-      protocol:"responses", contextOnly:options.contextOnly,
-      context:publicQuery ? undefined : options.context,
-      contextEnabled:!publicQuery && options.contextClassificationEnabled, tools:guidance,
-    }) + correction;
-    options.diagnostic?.("agent.prompt", { chars: systemText.length });
-    options.diagnostic?.("agent.tools_available", { names: guidance.map(t => t.name), canProposeCorrection:guidance.some(t=>t.name===CORRECT_NOTE) });
-    status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
-    // A public query is the complete, displayed scope of this one web call.
-    // Do not include replay, encrypted reasoning, memory, attachments or chat metadata.
-    const scope = publicQuery ? [{role:"user", content:publicQuery}] :
-      recap ? [...input,{role:"user",content:recap}] : input;
-    const data = await requestModel({...options,onText:publicQuery ? undefined : catalog.onText,
-      onBudgetFallback: limit => { maxTokens = limit; }}, validateBaseUrl(settings.baseUrl || "https://api.openai.com/v1", "openai") + "/responses",
-      { Authorization: "Bearer " + settings.apiKey, "Content-Type": "application/json" },
-      {
-        model: validateModel(settings.model), input: [{ role:"system", content:systemText }, ...scope], tools, store: false,
-        include: reasoning ? ["reasoning.encrypted_content", "web_search_call.action.sources"] : ["web_search_call.action.sources"],
-        max_output_tokens: maxTokens,
-      }, "responses", reasoning, publicQuery ? [] : photos) as Response;
-    if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
-    if (data.error || data.status === "failed") throw new Error("Модель не смогла обработать запрос");
-    if (!Array.isArray(data.output)) throw new Error("Неожиданный ответ модели");
-    if (publicQuery) {
-      // Only public results return to the private turn. Native web, tool state
-      // and provider reasoning cannot follow them into the final request.
-      if (data.output.some(item=>item.type==="function_call") || malformedToolText(extractText(data)))
-        throw new Error("Поиск не вернул публичные сведения.");
-      const urls=collectSources(data.output);
-      urls.forEach(url=>collected.add(url));
-      const text=extractText(data);
-      const result={text:text.slice(0,6000),urls,incomplete:data.status==="incomplete" || text.length>6000};
-      input.push({role:"user",content:withData("Результат разрешённого поиска в интернете.\n"+JSON.stringify(result),prompt)});
-      publicQuery=undefined;
-      continue;
-    }
-    const calls = data.output.filter(i => i.type === "function_call");
-    const prose=extractText(data);
-    const raw = !calls.length || data.status === "incomplete" || malformedToolText(prose) ? prose : "";
-    const text = raw ? catalog.finalReply(raw) : raw;
-    if (text===undefined) continue;
-    catalog.observeSources(collectSources(data.output.filter(item => item.type === "web_search_call")));
-    if (data.status === "incomplete") {
-      // Keep whatever the model managed to write instead of losing the answer.
-      if (text) return { text: text + TRUNCATED_NOTE, sources: [...new Set([...collected, ...collectSources(data.output)])].slice(0, 8), requests: attempt, ...catalog.finish(initial.historySources) };
-      throw new Error(data.incomplete_details?.reason === "max_output_tokens"
-        ? "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос."
-        : "Модель не закончила ответ. Повторите запрос.");
-    }
-    for (const url of [...collectSources(data.output), ...toolSources]) collected.add(url);
-    options.diagnostic?.("llm.response", { protocol: "responses", attempt, status: data.status || "unknown",
-      outputItems: data.output.length, toolCalls: calls.length, sources: collected.size,
-      incompleteReason: data.incomplete_details?.reason || null });
-    if (!calls.length) {
-      if (!text) throw new Error("Модель не вернула текст ответа");
-      return { text, sources: [...collected].slice(0, 8), requests: attempt, ...catalog.finish(initial.historySources) };
-    }
-    // With store:false the entire output (including encrypted reasoning state)
-    // must be replayed to continue the tool loop.
-    // Reasoning items without encrypted content cannot be replayed.
-    input.push(...(reasoning ? data.output : data.output.filter(item => item.type !== "reasoning")));
-    checkToolBatch(calls.length,attempt,maxRequests);
-    for (const call of calls) {
-      if (signal?.aborted) throw new Error("Запрос остановлен");
-      if (!call.call_id) throw new Error("Инструмент не содержит идентификатор вызова");
-      let result: Record<string, unknown>;
-      try {
-        const args = toolArguments(call.arguments);
-        result = await catalog.run(call.name || "", args);
-        if (call.name===REQUEST_BUILTIN && result.outcome==="state_updated" &&
-            result.approved===true && typeof result.publicQuery==="string") publicQuery=result.publicQuery;
-        toolSources.forEach(url => collected.add(url));
-      } catch {
-        if (signal?.aborted) throw new Error("Запрос остановлен");
-        options.diagnostic?.("llm.tool_failed", { name: call.name || "unknown" });
-        result = { error: "tool_failed_or_unavailable" };
-      }
-      options.diagnostic?.("llm.tool_result", { name: call.name || "unknown",
-        failed: "error" in result, chars: JSON.stringify(result).length }, diagnosticToolResultContent(call.name || "", result));
-      input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
-    }
-    const checked=await catalog.checkedResult(attempt,initial.historySources,collected);
-    if(checked)return checked;
-  }
-  throw new Error("Превышен лимит запросов к LLM");
+  return runCompatibleAgent(options);
 }

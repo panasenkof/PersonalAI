@@ -2,8 +2,8 @@ import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentSettings } from "../settings";
 
 const settings: DirectAgentSettings = {
-  provider: "openai", baseUrl: "https://api.openai.com/v1", model: "test-model",
-  apiKey: "test", webSearchKey: "", allowWeb: false,
+  provider: "openai-compatible", baseUrl: "https://model.example/v1", model: "test-model",
+  apiKey: "test", webSearchKey: "", 
 };
 test("a catalogue page proves metadata only, note reads account for gaps by version",async()=>{
   const handle={id:"travel",version:2};

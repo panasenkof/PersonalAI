@@ -1,6 +1,6 @@
 import {localMemorySessionUnlocked,onLocalMemorySessionChange} from "../local-memory/storage";
+import {VideoNotAccepted} from "../media/kinds";
 import {saveMediaNote,MAX_TOTAL_ORIGINAL_BYTES} from "../media/attachments";
-import {autoIndexNotePhotos83} from "../media/auto-index-note-photos";
 import {scheduleVectors} from "../media/vector-runner";
 import {fetchBotUpdates, type BotMessage} from "./bot-api";
 import {prepareBotOriginal, type PreparedBotOriginal} from "./bot-media";
@@ -55,7 +55,6 @@ async function perform(profile:string,signal?:AbortSignal,target?:TelegramImport
   const updates=await fetchBotUpdates(config.token,config.cursor,signal);
   mustBeUnlocked(signal);
   let last=config.cursor,imported=0,skipped=0,duplicates=0;
-  const newPhotos=new Set<string>();
   let pendingAlbum=0;
   for(let index=0;index<updates.length;) {
     const item=updates[index];
@@ -114,8 +113,11 @@ async function perform(profile:string,signal?:AbortSignal,target?:TelegramImport
         },signal);
         if(replayed)duplicates++;else{
           imported++;
-          if(staged.some(x=>x.file.mimeType?.startsWith("image/")))newPhotos.add(noteId);
         }
+      }catch(error){
+        // Stays in Telegram and is counted as skipped: it must not stop the queue.
+        if(!(error instanceof VideoNotAccepted))throw error;
+        skipped++;
       }finally{for(const original of staged)original.remove();}
       mustBeUnlocked(signal);
       // One cursor commit AFTER all originals and the canonical receipt
@@ -137,9 +139,9 @@ async function perform(profile:string,signal?:AbortSignal,target?:TelegramImport
       const body=linked.body;
       if(body.length>60_000)throw new Error("Сообщение Telegram длиннее 60 000 символов. Импорт остановлен.");
       const isCommand=/^\/(?:start|help|done)(?:\s|$)/i.test(body)&&!hasMedia(message);
-      const staged=!isCommand&&hasMedia(message)
-        ? await prepareBotOriginal(config.token,message,signal):null;
+      let staged:PreparedBotOriginal|null=null;
       try{
+        if(!isCommand&&hasMedia(message))staged=await prepareBotOriginal(config.token,message,signal);
         mustBeUnlocked(signal);
         if((body||staged)&&!isCommand){
           const title=body.split(/\r?\n/)[0].trim().slice(0,160)||
@@ -156,9 +158,11 @@ async function perform(profile:string,signal?:AbortSignal,target?:TelegramImport
           },signal);
           if(replayed)duplicates++;else{
             imported++;
-            if(staged?.file.mimeType?.startsWith("image/"))newPhotos.add(noteId);
           }
         }else skipped++;
+      }catch(error){
+        if(!(error instanceof VideoNotAccepted))throw error;
+        skipped++;
       }finally{staged?.remove();}
     } else {
       // Other users' chat events must never become notes in the owner's memory.
@@ -172,7 +176,6 @@ async function perform(profile:string,signal?:AbortSignal,target?:TelegramImport
     index++;
   }
   if(imported) scheduleVectors(profile);
-  await Promise.allSettled([...newPhotos].map(id=>autoIndexNotePhotos83(profile,id,signal)));
   mustBeUnlocked(signal);
   return pendingAlbum?{imported,skipped,duplicates,lastUpdate:last,pendingAlbum}:
     {imported,skipped,duplicates,lastUpdate:last};

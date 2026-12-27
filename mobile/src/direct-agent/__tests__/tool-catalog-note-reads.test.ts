@@ -2,8 +2,8 @@ import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentSettings } from "../settings";
 
 const settings: DirectAgentSettings={
-  provider:"openai",baseUrl:"https://api.openai.com/v1",
-  model:"test-model",apiKey:"test",webSearchKey:"",allowWeb:false,
+  provider:"openai-compatible",baseUrl:"https://model.example/v1",
+  model:"test-model",apiKey:"test",webSearchKey:"",
 };
 
 test.each([
@@ -697,7 +697,6 @@ test("the model sees partial reads until the tail is verified, without an automa
     lookup:jest.fn(),read,list,verifyNotes:jest.fn(),propose:jest.fn()},[]);
   expect(await catalog.run("list_local_notes",{query:"Счёт",readPage:true})).toMatchObject({
     hasMore:false,records:[{status:"partial_saved_note",nextOffset:500}]});
-  expect(catalog.forRequest(1,true).correction).not.toContain("Неполное чтение");
   expect(catalog.forRequest(1).correction).toContain("выборка 1 — 1 из 1");
   expect(catalog.finalReply("Ответ.")).toBe("Ответ.");
   await catalog.run("read_local_note",{id:"tail",version:1,offset:500});
@@ -726,7 +725,7 @@ test("wide reviews cannot promote a repeated ID, changed version, or a cursor wi
 test("X006: an empty attachment search covers only the requested word form",async()=>{
   const page={scope:"standard_active_notes",matchMode:"exact_fts_phrase",segments:[],hasMore:false,candidateLimit:80};
   const searchSources=jest.fn().mockResolvedValueOnce(page).mockResolvedValueOnce({...page,hasMore:true,nextOffset:320});
-  const catalog=createToolCatalog({settings:{provider:"openai",allowWeb:false} as never,prompt:"История котла",history:[],
+  const catalog=createToolCatalog({settings:{provider:"openai-compatible"} as never,prompt:"История котла",history:[],
     lookup:jest.fn(),propose:jest.fn(),searchSources},[]);
   const run=()=>catalog.run("search_local_source_segments",{query:"котёл",limit:null,offset:null});
   expect(await run()).toMatchObject({segments:[],hint:expect.stringContaining("другую форму")});

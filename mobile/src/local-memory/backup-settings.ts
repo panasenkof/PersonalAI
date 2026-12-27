@@ -15,7 +15,7 @@ import { loadModelCallLimit, saveModelCallLimit } from "../direct-agent/agent-pr
 import { saveTransferPrompts } from "../direct-agent/transfer-prompts";
 import { validateModelCallLimit } from "../direct-agent/limits";
 import { getEnrichState, loadIndexTermsPreference, setIndexTermsEnabled } from "../direct-agent/enrich-runner";
-import { loadMediaPreferences, saveMediaPreferences, type MediaPreferences } from "../media/preferences";
+import { checkedMediaPreferences, loadMediaPreferences, saveMediaPreferences, type MediaPreferences } from "../media/preferences";
 import { loadPhotoResultCount, savePhotoResultCount, validPhotoResultCount } from "../media/photo-result-preferences";
 import { getVoiceEngine, initVoiceEngine, setVoiceEngine } from "../media/voice-engine";
 import { captureInstalledModels, parseRecoveryModels, saveRecoveryModels, type RecoveryModelsManifest } from "../media/model-backup-recovery";
@@ -67,10 +67,7 @@ export function parsePortableBackupSettings(raw: string): PortableBackupSettings
       !v.connections.connections.some(c => c.id === v.connections!.activeId) ||
       new Set(v.connections.connections.map(c => c.id)).size !== v.connections.connections.length ||
       !Number.isSafeInteger(v.modelCallLimit) || !validPhotoResultCount(v.photoResultCount) ||
-      !v.media || !textValid(v.media.visionId, 80) || !textValid(v.media.speechId, 80) ||
-      !["device", "online"].includes(v.media.fileAsrMode) ||
-      // Absent in copies made before this choice existed; read back as "device".
-      ![undefined, "device", "online"].includes(v.media.photoTextMode) ||
+      !v.media || typeof v.media !== "object" ||
       !["system", "whisper"].includes(v.voiceEngine as string) ||
       typeof v.indexTermsEnabled !== "boolean") throw new Error("backup_settings_invalid");
   if (v.telegram!==undefined) {
@@ -104,15 +101,16 @@ export function parsePortableBackupSettings(raw: string): PortableBackupSettings
           !textValid(c.webSearchKey) || !keyValid(c.webSearchKey) ||
           !["tavily", "yandex", "deepseek", "builtin", undefined].includes(c.searchProvider) ||
           (c.searchKeys && !validSearchKeys(c.searchKeys)) ||
-          !textValid(c.searchFolderId || "", 50) || !textValid(c.transcriptionModel || "", 200) ||
-          typeof c.allowWeb !== "boolean") throw new Error("backup_settings_invalid");
+          !textValid(c.searchFolderId || "", 50)) throw new Error("backup_settings_invalid");
       validateProvider(c.provider);
+      // The empty connection of a phone where no service was set up yet.
+      if (!c.model && !c.baseUrl && !c.apiKey) continue;
       validateBaseUrl(c.baseUrl, c.provider);
       validateModel(c.model);
-      if (c.transcriptionModel) validateModel(c.transcriptionModel);
     }
   } catch { throw new Error("backup_settings_invalid"); }
-  return v as PortableBackupSettings;
+  // Copies of earlier releases hold narrower choices: they never widen here.
+  return { ...v, media: checkedMediaPreferences(v.media) } as PortableBackupSettings;
 }
 
 /** Fails closed if a saved connection/key is unreadable; never omit it silently. */

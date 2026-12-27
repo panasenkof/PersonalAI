@@ -4,8 +4,8 @@ import type { DirectAgentOptions } from "../engine";
 import { DEFAULT_SECTIONS } from "../fact-tool";
 
 const base = (): DirectAgentOptions => ({
-  settings: { provider: "openai", model: "fixture", baseUrl: "https://api.openai.com/v1",
-    apiKey: "fixture-key", allowWeb: false, webSearchKey: "" },
+  settings: { provider: "openai-compatible", model: "fixture", baseUrl: "https://model.example/v1",
+    apiKey: "fixture-key", webSearchKey: "" },
   prompt: "Найди сохранённые заметки", history: [],
   lookup: jest.fn().mockResolvedValue([]), propose: jest.fn(),
 });
@@ -86,15 +86,6 @@ test("ARCH-3c: no leakage of full prompt into restricted import modes", () => {
   }
 });
 
-test("ARCH-3c: native Responses web_search is an explicit capability, not a guessed tool", () => {
-  const absent = buildSystemPrompt({ contextEnabled: false, tools: [] });
-  const present = buildSystemPrompt({ contextEnabled: false,
-    tools: [{ name: "web_search" }] });
-  expect(absent).not.toContain("web_search");
-  expect(present).toContain("web_search");
-  expect(present).toContain("Если веб-поиск отключён");
-});
-
 test("ARCH-3c: deterministic prompt for identical tool options across protocols", () => {
   const tools = createToolCatalog(full(), []).guidance;
   const build = () => buildSystemPrompt({
@@ -116,37 +107,12 @@ test("ARCH-3c3: no instruction names any tool absent from the active canonical c
   }
 });
 
-test("ARCH-3c3: native web_search and external search_web are distinct registered tools", () => {
-  // The old Responses literal is intentionally untouched for ARCH-0 snapshots.
-  // The new renderer adapts only model-facing guidance to the actual tool name.
-  const legacyWebText = "Для актуальных фактов используй web_search, если разрешён, и приводите ссылки на источники. ";
-  const external = buildSystemPrompt({
-    contextEnabled: false,
-    tools: [{ name: "search_web", guidance: legacyWebText }],
-  });
-  expect(external).toContain("используй search_web");
-  expect(external).not.toContain("web_search");
-  const native = buildSystemPrompt({
-    contextEnabled: false,
-    tools: [{ name: "web_search" }],
-  });
-  expect(native).toContain("используй web_search");
-  expect(native).not.toContain("search_web");
-  const without = buildSystemPrompt({ contextEnabled: false, tools: [] });
-  expect(without).not.toContain("web_search");
-  expect(without).not.toContain("search_web");
-  // Neither tool was given authority to read a web page.
-  for (const text of [external, native, without]) expect(text).not.toContain("read_web_page");
-});
-
-
 test("ARCH-3c4: dialogue next-step instruction survives for each exact available web tool", () => {
   const cases: Array<{ names:string[]; absent:string[] }> = [
-    { names: [], absent: ["search_local_notes", "search_web", "web_search", "read_web_page"] },
-    { names: ["search_local_notes"], absent: ["search_web", "web_search", "read_web_page"] },
-    { names: ["search_local_notes", "search_web"], absent: ["web_search", "read_web_page"] },
-    { names: ["search_local_notes", "web_search"], absent: ["search_web", "read_web_page"] },
-    { names: ["read_web_page"], absent: ["search_local_notes", "search_web", "web_search"] },
+    { names: [], absent: ["search_local_notes", "search_web", "read_web_page"] },
+    { names: ["search_local_notes"], absent: ["search_web", "read_web_page"] },
+    { names: ["search_local_notes", "search_web"], absent: ["read_web_page"] },
+    { names: ["read_web_page"], absent: ["search_local_notes", "search_web"] },
   ];
   for (const {names, absent} of cases) {
     const prompt = buildSystemPrompt({contextEnabled: false, tools: names.map(name => ({name}))});

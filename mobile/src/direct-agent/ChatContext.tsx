@@ -4,6 +4,7 @@ import { useProfile } from "../profile/ProfileContext";
 import { DirectChatStore } from "./chat-store";
 import { scheduleIndexTerms } from "./enrich-runner";
 import {setupReport} from "../setup/status";
+import { schedulePhotoIndex } from "../media/photo-index-runner";
 import { scheduleVectors } from "../media/vector-runner";
 
 const ChatContext = createContext<DirectChatStore | null>(null);
@@ -15,6 +16,7 @@ export function DirectChatProvider({ children }: { children: React.ReactNode }) 
     // Older records get index words in the background after the app opens.
     scheduleIndexTerms(profile, 8000);
     scheduleVectors(profile, 10000);
+    schedulePhotoIndex(profile, 12000);
     const subscription = AppState.addEventListener("change", state => {
       if (state !== "active") { store.flushDraft(); store.dismissPrivateOverlays(); }
     });

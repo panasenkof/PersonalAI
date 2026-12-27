@@ -41,7 +41,7 @@ test("the two quotes must identify one source, including literal punctuation", (
     .toMatchObject({ error: "copy_end_not_found" });
 });
 
-const settings = { provider: "openai-compatible", baseUrl: "https://llm.example.net/v1", model: "test-model", apiKey: "test-key", allowWeb: false } as DirectAgentOptions["settings"];
+const settings = { provider: "openai-compatible", baseUrl: "https://llm.example.net/v1", model: "test-model", apiKey: "test-key"} as DirectAgentOptions["settings"];
 const chat = (message: object, finish_reason: string) => ({ ok: true, status: 200, json: async () => ({ choices: [{ finish_reason, message: { role: "assistant", content: null, ...message } }] }) });
 const call = (args: string, reason = "tool_calls") => chat({ tool_calls: [{ id: "c", type: "function", function: { name: "draft_memory_fact", arguments: args } }] }, reason);
 const run = (transport: jest.Mock, extra: Partial<DirectAgentOptions>) => runDirectAgent({ settings, prompt: "Сохрани", history: [], maxRequests: 5,

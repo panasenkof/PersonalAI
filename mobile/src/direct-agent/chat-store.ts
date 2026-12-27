@@ -3,7 +3,6 @@ import { MAX_MODEL_CALL_LIMIT } from "./limits";
 import { historyForTurn } from "./history-search";
 import { visibleMessageText } from "./dialogue";
 import { prepareAssistantReplyNote, type ChatReplyLocator } from "./chat-response-note";
-import { imageCapability } from "./attachment-capabilities";
 import { checkedChatAttachments, MAX_CONVERSATION_FILE_BYTES, type ChatAttachment } from "./chat-attachments";
 
 import * as Crypto from "expo-crypto";
@@ -18,6 +17,7 @@ import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
+import { savedPhotos } from "../media/saved-photos";
 import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
 import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { MAX_NOTE_BODY_CHARS, validDate } from "./fact-tool";
@@ -47,7 +47,7 @@ export type LiveConversation = SavedConversation & {
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
-type TransferRequest = WebRequest | {kind:"photos"; value:string};
+type TransferRequest = WebRequest | {kind:"photos"; value:string; saved?:true};
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
@@ -498,9 +498,9 @@ export class DirectChatStore {
     this.update(id,{busy:true,webSent:undefined,accepting:"original",progress:"Проверяю лимит обращений…"});
     let accepted = false;
     let admissionError = "Не удалось прочитать лимит обращений к LLM. Откройте Настройки → Работа ИИ и сохраните лимит.";
-    const host = hostOf(settings.baseUrl || "https://api.openai.com/v1");
+    const host = hostOf(settings.baseUrl);
     trace("turn.start", { provider: settings.provider, model: settings.model, host, promptChars: prompt.length,
-      historyTurns: history.length, previousSources: previousSources.length, webEnabled: settings.allowWeb }, { prompt });
+      historyTurns: history.length, previousSources: previousSources.length }, { prompt });
     trace("turn.history", historyEvidence(submitted.rows, history));
     // Repaint at most every 60 ms while tokens arrive.
     const { onText, getLatest, cancel } = agentTextStream(
@@ -550,13 +550,25 @@ export class DirectChatStore {
           this.update(id, {webSent:[...sent, request]});
           return true;
         },
-        requestPhotoAccess: localPhotos.length && imageCapability(settings,localPhotos) !== "unsupported"
+        requestPhotoAccess: localPhotos.length
           ? async () => {
             const granted = standing("photo") || await this.requestTransferApproval(currentTransfer, aborter.signal, {
               kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + localPhotos.length,
             });
             return granted ? () => transferAvailable("photo") ? localPhotos : [] : undefined;
           } : undefined,
+        requestSavedPhotos: async (noteId,photoAttachmentId) => {
+            const saved = await savedPhotos(this.profile,noteId,photoAttachmentId,aborter.signal);
+            if (!saved) return;
+            const found = {ids:saved.ids, otherIds:saved.otherIds};
+            const granted = standing("photo") || await this.requestTransferApproval(currentTransfer, aborter.signal, {
+              kind:"photos", saved:true, value:settings.model + " · " + host + "\nЗапись: " + saved.title +
+                "\nФото: " + saved.ids.length + " из " + saved.total,
+            });
+            if (!granted) return found;
+            const files = await saved.read();
+            return {...found, photos:() => transferAvailable("photo") ? files : []};
+          },
         transferAvailable, history, previousSources, taskState, localPhotos,
         pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
@@ -639,9 +651,8 @@ export class DirectChatStore {
         }
         result.proposalIds=staged.map(({draft})=>draft.id);
       }
-      // Never guess which subset belongs to which draft. An ambiguous,
-      // mixed or protected source must be chosen separately in Import.
-      if(!protectedResult && !localPhotos.length && textFiles.length && result.proposalIds?.length===1) {
+      // Several drafts of one message: never guess whose file it is.
+      if(!protectedResult && textFiles.length && result.proposalIds?.length===1) {
         const draftId=result.proposalIds[0];
         const handles=textFiles.map(f=>this.documents.get(f.id));
         if(!submitted.drafts.some(d=>d.id===draftId) && c.drafts.some(d=>d.id===draftId && d.textSource) &&
@@ -968,26 +979,10 @@ export class DirectChatStore {
     const chat=this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
     const draft=chat?.drafts.find(d=>d.id===draftId);
     if(!chat || chat.deleting || chat.savingDraft || !draft?.textSource || draft.historyAnswerId) return;
-    // A media note cannot silently replace a dated event, person or
-    // requested placement. Keep those drafts on their original writer.
-    if((draft.kind && draft.kind!=="note") || draft.person || draft.date || draft.section || draft.newSection) return;
+    if(draft.section || draft.newSection) return;
     const files=[...this.documents.values()].filter(h=>h.chatId===chat.id && h.draftId===draftId)
       .sort((a,b)=>a.position!-b.position!).map(h=>h.file);
     if(files.length) return {draft,files,chatId:chat.id};
-  }
-
-  originalForImport(draftId:string,selected?:readonly string[]) {
-    const source=this.originalCandidates(draftId);
-    if(!source)return;
-    if(!selected)return source.files.length===1 ? source : undefined;
-    const files=source.files.filter(file=>selected.includes(file.id));
-    if(!files.length || files.length!==selected.length)return;
-    return {...source,files};
-  }
-
-  finishOriginalImport(chatId:string,draft:ChatDraft,noteId:string,title:string) {
-    if (this.snapshot.conversations.find(c=>c.id===chatId)?.drafts.includes(draft))
-      this.recordSavedDraft(chatId,draft,noteId,title);
   }
 
   private recordSavedDraft(chatId:string,draft:ChatDraft,noteId:string,title:string) {
@@ -999,7 +994,12 @@ export class DirectChatStore {
           memory: [{ id: noteId, title: title.trim() || "Открыть запись", via: "assistant" }] }] }, true);
   }
 
-  async approve(approved: ChatDraft, includePhotos?:boolean) {
+  setDraftPrivate(id: string, value: boolean) {
+    const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
+    if (!c || c.deleting || c.savingDraft || this.disposed) return;
+    this.updateDraft(c.id, { drafts: c.drafts.map(d => d.id === id ? { ...d, private: value || undefined } : d) });
+  }
+  async approve(approved: ChatDraft, includeOriginals?:boolean, documentIds:readonly string[]=[]) {
     const {id} = approved;
     const c = this.snapshot.conversations.find(c => c.id === this.snapshot.activeId);
     const draft = c?.drafts.find(d => d.id === id);
@@ -1014,8 +1014,14 @@ export class DirectChatStore {
     }
     // A photo decision belongs to this tap only. A stale caller cannot
     // silently downgrade a photo draft to text or reuse an old opt-in.
-    if (draft.photos && includePhotos===undefined) {
+    if (draft.photos && includeOriginals===undefined) {
       this.update(c.id,{draftError:{id,message:"Выберите сохранение с фото или только текста."}});
+      return;
+    }
+    const linked = includeOriginals ? this.originalCandidates(id)?.files ?? [] : [];
+    const documents = linked.filter(file => documentIds.includes(file.id));
+    if (documents.length !== documentIds.length) {
+      this.update(c.id,{draftError:{id,message:"Файл больше недоступен. Прикрепите его заново или сохраните только текст."}});
       return;
     }
     this.update(c.id, { savingDraft: draft.id, draftError: undefined });
@@ -1026,10 +1032,10 @@ export class DirectChatStore {
             this.snapshot.activeId!==c.id || !localMemorySessionUnlocked() || this.disposed)
           throw new Error("Черновик изменился или недоступен.");
       }
-      if (includePhotos && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
+      if (includeOriginals && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
           draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))
         throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
-      const noteId = includePhotos ? await this.notePhotos.save(this.profile,c.id,draft)
+      const noteId = includeOriginals ? await this.notePhotos.save(this.profile,c.id,draft,documents)
         : await saveApprovedNote(this.profile, draft, undefined, {conversationId:c.id,draftId:id});
       this.traceDecision(c.id,id,"create","applied");
       this.recordSavedDraft(c.id,draft,noteId,draft.title);

@@ -35,6 +35,10 @@ import { DiagnosticLogsScreen } from "./screens/DiagnosticLogsScreen";
 import { NebulaAppThemeProvider, useTheme } from "./theme";
 import {useAppScheme} from "./design/nebula/scheme";
 
+const SETTINGS_TITLES: Record<SettingsTopic, string> = {
+  appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Настройки работы с памятью",
+  limits: "Лимиты и расходы", photos: "Фотографии и поиск", media: "Фото, аудио и сканы", offline: "Для работы офлайн",
+};
 export type RootStackParams = {
   Home: {history?:boolean}|undefined;
   Setup:{page:import("./setup/features").SetupPage;help?:boolean};
@@ -47,7 +51,7 @@ export type RootStackParams = {
   SettingsDetail: { topic: SettingsTopic; step?:"history"|"semantic"|"terms"; single?:boolean };
   MemoryBackup: {restore?:boolean}|undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { chatDraftId?:string; originalIds?:string[]; manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;
@@ -128,8 +132,7 @@ function ThemedRootNavigator() {
         <Stack.Screen name="SettingsDetail" component={SettingsDetailScreen}
           options={({ route }) => ({
             ...(route.params.topic==="smart-search" ? {headerTitleStyle:{fontSize:16}} : {}),
-            title: ({ appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Настройки работы с памятью",
-            limits: "Лимиты и расходы", photos: "Фотографии и поиск", media: "Распознавание файлов" } as Record<SettingsTopic, string>)[route.params.topic] })} />
+            title: SETTINGS_TITLES[route.params.topic] })} />
         <Stack.Screen name="MemoryBackup" component={MemoryBackupScreen} options={({route})=>({ title:route.params?.restore?"Вернуть данные":"Резервные копии" })} />
         <Stack.Screen name="MemoryTemporalReview" component={MemoryTemporalReviewScreen} options={{ title: "На проверке" }} />
         <Stack.Screen name="ModelConnections" component={DirectAgentSettingsScreen} options={({route})=>({title:route.params?.web?"Интернет-поиск":route.params?.guided?"Подключение":"Модели и подключения"})} />

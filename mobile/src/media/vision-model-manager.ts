@@ -1,7 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { useSyncExternalStore } from "react";
-import { getVisionModel, parseVendorModelMetadata, SHA256_HEX, REVISION_HEX, type VisionModelId, type TrustedFileMetadata } from "./vision-model-catalog";
+import { getVisionModel, RETIRED_VISION_MODELS, parseVendorModelMetadata, SHA256_HEX, REVISION_HEX, type VisionModelId, type TrustedFileMetadata } from "./vision-model-catalog";
 
 /**
  * #83.2 — one shared application-private model cache (NOT a second memory).
@@ -50,11 +50,12 @@ function loadValue(raw: string | null): Saved {
   if (!raw) return { ...empty, installed: [] };
   const input = JSON.parse(raw) as Partial<Saved>;
   if (input.revision !== 1 || !Array.isArray(input.installed)) throw new Error("vision_metadata_invalid");
-  const installed = input.installed.filter(isInstalled);
-  if (installed.length !== input.installed.length || new Set(installed.map(m => m.id)).size !== installed.length) {
+  const offered = input.installed.filter(item => !RETIRED_VISION_MODELS.includes(item?.id));
+  const installed = offered.filter(isInstalled);
+  if (installed.length !== offered.length || new Set(installed.map(m => m.id)).size !== installed.length) {
     throw new Error("vision_metadata_invalid");
   }
-  const activeId = installed.some(m => m.id === input.activeId) ? input.activeId! : null;
+  const activeId = installed[0]?.id ?? null;
   return { revision: 1, activeId, installed };
 }
 async function readSaved(): Promise<Saved> {
@@ -71,6 +72,12 @@ async function removeFile(path: string) {
 }
 function sameGeneration(n: number) {
   if (n !== generation) throw new Error("vision_transfer_cancelled");
+}
+/** Hundreds of megabytes of a model the app no longer uses. */
+async function removeRetired() {
+  if (!(await exists(modelDir()))) return;
+  for (const name of await blob().fs.ls(modelDir()))
+    if (RETIRED_VISION_MODELS.some(id => name.startsWith(id + "-"))) await removeFile(modelDir() + "/" + name).catch(() => undefined);
 }
 async function vendorManifest(id: VisionModelId): Promise<TrustedFileMetadata> {
   const option = getVisionModel(id);
@@ -103,6 +110,7 @@ export function initVisionModels(): Promise<void> {
       return;
     }
     const state = await readSaved();
+    await removeRetired();
     // Missing files must never look usable after restore/clear-storage.
     const valid: VisionInstalled[] = [];
     for (const record of state.installed) {
@@ -188,7 +196,7 @@ export async function downloadVisionModel(
     const updated: Saved = { revision: 1, installed, activeId: previous.activeId ?? id };
     await writeSaved(updated);
     emit({ ...snapshot, loaded: true, activeId: updated.activeId, installed,
-      notice: "Файл проверен по SHA-256 и сохранён на телефоне. Поиск фото подключается отдельно." });
+      notice: "" });
     if (old && old.filename !== nextItem.filename) await removeFile(modelPath(old)).catch(() => undefined);
   } catch {
     if (generation === token) {
@@ -209,14 +217,6 @@ export function cancelVisionModelDownload() {
   // Cleanup is performed by the in-flight operation's finally block.
   emit({ ...snapshot, notice: "Загрузка отменяется…", error: "" });
 }
-export async function chooseVisionModel(id: VisionModelId) {
-  await initVisionModels();
-  if (snapshot.busy || !snapshot.installed.some(v => v.id === id)) return;
-  const saved = await readSaved();
-  const next = { ...saved, activeId: id };
-  await writeSaved(next);
-  emit({ ...snapshot, activeId: id, notice: "Модель выбрана. Поиск по фото включится после подключения движка.", error: "" });
-}
 export async function deleteVisionModel(id: VisionModelId) {
   await initVisionModels();
   if (snapshot.busy) return;
@@ -226,7 +226,7 @@ export async function deleteVisionModel(id: VisionModelId) {
   const installed = saved.installed.filter(m => m.id !== id);
   const next: Saved = { revision: 1, installed, activeId: saved.activeId === id ? null : saved.activeId };
   await writeSaved(next);
-  emit({ ...snapshot, installed, activeId: next.activeId, notice: "Файл модели удалён из списка.", error: "" });
+  emit({ ...snapshot, installed, activeId: next.activeId, notice: "", error: "" });
   await removeFile(modelPath(record));
 }
 

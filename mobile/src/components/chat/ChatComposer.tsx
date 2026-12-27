@@ -15,19 +15,19 @@ import { NebulaAction } from "../../design/nebula/components";
 /** Existing composer view only. All state, mutations and navigation remain
  * owned by HomeScreen and pass through the same callbacks as before ARCH-6b. */
 export function ChatComposer({
-  t, pickingAttachment, audioPreparing, draftImageSupport, photoPrompt = true, failedFiles,
+  t, pickingAttachment, audioPreparing, draftPhotos, photoPrompt = true, failedFiles,
   ready, busy, dictating, cameraBusy, attachments,
   example,question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
   folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
-  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onVoiceBegin,
+  onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onDownloads, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
 }: {
   t: ReturnType<typeof useTheme>;
   pickingAttachment: boolean;
   audioPreparing: boolean;
-  draftImageSupport: string;
+  draftPhotos: boolean;
   photoPrompt?: boolean;
   failedFiles: ChatFileFailure[];
   ready: boolean;
@@ -59,6 +59,7 @@ export function ChatComposer({
   onVoiceChange: (value: string) => void;
   onVoiceError: (message: string) => void;
   onVoiceSetup: () => void;
+  onDownloads: () => void;
   onVoiceBegin: () => void;
   onVoicePhaseChange: (phase: NebulaVoicePhase) => void;
   onToggleNormalization: () => void;
@@ -73,15 +74,14 @@ export function ChatComposer({
       </View> : null}
       {onDismissPhotoReply ? <NebulaAction icon="x" size="compact"
         label="Убрать фото из уточнения" onPress={onDismissPhotoReply} /> : null}
-      {draftImageSupport !== "no-images" ? <Text accessibilityLiveRegion="polite"
+      {draftPhotos ? <Text accessibilityLiveRegion="polite"
         style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
-        {draftImageSupport === "unsupported" ? "Модель не принимает фото. Доступен поиск на телефоне."
-          : photoPrompt ? "Фото останутся на телефоне, пока вы не разрешите передачу модели."
+        {photoPrompt ? "Фото останутся на телефоне, пока вы не разрешите передачу модели."
           : "Модель получит фото без вопроса, если оно нужно для ответа."}
       </Text> : null}
       {failedFiles.length ? <ChatAttachmentIssues issues={failedFiles}
         disabled={!ready || busy || cameraBusy || pickingAttachment || dictating}
-        onImportFile={onImportFile} onVoiceSetup={onVoiceSetup} onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
+        onImportFile={onImportFile} onDownloads={onDownloads} onReselect={onPickAttachment} onDismiss={onDismissFailure}/> : null}
       {attachments?.length ? <>
         <ChatAttachmentList folderFor={folderFor} files={attachments} disabled={busy || cameraBusy || pickingAttachment}
           onPreview={onPreview}

@@ -6,7 +6,7 @@ jest.mock("expo-crypto",()=>({randomUUID:()=>require("node:crypto").randomUUID()
 
 async function search(prompt:string,texts:string[]) {
   const rows=texts.map((text,i)=>({text,role:"user" as const,conversationId:"old",rowId:"r"+i,version:String(i).repeat(64)}));
-  const settings={allowHistory:true,provider:"openai",model:"m",baseUrl:"b",apiKey:"k"} as never;
+  const settings={allowHistory:true,provider:"openai-compatible",model:"m",baseUrl:"b",apiKey:"k"} as never;
   const history=historyForTurn({profile:"guest",currentId:"now",settings,signal:new AbortController().signal,active:()=>true,
     conversations:()=>[{id:"old",updatedAt:"u",rows:rows.map(r=>({id:r.rowId}))}] as never,
     repository:{async *readHistory(){yield {excerpts:rows,incomplete:false};},

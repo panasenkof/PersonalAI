@@ -2,7 +2,6 @@ import {importSavedTextPage} from "../saved-import";
 import {readSavedMessagesPage} from "../saved-messages";
 import {readSavedTopicPage} from "../saved-topics";
 import {saveMediaNote,telegramSavedAlreadyImported,telegramSavedAlbumAlreadyImported} from "../../media/attachments";
-import {autoIndexNotePhotos83} from "../../media/auto-index-note-photos";
 import {scheduleVectors} from "../../media/vector-runner";
 import {localMemorySessionUnlocked} from "../../local-memory/storage";
 import {downloadSavedOriginal,downloadSavedAlbumOriginal,releaseSavedOriginal} from "../saved-original";
@@ -14,7 +13,6 @@ jest.mock("../saved-topics",()=>({readSavedTopicPage:jest.fn(),safeTopicId:(v:st
 jest.mock("../../media/attachments",()=>({saveMediaNote:jest.fn(),
  telegramSavedAlreadyImported:jest.fn(),telegramSavedAlbumAlreadyImported:jest.fn(),
  MAX_TOTAL_ORIGINAL_BYTES:80*1024*1024}));
-jest.mock("../../media/auto-index-note-photos",()=>({autoIndexNotePhotos83:jest.fn(async()=>({indexed:1,current:0,pending:0,failed:0}))}));
 jest.mock("../../media/vector-runner",()=>({scheduleVectors:jest.fn()}));
 jest.mock("../../local-memory/storage",()=>({localMemorySessionUnlocked:jest.fn()}));
 const item=(id:string,text:string,kind="messageText",hasMedia=false)=>({
@@ -331,21 +329,19 @@ test("hidden Telegram rich-text URL is saved as a discoverable source link",asyn
  }),undefined);
 });
 
-test("preflight skips the second photo download and index",async()=>{
+test("preflight skips the second photo download",async()=>{
  (readSavedMessagesPage as jest.Mock).mockResolvedValueOnce({selfChatId:"12345",
   messages:[item("90","Photo","messagePhoto",true)],nextCursor:"90"});
  (telegramSavedAlreadyImported as jest.Mock).mockResolvedValueOnce(true);
  const outcome=await importSavedTextPage("guest","0",undefined,undefined,"supported-originals");
  expect(outcome).toMatchObject({saved:0,duplicates:1,withFiles:0,tooLarge:0});
  expect(downloadSavedOriginal).not.toHaveBeenCalled();
- expect(autoIndexNotePhotos83).not.toHaveBeenCalled();
 });
-test("new photo invokes ACL-gated index once after writing",async()=>{
+test("a new photo is saved with its original",async()=>{
  (readSavedMessagesPage as jest.Mock).mockResolvedValueOnce({selfChatId:"12345",
   messages:[item("90","Photo","messagePhoto",true)],nextCursor:"90"});
  const outcome=await importSavedTextPage("guest","0",undefined,undefined,"supported-originals");
  expect(outcome).toMatchObject({saved:1,withFiles:1,tooLarge:0});
- expect(autoIndexNotePhotos83).toHaveBeenCalledWith("guest","note-1",undefined);
 });
 test("oversized TDLib file counts as unsupported and subsequent text imports",async()=>{
  (readSavedMessagesPage as jest.Mock).mockResolvedValueOnce({selfChatId:"12345",

@@ -2,9 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { MemoryImportScreen } from '../../screens/MemoryImportScreen';
 import { saveMediaNote } from '../attachments';
-import { extractMedia } from '../extract';
 import { importLink } from '../link-import';
-import { analyzeFilesTogether } from '../joint-recognition';
 import { ensureSections } from '../../local-memory/sections';
 import { Alert, Linking } from 'react-native';
 import { classifyImportCollectionWithAgent } from '../import-llm-classifier';
@@ -19,10 +17,6 @@ jest.mock('../../components/NoteAiEditor', () => ({
 const mockBack = jest.fn();
 const mockDispatch = jest.fn();
 let mockParams: any = undefined;
-const mockOriginal=jest.fn(),mockFinishImport=jest.fn();
-const mockChat={originalForImport:mockOriginal,finishOriginalImport:mockFinishImport};
-jest.mock("../../direct-agent/ChatContext",()=>({useOptionalChatStore:()=>mockChat}));
-jest.mock("../preferences", () => ({ loadMediaPreferences: async () => ({ visionId: "", speechId: "" }) }));
 jest.mock('../link-import', () => ({
   importLink: jest.fn(),
   publicImportUrl: jest.requireActual('../link-import').publicImportUrl,
@@ -54,15 +48,11 @@ jest.mock('@react-navigation/elements', () => ({ useHeaderHeight: () => 56 }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
 jest.mock('../../profile/ProfileContext', () => ({ useProfile: () => 'guest' }));
 jest.mock('../../security/native-interaction', () => ({ withNativeInteraction: (fn: any) => fn() }));
-jest.mock('../../direct-agent/settings', () => ({ loadDirectConnections: async () => ({ connections: [{ id: 'vision', name: 'Vision', apiKey: 'key', provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'vision' }], activeId: 'vision' }), defaultDirectPreferences: {}, anonymousLocalAllowed: () => false }));
+jest.mock('../../direct-agent/settings', () => ({ loadDirectConnections: async () => ({ connections: [{ id: 'vision', name: 'Vision', apiKey: 'key', provider: 'openai-compatible', baseUrl: 'https://model.example/v1', model: 'vision' }], activeId: 'vision' }), anonymousLocalAllowed: () => false }));
 jest.mock('../../direct-agent/enrich-runner', () => ({ scheduleIndexTerms: jest.fn() }));
 jest.mock('../vector-runner', () => ({ scheduleVectors: jest.fn() }));
 jest.mock('../whisper', () => ({ useWhisperStatus: () => ({ state: 'absent' }) }));
 jest.mock('../attachments', () => ({ MAX_ORIGINALS_PER_NOTE: 10, MAX_TOTAL_ORIGINAL_BYTES: 80 * 1024 * 1024, saveMediaNote: jest.fn(async () => 'note') }));
-jest.mock('../extract', () => ({ ...jest.requireActual('../kinds'), extractMedia: jest.fn(),
-  officialAudioProvider: (c: any) => c.provider === 'openai' && c.baseUrl === 'https://api.openai.com/v1',
-}));
-jest.mock('../joint-recognition', () => ({ analyzeFilesTogether: jest.fn() }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///cache/photo.png', name: 'photo.png', mimeType: 'image/png' }] })) }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), requestCameraPermissionsAsync: jest.fn(), launchCameraAsync: jest.fn() }));
 jest.mock('expo-file-system/legacy', () => ({ copyAsync: jest.fn(async () => {}), cacheDirectory: 'file:///cache/', deleteAsync: jest.fn(async () => {}) }));
@@ -77,8 +67,7 @@ test('picker lets user save original without transcript, provider or network; us
   await waitFor(() => expect(screen.getByText('photo.png')).toBeTruthy());
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
   await waitFor(() => expect(mockBack).toHaveBeenCalled());
-  expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: '', sensitivity: 'standard', file: expect.objectContaining({ name: 'photo.png' }) }), expect.anything());
-  expect(extractMedia).not.toHaveBeenCalled();
+  expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: '', sensitivity: 'standard', files: [expect.objectContaining({ name: 'photo.png' })] }), expect.anything());
 });
 test('failed save keeps original and typed text for retry', async () => {
   (saveMediaNote as jest.Mock).mockRejectedValueOnce(new Error('disk_full'));
@@ -108,7 +97,7 @@ test('shared text opens an unsaved draft without classification and saves only o
   expect(saveMediaNote).not.toHaveBeenCalled();
   expect(ensureSections).not.toHaveBeenCalled();
   fireEvent.press(proceed);
-  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', collectionId: undefined, indexEnrichmentOptOut: true, file: undefined }), expect.anything()));
+  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', collectionId: undefined, indexEnrichmentOptOut: true }), expect.anything()));
   await waitFor(() => expect(screen.getByLabelText('Сведения из файла').props.value).toBe('https://example.org/recipe'));
   expect(mockBack).not.toHaveBeenCalled();
 });
@@ -127,7 +116,7 @@ test('MSG-1: Telegram text+link Share opens URL-only preview; caption remains, n
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',
     expect.objectContaining({sourceUrl:'https://t.me/public_news/123',
       body:caption+'\\nhttps://t.me/public_news/123',
-      extractedText:'',file:undefined}),expect.anything()));
+      extractedText:''}),expect.anything()));
   expect(importLink).not.toHaveBeenCalled();
 });
 
@@ -144,7 +133,7 @@ test('MSG-1: explicit Telegram fetch uses existing importLink and leaves user ca
   fireEvent.press(screen.getByLabelText('Загрузить содержимое публичной ссылки после согласия'));
   await waitFor(()=>expect(importLink).toHaveBeenCalledWith('https://t.me/public_news/124',
     expect.anything()));
-  await waitFor(()=>expect(screen.getByLabelText('Распознанное содержимое файла').props.value)
+  await waitFor(()=>expect(screen.getByLabelText('Текст страницы').props.value)
     .toBe('Проверенный содержательный текст публичного поста'));
   expect(screen.getByText(/Фото, видео, вложения, автор и дата не подтверждены/)).toBeTruthy();
   expect(screen.getByLabelText('Сведения из файла').props.value)
@@ -220,19 +209,6 @@ test('MSG-1: failed public fetch retains original URL-only draft, not a false su
       extractedText:''}),expect.anything()));
 });
 
-test('recognition does not overwrite the user annotation', async () => {
-  (extractMedia as jest.Mock).mockResolvedValueOnce('На фото гарантия холодильника');
-  const screen = render(<MemoryImportScreen />);
-  fireEvent.press(screen.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(() => expect(screen.getByText('photo.png')).toBeTruthy());
-  fireEvent.changeText(screen.getByLabelText('Сведения из файла'), 'Куплено для дачи');
-  if (!screen.queryByLabelText('Извлечь сведения из файла')) fireEvent.press(screen.getByLabelText('Распознавание'));
-  fireEvent.press(screen.getByLabelText('Извлечь сведения из файла'));
-  await waitFor(() => expect(screen.getByLabelText('Распознанное содержимое файла').props.value).toBe('На фото гарантия холодильника'));
-  expect(screen.getByLabelText('Сведения из файла').props.value).toBe('Куплено для дачи');
-  fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
-  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Куплено для дачи', extractedText: 'На фото гарантия холодильника' }), expect.anything()));
-});
 
 test('URL download network error is not shown as a local-memory failure', async () => {
   (importLink as jest.Mock).mockRejectedValueOnce(new Error('Не удалось загрузить ссылку (этап: соединение).'));
@@ -258,7 +234,7 @@ test('step 8 saves link-only without a network request, and only on explicit con
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
   await waitFor(() => expect(saveMediaNote).toHaveBeenCalledTimes(1));
   expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({
-    file: undefined, sourceUrl: 'https://example.org/articles/ai',
+    sourceUrl: 'https://example.org/articles/ai',
     body: 'Прочитать позже про ИИ', extractedText: '',
     title: 'Ссылка · example.org',
   }), expect.anything());
@@ -302,7 +278,7 @@ test('step 8 network retry retains user annotation rather than replacing it with
   fireEvent.press(screen.getByLabelText('Заменить вложение'));
   fireEvent.press(screen.getByText('Ссылка'));
   fireEvent.press(screen.getByText('Загрузить по ссылке'));
-  await waitFor(() => expect(screen.getByLabelText('Распознанное содержимое файла').props.value).toBe('Содержание статьи'));
+  await waitFor(() => expect(screen.getByLabelText('Текст страницы').props.value).toBe('Содержание статьи'));
   expect(screen.getByLabelText('Сведения из файла').props.value).toBe('Моя важная пометка');
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
   await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({
@@ -323,23 +299,10 @@ test('U3 presents one source step and preserves the file when a replacement URL 
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
   await waitFor(() => expect(saveMediaNote).toHaveBeenCalled());
   expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({
-    file: expect.objectContaining({ name: 'photo.png' }), sourceUrl: undefined,
+    files: [expect.objectContaining({ name: 'photo.png' })], sourceUrl: undefined,
   }), expect.anything());
 });
 
-test('U3 hides provider choices by default but keeps recognition accessible', async () => {
-  const screen = render(<MemoryImportScreen />);
-  fireEvent.press(screen.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(() => expect(screen.getByText('photo.png')).toBeTruthy());
-  fireEvent.press(screen.getByLabelText('Распознавание'));
-  expect(screen.getByLabelText('Параметры распознавания').props.accessibilityState.expanded).toBe(false);
-  expect(screen.queryByLabelText('Разобрать через Vision')).toBeNull();
-  fireEvent.press(screen.getByLabelText('Параметры распознавания'));
-  expect(screen.getByLabelText('Разобрать через Vision')).toBeTruthy();
-  if (!screen.queryByLabelText('Извлечь сведения из файла')) fireEvent.press(screen.getByLabelText('Распознавание'));
-  fireEvent.press(screen.getByLabelText('Извлечь сведения из файла'));
-  await waitFor(() => expect(extractMedia).toHaveBeenCalledTimes(1));
-});
 
 test('U3 does not show source replacement buttons for Android Share text', async () => {
   mockParams = { incoming: [{ shareType: 'text', value: 'Семейный рецепт' }] };
@@ -357,11 +320,11 @@ test('U3 uses the confirmed URL returned by a successful text download', async (
   fireEvent.press(screen.getByText('Ссылка'));
   fireEvent.changeText(screen.getByLabelText('Ссылка для импорта'), 'https://example.org/recipe');
   fireEvent.press(screen.getByText('Загрузить по ссылке'));
-  await waitFor(() => expect(screen.getByLabelText('Распознанное содержимое файла').props.value).toBe('Хлеб: мука и вода'));
+  await waitFor(() => expect(screen.getByLabelText('Текст страницы').props.value).toBe('Хлеб: мука и вода'));
   expect(screen.queryByLabelText('Ссылка для импорта')).toBeNull();
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
   await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({
-    sourceUrl: 'https://example.org/recipe', extractedText: 'Хлеб: мука и вода', file: undefined,
+    sourceUrl: 'https://example.org/recipe', extractedText: 'Хлеб: мука и вода',
   }), expect.anything()));
 });
 
@@ -391,74 +354,9 @@ const multiple = [
   { uri: "file:///cache/b.txt", name: "b.txt", mimeType: "text/plain", size: 2400 },
 ];
 
-test("two selected files share one note and support ordered recognition without joint LLM request", async () => {
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: multiple });
-  (extractMedia as jest.Mock).mockResolvedValueOnce("Фото").mockResolvedValueOnce("Документ");
-  const screen = render(<MemoryImportScreen />);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(() => expect(screen.getByText("Вложения · 2")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Распознавание"));
-  expect(screen.getByLabelText("Распознавать по очереди").props.accessibilityState.selected).toBe(true);
-  fireEvent.press(screen.getByLabelText("Извлечь сведения из файла"));
-  await waitFor(() => expect(screen.getByLabelText("Распознанное содержимое файла").props.value).toContain("Файл 2: b.txt"));
-  expect(extractMedia).toHaveBeenCalledTimes(2);
-  expect((extractMedia as jest.Mock).mock.calls.map(x => x[0].name)).toEqual(["a.png", "b.txt"]);
-  expect(analyzeFilesTogether).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByLabelText("Сохранить сведения в память"));
-  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith("guest", expect.objectContaining({
-    files: multiple, title: "a.png", extractedText: expect.stringContaining("Файл 2: b.txt"),
-  }), expect.anything()));
-});
 
-test("joint mode uses one additional synthesis request and stores the shared result in the same note", async () => {
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: multiple });
-  (extractMedia as jest.Mock).mockResolvedValueOnce("Фото").mockResolvedValueOnce("Документ");
-  (analyzeFilesTogether as jest.Mock).mockResolvedValueOnce("Оба файла описывают один рецепт.");
-  const screen = render(<MemoryImportScreen />);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(() => expect(screen.getByText("Вложения · 2")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Распознавание"));
-  fireEvent.press(screen.getByLabelText("Распознавать вместе"));
-  fireEvent.press(screen.getByLabelText("Извлечь сведения из файла"));
-  await waitFor(() => expect(screen.getByLabelText("Распознанное содержимое файла").props.value).toContain("Оба файла описывают один рецепт."));
-  expect(analyzeFilesTogether).toHaveBeenCalledTimes(1);
-  expect(analyzeFilesTogether).toHaveBeenCalledWith(expect.arrayContaining([
-    expect.objectContaining({ name: "a.png", text: "Фото" }),
-    expect.objectContaining({ name: "b.txt", text: "Документ" }),
-  ]), expect.anything(), true, expect.anything());
-  fireEvent.press(screen.getByLabelText("Сохранить сведения в память"));
-  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith("guest", expect.objectContaining({
-    files: multiple, extractedText: expect.stringContaining("Совместный анализ материалов"),
-  }), expect.anything()));
-});
 
-test("joint analysis failure preserves independently recognized files for one note", async () => {
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: multiple });
-  (extractMedia as jest.Mock).mockResolvedValueOnce("Фото").mockRejectedValueOnce(new Error("Кодек недоступен"));
-  (analyzeFilesTogether as jest.Mock).mockRejectedValueOnce(new Error("Провайдер недоступен"));
-  const screen = render(<MemoryImportScreen />);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(() => expect(screen.getByText("Вложения · 2")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Распознавание"));
-  fireEvent.press(screen.getByLabelText("Распознавать вместе"));
-  fireEvent.press(screen.getByLabelText("Извлечь сведения из файла"));
-  await waitFor(() => expect(screen.getByText(/совместный анализ не получился/i)).toBeTruthy());
-  expect(screen.getByLabelText("Распознанное содержимое файла").props.value).toContain("Файл 1: a.png");
-  expect(screen.getByLabelText("Распознанное содержимое файла").props.value).not.toContain("Кодек недоступен");
-  expect(screen.getByText(/Не распознано — Кодек недоступен/)).toBeTruthy();
-});
 
-test("joint recognition is unavailable for sensitive notes and restores sequential mode", async () => {
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: multiple });
-  const screen = render(<MemoryImportScreen />);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(() => expect(screen.getByText("Вложения · 2")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Распознавание"));
-  fireEvent.press(screen.getByLabelText("Распознавать вместе"));
-  fireEvent.press(screen.getByLabelText("Личные — только на телефоне"));
-  expect(screen.getByLabelText("Распознавать вместе").props.accessibilityState.disabled).toBe(true);
-  expect(screen.getByLabelText("Распознавать по очереди").props.accessibilityState.selected).toBe(true);
-});
 
 test('gallery uses selected collection without automatic model calls', async () => {
   mockParams = { source: 'photo', collectionId: 'notes' };
@@ -466,28 +364,24 @@ test('gallery uses selected collection without automatic model calls', async () 
   const screen = render(<MemoryImportScreen />);
   fireEvent.press(screen.getByLabelText('Выбрать фото из галереи'));
   await waitFor(() => screen.getByLabelText('Сохранить сведения в память'));
-  expect(extractMedia).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
   await waitFor(() => expect(saveMediaNote).toHaveBeenCalled());
-  expect((saveMediaNote as jest.Mock).mock.calls[0][1]).toMatchObject({ collectionId: 'notes', file: { name: 'a.jpg' } });
+  expect((saveMediaNote as jest.Mock).mock.calls[0][1]).toMatchObject({ collectionId: 'notes', files: [{ name: 'a.jpg' }] });
 });
 
 
-test('compact import hides optional controls and prevents saving a discarded original without text', async () => {
+test('compact import hides optional controls and offers only the caption, the section and the private mark', async () => {
   const screen = render(<MemoryImportScreen />);
   fireEvent.press(screen.getByLabelText('Выбрать файл для памяти'));
   await waitFor(() => screen.getByText('photo.png'));
-  expect(screen.queryByLabelText('Извлечь сведения из файла')).toBeNull();
+  expect(screen.queryByText(/Распозна|Прочитать|Описать|Вместе/)).toBeNull();
   expect(screen.queryByLabelText('Название импортируемой заметки')).toBeNull();
   expect(screen.queryByLabelText('Коллекция: Заметки')).toBeNull();
   expect(screen.getByTestId('import-save-bar')).toBeTruthy();
-  expect(screen.getByLabelText('Сохранить сведения в память').props.accessibilityState.disabled).toBe(false);
-  fireEvent.press(screen.getByLabelText('Дополнительные параметры'));
-  fireEvent.press(screen.getByRole('checkbox'));
-  expect(screen.getByLabelText('Сохранить сведения в память').props.accessibilityState.disabled).toBe(true);
-  fireEvent.changeText(screen.getByLabelText('Сведения из файла'), 'Подпись');
-  expect(screen.getByLabelText('Сохранить сведения в память').props.accessibilityState.disabled).toBe(false);
-  expect(extractMedia).not.toHaveBeenCalled();
+  fireEvent(screen.getByLabelText('Личная запись'), 'valueChange', true);
+  fireEvent.press(screen.getByLabelText('Сохранить сведения в память'));
+  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest',
+    expect.objectContaining({ sensitivity: 'sensitive', files: [expect.objectContaining({ name: 'photo.png' })] }), expect.anything()));
 });
 
 
@@ -544,119 +438,12 @@ test('cancelled replacement keeps caption and original in preview', async () => 
 });
 
 
-test('step 8 D: PDF coverage preview identifies missing pages and retains author comment on save',async()=>{
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
-    canceled:false,assets:[{uri:'file:///cache/manual.pdf',name:'manual.pdf',mimeType:'application/pdf'}],
-  });
-  const coverage={totalPageCount:3,extractedPageCount:2,missingPages:[2],coverage:'partial'};
-  const segments=[
-    {text:'Начало',location:{kind:'page',page:1}},
-    {text:'Конец',location:{kind:'page',page:3}},
-  ];
-  (extractMedia as jest.Mock).mockImplementationOnce(async (...args:any[])=>{
-    args[6](segments);
-    args[7](coverage);
-    return 'Страница 1:\nНачало\n\nСтраница 3:\nКонец';
-  });
-  const ui=render(<MemoryImportScreen/>);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(()=>expect(ui.getByText('manual.pdf')).toBeTruthy());
-  fireEvent.changeText(ui.getByLabelText('Сведения из файла'),'Это мой договор');
-  fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
-  await waitFor(()=>expect(ui.getByText(/2 из 3 стр.*2.*OCR пока не выполнялся/)).toBeTruthy());
-  expect(ui.getByLabelText('Сведения из файла').props.value).toBe('Это мой договор');
-  fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
-  await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    body:'Это мой договор',
-    extractedText:expect.stringContaining('Страница 3'),
-    recognitions:[expect.objectContaining({pdfCoverage:coverage,segments})],
-  }),expect.anything()));
-});
 
 
-test('step 8 E photo document-text action is opt-in and keeps user annotation',async()=>{
-  (extractMedia as jest.Mock).mockResolvedValueOnce('Счёт № 17\nСумма: 2 050 ₽');
-  const ui=render(<MemoryImportScreen/>);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(()=>expect(ui.getByText('photo.png')).toBeTruthy());
-  fireEvent.changeText(ui.getByLabelText('Сведения из файла'),'Сохранить в бухгалтерию');
-  if(!ui.queryByLabelText('Извлечь сведения из файла'))fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText('Прочитать текст фотографии через ИИ'));
-  expect(ui.getByText(/Это не локальное OCR/)).toBeTruthy();
-  expect(ui.getByText('Отправить фото модели и прочитать текст')).toBeTruthy();
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
-  await waitFor(()=>expect(ui.getByLabelText('Распознанное содержимое файла').props.value).toBe('Счёт № 17\nСумма: 2 050 ₽'));
-  expect((extractMedia as jest.Mock).mock.calls[0][8]).toBe('document-text');
-  expect((extractMedia as jest.Mock).mock.calls[0][2]).toBe(true);
-  expect(ui.getByText(/не подтвердил точность/)).toBeTruthy();
-  expect(ui.getByLabelText('Сведения из файла').props.value).toBe('Сохранить в бухгалтерию');
-  fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
-  await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    body:'Сохранить в бухгалтерию',extractedText:'Счёт № 17\nСумма: 2 050 ₽',
-  }),expect.anything()));
-});
-test('step 8 E personal photo remains local-only with no provider call',async()=>{
-  const ui=render(<MemoryImportScreen/>);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(()=>expect(ui.getByText('photo.png')).toBeTruthy());
-  if(!ui.queryByLabelText('Прочитать текст фотографии через ИИ'))fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText('Прочитать текст фотографии через ИИ'));
-  fireEvent.press(ui.getByLabelText('Личные — только на телефоне'));
-  const read=ui.getByLabelText('Извлечь сведения из файла');
-  expect(read.props.accessibilityState?.disabled ?? read.props.disabled).toBe(true);
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
-  await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    sensitivity:'sensitive',file:expect.objectContaining({name:'photo.png'}),extractedText:'',
-  }),expect.anything()));
-});
 
 
-test('step 8 E protected collection blocks external OCR even when record is standard',async()=>{
-  mockListCollections.mockResolvedValueOnce([{id:'secure',name:'Личные документы',slug:'notes',sensitivity:'sensitive'}]);
-  const ui=render(<MemoryImportScreen/>);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(()=>expect(ui.getByText('photo.png')).toBeTruthy());
-  if(!ui.queryByLabelText('Прочитать текст фотографии через ИИ'))fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText('Прочитать текст фотографии через ИИ'));
-  await waitFor(()=>expect(ui.getByText(/Текст останется на телефоне/)).toBeTruthy());
-  expect(ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled ?? ui.getByLabelText('Извлечь сведения из файла').props.disabled).toBe(true);
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
-  await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    sensitivity:'standard',collectionId:'secure',extractedText:'',file:expect.objectContaining({name:'photo.png'}),
-  }),expect.anything()));
-});
 
 
-test('step 8 E re-recognition protects edits with Nebula cancel and explicit confirm',async()=>{
-  (extractMedia as jest.Mock).mockResolvedValueOnce('Продукт: масло').mockResolvedValueOnce('Продукт: масло 200 г');
-  const ui=render(<MemoryImportScreen/>);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(()=>expect(ui.getByText('photo.png')).toBeTruthy());
-  if(!ui.queryByLabelText('Прочитать текст фотографии через ИИ'))fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText('Прочитать текст фотографии через ИИ'));
-  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
-  await waitFor(()=>expect(ui.getByLabelText('Распознанное содержимое файла').props.value).toBe('Продукт: масло'));
-  fireEvent.changeText(ui.getByLabelText('Распознанное содержимое файла'),'Продукт: масло — исправлено пользователем');
-  fireEvent.press(ui.getByLabelText('Распознать заново'));
-  await waitFor(()=>expect(ui.getByLabelText('Оставить текущий')).toBeTruthy());
-  expect(ui.getByLabelText('Распознанное содержимое файла').props.value).toContain('исправлено пользователем');
-  fireEvent.press(ui.getByLabelText('Оставить текущий'));
-  expect(ui.getByLabelText('Распознанное содержимое файла').props.value).toContain('исправлено пользователем');
-  (extractMedia as jest.Mock).mockResolvedValueOnce('Продукт: масло 300 г');
-  fireEvent.press(ui.getByLabelText('Распознать заново'));
-  await waitFor(()=>expect(ui.getByLabelText('Применить новый')).toBeTruthy());
-  fireEvent.press(ui.getByLabelText('Применить новый'));
-  expect(ui.getByLabelText('Распознанное содержимое файла').props.value).toBe('Продукт: масло 300 г');
-  fireEvent.changeText(ui.getByLabelText('Сведения из файла'),'Мой комментарий');
-  fireEvent.press(ui.getByLabelText('Улучшить текст файла с ИИ'));
-  fireEvent.press(ui.getByText('Применить тестовую правку'));
-  expect(ui.getByLabelText('Распознанное содержимое файла').props.value).toBe('Правка модели');
-  expect(ui.getByLabelText('Сведения из файла').props.value).toBe('Мой комментарий');
-});
 
 
 test('skipping an incoming material asks through Nebula, preserves the draft on cancel and never saves automatically', async () => {
@@ -696,64 +483,8 @@ test('import guarded Back shows Nebula consent and replays the original navigati
   expect(saveMediaNote).not.toHaveBeenCalled();
 });
 
-test('online audio original is never uploaded before an exact one-time Nebula consent', async () => {
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
-    canceled: false, assets: [{ uri: 'file:///cache/voice.mp3', name: 'voice.mp3', mimeType: 'audio/mpeg' }],
-  });
-  (extractMedia as jest.Mock).mockResolvedValueOnce('Расшифрованный голос');
-  const ui = render(<MemoryImportScreen />);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(() => expect(ui.getByText('voice.mp3')).toBeTruthy());
-  if (!ui.queryByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'))
-    fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
-  expect(ui.getByText("Настроить Whisper")).toBeTruthy();
-  expect(ui.queryByText("Передать файл провайдеру и разобрать")).toBeNull();
-  expect(ui.queryByLabelText("Извлечь сведения из файла")).toBeNull();
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'));
-  await waitFor(() => expect(ui.getByLabelText('Извлечь сведения из файла').props.disabled ?? ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled).toBeFalsy());
-  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
-  expect(ui.getByLabelText('Не отправлять')).toBeTruthy();
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Не отправлять'));
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
-  fireEvent.press(ui.getByLabelText('Отправить и распознать'));
-  await waitFor(() => expect(extractMedia).toHaveBeenCalledTimes(1));
-});
 
-test("recognition mode choices are visible framed cards; changing one does not send or save", async () => {
-  const screen=render(<MemoryImportScreen/>);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(() => expect(screen.getByText("photo.png")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Распознавание"));
-  const describe=screen.getByLabelText("Описать фотографию");
-  const localOcr=screen.getByLabelText("Прочитать фотографию на телефоне");
-  expect(describe.props.style.minHeight).toBe(48);
-  expect(describe.props.style.borderWidth).toBe(2);
-  expect(localOcr.props.style.borderWidth).toBe(1);
-  expect(localOcr.props.style.borderRadius).toBe(14);
-  fireEvent.press(localOcr);
-  expect(screen.getByLabelText("Прочитать фотографию на телефоне").props.style.borderWidth).toBe(2);
-  expect(screen.getByLabelText("Описать фотографию").props.style.borderWidth).toBe(1);
-  expect(saveMediaNote).not.toHaveBeenCalled();
-  expect(extractMedia).not.toHaveBeenCalled();
-});
 
-test("selection of an import connection is visibly highlighted but remains a draft",async()=>{
-  const screen=render(<MemoryImportScreen/>);
-  fireEvent.press(screen.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(() => expect(screen.getByText("photo.png")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Распознавание"));
-  fireEvent.press(screen.getByLabelText("Параметры распознавания"));
-  const provider=screen.getByLabelText("Разобрать через Vision");
-  expect(provider.props.style.minHeight).toBe(48);
-  expect(provider.props.style.borderWidth).toBe(2);
-  expect(provider.props.accessibilityState.selected).toBe(true);
-  expect(saveMediaNote).not.toHaveBeenCalled();
-  expect(extractMedia).not.toHaveBeenCalled();
-});
 
 
 test('MSG-2.A: Android Share photo album and caption remain ONE unsaved memory draft', async () => {
@@ -798,7 +529,7 @@ test('MSG-2.A: mixed Share caption and one file become one note; never treats ca
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledTimes(1));
   expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
     body:incoming[0].value,sourceUrl:undefined,
-    file:expect.objectContaining({name:'lesson.pdf'}),
+    files:[expect.objectContaining({name:'lesson.pdf'})],
     receipt:JSON.stringify(incoming),
   }),expect.anything());
 });
@@ -970,10 +701,10 @@ test('MSG-6.C2: private record or selected protected section forbids LLM classif
   ]);
   const ui=await manualImport('Это заметка о поездке с семьёй');
   await waitFor(()=>expect(ui.getByLabelText('Определить раздел с ИИ')).toBeTruthy());
-  fireEvent.press(ui.getByLabelText('Личные — только на телефоне'));
+  fireEvent(ui.getByLabelText('Личная запись'),'valueChange',true);
   expect(ui.getByLabelText('Определить раздел с ИИ').props.accessibilityState.disabled).toBe(false);
   expect(classifyImportCollectionWithAgent).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Обычные — доступны агенту и разбору у провайдера'));
+  fireEvent(ui.getByLabelText('Личная запись'),'valueChange',false);
   fireEvent.press(ui.getByLabelText('Выбрать коллекцию'));
   fireEvent.press(ui.getByLabelText('Коллекция: Семья'));
   expect(ui.getByLabelText('Определить раздел с ИИ').props.accessibilityState.disabled).toBe(false);
@@ -1107,69 +838,8 @@ test("IMPORT-AUTO: an unrecognized photo remains savable; AI action explains mis
     expect.not.objectContaining({tags:expect.anything()}),expect.anything()));
 });
 
-test.each([true,false])("review chat document with its original only if unchanged %s",async same=>{
-  mockParams={chatDraftId:"d"};
-  const draft={id:"d",body:"Проверить дату",title:"Срок проекта"};
-  const file={name:"План.pdf",uri:"content://files/117",mimeType:"application/pdf",size:100,md5:same?"digest":"other"};
-  mockOriginal.mockReturnValue({chatId:"c",draft,files:[file]});
-  (saveMediaNote as jest.Mock).mockResolvedValue("confirmed");
-  const ui=render(<MemoryImportScreen/>);
-  if(!same){
-    await waitFor(()=>expect(mockIncomingDelete).toHaveBeenCalled());
-    expect(ui.queryByText(file.name)).toBeNull();
-    expect(saveMediaNote).not.toHaveBeenCalled();
-    expect(mockFinishImport).not.toHaveBeenCalled();
-    return;
-  }
-  await waitFor(()=>expect(ui.getByText(file.name)).toBeTruthy());
-  expect(ui.getByLabelText("Сведения из файла").props.value).toBe(draft.body);
-  expect(DocumentPicker.getDocumentAsync).not.toHaveBeenCalled();
-  expect(saveMediaNote).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText("Сохранить сведения в память"));
-  await waitFor(()=>expect(mockFinishImport).toHaveBeenCalledWith("c",draft,"confirmed",draft.title));
-  expect(saveMediaNote).toHaveBeenCalledWith("guest",expect.objectContaining({
-    title:draft.title,body:draft.body,file:expect.objectContaining({name:file.name}),
-  }),expect.anything());
-});
 
-test.each([true,false])("a local PDF remains readable without Whisper, audio first %s",async first=>{
-  const assets=[{uri:"file:///cache/lecture.mp3",name:"lecture.mp3",mimeType:"audio/mpeg"},
-    {uri:"file:///cache/outline.pdf",name:"outline.pdf",mimeType:"application/pdf"}];
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:first?assets:assets.reverse()});
-  (extractMedia as jest.Mock).mockResolvedValueOnce("Конспект занятия");
-  const ui=render(<MemoryImportScreen/>);
-  fireEvent.press(ui.getByLabelText("Выбрать файл для памяти"));
-  await waitFor(()=>expect(ui.getByText(/outline.pdf/)).toBeTruthy());
-  if(!ui.queryByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"))
-    fireEvent.press(ui.getByLabelText("Распознавание"));
-  fireEvent.press(ui.getByLabelText("Способ распознавания аудиофайла: На телефоне · Whisper"));
-  fireEvent.press(ui.getByLabelText("Извлечь сведения из файла"));
-  await waitFor(()=>expect(ui.getByText(/Пропущено. Установите Whisper/)).toBeTruthy());
-  expect(ui.getByLabelText("Распознанное содержимое файла").props.value).toContain("Конспект занятия");
-  expect(extractMedia).toHaveBeenCalledTimes(1);
-  expect((extractMedia as jest.Mock).mock.calls[0][0].name).toBe("outline.pdf");
-  expect(saveMediaNote).not.toHaveBeenCalled();
-});
 
-test('with prompts off the audio original goes to OpenAI right after the tap on extraction', async () => {
-  mockSilent=["audio"];
-  (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
-    canceled: false, assets: [{ uri: 'file:///cache/voice.mp3', name: 'voice.mp3', mimeType: 'audio/mpeg' }],
-  });
-  (extractMedia as jest.Mock).mockResolvedValueOnce('Расшифрованный голос');
-  const ui = render(<MemoryImportScreen />);
-  fireEvent.press(ui.getByLabelText('Выбрать файл для памяти'));
-  await waitFor(() => expect(ui.getByText('voice.mp3')).toBeTruthy());
-  if (!ui.queryByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'))
-    fireEvent.press(ui.getByLabelText('Распознавание'));
-  fireEvent.press(ui.getByLabelText('Способ распознавания аудиофайла: Онлайн · OpenAI'));
-  await waitFor(() => expect(ui.getByLabelText('Извлечь сведения из файла').props.accessibilityState?.disabled).toBeFalsy());
-  expect(extractMedia).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText('Извлечь сведения из файла'));
-  await waitFor(() => expect(extractMedia).toHaveBeenCalledTimes(1));
-  expect(ui.queryByLabelText('Отправить и распознать')).toBeNull();
-  expect(saveMediaNote).not.toHaveBeenCalled();
-});
 
 test('without the section prompt the choice starts at once and the owner still saves', async () => {
   mockSilent=["section"];

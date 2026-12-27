@@ -78,7 +78,7 @@ export function ChatAttachmentList({files, folderFor, onRemove, onPreview, disab
         Только текст PDF · оригинал не отправится
       </Text> : null}
       {file.kind === "text" && file.name.startsWith("Транскрипт аудио: ") ? <Text style={{color:t.muted,fontSize:12,lineHeight:17}}>
-        Текст Whisper · аудио не отправится
+        Текст речи · само аудио модель не получит
       </Text> : null}
       {onRemove ? <NebulaAction icon="x" label="Убрать" size="compact"
         accessibilityLabel={"Убрать вложение "+label} disabled={disabled}

@@ -2,8 +2,8 @@ import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
 
 const settings:DirectAgentOptions["settings"]={
-  provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
-  apiKey:"test-key",webSearchKey:"",allowWeb:false,
+  provider:"openai-compatible",model:"test-model",baseUrl:"https://model.example/v1",
+  apiKey:"test-key",webSearchKey:"",
 };
 const proposal={items:[{
   noteId:"n1",expectedVersion:4,targetSectionSlug:"projects",

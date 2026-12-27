@@ -20,9 +20,16 @@ jest.mock("../../media/vision-chat-search",()=>({
 }));
 jest.mock("expo-crypto",()=>({randomUUID:()=>"id-"+Math.random().toString(36).slice(2)}));
 jest.mock("../agent-preferences",()=>({loadModelCallLimit:jest.fn(async()=>4)}));
+jest.mock("../../media/saved-photos",()=>({savedPhotos:jest.fn(),savedPhotoCounts:jest.fn(async()=>new Map())}));
+jest.mock("../transfer-prompts",()=>({
+  ...jest.requireActual("../transfer-prompts"),
+  loadTransferPrompts:jest.fn(async()=>"all"),needsTransferPrompt:jest.fn(()=>true),
+}));
+const saved=()=>require("../../media/saved-photos").savedPhotos as jest.Mock;
+const asks=()=>require("../transfer-prompts").needsTransferPrompt as jest.Mock;
 const search=searchLocalPhotosFromChat83 as jest.Mock;
-const settings={provider:"openai",apiKey:"never-send",model:"remote",
-  baseUrl:"https://api.openai.com/v1",allowWeb:false} as any;
+const settings={provider:"openai-compatible",apiKey:"never-send",model:"remote",
+  baseUrl:"https://model.example/v1"} as any;
 function fixture(){
   const records=new Map<string,SavedConversation>();
   const repo:ConversationRepository={
@@ -188,4 +195,44 @@ test("X016: cancel frees camera ownership, the next gallery draft saves just its
   expect(saveMediaNote.mock.calls[0][1].files).toEqual([{name:image.name,uri:"file:///staged",mimeType:image.mime}]);
   expect(discard).toHaveBeenLastCalledWith("file:///staged");
   store.dispose();
+});
+
+describe("saved photos of a found note",()=>{
+  const read=jest.fn(async()=>[image]);
+  async function open(decision?:boolean,connection=settings){
+    const {repo,runner}=fixture();
+    const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+    const shown:string[]=[];
+    store.subscribe(()=>{const a=store.getSnapshot().transferApproval;if(a){shown.push(a.value);a.decide(!!decision);}});
+    let result:any, offered=false;
+    runner.mockImplementationOnce(async(options:any)=>{
+      offered=Boolean(options.requestSavedPhotos);
+      result=await options.requestSavedPhotos?.("trip");
+      result=result && {...result,photos:result.photos?.()};
+      return {text:"Ответ",sources:[],requests:1};
+    });
+    store.setQuestion("Какого цвета куртка?");
+    await store.send(connection);
+    store.dispose();
+    return {result,shown,offered};
+  }
+  beforeEach(()=>{
+    asks().mockReturnValue(true);
+    saved().mockResolvedValue({title:"Поездка",total:4,ids:["a","b","c"],otherIds:["d"],read});
+  });
+  test("the question names the note, the count and the recipient; the originals are read only after a yes",async()=>{
+    const yes=await open(true);
+    expect(yes.shown).toEqual(["remote · model.example\nЗапись: Поездка\nФото: 3 из 4"]);
+    expect(yes.result).toEqual({ids:["a","b","c"],otherIds:["d"],photos:[image]});
+    read.mockClear();
+    const no=await open(false);
+    expect(no.result.photos).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+  test("the standing choice skips the question; a closed note stays closed",async()=>{
+    asks().mockReturnValue(false);
+    expect(await open()).toMatchObject({shown:[],result:{photos:[image]}});
+    saved().mockResolvedValue(undefined);
+    expect((await open()).result).toBeUndefined();
+  });
 });

@@ -1,6 +1,7 @@
+import { testModel, testConnection } from "../../test-support/connection";
 import * as SecureStore from "expo-secure-store";
 import {
-  clearDirectApiKey, clearDirectConnections, loadDirectConnections, newDirectConnection, saveDirectConnections, defaultDirectPreferences, loadDirectSettings,
+  clearDirectApiKey, clearDirectConnections, loadDirectConnections, saveDirectConnections, loadDirectSettings,
   saveDirectApiKey, saveDirectPreferences, saveWebSearchKey, validateBaseUrl, validateModel,
 } from "../settings";
 import { resetSavedMemoryProfileForTests } from "../../security/active-profile";
@@ -28,12 +29,12 @@ test("legacy OpenAI preferences and key remain usable after upgrade", async () =
   vault.set("pia.direct.openai.key.v1", "legacy-secret");
   const settings = await loadDirectSettings("guest");
   expect(settings).toMatchObject({
-    provider: "openai", baseUrl: "https://api.openai.com/v1",
-    apiKey: "legacy-secret", allowWeb: false,
+    provider: "openai-compatible", baseUrl: "https://api.openai.com/v1",
+    apiKey: "legacy-secret", 
   });
 });
 test("keys are bound to profile, protocol and endpoint, never sent to another model server", async () => {
-  const original = { ...defaultDirectPreferences };
+  const original = { ...testModel };
   await saveDirectPreferences("guest", original);
   await saveDirectApiKey("guest", "secret-openai", original);
   expect((await loadDirectSettings("guest")).apiKey).toBe("secret-openai");
@@ -48,12 +49,11 @@ test("keys are bound to profile, protocol and endpoint, never sent to another mo
   await clearDirectApiKey("guest");
   expect((await loadDirectSettings("guest")).apiKey).toBe("");
 });
-test("a legacy Brave search key is not reused for Tavily and web access stays off", async () => {
+test("a legacy Brave search key is not reused for Tavily and web search stays unavailable", async () => {
   await saveWebSearchKey("guest", "brave-key");
   const value = await loadDirectSettings("guest");
   expect(value.webSearchKey).toBe("");
   expect(value.searchProvider).toBe("tavily");
-  expect(value.allowWeb).toBe(false);
 });
 test.each([
   "http://untrusted.example/v1", "https://login:password@example.com/v1",
@@ -93,11 +93,11 @@ test("a fresh install and a former offline user both use the guest profile", asy
 });
 
 test("a reset removes every connection, key and permission, the older formats included", async () => {
-  await saveDirectPreferences("guest", defaultDirectPreferences);
-  await saveDirectApiKey("guest", "older-secret", defaultDirectPreferences);
+  await saveDirectPreferences("guest", testModel);
+  await saveDirectApiKey("guest", "older-secret", testModel);
   await saveWebSearchKey("guest", "older-search");
   vault.set("pia.direct.openai.key.v1", "oldest-secret");
-  const model = { ...newDirectConnection("openai", "one"), apiKey: "current-secret", searchKeys: { tavily: "search-secret" }, allowHistory: true };
+  const model = { ...testConnection("openai-compatible", "one"), apiKey: "current-secret", searchKeys: { tavily: "search-secret" }, allowHistory: true };
   await saveDirectConnections("guest", { activeId: "one", connections: [model] });
   await saveDirectConnections("other", { activeId: "one", connections: [model] });
   vault.set("pia.direct.connections.v3.guest.terms", "grant");
@@ -107,7 +107,7 @@ test("a reset removes every connection, key and permission, the older formats in
   expect((await loadDirectConnections("guest")).connections.every(c => !c.apiKey && !c.allowHistory)).toBe(true);
 });
 test("an interrupted reset can be repeated and leaves no key without its manifest", async () => {
-  const model = { ...newDirectConnection("openai", "one"), apiKey: "current-secret" };
+  const model = { ...testConnection("openai-compatible", "one"), apiKey: "current-secret" };
   await saveDirectConnections("guest", { activeId: "one", connections: [model] });
   (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (key: string) => {
     if (key.endsWith(".search")) throw new Error("storage");

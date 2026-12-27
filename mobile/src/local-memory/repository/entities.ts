@@ -202,18 +202,20 @@ export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boole
   return {...entity,revisionId};
 }
 
-export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+/** Absent: the note keeps its classification. */
+export type NoteAccess = "private" | "open";
+export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
     guard?:{active:()=>boolean;current?:()=>Promise<boolean>}): Promise<EntityRecord> {
-    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,allowAgent,writeAttachment,cardFields,
+    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,access,writeAttachment,cardFields,
       active:guard?.active,current:guard?.current});
 }
 
 async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
   {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
-  {payload:Record<string,unknown>;collectionId?:string;allowAgent:boolean;active?:()=>boolean;current?:()=>Promise<boolean>;
+  {payload:Record<string,unknown>;collectionId?:string;access?:NoteAccess;active?:()=>boolean;current?:()=>Promise<boolean>;
     writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>;cardFields?:NoteCardFields}):Promise<EntityRecord>{
-    const {collectionId,allowAgent,writeAttachment,cardFields}="payload" in input?input:
-      {collectionId:undefined,allowAgent:false,writeAttachment:undefined,cardFields:undefined};
+    const {collectionId,access,writeAttachment,cardFields}="payload" in input?input:
+      {collectionId:undefined,access:undefined,writeAttachment:undefined,cardFields:undefined};
     safeReason(reason);
     const card = cardFields ? prepareNoteCard(cardFields) : null;
     if (expectedVersion < 1) throw new Error("invalid_expected_version");
@@ -244,7 +246,9 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
         if (previousLevel === "secret" || previousLevel === "unclassified") sensitivity = "secret";
         else if (previousLevel === "sensitive" && sensitivity !== "secret") sensitivity = "sensitive";
       }
-      if (allowAgent) {
+      if (access === "private") {
+        if (sensitivity !== "secret") sensitivity = "sensitive";
+      } else if (access === "open") {
         const target = await tx.getFirstAsync<Row>("SELECT sensitivity FROM memory_collections WHERE id=?", [collection]);
         if (target?.sensitivity !== "standard") throw new MemoryAccessError("collection_not_standard");
         sensitivity = "standard";

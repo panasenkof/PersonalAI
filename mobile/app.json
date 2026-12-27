@@ -21,15 +21,13 @@
             "singleShareMimeTypes": [
               "image/*",
               "audio/*",
-              "video/*",
               "text/*",
               "application/json",
               "application/pdf"
             ],
             "multipleShareMimeTypes": [
               "image/*",
-              "audio/*",
-              "video/*"
+              "audio/*"
             ]
           },
           "ios": {

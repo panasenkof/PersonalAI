@@ -13,8 +13,8 @@ const collections: CollectionRecord[] = [
 ];
 const request=():ImportClassificationRequest=>({
   title:"Лазанья",body:"Приготовлю лазанью с томатами",extractedText:"",
-  collections,settings:{provider:"openai",baseUrl:"https://api.openai.com/v1",model:"test-model",
-    apiKey:"secret",webSearchKey:"",allowWeb:true},
+  collections,settings:{provider:"openai-compatible",baseUrl:"https://model.example/v1",model:"test-model",
+    apiKey:"secret",webSearchKey:""},
   explicitConsent:true,sensitivity:"standard",modelCallLimit:3,
 });
 const candidate=(sectionSlug:string|null="recipes"):DirectResult=>({
@@ -29,7 +29,6 @@ test("MSG-6.C2: bounded import metadata proposal uses ONLY the existing catalog,
     expect(options.skipLocalMemory).toBe(true);
     expect(options.history).toEqual([]);
     expect(options.attachments).toEqual([]);
-    expect(options.settings.allowWeb).toBe(false);
     expect(options.maxRequests).toBe(2);
     expect(options.prompt).toContain("Приготовлю лазанью");
     expect(options.sections).toEqual([{slug:"notes",name:"Заметки"},{slug:"recipes",name:"Рецепты"}]);

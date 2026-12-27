@@ -1,6 +1,6 @@
+import { testModel } from "../../test-support/connection";
 import { DirectChatStore } from "../chat-store";
 import { parseConversation, type ConversationRepository, type SavedConversation } from "../conversations";
-import { defaultDirectPreferences } from "../settings";
 import { onLocalMemorySessionChange, waitForApplicationSession } from "../../local-memory/storage";
 
 jest.mock("../../local-memory/storage",()=>({
@@ -26,8 +26,8 @@ let mockSequence=0;
 jest.mock("expo-crypto",()=>({
   randomUUID:()=> "inbox-ui-"+String(++mockSequence),
 }));
-const settings={...defaultDirectPreferences,
-  model:"test-model",apiKey:"test-key",allowWeb:true,webSearchKey:"test-key"};
+const settings={...testModel,
+  model:"test-model",apiKey:"test-key",webSearchKey:"test-key"};
 const approval={
   conversationId:"",limit:2,label:"Разрешить разбор 2 записей из «Входящих»",
 };
@@ -58,7 +58,6 @@ test("S9-1b: LLM consent card awaits tap; only following turn can expose private
       return {text:"Требуется разрешение",sources:[],requests:1,inboxApproval:result};
     }
     expect(opts.listInboxForTriage).toEqual(expect.any(Function));
-    expect(opts.settings.allowWeb).toBe(false);
     return {text:"Найдены записи для предварительного разбора",sources:[],requests:1};
   });
   const store=new DirectChatStore("guest",storage,runner);
@@ -138,7 +137,6 @@ test("with prompts off the inbox is read once without a tap, and saving still wa
   expect(runner).toHaveBeenCalledTimes(2);
   expect(runner.mock.calls[0][0].listInboxForTriage).toBeUndefined();
   expect(runner.mock.calls[1][0].listInboxForTriage).toEqual(expect.any(Function));
-  expect(runner.mock.calls[1][0].settings.allowWeb).toBe(false);
   store.dispose();
 });
 

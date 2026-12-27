@@ -13,8 +13,7 @@ import { nebulaSpacing } from "../design/nebula/tokens";
 import { NebulaAction } from "../design/nebula/components";
 import { appendNoteAttachments, MAX_ORIGINALS_PER_NOTE } from "./attachments";
 import { readableAttachmentSize } from "./attachmentPresentation";
-import { autoIndexNotePhotos83 } from "./auto-index-note-photos";
-import { mediaKind, type ImportFile } from "./kinds";
+import {  type ImportFile, ORIGINAL_TYPES } from "./kinds";
 
 export function AppendNoteAttachments({ profile, note, disabled, reading, onBusyChange, onDraftChange, onSaved }: {
   profile: string; note: EntityRecord; disabled: boolean; reading?:boolean;
@@ -54,7 +53,7 @@ export function AppendNoteAttachments({ profile, note, disabled, reading, onBusy
     let chosen: ImportFile[] = [];
     try {
       await withNativeInteraction(async () => {
-        const result = await DocumentPicker.getDocumentAsync({ type: ["image/*", "audio/*", "video/*", "text/*", "application/json", "application/pdf"], copyToCacheDirectory: true, multiple: true });
+        const result = await DocumentPicker.getDocumentAsync({ type: ORIGINAL_TYPES, copyToCacheDirectory: true, multiple: true });
         if (!result.canceled) chosen = result.assets.filter((item, index, all) => all.findIndex(other => other.uri === item.uri) === index).map(item => ({ uri: item.uri, name: item.name, mimeType: item.mimeType, size: item.size }));
       });
       if (!alive.current || request !== generation.current) { cleanup(chosen); return; }
@@ -71,22 +70,9 @@ export function AppendNoteAttachments({ profile, note, disabled, reading, onBusy
     try {
       const updated = await appendNoteAttachments(profile, note.id, note.record_version, files, controller.signal);
       if (!alive.current || request!==generation.current) return;
-      // Subscribe the card before any separate visual work can finish later
-      // than a fast text read. The original and user edits are already durable.
       callbacks.current.onSaved(updated);
-      const saved = "Добавлено файлов: "+files.length;
-      setNotice(saved);
+      setNotice("Добавлено файлов: "+files.length);
       discard();
-      if (files.some(file => mediaKind(file)==="image")) {
-        let detail = "";
-        try {
-          const result = await autoIndexNotePhotos83(profile, note.id, controller.signal);
-          if (result.pending || result.failed) detail = "Не все фото готовы к поиску по изображению. Повторите в настройках.";
-        } catch {
-          detail = "Поиск по изображению пока недоступен, оригиналы сохранены.";
-        }
-        if (detail && alive.current && request===generation.current) setNotice(saved+" · "+detail);
-      }
     } catch (e) {
       if (controller.signal.aborted) discard();
       else if (alive.current && request === generation.current) setError(e instanceof MemoryConflictError ? "Запись изменилась. Закройте добавление и откройте запись заново; файлы не добавлены." : memoryErrorMessage(e));

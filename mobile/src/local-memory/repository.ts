@@ -16,9 +16,9 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, correctNote, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, type NoteAccess, correctNote, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
-export type { NoteCardFields } from "./repository/entities";
+export type { NoteCardFields, NoteAccess } from "./repository/entities";
 import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
 import { stageTemporalCandidateWithReview, listTemporalKnowledgeHistory } from "./temporal-store";
 import { listTemporalReviewInbox as readTemporalReviewInbox } from "./temporal-review-inbox";
@@ -189,10 +189,10 @@ export class SqliteMemoryRepository implements MemoryRepository {
   correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
     return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
   }
-  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, allowAgent = false, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
     editor?:{active:()=>boolean;source?:NoteSource}): Promise<EntityRecord> {
     const source=editor?.source;
-    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,allowAgent,writeAttachment,cardFields,
+    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,access,writeAttachment,cardFields,
       editor && {active:editor.active,current:source?async()=>source.id===id && source.version===expectedVersion &&
         this.currentInTransaction([source]):undefined});
   }

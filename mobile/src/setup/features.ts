@@ -15,7 +15,8 @@ export const features={
   backup:feature("Резервное копирование и восстановление","Перенести данные","archive",n=>n.push("MemoryBackup")),
   voice:feature("Голосовой ввод","Общаться голосом","mic",n=>n.push("SettingsDetail",{topic:"voice"})),
   photos:feature("Фотографии и поиск","Искать фотографии","image",n=>n.push("SettingsDetail",{topic:"photos"})),
-  files:feature("Распознавание файлов","Распознавать документы","file-text",n=>n.push("SettingsDetail",{topic:"media"})),
+  files:feature("Чтение фото, аудио и сканов","Читать фото, аудио и сканы","file-text",n=>n.push("SettingsDetail",{topic:"media"})),
+  offline:feature("Для работы офлайн","Работать без интернета","download",n=>n.push("SettingsDetail",{topic:"offline"})),
   telegram:feature("Telegram","Работать с Telegram","send",n=>n.push("TelegramSettings")),
 };
 export type Feature=keyof typeof features;
@@ -24,7 +25,7 @@ export const options:Feature[]=["voice","photos","files","web","telegram"];
 export type SetupPage="welcome"|"overview"|"connect"|"services"|"memory"|"options"|"examples"|"help"|"privacy"|"about"|"local";
 export const pageTitles:Record<SetupPage,string>={
   welcome:"",overview:"Начальная настройка",connect:"Помощник",services:"Выберите сервис",
-  memory:"Память",options:"Возможности",examples:"Примеры",help:"Помощь и примеры",
+  memory:"Для работы офлайн",options:"Возможности",examples:"Примеры",help:"Помощь и примеры",
   privacy:"Конфиденциальность и безопасность",about:"О приложении",local:"На телефоне"
 };
 export function openSetup(n:SetupNav,page:SetupPage,help=false){

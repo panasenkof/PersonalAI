@@ -2,6 +2,7 @@ import type { ChatAttachment } from "../direct-agent/chat-attachments";
 import type { ChatDraft } from "../direct-agent/conversations";
 import type { CameraPhotoDraft83 } from "./vision-chat-camera";
 import type { ImportFile } from "./kinds";
+import type { PickedOriginal } from "./pickChatAttachments";
 
 type Source = { chatId:string; photo:ChatAttachment; originalUri?:string; draftId?:string };
 const same = (a:ChatAttachment,b:ChatAttachment) => a.id === b.id && a.data === b.data && a.mime === b.mime;
@@ -59,10 +60,11 @@ export class ChatNotePhotos {
     return [...this.sources.values()].filter(s=>s.chatId===chatId && s.draftId===draftId).map(s=>s.photo);
   }
 
-  async save(profile:string,chatId:string,draft:ChatDraft):Promise<string> {
+  /** One note with the reviewed text and every chosen original of the message. */
+  async save(profile:string,chatId:string,draft:ChatDraft,documents:PickedOriginal[]=[]):Promise<string> {
     const sources = [...this.sources.values()].filter(s=>s.chatId===chatId && s.draftId===draft.id);
-    if (!draft.photos || !sources.length || draft.photos.count !== sources.length ||
-        draft.photos.originals !== sources.filter(s=>s.originalUri).length || draft.section || draft.newSection)
+    if ((draft.photos?.count ?? 0) !== sources.length || !sources.length && !documents.length ||
+        (draft.photos?.originals ?? 0) !== sources.filter(s=>s.originalUri).length || draft.section || draft.newSection)
       throw new Error("Фото недоступно. Прикрепите его заново или сохраните без фото.");
     const {stageChatImageForNote83,discardCameraPhotoDraft83}:typeof import("./vision-chat-camera") = require("./vision-chat-camera");
     const {saveMediaNote}:typeof import("./attachments") = require("./attachments");
@@ -77,9 +79,14 @@ export class ChatNotePhotos {
         if (!originalUri) temporary.push(uri);
         files.push({uri,name:photo.name,mimeType:photo.mime});
       }
+      for (const original of documents) {
+        const uri = await stageDocument(original,controller.signal);
+        temporary.push(uri);
+        files.push({uri,name:original.name,mimeType:original.mimeType});
+      }
       if (controller.signal.aborted) throw new Error("Сохранение отменено.");
       return await saveMediaNote(profile, {
-        title:draft.title,body:photoNoteBody(draft),files,sensitivity:"standard",
+        title:draft.title,body:photoNoteBody(draft),files,sensitivity:draft.private ? "sensitive" : "standard",
         onReplay: previous=>{
           if (previous.recordStatus !== "active") throw new Error("Такая запись уже в архиве или корзине.");
         },
@@ -88,6 +95,26 @@ export class ChatNotePhotos {
       this.saving.delete(draft.id);
       for (const uri of temporary) discardCameraPhotoDraft83(uri);
     }
+  }
+}
+
+/** The chat keeps only a handle of the file. It must still be the same file. */
+async function stageDocument(original:PickedOriginal,signal:AbortSignal):Promise<string> {
+  const {Directory,File,Paths}:typeof import("expo-file-system") = require("expo-file-system");
+  const {copyAsync}:typeof import("expo-file-system/legacy") = require("expo-file-system/legacy");
+  const directory = new Directory(Paths.cache,"persai-incoming");
+  directory.create({intermediates:true,idempotent:true});
+  const copy = new File(directory,original.id);
+  try {
+    if (copy.exists) copy.delete();
+    await copyAsync({from:original.uri,to:copy.uri});
+    if (signal.aborted) throw new Error("Сохранение отменено.");
+    if (copy.size!==original.size || copy.md5!==original.md5) throw new Error("changed");
+    return copy.uri;
+  } catch (error) {
+    try { if (copy.exists) copy.delete(); } catch { /* Private cache only. */ }
+    if (signal.aborted) throw error;
+    throw new Error("Файл «"+original.name+"» изменился или недоступен. Прикрепите его заново или сохраните только текст.");
   }
 }
 

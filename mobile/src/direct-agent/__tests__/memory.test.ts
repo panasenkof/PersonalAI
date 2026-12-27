@@ -94,6 +94,14 @@ test("a proposal goes into its section; missing built-in sections are created on
   expect(repo.createEntity).toHaveBeenCalledWith(expect.objectContaining({ collection_id: "people", sensitivity: "standard" }));
 });
 
+test("a draft marked private is saved as private in an ordinary section and is not linked to a person", async () => {
+  const repo = fake();
+  await saveApprovedNote("guest", { title: "Анализы", body: "Гемоглобин 140", private: true, person: "Аня" }, repo as unknown as MemoryRepository);
+  expect(repo.createEntity).toHaveBeenCalledTimes(1);
+  expect(repo.createEntity).toHaveBeenCalledWith(expect.objectContaining({ sensitivity: "sensitive",
+    payload: expect.objectContaining({ body: expect.stringContaining("Аня") }) }));
+});
+
 test("documents stay personal and missing legacy destinations stay private", async () => {
   const repo = fake();
   await saveApprovedNote("guest", { title: "Полис", body: "ОСАГО до мая", section: "documents" }, repo as unknown as MemoryRepository);

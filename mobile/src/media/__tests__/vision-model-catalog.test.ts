@@ -6,10 +6,8 @@ const sha = "b".repeat(64);
 const entry = { type: "file", path: model.filename, lfs: { oid: sha, size: 388000000 } };
 
 describe("vision model catalogue #83.2", () => {
-  test("no text-only models and no deceptive accuracy label", () => {
-    expect(VISION_MODELS).toHaveLength(3);
-    expect(new Set(VISION_MODELS.map(m => m.id)).size).toBe(3);
-    expect(VISION_MODELS.every(m => m.modalities.includes("image"))).toBe(true);
+  test("one photo model, the original one", () => {
+    expect(VISION_MODELS.map(m => m.id)).toEqual(["eg2-vision-440"]);
     expect(getVisionModel("missing")).toBeUndefined();
   });
   test("download is pinned to immutable revision and official file", () => {

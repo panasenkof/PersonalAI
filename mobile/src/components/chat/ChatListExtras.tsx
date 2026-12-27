@@ -7,6 +7,7 @@ import { MAX_NOTE_BODY_CHARS, validDate } from "../../direct-agent/fact-tool";
 import { ChatAttachmentList } from "../../media/ChatAttachmentList";
 import type { ChatAttachment } from "../../direct-agent/chat-attachments";
 import type { ChatDraft, DraftField } from "../../direct-agent/conversations";
+import { PrivateSwitch } from "../PrivateSwitch";
 import { NebulaAction } from "../../design/nebula/components";
 import { NebulaHomeArtwork } from "../../design/nebula/NebulaHomeArtwork";
 import { nebulaSpacing, nebulaTouch } from "../../design/nebula/tokens";
@@ -45,14 +46,14 @@ type DraftActions = {
   t: ReturnType<typeof useTheme>;
   photosFor: (draftId:string) => ChatAttachment[];
   originals?: (draft:ChatDraft)=>{id:string;name:string}[];
-  onImport?: (draft?:ChatDraft,ids?:string[])=>void;
-  onApprove: (draft: ChatDraft, includePhotos?:boolean) => void;
+  onApprove: (draft: ChatDraft, includeOriginals?:boolean, documentIds?:string[]) => void;
+  onPrivate: (id: string, value: boolean) => void;
   onDismiss: (draft: ChatDraft) => void;
   onChange: (id: string, field: DraftField, value: string) => void;
   onEdit?: (id: string) => void;
 };
 
-function DraftCard({ draft, savingDraft, draftError, t, photosFor, originals, onImport, onApprove, onDismiss, onChange, onEdit }: DraftActions & {draft: ChatDraft}) {
+function DraftCard({ draft, savingDraft, draftError, t, photosFor, originals, onApprove, onPrivate, onDismiss, onChange, onEdit }: DraftActions & {draft: ChatDraft}) {
   const field = { color: t.text, fontSize: 16, minHeight: nebulaTouch.minimum, padding: 12,
     backgroundColor: t.soft, borderRadius: 12 };
   const disabled = Boolean(savingDraft);
@@ -62,24 +63,22 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, originals, on
   const available = photos ? photosFor(draft.id) : [];
   const missing = photos && available.length !== photos.count;
   const files=draft.textSource ? originals?.(draft) || [] : [];
-  const linked=files.length>0;
-  const [checked,setChecked]=useState<string[]>([]);
-  const selected=files.filter(f=>checked.includes(f.id));
-  const multiple=files.length>1;
+  const [unchecked,setUnchecked]=useState<string[]>([]);
+  const selected=files.filter(f=>!unchecked.includes(f.id));
+  // Only a draft restored from an old chat can carry a destination.
+  const protectedSection = draft.section === "documents" || Boolean(draft.newSection && !draft.section);
+  const originalsLabel = photos && selected.length ? "Сохранить с файлами" : photos ? "Сохранить с фото" : selected.length > 1 ? "Сохранить с файлами" : "Сохранить с файлом";
   const details = <>
-    {draft.textSource ? <Text style={{color:t.muted}}>{linked
-      ? multiple ? "Какие оригиналы добавить в заметку?" : "Исходный файл можно добавить при импорте. Проверьте заметку перед сохранением."
-      : "Исходный файл не прикреплён. При выборе файла для отдельной записи этот черновик останется в чате."}</Text> : null}
-    {multiple ? files.map(({id,name},index)=>{
-      const label=(index+1)+" · "+name;
-      const chosen=checked.includes(id);
-      return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={label}
+    {files.map(({id,name})=>{
+      const chosen=!unchecked.includes(id);
+      return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={"Сохранить файл "+name}
         accessibilityState={{checked:chosen}} disabled={disabled}
         style={{minHeight:48,justifyContent:"center"}}
-        onPress={()=>setChecked(prev=>prev.includes(id)?prev.filter(key=>key!==id):[...prev,id])}>
-        <Text style={{color:t.text,fontSize:16}}>{chosen ? "☑ " : "□ "}{label}</Text>
+        onPress={()=>setUnchecked(prev=>chosen?[...prev,id]:prev.filter(key=>key!==id))}>
+        <Text style={{color:t.text,fontSize:16}}>{chosen ? "☑ " : "□ "}{name}</Text>
       </Pressable>;
-    }) : null}
+    })}
+    {draft.textSource && !files.length ? <Text style={{color:t.muted}}>Сохранится только текст. Чтобы сохранить и файл, прикрепите его к сообщению заново.</Text> : null}
     {photos ? <>
       {missing ? <Text accessibilityRole="alert" style={{color:t.err}}>
         Фото недоступно. Чтобы сохранить с фото, прикрепите его заново.
@@ -90,26 +89,24 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, originals, on
           photos.count>photos.originals ? "Копий из чата — "+(photos.count-photos.originals) : "",
         ].filter(Boolean).join(" · ")}</Text>
       </>}
-      {(draft.person || draft.date || draft.kind && draft.kind!=="note") ?
-        <Text style={{color:t.muted}}>С фото получится одна заметка. Имя и дата войдут в текст без отдельных связей.</Text> : null}
     </> : null}
+    {(photos || selected.length) && (draft.person || draft.date) ?
+      <Text style={{color:t.muted}}>С файлами получится одна заметка. Имя и дата войдут в текст без отдельных связей.</Text> : null}
     {invalidDate ? <Text accessibilityRole="alert" style={{color:t.err}}>Укажите существующую дату в формате ГГГГ-ММ-ДД или очистите поле.</Text> : null}
     {review ? <Text style={{color:t.accent}}>Текст изменился. Проверьте {draft.reviewDate && draft.reviewPerson ? "дату и имя" : draft.reviewDate ? "дату" : "имя"} в редакторе.</Text> : null}
     {onEdit && (draft.person || draft.date) ? <Text style={{ color: t.muted, fontSize: 13 }}>{[
       draft.person && (photos ? "Имя в тексте: " : draft.kind === "person" ? "Имя: " : "Связать с записью о человеке: ") + draft.person,
       draft.date && (invalidDate ? draft.date : new Date(draft.date + "T00:00:00").toLocaleDateString()),
     ].filter(Boolean).join(" · ")}</Text> : null}
-    <Text style={{ color: t.muted, fontSize: 13, lineHeight: 18 }}>
-      {draft.section === "documents" || (draft.newSection && !draft.section) ? "Только на телефоне." :
-        "На телефоне. Модель получит текст только при разрешённом доступе."}
-    </Text>
+    <PrivateSwitch value={Boolean(draft.private) || protectedSection} disabled={disabled || protectedSection}
+      onChange={value=>onPrivate(draft.id,value)} />
   </>;
   const cannotSave=disabled || review || invalidDate || !(draft.title.trim() || draft.body.trim());
   const save = savingDraft===draft.id ? <NebulaAction disabled label="Сохранение…" onPress={()=>{}} /> :
-    photos ? <>
-      <NebulaAction variant="primary" icon="image" label="Сохранить с фото"
-        disabled={cannotSave || Boolean(missing)} onPress={()=>onApprove(draft,true)} />
-      <NebulaAction label="Только текст" accessibilityLabel="Сохранить только текст без фото"
+    photos || selected.length ? <>
+      <NebulaAction variant="primary" icon={photos ? "image" : "file-text"} label={originalsLabel}
+        disabled={cannotSave || Boolean(missing)} onPress={()=>onApprove(draft,true,selected.map(f=>f.id))} />
+      <NebulaAction label="Только текст" accessibilityLabel="Сохранить только текст без файлов"
         disabled={cannotSave} onPress={()=>onApprove(draft,false)} />
     </> : <NebulaAction variant="primary" label={draft.textSource?"Сохранить текст":"Сохранить"} disabled={cannotSave} onPress={()=>onApprove(draft)} />;
   return <View testID="chat-draft-card" style={onEdit ? { backgroundColor: t.panel, borderWidth: 1, borderColor: t.accent,
@@ -149,9 +146,6 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, originals, on
     {draftError?.id === draft.id ? <Text accessibilityRole="alert" style={{ color: t.err }}>{draftError.message}</Text> : null}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: nebulaSpacing.xs }}>
       {save}
-      {draft.textSource && onImport ? <NebulaAction label={multiple?"Проверить выбранные оригиналы":linked?"Импортировать с оригиналом":"Выбрать файл для отдельной записи"} icon="file-plus"
-        disabled={disabled || review || invalidDate || (multiple && !selected.length)}
-        onPress={()=>multiple ? onImport(draft,selected.map(f=>f.id)) : onImport(linked ? draft : undefined)} /> : null}
       <NebulaAction label="Отмена" accessibilityLabel="Отменить сохранение" disabled={disabled} onPress={() => onDismiss(draft)} />
     </View>
   </View>;

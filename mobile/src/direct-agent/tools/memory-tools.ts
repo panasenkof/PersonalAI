@@ -361,6 +361,7 @@ export function memoryTools(
         found.forEach(turn.trackNote);
         const labels=usedNotes(found,"assistant").map(rememberSource);
         found.forEach(admitNoteHandle);
+        found.forEach(n=>{ if (n.photos) turn.photoNotes.add(n.id); });
         found.forEach(edits.searched);
         web.addNotes(found);
         searched.add(key); // Only a completed lookup, including an empty one, exhausts a query.

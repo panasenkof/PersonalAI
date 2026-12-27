@@ -161,7 +161,7 @@ export function VoiceInput({ trial,value, onChange, disabled = false, onError, o
     if (voice.error) { onError(voice.error); return; }
     if (selectedEngine === "whisper" && whisper.state !== "ready") {
       if (whisper.state === "downloading") onError(`Модель Whisper ещё скачивается (${whisper.progress}%). Дождитесь завершения.`);
-      else suggestSetup(whisper.state === "unsupported" ? "Whisper недоступен на этом телефоне." : "Скачайте модель Whisper для диктовки на телефоне.");
+      else suggestSetup(whisper.state === "unsupported" ? "Whisper недоступен на этом телефоне." : "Скачайте «Речь, Whisper» для диктовки на телефоне.");
       return;
     }
     const token = ++generation.current;

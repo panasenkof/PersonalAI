@@ -1,9 +1,10 @@
+import { testModel } from "../../test-support/connection";
 import { DEEPSEEK_FETCH_URL, DEEPSEEK_SEARCH_URL, fetchWebContext } from "../web-search";
 import { runDirectAgent } from "../engine";
-import { defaultDirectPreferences, searchKeyOf } from "../settings";
+import { searchKeyOf } from "../settings";
 
-const deepseek = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro",
-  apiKey: "sk-connection-key", webSearchKey: "", allowWeb: true, searchProvider: "deepseek" as const, searchKeys: {} };
+const deepseek = { ...testModel, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "deepseek-v4-pro",
+  apiKey: "sk-connection-key", webSearchKey: "", searchProvider: "deepseek" as const, searchKeys: {} };
 const json = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => data, text: async () => JSON.stringify(data) });
 const results = { results: [
   { title: "Курс ЦБ", url: "https://cbr.example/rates", summary: "Официальный курс доллара на 17 октября — 81,2 ₽.", date: "2026-10-17T00:00:00Z" },

@@ -6,9 +6,8 @@ export type WebContext = { context: string; sources: string[] };
 type SearchResult = { title?: string; url?: string; description?: string };
 const safe = (value: unknown, limit: number) => typeof value === "string" ? value.slice(0, limit) : "";
 
-/** Without an explicit choice OpenAI uses its built-in search, others Tavily. */
-export const searchProviderOf = (settings: Pick<DirectAgentSettings, "searchProvider" | "provider">): SearchProvider =>
-  settings.searchProvider || (settings.provider === "openai" ? "builtin" : "tavily");
+export const searchProviderOf = (settings: Pick<DirectAgentSettings, "searchProvider">): SearchProvider =>
+  settings.searchProvider || "tavily";
 
 export const YANDEX_SEARCH_URL = "https://searchapi.api.cloud.yandex.net/v2/web/search";
 /** DeepSeek Search & Fetch API (api-docs.deepseek.com/guides/search): billed per
@@ -95,10 +94,8 @@ export function yandexHttpError(status: number, detail: { code?: string; message
 export async function fetchWebContext(
   prompt: string, settings: DirectAgentSettings, transport: typeof fetch, signal?: AbortSignal,
 ): Promise<WebContext> {
-  if (!settings.allowWeb) return { context: "", sources: [] };
   if (signal?.aborted) throw new Error("Запрос остановлен");
   const provider = searchProviderOf(settings);
-  if (provider === "builtin") return { context: "", sources: [] };
   const key = searchKeyOf(settings, provider);
   const secrets = [key];
   let results: SearchResult[];

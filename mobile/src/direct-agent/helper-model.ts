@@ -44,7 +44,7 @@ export async function askHelperModel(settings: DirectAgentSettings, instructions
           ...(choice.deepseek ? { thinking: { type: "disabled" }, response_format: { type: "json_object" } } : {}) };
     const request = { settings, transport: options.transport, signal: options.signal, prompt: "", history: [], lookup: async () => [], propose: () => {},
       timeouts: options.timeouts || REASONING_TIMEOUTS, diagnostic: options.diagnostic } as unknown as DirectAgentOptions;
-    const data = await requestModel(request, url, headers, payload, anthropic ? "anthropic" : "chat", true) as any;
+    const data = await requestModel(request, url, headers, payload, anthropic ? "anthropic" : "chat") as any;
     return anthropic
       ? { text: Array.isArray(data?.content) ? data.content.filter((b: any) => b?.type === "text").map((b: any) => String(b.text)).join("\n") : "",
           reasoning: "", cut: data?.stop_reason === "max_tokens" }

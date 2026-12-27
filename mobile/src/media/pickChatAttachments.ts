@@ -8,7 +8,9 @@ import { File, FileMode } from 'expo-file-system';
 import { extractPdfPages, pdfCoverageMessage } from './pdf-pages';
 import { readPdfTextWindows } from './pdf-window-reader';
 import { readUtf8SourceSlices } from './document-chunks';
-import { getWhisperStatus, initWhisper, transcribeAudioFile } from './whisper';
+import { readFile, type FileReading } from './extract';
+import { readerLabel } from './producers';
+import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from '../direct-agent/transfer-prompts';
 import { localMemorySessionUnlocked } from '../local-memory/storage';
 import { withNativeInteraction } from '../security/native-interaction';
 import { chatAttachmentAdmissionIssue, checkedChatAttachments, MAX_CHAT_FILE_BYTES, MAX_CHAT_IMAGE_SOURCE_BYTES, MAX_CHAT_FILES, MAX_CHAT_TEXT_CHARS, type ChatAttachment } from '../direct-agent/chat-attachments';
@@ -28,12 +30,11 @@ export function safeChatFileFailure(error:unknown):string {
   const message=error instanceof Error ? error.message : "";
   // Only fixed human-readable phrases reach the UI. Never leak a provider URI,
   // a local cache path or an arbitrary native exception.
-  // The format list itself mentions Whisper, PDF and UTF-8.
   if (message.startsWith("В чат можно прикрепить")) return "Формат файла не поддерживается в чате.";
-  if (message.includes("Whisper") || message.includes("Модель распознавания")) return "Для аудио скачайте локальную модель Whisper в настройках голосового ввода.";
+  if (message.includes("Для работы офлайн") || message.startsWith("Google на телефоне")) return message;
   if (message.includes("20 МБ")) return "Аудиофайл превышает 20 МБ.";
   if (message.includes("Нет распознанной речи")) return "В аудио не удалось распознать речь.";
-  if (message.includes("Текст записи превышает")) return "Расшифровка превышает временный лимит чата 24 000 символов, а не предел выбранной ИИ-модели. Расшифровка не добавлена.";
+  if (message.includes("Текст записи превышает")) return "Расшифровка длиннее 60 000 символов. Она не обрезана и не добавлена, разделите запись.";
   if (message.includes("Длительность записи")) return "Запись длиннее 20 минут или длительность неизвестна.";
   if (message.includes("не удалось прочитать аудиофайл")) return "Не удалось прочитать аудио или кодек не поддерживается.";
   if (message.includes("не является PDF")) return "Файл не является настоящим PDF.";
@@ -84,7 +85,7 @@ async function stageContent(uri:string, copy:File, max:number, reason:string, ch
 /** A bad file must not discard the other selections. Lock and abort cancel
  * the entire pick. No file is sent until the user sends the message. */
 export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudioPreparing?:()=>void,
-  category:ChatFileCategory="all",existing:ChatAttachment[]=[]):Promise<ChatFilePickResult> {
+  category:ChatFileCategory="all",existing:ChatAttachment[]=[],profile=""):Promise<ChatFilePickResult> {
   let assets: DocumentPicker.DocumentPickerAsset[] = [];
   const keepGrant=Platform.OS==="android" && Boolean(FileSystem.cacheDirectory);
   const originals:PickedOriginal[]=[];
@@ -128,7 +129,7 @@ export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudio
           await stageContent(asset.uri,copy,max,reasonTooLarge,check);
           check();
         }
-        const [file]=await readChatAttachments([copy ? {...asset,uri:copy.uri} : asset],signal,true);
+        const [file]=await readChatAttachments([copy ? {...asset,uri:copy.uri} : asset],signal,profile);
         check();
         const reason=chatAttachmentAdmissionIssue([...existing,...files],file);
         if(reason) { failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),reason}); continue; }
@@ -192,7 +193,7 @@ async function prepareChatPhoto(uri:string, size:number, signal:AbortSignal):Pro
 }
 
 /** Read already-owned local files; the caller owns their cleanup. Shared by picker and Android Share. */
-export async function readChatAttachments(assets: Array<{uri:string; name:string; mimeType?:string|null}>, signal: AbortSignal, allowLocalAudio=false): Promise<ChatAttachment[]> {
+export async function readChatAttachments(assets: Array<{uri:string; name:string; mimeType?:string|null}>, signal: AbortSignal, profile: string): Promise<ChatAttachment[]> {
   const check = () => { if (signal.aborted || !localMemorySessionUnlocked()) throw new Error('Выбор файлов прерван.'); };
   check();
     if (assets.length > MAX_CHAT_FILES) throw new Error('К сообщению можно прикрепить до 3 файлов.');
@@ -204,8 +205,6 @@ export async function readChatAttachments(assets: Array<{uri:string; name:string
       const {kind,mime} = chatFileFormat(asset);
       if (!size || (kind === 'image' && size > MAX_CHAT_IMAGE_SOURCE_BYTES))
         throw new Error('Фото для чата должно быть непустым и не больше 80 МБ.');
-      if (kind === 'audio' && !allowLocalAudio)
-        throw new Error('Аудио из Android Share нельзя распознавать автоматически. Выберите файл в чате после открытия PersAI.');
       if (kind === 'audio' && size > 20*1024*1024)
         throw new Error('Аудиофайл превышает 20 МБ. Оригинал можно сохранить в память.');
       if (kind === 'pdf' && size > MAX_CHAT_FILE_BYTES)
@@ -218,8 +217,8 @@ export async function readChatAttachments(assets: Array<{uri:string; name:string
       try {
         check();
         const data = kind === 'pdf'
-          ? await pdfChatText(asset.uri, asset.name, signal)
-          : kind === 'audio' ? await localAudioChatText(asset.uri, signal)
+          ? await pdfChatText(profile, asset.uri, asset.name, signal)
+          : kind === 'audio' ? await audioChatText(profile, asset, signal)
           : kind === 'text' && size > 96000 ? await largeUtf8ChatText(prepared.uri, check)
           : await FileSystem.readAsStringAsync(prepared.uri, {encoding:kind === 'image' ? FileSystem.EncodingType.Base64 : FileSystem.EncodingType.UTF8});
         check();
@@ -250,27 +249,24 @@ async function largeUtf8ChatText(uri:string,check:()=>void):Promise<string>{
   return parts.join("");
 }
 
-/** Audio is decoded and transcribed only on the phone after explicit file selection.
- * No network, no original file in a chat snapshot, no inferred timestamps.
- * Android Share does not call this path without its own opt-in flow.
- */
-async function localAudioChatText(uri:string, signal:AbortSignal):Promise<string> {
+/** The one reading setting. Before Send the owner has not agreed to show this
+ * file to anyone, so with questions on the phone reads it. */
+async function readForChat(profile:string, file:{uri:string;name:string;mimeType?:string|null}, kind:TransferKind, signal:AbortSignal):Promise<FileReading> {
+  await loadTransferPrompts(profile);
+  return readFile(profile,file,signal,async()=>localMemorySessionUnlocked() && !needsTransferPrompt(profile,kind));
+}
+async function audioChatText(profile:string, file:{uri:string;name:string;mimeType?:string|null}, signal:AbortSignal):Promise<string> {
+  const read=await readForChat(profile,file,"audio",signal);
   if (signal.aborted || !localMemorySessionUnlocked())throw new Error('Выбор файлов прерван.');
-  await initWhisper();
-  if (signal.aborted || !localMemorySessionUnlocked())throw new Error('Выбор файлов прерван.');
-  if (getWhisperStatus().state!=='ready')throw new Error('Модель распознавания Whisper не скачана. Скачайте её в настройках.');
-  const recognized=await transcribeAudioFile(uri,signal);
-  if (signal.aborted || !localMemorySessionUnlocked())throw new Error('Выбор файлов прерван.');
-  if (!recognized.trim())throw new Error('Нет распознанной речи.');
-  const text='Локальная расшифровка Whisper. Возможны ошибки распознавания. Оригинальное аудио не отправляется модели.\n\n'+recognized;
-  if (text.length>24_000)throw new Error('Текст записи превышает 24 000 символов для чата. Разделите аудио на части.');
+  const text='Расшифровка речи из аудиофайла ('+readerLabel(read.producer)+'). Возможны ошибки распознавания.\n\n'+read.text;
+  if (text.length>MAX_CHAT_TEXT_CHARS)throw new Error('doc_text_memory_bound');
   return text;
 }
 
 /** A PDF is sent only as explicit extracted text. The original file is NEVER
  * embedded in a chat block and the user must still press Send.
  */
-async function pdfChatText(uri: string, name: string, signal: AbortSignal): Promise<string> {
+async function pdfChatText(profile: string, uri: string, name: string, signal: AbortSignal): Promise<string> {
   const file = new File(uri);
   const handle = file.open(FileMode.ReadOnly);
   try {
@@ -282,10 +278,18 @@ async function pdfChatText(uri: string, name: string, signal: AbortSignal): Prom
   const check=()=>{if(signal.aborted || !localMemorySessionUnlocked())throw new Error('Выбор файлов прерван.');};
   try {
     // Fast legacy path remains unchanged for small PDFs.
-    const pages = await extractPdfPages({uri,name,mimeType:'application/pdf'},signal);
+    const file = {uri,name,mimeType:'application/pdf'};
+    const layer = await extractPdfPages(file,signal).catch(error => {
+      if (!String((error as Error)?.message).includes("текстовый слой")) throw error;
+    });
     check();
-    const text = 'Только извлечённый текст PDF. Исходный файл в модель не отправляется.\n' +
-      pdfCoverageMessage(pages) + '\n\n' + pages.text;
+    // A scan, or a document with scanned pages, is read like a photo.
+    const read = layer && !layer.missingPages.length ? undefined :
+      await readForChat(profile,file,"document",signal).catch(error => { if (!layer) throw error; });
+    check();
+    const pages = read?.pdfCoverage ?? layer;
+    const text = (read ? 'Текст PDF, сканы распознаны ('+readerLabel(read.producer)+'), возможны ошибки.\n' : 'Текст PDF.\n') +
+      (pages ? pdfCoverageMessage(pages, read ? "result" : "text-layer") + '\n\n' : '') + (read ?? layer)!.text;
     if(text.length>MAX_CHAT_TEXT_CHARS)throw new Error("doc_text_memory_bound");
     return text;
   } catch(error){
@@ -333,5 +337,5 @@ export function chatFileFormat(asset: {name:string; mimeType?:string|null}): {ki
   if(audioExts.includes(ext || '') || formats.audio.includes(declared))return {kind:'audio',mime:declared||'audio/mpeg'};
   if (formats.photo.includes(mime)) return {kind:'image',mime};
   if (mime.startsWith('text/') || mime==='application/json' || ['txt','md','csv','json','log','srt','vtt'].includes(ext || '')) return {kind:'text',mime:'text/plain'};
-  throw new Error('В чат можно прикрепить фото JPEG/PNG/WebP, текст UTF-8, PDF с текстовым слоем или аудио через локальный Whisper. Видео пока доступно в памяти.');
+  throw new Error('В чат можно прикрепить фото JPEG/PNG/WebP, текст UTF-8, PDF или аудио. Видео пока доступно в памяти.');
 }
