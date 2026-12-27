@@ -36,6 +36,16 @@ export async function termsAccess(profile:string,c:DirectConnection){
   return state.enabled && await SecureStore.getItemAsync(termsGrantKey(profile))===recipient(c);
 }
 
+/** Will the background request run for this profile? Without it nobody can keep
+ * a hidden title up to date, so the owner sees the title in the text. */
+export async function indexTermsAvailable(profile: string): Promise<boolean> {
+  try {
+    const {connections,activeId} = await loadDirectConnections(profile);
+    const active = connections.find(c => c.id === activeId);
+    return canEnrich(active) && await termsAccess(profile, active);
+  } catch { return false; }
+}
+
 export async function setIndexTermsEnabled(enabled: boolean, profile?: string, target?:DirectConnection): Promise<void> {
   current?.abort();
   if(profile){

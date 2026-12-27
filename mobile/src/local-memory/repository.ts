@@ -16,10 +16,10 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, type NoteAccess, correctNote, type NoteCorrection, setEntityStatus, revisions, setEntityKind, aliases, setAliases, entitiesByAlias, type NoteCardFields } from "./repository/entities";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, type NoteAccess, correctNote, type NoteCorrection, setEntityStatus, revisions, aliases, setAliases, entitiesByAlias } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
-export type { NoteCardFields, NoteAccess } from "./repository/entities";
-import { observation, observations, createObservation, reviseObservation, linkEntities, relationsForEntity } from "./repository/observations";
+export type { NoteAccess } from "./repository/entities";
+import { observation, observations, createObservation, reviseObservation, linkToPerson } from "./repository/observations";
 import { stageTemporalCandidateWithReview, listTemporalKnowledgeHistory } from "./temporal-store";
 import { listTemporalReviewInbox as readTemporalReviewInbox } from "./temporal-review-inbox";
 import { decideTemporalReview, undoTemporalReview } from "./temporal-decisions";
@@ -37,7 +37,7 @@ import { MIN_SIMILARITY, VECTOR_DIM, cosine, embeddingHash, embeddingText, fromB
 import { type ImageVectorHit, attachmentImageMatches, saveAttachmentImageVector } from "./attachment-vectors";
 import type {
   CollectionRecord, EntityRecord, MemoryHit, MemoryPage, MemoryRepository, NewEntity, NewObservation,
-  ObservationRecord, RelationRecord, RevisionRecord, RecordSensitivity,
+  ObservationRecord, RevisionRecord, RecordSensitivity,
 } from "./types";
 import { MemoryAccessError, MemoryConflictError } from "./types";
 import { CURRENT_MODEL_TERMS, AUTO_SEARCH_VERSION, enrichable, type EnrichmentSnapshot, type SearchMetadataSuggestion } from "./enrichment-policy";
@@ -94,7 +94,7 @@ export class SqliteMemoryRepository implements MemoryRepository {
    * optional person/alias/link and both indexes. No nested BEGIN on SQLite. */
   async commitDraft(
     key: { id:string; digest:string } | undefined,
-    write: (db:Pick<MemoryRepository,"listCollections"|"entitiesByAlias"|"createEntity"|"setAliases"|"linkEntities">)=>Promise<string>,
+    write: (db:Pick<MemoryRepository,"listCollections"|"entitiesByAlias"|"createEntity"|"aliases"|"setAliases"|"linkToPerson">)=>Promise<string>,
   ):Promise<string> {
     let result!:string;
     await withUnlockedTransaction(this.db, async tx=>{
@@ -114,10 +114,11 @@ export class SqliteMemoryRepository implements MemoryRepository {
           const approval=primary ? key : undefined;
           primary=false;
           return insertEntity(tx,approval ? {...item,payload:{...item.payload,approval_digest:approval.digest}} : item,
-            undefined,undefined,approval?.id);
+            undefined,approval?.id);
         },
+        aliases:id=>aliases(tx,id),
         setAliases:(id,names)=>writeAliases(tx,id,names),
-        linkEntities:(from,to,kind)=>linkEntities(tx,from,to,kind,id=>entity(tx,id)),
+        linkToPerson:(note,person)=>linkToPerson(tx,note,person,id=>entity(tx,id)),
       });
       if (key && result!==key.id) throw new MemoryConflictError("draft_not_committed");
     });
@@ -183,16 +184,16 @@ export class SqliteMemoryRepository implements MemoryRepository {
   entities(options: { collection_id?: string; domain?: string; kind?: MemoryKind; limit?: number; offset?: number } = {}): Promise<MemoryPage<EntityRecord>> {
     return entities(this.db,options);
   }
-  createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
-    return createEntity(this.db,item,writeAttachment,cardFields);
+  createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>): Promise<EntityRecord> {
+    return createEntity(this.db,item,writeAttachment);
   }
   correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
     return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
   }
-  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+  reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>,
     editor?:{active:()=>boolean;source?:NoteSource}): Promise<EntityRecord> {
     const source=editor?.source;
-    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,access,writeAttachment,cardFields,
+    return reviseEntity(this.db,id,expectedVersion,payload,reason,collectionId,access,writeAttachment,
       editor && {active:editor.active,current:source?async()=>source.id===id && source.version===expectedVersion &&
         this.currentInTransaction([source]):undefined});
   }
@@ -251,15 +252,11 @@ export class SqliteMemoryRepository implements MemoryRepository {
   }) {
     return findCurrentRelativeConversationPaths(this.db,query);
   }
-  linkEntities(sourceId: string, targetId: string, kind: string): Promise<RelationRecord> {
-    return linkEntities(this.db, sourceId, targetId, kind, id => this.entity(id));
+  linkToPerson(noteId: string, personId: string): Promise<void> {
+    return linkToPerson(this.db, noteId, personId, id => this.entity(id));
   }
-  relationsForEntity(id: string): Promise<RelationRecord[]> { return relationsForEntity(this.db, id, key => this.entity(key)); }
 
   revisions(type: "entity"|"observation", id: string): Promise<RevisionRecord[]> { return revisions(this.db,type,id); }
-  setEntityKind(id: string, expectedVersion: number, kind: MemoryKind): Promise<EntityRecord> {
-    return setEntityKind(this.db,id,expectedVersion,kind);
-  }
   aliases(entityId: string): Promise<string[]> { return aliases(this.db,entityId); }
   setAliases(entityId: string, names: string[]): Promise<string[]> { return setAliases(this.db,entityId,names); }
   entitiesByAlias(name: string,kind?: MemoryKind): Promise<EntityRecord[]> { return entitiesByAlias(this.db,name,kind); }

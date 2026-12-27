@@ -3,7 +3,7 @@
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
-import { MAX_NOTE_TITLE_CHARS } from "../note-limits";
+import { MAX_ALIAS_CHARS, MAX_NOTE_TITLE_CHARS } from "../note-limits";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
 import type { MemoryKind } from "../search-index";
@@ -11,7 +11,6 @@ import { ftsPhrase } from "../query";
 import { changeNotes } from "../note-actions";
 import { observation } from "./observations";
 import { clone, safeReason, validPayload } from "./record-core";
-import { checkedTerms, replaceIndexTerms } from "./index-terms";
 import { now, uid, TEXT, type SQL, type Row } from "./shared";
 import { MemoryAccessError, MemoryConflictError, type CollectionRecord, type EntityRecord, type MemoryPage, type NewEntity, type RevisionRecord, type RecordSensitivity } from "../types";
 
@@ -36,16 +35,12 @@ function checkedKind(kind: unknown): MemoryKind {
   if (!isMemoryKind(kind)) throw new Error("invalid_memory_kind");
   return kind;
 }
-/** User-authored names and search words are durable card data, NOT a derived index.
- * Save them in the same SQLCipher transaction and revision as the edited record. */
-export type NoteCardFields = { kind: MemoryKind; aliases: string[]; userTerms: string[] };
-/** One validation contract for the card editor and standalone name writer. */
 function prepareAliases(aliases: string[]): Map<string, string> {
   const names = new Map<string, string>();
   for (const raw of aliases) {
     const alias = String(raw).replace(/\s+/g, " ").trim();
     if (!alias) continue;
-    if (alias.length > 80) throw new Error("invalid_memory_alias");
+    if (alias.length > MAX_ALIAS_CHARS) throw new Error("invalid_memory_alias");
     const normalized = normalizeAlias(alias);
     if (!names.has(normalized)) names.set(normalized, alias);
   }
@@ -59,13 +54,6 @@ async function replaceAliases(tx: SQL, entityId: string, names: ReadonlyMap<stri
   for (const [normalized, alias] of names) {
     await tx.runAsync("INSERT INTO memory_aliases(entity_id,alias,normalized) VALUES (?,?,?)", [entityId, alias, normalized]);
   }
-}
-function prepareNoteCard(fields: NoteCardFields) {
-  return { kind: checkedKind(fields.kind), names: prepareAliases(fields.aliases), words: checkedTerms(fields.userTerms) };
-}
-async function writeNoteCardFields(db: SQL, entityId: string, fields: ReturnType<typeof prepareNoteCard>, timestamp: string) {
-  await replaceAliases(db, entityId, fields.names);
-  await replaceIndexTerms(db, entityId, fields.words, "user", timestamp);
 }
 export async function entity(db: SQL, id: string): Promise<EntityRecord | null> {
     const row = await db.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id = ?", [id]);
@@ -85,22 +73,21 @@ export async function entities(db: SQL, options: { collection_id?: string; domai
     return page(rows.map(entityFrom), limit, offset);
   }
 
-export async function createEntity(db: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields): Promise<EntityRecord> {
+export async function createEntity(db: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>): Promise<EntityRecord> {
     let saved!: EntityRecord;
     await withUnlockedTransaction(db, async tx => {
-      saved = await insertEntity(tx, item, writeAttachment, cardFields);
+      saved = await insertEntity(tx, item, writeAttachment);
     });
     return saved;
 }
 
 /** Shared insert for owners of an existing SQLCipher transaction. */
-export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields, id = uid()): Promise<EntityRecord> {
-    const card = cardFields ? prepareNoteCard(cardFields) : null;
+export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, id = uid()): Promise<EntityRecord> {
     const collection = await tx.getFirstAsync<Row>(
       "SELECT id, slug FROM memory_collections WHERE id = ?", [item.collection_id],
     );
     if (!collection) throw new MemoryAccessError("collection_not_found");
-    const kind = card?.kind ?? (item.kind === undefined ? defaultKind(TEXT(collection.slug)) : checkedKind(item.kind));
+    const kind = item.kind === undefined ? defaultKind(TEXT(collection.slug)) : checkedKind(item.kind);
     const timestamp = now();
     const payload = clone(item.payload);
     const record: EntityRecord = {
@@ -121,21 +108,21 @@ export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (
         record.source_kind, record.source_ref, record.valid_from, null, timestamp, timestamp, 1, kind],
     );
     if (writeAttachment) await writeAttachment(tx, id);
-    if (card) await writeNoteCardFields(tx, id, card, timestamp);
     await indexEntity(tx, id, timestamp);
     return record;
   }
 
 export type NoteCorrection={id:string;version:number;collectionId:string} & (
-  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string;title?:TitleChange} |
-  {title:TitleChange} |
+  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string;title?:TitleChange;alias?:string} |
+  {title:TitleChange;alias?:string} |
+  {alias:string} |
   {undoRevision:string}
 );
 export type TitleChange={before:string;after:string};
 const passageFields=["startChar","endChar","original","replacement","left","right"];
 const correctionReason="Исправлен фрагмент заметки";
 
-type Corrected={payload:Record<string,unknown>;title:string|null};
+type Corrected={payload:Record<string,unknown>;title:string|null;addAlias?:string;dropAlias?:string};
 // Some notes also keep the title inside the payload. Both copies move together.
 function withTitle(payload:Record<string,unknown>,title:string|null){
   return typeof payload.title==="string" && title!==null?{...payload,title}:payload;
@@ -161,10 +148,15 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
        JSON.stringify({...prior.payload,body,...(typeof prior.payload.title==="string"?{title:before.payload.title}:{})})!==
          JSON.stringify(before.payload))
       throw new MemoryConflictError("stale_memory_version");
-    return {payload:prior.payload,title:prior.title??null};
+    return {payload:prior.payload,title:prior.title??null,
+      ...(typeof after.added_alias==="string"?{dropAlias:after.added_alias}:{})};
   }
   let title=before.title;
-  if(request.title){
+  const named="alias" in request && request.alias!==undefined?{addAlias:request.alias}:{};
+  if(named.addAlias!==undefined && (before.kind!=="person" || typeof named.addAlias!=="string" ||
+     (await aliasOwners(tx,named.addAlias)).length))
+    throw new MemoryConflictError("invalid_note_passage");
+  if("title" in request && request.title){
     const {before:old,after}=request.title;
     if(!before.title || old!==before.title || typeof after!=="string" || !after.trim() || after!==after.trim() ||
        after===old || after.length>MAX_NOTE_TITLE_CHARS)
@@ -172,8 +164,8 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
     title=after;
   }
   if(!("original" in request)){
-    if(!request.title)throw new MemoryConflictError("invalid_note_passage");
-    return {payload:withTitle(before.payload,title),title};
+    if(!("title" in request && request.title) && named.addAlias===undefined)throw new MemoryConflictError("invalid_note_passage");
+    return {payload:withTitle(before.payload,title),title,...named};
   }
   const {startChar:start,endChar:end,original,replacement,left,right}=request;
   if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<0 || end<=start || end>body.length ||
@@ -183,14 +175,17 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
      body.slice(Math.max(0,start-24),start)!==left || body.slice(end,end+24)!==right)
     throw new MemoryConflictError("invalid_note_passage");
   const payload={...before.payload,body:body.slice(0,start)+replacement+body.slice(end)};
-  return {payload:request.title?withTitle(payload,title):payload,title};
+  return {payload:request.title?withTitle(payload,title):payload,title,...named};
 }
 
-/** Only a locally reviewed body passage and title. Never update access, aliases or an extraction. */
+/** People already found by this exact name. A second owner would make it ambiguous. */
+export const aliasOwners=(db:SQL,name:string)=>entitiesByAlias(db,name,"person");
+
+/** Only a locally reviewed body passage, title and one more name of a person. Never update access or an extraction. */
 export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
   const change={...request};
   const fields="undoRevision" in change?["undoRevision"]:
-    [...("original" in change?passageFields:[]),...("title" in change?["title"]:[])];
+    [...("original" in change?passageFields:[]),...("title" in change?["title"]:[]),...("alias" in change?["alias"]:[])];
   const allowed=["id","version","collectionId",...fields];
   if(!fields.length || !change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
      Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)))
@@ -204,20 +199,19 @@ export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boole
 
 /** Absent: the note keeps its classification. */
 export type NoteAccess = "private" | "open";
-export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>, cardFields?: NoteCardFields,
+export async function reviseEntity(db: SQL, id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>,
     guard?:{active:()=>boolean;current?:()=>Promise<boolean>}): Promise<EntityRecord> {
-    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,access,writeAttachment,cardFields,
+    return commitRevision(db,id,expectedVersion,reason,{payload,collectionId,access,writeAttachment,
       active:guard?.active,current:guard?.current});
 }
 
 async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
   {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
   {payload:Record<string,unknown>;collectionId?:string;access?:NoteAccess;active?:()=>boolean;current?:()=>Promise<boolean>;
-    writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>;cardFields?:NoteCardFields}):Promise<EntityRecord>{
-    const {collectionId,access,writeAttachment,cardFields}="payload" in input?input:
-      {collectionId:undefined,access:undefined,writeAttachment:undefined,cardFields:undefined};
+    writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>}):Promise<EntityRecord>{
+    const {collectionId,access,writeAttachment}="payload" in input?input:
+      {collectionId:undefined,access:undefined,writeAttachment:undefined};
     safeReason(reason);
-    const card = cardFields ? prepareNoteCard(cardFields) : null;
     if (expectedVersion < 1) throw new Error("invalid_expected_version");
     const review="change" in input?input:undefined;
     const snapshot="payload" in input?validPayload(input.payload):undefined;
@@ -255,7 +249,7 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
       }
       const title = fixed ? fixed.title : typeof payload.title === "string" &&
         (!input.active || before.payload.title!==payload.title) ? payload.title : before.title;
-      const kind = card?.kind ?? before.kind;
+      const kind = before.kind;
       const timestamp = now();
       const result = await tx.runAsync(
         `UPDATE memory_entities SET payload_json=?, title=?, kind=?, collection_id=?, sensitivity=?, record_version=record_version+1,
@@ -268,11 +262,12 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
         `INSERT INTO memory_revisions(id,record_type,entity_id,observation_id,version,
           reason,actor_kind,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
         [review?.revisionId ?? uid(), "entity", id, null, after.record_version, reason.trim(), "user",
-          JSON.stringify(before), JSON.stringify(after), timestamp],
+          JSON.stringify(before), JSON.stringify(fixed?.addAlias!==undefined ? {...after,added_alias:fixed.addAlias} : after), timestamp],
       );
+      if (fixed?.addAlias!==undefined) await writeAliases(tx,id,[...await aliases(tx,id),fixed.addAlias]);
+      if (fixed?.dropAlias!==undefined) await writeAliases(tx,id,(await aliases(tx,id)).filter(a=>a!==fixed.dropAlias));
       if (writeAttachment) await writeAttachment(tx, id);
-      if (card) await writeNoteCardFields(tx, id, card, timestamp);
-      await indexEntity(tx, id, timestamp);
+        await indexEntity(tx, id, timestamp);
       if(input.active){
         const stored=await tx.getFirstAsync<Row>("SELECT payload_json,title,record_version FROM memory_entities WHERE id=?"+scope,[id]);
         if(stored?.record_version!==after.record_version || stored.payload_json!==data || (stored.title??null)!==(title??null))
@@ -309,33 +304,6 @@ export async function revisions(db: SQL, type: "entity" | "observation", id: str
       before_state: JSON.parse(String(r.before_json)), after_state: JSON.parse(String(r.after_json)),
       created_at: String(r.created_at),
     }));
-  }
-
-  /** Changes the record's type (fact, person, event…) with a revision. */
-export async function setEntityKind(db: SQL, id: string, expectedVersion: number, kind: MemoryKind): Promise<EntityRecord> {
-    const next = checkedKind(kind);
-    let updated: EntityRecord | null = null;
-    await withUnlockedTransaction(db, async tx => {
-      const row = await tx.getFirstAsync<Row>("SELECT * FROM memory_entities WHERE id=?", [id]);
-      if (!row) throw new MemoryAccessError("entity_not_found");
-      const before = entityFrom(row);
-      if (before.record_version !== expectedVersion) throw new MemoryConflictError("stale_memory_version");
-      const timestamp = now();
-      const result = await tx.runAsync(
-        "UPDATE memory_entities SET kind=?,record_version=record_version+1,updated_at=? WHERE id=? AND record_version=?",
-        [next, timestamp, id, expectedVersion],
-      );
-      if (result.changes !== 1) throw new MemoryConflictError("stale_memory_version");
-      const after = { ...before, kind: next, record_version: before.record_version + 1, updated_at: timestamp };
-      await tx.runAsync(
-        `INSERT INTO memory_revisions(id,record_type,entity_id,observation_id,version,reason,actor_kind,before_json,after_json,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [uid(), "entity", id, null, after.record_version, "Смена типа записи", "user", JSON.stringify(before), JSON.stringify(after), timestamp],
-      );
-      updated = after;
-    });
-    if (!updated) throw new Error("revision_not_committed");
-    return updated;
   }
 
   /** Names and nicknames a record is also found by («Маша», «Мария Петровна»). */

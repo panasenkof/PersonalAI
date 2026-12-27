@@ -1,5 +1,5 @@
 import type { NoteCorrection } from "../local-memory/repository/entities";
-import { MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../local-memory/note-limits";
+import { MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../local-memory/note-limits";
 import { noteReadOrigin } from "./article-read-coverage";
 import type { ChatRow } from "./conversations";
 import type { NoteSource } from "../local-memory/types";
@@ -8,12 +8,12 @@ import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-me
 import { standardCollectionIds } from "../local-memory/sections";
 
 type Passage=Extract<NoteCorrection,{original:string}>;
-type Change=Passage|Extract<NoteCorrection,{title:unknown}>;
-/** passage and newTitle are independent: either or both. Coordinates come from the host. */
-export type CorrectionRequest={id:string;version:number;newTitle?:string;
+type Change=Passage|Extract<NoteCorrection,{title:unknown}>|Extract<NoteCorrection,{alias:string}>;
+/** passage, newTitle and newName (one more name of a person) are independent. Coordinates come from the host. */
+export type CorrectionRequest={id:string;version:number;newTitle?:string;newName?:string;
   passage?:Pick<Passage,"startChar"|"endChar"|"original"|"replacement">};
 export type CorrectionProposal={transition?:true;title:string;change:Change;sources:readonly NoteSource[]};
-export type CorrectionRejection="quote_repeated"|"nothing_changed"|"no_title"|"not_editable";
+export type CorrectionRejection="quote_repeated"|"nothing_changed"|"no_title"|"not_a_person"|"name_taken"|"not_editable";
 export type CorrectionReceipt=Extract<NoteCorrection,{undoRevision:string}> & {undone?:boolean};
 
 export function validCorrectionReceipt(raw:unknown):raw is CorrectionReceipt{
@@ -33,7 +33,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
   const refuse=(rejected:CorrectionRejection)=>({rejected});
   const {id,version,passage}=request;
   if(!sources.some(s=>s.id===id && s.version===version && !s.segment && !s.event) ||
-     (!passage && request.newTitle===undefined) ||
+     (!passage && request.newTitle===undefined && request.newName===undefined) ||
      !await repo.noteSourcesCurrent([{id,version}]))return refuse("not_editable");
   const note=await repo.entity(id);
   if(!note || note.record_version!==version || note.domain!=="notes" || note.record_status!=="active" ||
@@ -50,6 +50,15 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
     if(!note.title?.trim())return refuse("no_title");
     if(after!==note.title)title={title:Object.freeze({before:note.title,after})};
   }
+  let name:{alias?:string}={};
+  if(request.newName!==undefined){
+    const alias=request.newName.replace(/\s+/g," ").trim();
+    if(!clean(alias,MAX_ALIAS_CHARS))return refuse("not_editable");
+    if(note.kind!=="person" || !note.title?.trim())return refuse("not_a_person");
+    const owners=await repo.entitiesByAlias(alias,"person");
+    if(owners.some(p=>p.id!==id))return refuse("name_taken");
+    if(!owners.length)name={alias};
+  }
   let change:Change;
   if(passage){
     const {original,replacement,startChar,endChar}=passage;
@@ -61,9 +70,10 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
     const ranges=noteReadOrigin(note.payload,[body]).textRanges;
     if(ranges && !ranges.some(r=>r.startChar<=startChar && endChar<=r.endChar))return refuse("not_editable");
     if(body.indexOf(original)!==body.lastIndexOf(original))return refuse("quote_repeated");
-    change={...base,original,replacement,startChar,endChar,...title,
+    change={...base,original,replacement,startChar,endChar,...title,...name,
       left:body.slice(Math.max(0,startChar-24),startChar),right:body.slice(endChar,endChar+24)};
-  }else if(title.title)change={...base,title:title.title};
+  }else if(title.title)change={...base,title:title.title,...name};
+  else if(name.alias)change={...base,alias:name.alias};
   else return refuse("nothing_changed");
   return Object.freeze({title:(note.title?.trim()||"Заметка").slice(0,160),sources:sources.slice(),change:Object.freeze(change)});
 }

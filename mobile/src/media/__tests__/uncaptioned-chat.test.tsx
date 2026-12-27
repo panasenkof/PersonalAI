@@ -93,7 +93,7 @@ test("X016: Android Back and Close only dismiss the attachment preview",()=>{
 test("X016: review prepared copy and extracted text, opt in and block a lost photo without silently saving text",()=>{
   const draft={id:"d",title:"Цена",body:"70 ₽",photos:{count:1,originals:0},textSource:true as const};
   const onApprove=jest.fn(),onDismiss=jest.fn();
-  const actions={t,onApprove,onDismiss,onPrivate:noop,onChange:noop,onEdit:noop};
+  const actions={t,onApprove,onDismiss,onPrivate:noop,onDropPerson:noop,onChange:noop,onEdit:noop};
   const ui=render(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[
     {id:"p",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}
   ]}/>);
@@ -118,7 +118,7 @@ test("the attached files are saved with the text unless the owner unticks them",
   const draft={id:"d",title:"Отчёт",body:"Новая версия",textSource:true as const};
   const onApprove=jest.fn();
   const card=(ids:string[])=><ChatDraftFooter t={t} drafts={[draft]} originals={()=>ids.map(id=>({id,name:id+".pdf"}))}
-    photosFor={()=>[]} onApprove={onApprove} onPrivate={noop} onDismiss={noop} onChange={noop} onEdit={noop}/>;
+    photosFor={()=>[]} onApprove={onApprove} onPrivate={noop} onDropPerson={noop} onDismiss={noop} onChange={noop} onEdit={noop}/>;
   const ui=render(card(["a","b"]));
   fireEvent.press(ui.getByText("Сохранить с файлами"));
   expect(onApprove).toHaveBeenLastCalledWith(draft,true,["a","b"]);
@@ -135,7 +135,7 @@ test("the attached files are saved with the text unless the owner unticks them",
 test("the model's private mark is shown before saving and the owner has the last word",()=>{
   const draft={id:"d",title:"Анализы",body:"Гемоглобин 140",private:true as const};
   const onPrivate=jest.fn();
-  const ui=render(<ChatDraftFooter t={t} drafts={[draft]} photosFor={()=>[]} onApprove={noop} onPrivate={onPrivate}
+  const ui=render(<ChatDraftFooter t={t} drafts={[draft]} photosFor={()=>[]} onApprove={noop} onPrivate={onPrivate} onDropPerson={noop}
     onDismiss={noop} onChange={noop} onEdit={noop}/>);
   const mark=ui.getByRole("switch");
   expect(mark.props.value).toBe(true);
@@ -211,4 +211,21 @@ test("X017: only cited messages open their own originals. Suppress empty groups 
   expect(ui.queryByText("Из прошлых бесед")).toBeNull();
   ui.rerender(<ChatRowView {...props} item={{...props.item,historyCitations:undefined}}/>);
   expect(ui.getByText("Ваше сообщение · 1")).toBeTruthy();
+});
+
+test("a guessed name is shown on the draft and can be removed; the title is only the first line of the text",()=>{
+  const draft={id:"d",title:"Увлечение",body:"Санёк любит рыбалку",person:"Александр",personAlias:"Санёк"};
+  const onDropPerson=jest.fn();
+  const card=(changes:object)=><ChatDraftFooter t={t} drafts={[{...draft,...changes}]} photosFor={()=>[]} onApprove={noop}
+    onPrivate={noop} onDropPerson={onDropPerson} onDismiss={noop} onChange={noop} onEdit={noop}/>;
+  const ui=render(card({}));
+  expect(ui.getByText("Санёк любит рыбалку")).toBeTruthy();
+  expect(ui.queryByText(/Увлечение/)).toBeNull();
+  expect(ui.getByText("Санёк — это Александр")).toBeTruthy();
+  fireEvent.press(ui.getByText("Убрать"));
+  expect(onDropPerson).toHaveBeenCalledWith("d");
+  // A private note gets no link, so it promises none. Nothing keeps its title up to date.
+  ui.rerender(card({private:true}));
+  expect(ui.queryByText(/это Александр/)).toBeNull();
+  expect(ui.getByText("Увлечение\nСанёк любит рыбалку")).toBeTruthy();
 });

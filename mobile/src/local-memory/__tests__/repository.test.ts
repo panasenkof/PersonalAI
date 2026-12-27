@@ -1,8 +1,8 @@
+import { relationsOf } from "../../test-support/relations";
 import { SqliteMemoryRepository } from "../repository";
 import { reindexAll } from "../search-index";
 import { VECTOR_DIM, VECTOR_MODEL, isCurrentVectorSpace, vectorSpaceKey } from "../vectors";
 import { MemoryAccessError, MemoryConflictError } from "../types";
-import { noteHistoryLabel } from "../note-actions";
 
 jest.mock("expo-crypto", () => ({
   randomUUID: jest.fn(() => "fixed-" + Math.random().toString(36).slice(2)),
@@ -219,8 +219,8 @@ test("rejects malformed local input before any database mutation", async () => {
   await expect(repo.createCollection({ name: "Note", slug: "notes" })).resolves.toMatchObject({ slug: "notes" });
   await expect(repo.createCollection({ name: "Note", slug: "notes" })).rejects.toBeInstanceOf(MemoryConflictError);
   await expect(repo.reviseEntity("missing", 1, {}, "")).rejects.toThrow("invalid_revision_reason");
-  await expect(repo.linkEntities("same", "same", "related_to")).rejects.toThrow("self_relation_not_allowed");
-  await expect(repo.linkEntities("x", "y", "bad type")).rejects.toThrow("invalid_relation_kind");
+  await expect(repo.linkToPerson("same", "same")).rejects.toThrow("self_relation_not_allowed");
+  await expect(repo.linkToPerson("x", "y")).rejects.toThrow("entity_not_found");
   expect(fake.updates).toBe(0);
 });
 
@@ -298,7 +298,7 @@ test("memory finds other Russian word forms and ranks the best match first", asy
   expect(await searchApprovedNotes("guest", "Что с самолётом?", repo)).toEqual([]);
 });
 
-test("records get a type from their section, can change it with a revision, and unknown types are refused", async () => {
+test("records get a type from their section and unknown types are refused", async () => {
   const repo = new SqliteMemoryRepository(new FakeSqlite() as never);
   const people = await repo.createCollection({ name: "Люди", slug: "people", sensitivity: "standard" });
   const notes = await repo.createCollection({ name: "Заметки", slug: "notes", sensitivity: "standard" });
@@ -306,12 +306,8 @@ test("records get a type from their section, can change it with a revision, and 
   const idea = await repo.createEntity({ collection_id: notes.id, domain: "notes", title: "Идея", payload: { body: "Кормушка" } });
   expect(masha.kind).toBe("person");
   expect((await repo.entity(idea.id))!.kind).toBe("note");
-  const fact = await repo.setEntityKind(idea.id, 1, "fact");
-  expect(fact).toMatchObject({ kind: "fact", record_version: 2 });
-  expect((await repo.revisions("entity", idea.id))[0].before_state).toMatchObject({ kind: "note" });
   expect((await repo.entities({ kind: "person" })).items.map(e => e.id)).toEqual([masha.id]);
   await expect(repo.createEntity({ collection_id: notes.id, domain: "notes", payload: {}, kind: "secret" as never })).rejects.toThrow("invalid_memory_kind");
-  await expect(repo.setEntityKind(idea.id, 1, "event")).rejects.toThrow("stale_memory_version");
 });
 
 test("names and index words are searched with the record and rebuilt on every change", async () => {
@@ -379,12 +375,12 @@ test("an approved fact about someone is typed, dated and linked to that person; 
   expect(await repo.entity(coffee)).toMatchObject({ kind: "preference" });
   const [anya] = await repo.entitiesByAlias("аня", "person");
   expect(anya).toMatchObject({ title: "Аня", kind: "person" });
-  expect((await repo.relationsForEntity(coffee))).toMatchObject([{ source_entity_id: coffee, target_entity_id: anya.id, kind: "about" }]);
+  expect((await relationsOf(repo,coffee))).toMatchObject([{ source_entity_id: coffee, target_entity_id: anya.id, kind: "about" }]);
   // The second fact about her links to the same record.
   const birthday = await saveApprovedNote("guest", { title: "День рождения Ани", body: "3 мая", section: "dates", kind: "event", person: "аня", date: "2027-05-03" }, repo);
   expect((await repo.entity(birthday))!.payload.date).toBe("2027-05-03");
   expect((await repo.entity(birthday))!.valid_from).toBe("2027-05-03");
-  expect((await repo.relationsForEntity(anya.id)).map(r => r.source_entity_id).sort()).toEqual([coffee, birthday].sort());
+  expect((await relationsOf(repo,anya.id)).map(r => r.source_entity_id).sort()).toEqual([coffee, birthday].sort());
   expect((await repo.entities({ kind: "person" })).items).toHaveLength(1);
   // A person record keeps the name it was proposed with as a name to search by.
   const boss = await saveApprovedNote("guest", { title: "Руководитель", body: "Елена Сергеевна, директор", section: "people", kind: "person", person: "Елена Сергеевна" }, repo);
@@ -1774,67 +1770,40 @@ test("natural user difficulty does not force a literal negation into FTS evidenc
   expect(hits.map(hit => hit.entity.id)).toContain(drill.id);
 });
 
-test("C3: card saves type, names, user words and content as one entity version", async () => {
-  const fake = new FakeSqlite();
-  const repo = new SqliteMemoryRepository(fake as never);
+test("C3: an edited record keeps its type, names and search words", async () => {
+  const repo = new SqliteMemoryRepository(new FakeSqlite() as never);
   const c = await repo.createCollection({ name: "People", slug: "people", sensitivity: "standard" });
-  const first = await repo.createEntity(
-    { collection_id: c.id, domain: "notes", payload: { title: "Елизавета", body: "Сестра" } },
-    undefined, { kind: "person", aliases: ["Лиза", " лиза ", "Лизавета"], userTerms: ["сестра", "семья"] });
-  expect(first.kind).toBe("person");
-  expect(first.record_version).toBe(1);
+  const first = await repo.createEntity({ collection_id: c.id, domain: "notes", payload: { title: "Елизавета", body: "Сестра" } });
+  await repo.setAliases(first.id, ["Лиза", " лиза ", "Лизавета"]);
+  await repo.setIndexTerms(first.id, ["семья"], "user");
+  const edited = await repo.reviseEntity(first.id, 1, { title: "Елизавета", body: "Переехала" }, "Редактирование записи", c.id);
+  expect(edited).toMatchObject({ kind: "person", record_version: 2, payload: { body: "Переехала" } });
   expect(await repo.aliases(first.id)).toEqual(["Лиза", "Лизавета"]);
-  expect((await repo.indexTerms(first.id)).find(x => x.source === "user")?.terms).toEqual(["сестра", "семья"]);
-  const edited = await repo.reviseEntity(
-    first.id, 1, { title: "Лиза", body: "Переехала" }, "Правка карточки", c.id, undefined, undefined,
-    { kind: "fact", aliases: ["Лизонька"], userTerms: ["переезд"] });
-  expect(edited.record_version).toBe(2);
-  expect(edited.kind).toBe("fact");
-  expect(await repo.aliases(first.id)).toEqual(["Лизонька"]);
-  expect((await repo.indexTerms(first.id)).find(x => x.source === "user")?.terms).toEqual(["переезд"]);
+  expect((await repo.searchNotes("Лизавета"))[0]?.id).toBe(first.id);
+  expect((await repo.searchNotes("семья"))[0]?.id).toBe(first.id);
   expect((await repo.revisions("entity", first.id)).map(x => x.version)).toEqual([2]);
-  expect((await repo.entity(first.id))?.payload.body).toBe("Переехала");
-  expect((await repo.searchNotes("Лизонька"))[0]?.id).toBe(first.id);
-  expect(await repo.searchNotes("Лизавета")).toEqual([]);
 });
 
-test("C3: card edit rolls back everything when metadata SQL fails after entity UPDATE", async () => {
-  const fake = new FakeSqlite();
-  const repo = new SqliteMemoryRepository(fake as never);
+test("C3: an edit rolls back everything when a later step of the same write fails", async () => {
+  const repo = new SqliteMemoryRepository(new FakeSqlite() as never);
   const c = await repo.createCollection({ name: "Notes", slug: "notes", sensitivity: "standard" });
-  const old = await repo.createEntity(
-    { collection_id: c.id, domain: "notes", payload: { title: "Старая", body: "Оригинал" } },
-    undefined, { kind: "note", aliases: ["Первое имя"], userTerms: ["старое"] });
-  fake.failOnAliasInsert = true;
-  await expect(repo.reviseEntity(old.id, 1, { title: "Новая", body: "Изменение" },
-    "Попытка изменить", c.id, undefined, undefined,
-    { kind: "document", aliases: ["Новое имя"], userTerms: ["новое"] })).rejects.toThrow("injected_alias_failure");
-  fake.failOnAliasInsert = false;
-  const found = await repo.entity(old.id);
-  expect(found?.record_version).toBe(1);
-  expect(found?.kind).toBe("note");
-  expect(found?.title).toBe("Старая");
-  expect(found?.payload.body).toBe("Оригинал");
-  expect(await repo.aliases(old.id)).toEqual(["Первое имя"]);
-  expect((await repo.indexTerms(old.id)).find(x => x.source === "user")?.terms).toEqual(["старое"]);
+  const old = await repo.createEntity({ collection_id: c.id, domain: "notes", payload: { title: "Старая", body: "Оригинал" } });
+  await expect(repo.reviseEntity(old.id, 1, { title: "Новая", body: "Изменение" }, "Попытка изменить", c.id, undefined,
+    async () => { throw new Error("disk_full"); })).rejects.toThrow("disk_full");
+  expect(await repo.entity(old.id)).toMatchObject({ record_version: 1, title: "Старая", payload: { body: "Оригинал" } });
   expect(await repo.revisions("entity", old.id)).toEqual([]);
-  expect((await repo.searchNotes("Первое имя"))[0]?.id).toBe(old.id);
-  expect(await repo.searchNotes("Новое имя")).toEqual([]);
+  expect((await repo.searchNotes("Оригинал"))[0]?.id).toBe(old.id);
+  expect(await repo.searchNotes("Изменение")).toEqual([]);
   await expect(repo.reviseEntity(old.id, 2, { title: "Новая" }, "stale")).rejects.toBeInstanceOf(MemoryConflictError);
 });
 
-test("C3: invalid names and failed creation never leave a partial note", async () => {
-  const fake = new FakeSqlite();
-  const repo = new SqliteMemoryRepository(fake as never);
-  const c = await repo.createCollection({ name: "Notes", slug: "notes", sensitivity: "standard" });
-  const fields = { kind: "note" as const, aliases: ["z".repeat(81)], userTerms: ["foo"] };
-  await expect(repo.createEntity({ collection_id: c.id, domain: "notes", payload: { title: "Не сохранять" } },
-    undefined, fields)).rejects.toThrow("invalid_memory_alias");
-  fake.failOnAliasInsert = true;
-  await expect(repo.createEntity({ collection_id: c.id, domain: "notes", payload: { title: "Отмена" } },
-    undefined, { kind: "note", aliases: ["ошибка"], userTerms: [] })).rejects.toThrow("injected_alias_failure");
-  fake.failOnAliasInsert = false;
-  expect((await repo.entities()).items).toEqual([]);
+test("C3: an invalid name never replaces the saved ones", async () => {
+  const repo = new SqliteMemoryRepository(new FakeSqlite() as never);
+  const c = await repo.createCollection({ name: "Люди", slug: "people", sensitivity: "standard" });
+  const n = await repo.createEntity({ collection_id: c.id, domain: "notes", title: "Елена", payload: {} });
+  await repo.setAliases(n.id, ["Лена"]);
+  await expect(repo.setAliases(n.id, ["z".repeat(81)])).rejects.toThrow("invalid_memory_alias");
+  expect(await repo.aliases(n.id)).toEqual(["Лена"]);
 });
 
 test("C3: card and batch archive share one durable notes journal and undo", async () => {
@@ -1850,13 +1819,11 @@ test("C3: card and batch archive share one durable notes journal and undo", asyn
   const revisions = await repo.revisions("entity", n.id);
   expect(revisions).toHaveLength(1);
   expect(revisions[0].reason).toBe(token);
-  expect(noteHistoryLabel(token)).toBe("Перенос в архив");
   expect((await repo.searchNotes("гарантия"))).toHaveLength(0);
   await new SqliteMemoryRepository(db as never).undoNotes(token);
   expect((await repo.entity(n.id))?.record_status).toBe("active");
   expect((await repo.searchNotes("гарантия"))[0]?.id).toBe(n.id);
   expect(await repo.lastNoteOperation()).toBe("");
-  expect(noteHistoryLabel("Отмена " + token)).toBe("Отмена: перенос в архив");
   await expect(repo.undoNotes(token)).rejects.toBeInstanceOf(MemoryConflictError);
   const current = (await repo.entity(n.id))!;
   const batch = await repo.changeNotes("archive", [{ id: n.id, record_version: current.record_version }]);
@@ -1882,13 +1849,15 @@ test("C3: archive CAS rejects stale and later edits prevent unsafe undo", async 
   expect((await repo.entity(n.id))?.payload.body).toBe("Исправленная история");
 });
 
-test("C3-3: card and standalone edits preserve the same user metadata across FTS rebuild", async () => {
+test("C3-3: names and search words survive an edit and an FTS rebuild", async () => {
   const fake = new FakeSqlite();
   const repo = new SqliteMemoryRepository(fake as never);
   const c = await repo.createCollection({ name: "Рецепты", slug: "recipes", sensitivity: "standard" });
   const first = await repo.createEntity({
     collection_id: c.id, domain: "notes", title: "Завтрак", payload: { title: "Завтрак", body: "Приготовить утром" },
-  }, undefined, { kind: "note", aliases: ["Быстрый омлет", " быстрый  омлет "], userTerms: ["яйца"] });
+  });
+  await repo.setAliases(first.id, ["Быстрый омлет", " быстрый  омлет "]);
+  await repo.setIndexTerms(first.id, ["яйца"], "user");
   expect(await repo.aliases(first.id)).toEqual(["Быстрый омлет"]);
   expect((await repo.indexTerms(first.id)).find(x => x.source === "user")?.terms).toEqual(["яйца"]);
   await repo.setIndexTerms(first.id, ["полезный"], "model:manual");
@@ -1905,13 +1874,11 @@ test("C3-3: card and standalone edits preserve the same user metadata across FTS
   expect(await repo.searchNotes("яйца")).toEqual([]);
 
   const edited = await repo.reviseEntity(first.id, first.record_version,
-    { title: "Завтрак", body: "Приготовить утром" }, "Одна карточка", c.id, undefined, undefined,
-    { kind: "note", aliases: ["Завтрак на скорую руку"], userTerms: ["быстро"] });
+    { title: "Завтрак", body: "Приготовить утром" }, "Одна карточка", c.id);
   expect(edited.record_version).toBe(2);
   await reindexAll(fake as never);
-  expect((await repo.searchNotes("быстро"))[0]?.id).toBe(first.id);
-  expect((await repo.searchNotes("Завтрак на скорую руку"))[0]?.id).toBe(first.id);
-  expect(await repo.searchNotes("Глазунья")).toEqual([]);
+  expect((await repo.searchNotes("перекус"))[0]?.id).toBe(first.id);
+  expect((await repo.searchNotes("Глазунья"))[0]?.id).toBe(first.id);
   // Model enrichment belongs to its earlier record version; do not promote it.
   expect((await repo.indexTerms(first.id)).find(x => x.source === "model:manual")?.terms)
     .toEqual(["полезный"]);
@@ -1923,8 +1890,9 @@ test("C3-3: standalone alias edit rolls back old names and FTS if insertion fail
   const repo = new SqliteMemoryRepository(fake as never);
   const c = await repo.createCollection({ name: "Люди", slug: "people", sensitivity: "standard" });
   const n = await repo.createEntity({ collection_id: c.id, domain: "notes",
-    title: "Сосед", payload: { title: "Сосед", body: "Адрес" } },
-    undefined, { kind: "person", aliases: ["Николай"], userTerms: ["соседство"] });
+    title: "Сосед", payload: { title: "Сосед", body: "Адрес" } });
+  await repo.setAliases(n.id, ["Николай"]);
+  await repo.setIndexTerms(n.id, ["соседство"], "user");
   fake.failOnAliasInsert = true;
   await expect(repo.setAliases(n.id, ["Коля"])).rejects.toThrow("injected_alias_failure");
   fake.failOnAliasInsert = false;

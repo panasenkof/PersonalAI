@@ -30,7 +30,7 @@ async function seed(db:NodeSqlite,repo:SqliteMemoryRepository) {
   for(const n of corpus) {
     await insertEntity(db as never,{collection_id:n.id==="D06"?hidden.id:ordinary.id,domain:"notes",
       sensitivity:n.id==="G06"?"sensitive":"standard",source_kind:"user",title:n.title,
-      payload:{type:"note",title:n.title,body:n.body,...n.payload}},undefined,undefined,n.id);
+      payload:{type:"note",title:n.title,body:n.body,...n.payload}},undefined,n.id);
     if(n.id==="D05")await repo.setEntityStatus(n.id,1,"archived");
     db.sqlite.prepare("UPDATE memory_entities SET created_at=?,updated_at=? WHERE id=?").run(n.created,n.created,n.id);
   }
@@ -837,7 +837,7 @@ test.each(["text","image","audio","document","link"])("X009: same counted range 
         ...(medium==="audio"?{source_unread_files:[1]}:medium==="document"?{
           source_pdf_coverage:[{index:0,total_page_count:3,extracted_page_count:2,missing_pages:[3]}]}:{})};
     await insertEntity(db as never,{collection_id:collection.id,domain:"notes",sensitivity:"standard",
-      source_kind:"user",title,payload:{type:"note",title,...source}},undefined,undefined,"sample");
+      source_kind:"user",title,payload:{type:"note",title,...source}},undefined,"sample");
     const count=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
     const turn=(history:DirectAgentOptions["history"])=>createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",
@@ -887,7 +887,7 @@ test("Different topic: cross-page copies, ambiguous codes and dates cannot certi
     ];
     for(const [index,body] of texts.entries()){
       await insertEntity(db as never,{collection_id:collection.id,domain:"notes",sensitivity:"standard",
-        source_kind:"user",title:"Журнал",payload:{type:"note",title:"Журнал",body}},undefined,undefined,"J"+index);
+        source_kind:"user",title:"Журнал",payload:{type:"note",title:"Журнал",body}},undefined,"J"+index);
     }
     const reader=createToolCatalog({
       settings:{...defaultDirectPreferences,provider:"openai-compatible",baseUrl:"https://model.example.test/v1",

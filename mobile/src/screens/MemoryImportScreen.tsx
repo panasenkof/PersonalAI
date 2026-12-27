@@ -12,9 +12,6 @@ import { importLink, linkImportErrorMessage, publicImportUrl, type HtmlPublicati
 import { sharedLinkPreview } from "../media/messenger-share-links";
 import { describeSourceProvenance, type SourceCoverage, type TelegramTextObservation } from "../media/source-provenance";
 import { SourceProvenanceCard } from "../design/nebula/SourceProvenanceCard";
-import { classifyImportCollectionWithAgent, classificationExcerpt, type ImportClassification } from "../media/import-llm-classifier";
-import { loadModelCallLimit } from "../direct-agent/agent-preferences";
-import { needsTransferPrompt, useTransferPrompts } from "../direct-agent/transfer-prompts";
 import * as Crypto from "expo-crypto";
 import { File, Directory, Paths } from "expo-file-system";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -31,12 +28,10 @@ import { MAX_ORIGINALS_PER_NOTE, MAX_TOTAL_ORIGINAL_BYTES, saveMediaNote, type S
 import { NoteAiEditor } from "../components/NoteAiEditor";
 import { incomingName, mediaKind, newOriginalKind, ORIGINAL_TYPES, type ImportFile } from "../media/kinds";
 import { PrivateSwitch } from "../components/PrivateSwitch";
-import { NoteEditorSection } from "../design/nebula/NoteEditorSection";
 import type { RootStackParams } from "../navigation";
 import { withNativeInteraction } from "../security/native-interaction";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { useTheme } from "../theme";
-import { BottomSheet } from "../components/BottomSheet";
 import { NebulaConfirmSheet } from "../components/NebulaConfirmSheet";
 import { NebulaAction } from "../design/nebula/components";
 import { ImportFileSummary } from "../design/nebula/ImportFileSummary";
@@ -50,7 +45,6 @@ const IMPORT_KIND_LABELS: Record<string, string> = {
 export function MemoryImportScreen() {
   const route = useRoute<RouteProp<RootStackParams, "MemoryImport">>();
   const incoming = route.params?.incoming;
-  const manual = route.params?.manual && !incoming;
   // One Android Share event containing files (including an optional caption)
   // is one proposed note. Text-only multi-item Share keeps the existing
   // sequential confirmation workflow.
@@ -64,8 +58,6 @@ export function MemoryImportScreen() {
   const [linkOnly, setLinkOnly] = useState(false); // Confirmed draft without fetched content.
   const [sourceChoice, setSourceChoice] = useState(route.params?.source);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(true);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [sectionOpen, setSectionOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
@@ -76,7 +68,6 @@ export function MemoryImportScreen() {
   const [position, setPosition] = useState(0);
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
   const [collectionId, setCollectionId] = useState("");
-  const [modelCollectionHint, setModelCollectionHint] = useState<ImportClassification | null>(null);
   const [leaving, setLeaving] = useState(false);
   const leaveAction = useRef<NavigationAction | null>(null);
   const leaveDispatched = useRef(false);
@@ -85,20 +76,6 @@ export function MemoryImportScreen() {
   const [prepareAttempt, setPrepareAttempt] = useState(0);
   const [preparing, setPreparing] = useState(false);
   const t = useTheme();
-  // Shared visual treatment for mutually exclusive choices in this form.
-  // Selection changes only the user's existing local draft, never saves or
-  // uploads anything without the canonical operation and confirmation.
-  const choiceStyle = (selected: boolean, disabled = false) => ({
-    minHeight: 48,
-    justifyContent: "center" as const,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    borderWidth: selected ? 2 : 1,
-    borderColor: selected ? t.accent : t.line,
-    backgroundColor: selected ? t.soft : t.panel,
-    opacity: disabled ? 0.5 : 1,
-  });
   const header = useHeaderHeight(); const insets = useSafeAreaInsets();
   const profile = useProfile();
   const firstWrite=useBeforeWrite();
@@ -108,14 +85,14 @@ export function MemoryImportScreen() {
   const [active, setActive] = useState<DirectConnection>();
   const [classification, setClassification] = useState<"sensitive" | "standard">("standard");
   const captionTitle=(text:string)=>text.trim().split("\n",1)[0].slice(0,160);
+  // The name is only for lists and search: a caption names the note, otherwise its file, page or link does.
+  const changeBody=(value:string)=>{
+    setBody(value);
+    if (!extractedText) setTitle(captionTitle(value) || (linkOnly && sourceUrl ? "Ссылка · " + new URL(sourceUrl).hostname : ""));
+  };
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [extractedText, setExtractedText] = useState("");
-  // An LLM suggestion is evidence about the PREVIOUS visible text. Any later
-  // local OCR/edit/title change invalidates it without moving the draft.
-  useEffect(() => {
-    setModelCollectionHint(null);
-  }, [body, extractedText, title]);
   const [notice, setNotice] = useState("");
   const [aiField, setAiField] = useState<"body" | "extracted" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -262,84 +239,18 @@ export function MemoryImportScreen() {
     leaveAction.current = null; setLeaveApproval(false);
     setSkipApproval(null); setAiField(null);
   }, [profile]);
-  useEffect(() => { setSkipApproval(null); setAiField(null); setModelCollectionHint(null); }, [position, prepareAttempt, profile]);
+  useEffect(() => { setSkipApproval(null); setAiField(null); }, [position, prepareAttempt, profile]);
   // Both target record AND collection must permit provider egress.
   const inboxCollection = collections.find(c => c.slug === "inbox");
   // Android Share keeps its private "Входящие" even before that section exists.
   const sectionSensitivity = collectionId ? collections.find(c => c.id === collectionId)?.sensitivity
     : incoming ? inboxCollection?.sensitivity ?? "sensitive" : "standard";
   const collectionAllowsProvider = sectionSensitivity === "standard";
-  useTransferPrompts(profile);
   const providerApproved = classification === "standard" && collectionAllowsProvider;
   const isPrivate = !providerApproved;
   const kind = file ? mediaKind(file) : null;
   const field = { color: t.text, backgroundColor: t.panel, borderWidth: 1, borderColor: t.line, borderRadius: 16, padding: 14, minHeight: 50 };
   const button = { backgroundColor: t.accent, padding: 14, borderRadius: 17, minHeight: 50, justifyContent: "center" as const, alignItems: "center" as const };
-
-  /** Manual import classification: opt-in provider egress,
-   * no original, screenshot, URI or external web content is transmitted.
-   * The user still has to press the canonical Save button afterwards. */
-  function askModelForCollection() {
-    if (!manual || !profile || !alive.current || busy || preparing || controller.current) return;
-    if (!localMemorySessionUnlocked()) { setNotice("Разблокируйте память перед отправкой текста модели."); return; }
-    if (classification !== "standard" || (collectionId && collections.find(c=>c.id===collectionId)?.sensitivity !== "standard")) {
-      setNotice("Личные материалы нельзя передавать модели для определения раздела.");
-      return;
-    }
-    if (!classificationExcerpt(body, extractedText).substantive) {
-      setNotice("Для определения раздела добавьте подпись или распознайте текст. ИИ не читает оригиналы автоматически.");
-      return;
-    }
-    const connection = active;
-    if (!connection || (!connection.apiKey && !anonymousLocalAllowed(connection))) {
-      setNotice("Сначала настройте подключение модели в настройках.");
-      return;
-    }
-    if (!needsTransferPrompt(profile, "section")) { void classifyWithModel(connection); return; }
-    Alert.alert("Разрешить ИИ подобрать раздел?",
-      "Модели будет отправлен только видимый текст подписи/распознавания (не более 6000 символов), заголовок и названия обычных разделов. "+
-      "Оригиналы фото, документов и другие файлы не отправляются. Возможно до 2 платных обращений к модели. "+
-      "Предложенный раздел можно исправить до сохранения.",
-      [
-        {text:"Отмена",style:"cancel"},
-        {text:"Разрешить один подбор",onPress:()=>{void classifyWithModel(connection);}},
-      ]);
-  }
-
-  async function classifyWithModel(connection: DirectConnection) {
-    if (!manual || !profile || !alive.current || busy || preparing || controller.current || classification !== "standard" ||
-        (collectionId && collections.find(c=>c.id===collectionId)?.sensitivity !== "standard") ||
-        !localMemorySessionUnlocked()) return;
-    const aborter=new AbortController(); controller.current=aborter;
-    setBusy(true);setNotice("ИИ определяет раздел по разрешённому тексту…");
-    try {
-      const limit=await loadModelCallLimit(profile);
-      if (aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked()) return;
-      const proposal=await classifyImportCollectionWithAgent({
-        title,body,extractedText,collections,settings:connection,
-        explicitConsent:true,sensitivity:classification,modelCallLimit:limit,signal:aborter.signal,
-      });
-      if (aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked()) return;
-      if (!proposal) {
-        setModelCollectionHint(null);
-        setNotice("ИИ не смог уверенно подобрать существующий раздел. Можно сохранить без изменений.");
-        return;
-      }
-      // The model is only allowed to select an existing standard collection.
-      // Manual selection still overrides it; no note is created yet.
-      if (proposal.collectionId) setCollectionId(proposal.collectionId);
-      setModelCollectionHint(proposal);
-      setNotice(proposal.collectionId
-        ? "Проверьте предложенный раздел перед сохранением."
-        : "Раздел не определён.");
-    } catch(e) {
-      if (alive.current && !aborter.signal.aborted)
-        setNotice("Раздел не определён: "+((e as Error).message || "Ошибка модели")+". Можно сохранить без ИИ.");
-    } finally {
-      if (controller.current===aborter)controller.current=null;
-      if (alive.current)setBusy(false);
-    }
-  }
 
   function cancelPicker() {
     if (!alive.current) return;
@@ -475,8 +386,6 @@ export function MemoryImportScreen() {
     try {
       // The original is saved at once. Reading starts right after the save.
       const content = extractedText;
-      const metadata = manual ? modelCollectionHint : null;
-      const aiSelectedSection = Boolean(metadata?.collectionId && collectionId === metadata.collectionId);
       let replay: ShareReplay | null = null;
       // Share resolves Inbox in the canonical writer. For a direct import the
       // default Notes collection may be missing until the first confirmed save.
@@ -485,8 +394,7 @@ export function MemoryImportScreen() {
       if(aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked())return;
       const savedId = await saveMediaNote(profile, {
         files,
-        title, body, ...(!metadata ? {indexEnrichmentOptOut:true} : {}),
-        ...(aiSelectedSection ? {generatedSection:true} : {}), extractedText: content,
+        title, body, indexEnrichmentOptOut: true, extractedText: content,
         sourceUrl: sourceUrl || undefined, sourceCoverage: sourceCoverage || undefined,
         ...(telegramObservation && sourceCoverage === "telegram_post_text_only" && content.trim() ? {telegramObservation} : {}),
         ...(sourceUrl && !linkOnly && publicationClaim && !file ? {publicationClaim} : {}),
@@ -518,11 +426,7 @@ export function MemoryImportScreen() {
   }
   const incomingLink=incoming?.[position]?sharedLinkPreview(incoming[position]):null;
   const sourceDescription = describeSourceProvenance({
-    sourceUrl,coverage:sourceCoverage,observation:telegramObservation,
-    sourceRef:incoming?"android-share":"device-import",
-    publicationDate:publicationClaim?.date,
-    publicationEvidence:publicationClaim?.evidence,
-    publicationAttribute:publicationClaim?.sourceAttribute,
+    sourceUrl,coverage:sourceCoverage,
   });
   const hasMaterial = Boolean(file || extractedText || linkOnly || (incoming && !preparing));
   const saveDisabled = busy || preparing || (!body.trim() && !extractedText.trim() && !file && !(linkOnly && sourceUrl));
@@ -589,35 +493,13 @@ export function MemoryImportScreen() {
       </View> : null}
       {notice ? <Text accessibilityRole="alert" style={{ color: t.muted }}>{notice}</Text> : null}
       {hasMaterial ? <>
-        <TextInput accessibilityLabel="Сведения из файла" editable={!busy} multiline value={body} onChangeText={value=>{
-          // Keep the editable import preview in sync with a typed caption.
-          // An individually chosen title takes precedence.
-          if (file && !sourceUrl && (!title || title===file.name.slice(0,160) || title===captionTitle(body)))
-            setTitle(captionTitle(value));
-          setBody(value);
-          setModelCollectionHint(null);
-        }} maxLength={MAX_NOTE_BODY_CHARS} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Моя заметка — что важно сохранить? (необязательно)" : "Добавьте подпись — необязательно"} placeholderTextColor={t.muted} />
+        <TextInput accessibilityLabel="Сведения из файла" editable={!busy} multiline value={body} onChangeText={changeBody} maxLength={MAX_NOTE_BODY_CHARS} style={[field, { minHeight: 96, textAlignVertical: "top" }]} placeholder={linkOnly ? "Что важно сохранить? Необязательно" : "Добавьте подпись, если нужно"} placeholderTextColor={t.muted} />
         {body.trim() ? <NebulaAction icon="zap" label="Улучшить подпись с ИИ" size="compact" disabled={busy} onPress={() => setAiField("body")} /> : null}
-        {manual ? <>
-        <Pressable accessibilityRole="button" accessibilityLabel="Выбрать коллекцию" disabled={busy} onPress={() => { Keyboard.dismiss(); setSectionOpen(true); }} style={{ ...button, backgroundColor: t.panel, alignItems: "flex-start" }}><Text style={{ color: t.text }}>Коллекция: {collections.find(c => c.id === collectionId)?.name || "Заметки"} · Изменить</Text></Pressable>
-        <View style={{ gap: 4 }}>
-          <NebulaAction icon="cpu" label="Определить раздел с ИИ" accessibilityLabel="Определить раздел с ИИ" size="compact"
-            disabled={busy || preparing}
-            onPress={askModelForCollection} />
-          {modelCollectionHint ? <Text accessibilityLabel="Предложенный ИИ раздел"
-            style={{ color: t.secondary, fontSize: 13 }}>
-            ИИ предложил: «{modelCollectionHint.sectionName || "Раздел не определён"}». Можно исправить перед сохранением.
-            {modelCollectionHint.excerptTruncated ? " Использован только фрагмент текста." : ""}
-          </Text> : <Text style={{ color: t.muted, fontSize: 12 }}>
-            Модель увидит только подпись или текст страницы. Файлы и личные записи не отправляются.
-          </Text>}
-        </View>
-        </> : null}
-        <PrivateSwitch value={isPrivate} disabled={busy} sectionPrivate={!collectionAllowsProvider} onChange={next => {
+        <PrivateSwitch value={isPrivate} disabled={busy} onChange={next => {
           if (!next && !collectionAllowsProvider) void localMemoryRepository(profile).then(ensureSections).then(orderCollections).then(all => {
             if (alive.current) { setCollections(all); setCollectionId(all.find(c => c.slug === "notes")?.id || ""); }
           }).catch(e => { if (alive.current) setNotice(memoryErrorMessage(e)); });
-          setClassification(next ? "sensitive" : "standard"); setModelCollectionHint(null);
+          setClassification(next ? "sensitive" : "standard");
         }} />
         {file ? <Text style={{ color: t.muted, fontSize: 13 }}>{files.length > 1 ? "Файлы сохранятся" : "Файл сохранится"} сразу, текст прочитаю следом. Его можно будет исправить или распознать заново в записи.</Text> : null}
         {extractedText ? <>
@@ -627,11 +509,6 @@ export function MemoryImportScreen() {
             style={[field, { minHeight: 140, maxHeight: 188, textAlignVertical: "top" }]} />
           <NebulaAction icon="zap" label="Улучшить текст с ИИ" size="compact" disabled={busy} onPress={() => setAiField("extracted")} />
         </> : null}
-        <NoteEditorSection title="Дополнительные параметры" summary="Название" expanded={detailsOpen} onToggle={() => setDetailsOpen(v => !v)}>
-          <Text style={{ color: t.text }}>Название — необязательно</Text>
-          <TextInput accessibilityLabel="Название импортируемой заметки" editable={!busy} value={title} onChangeText={setTitle} style={field} />
-          <Text style={{ color: t.muted, fontSize: 13 }}>Оригиналы хранятся зашифрованными. До 10 файлов и 80 МБ в одной записи.</Text>
-        </NoteEditorSection>
       </> : null}
     </ScrollView>
     {hasMaterial ? <View testID="import-save-bar" style={{ padding: 12, backgroundColor: t.bg, borderTopWidth: 1, borderTopColor: t.line }}>
@@ -660,18 +537,7 @@ export function MemoryImportScreen() {
   {aiField && profile ? <NoteAiEditor key={profile + position + aiField} profile={profile}
     allowed={providerApproved} draft={{title: "", body: aiField === "body" ? body : extractedText}}
     onClose={() => setAiField(null)} onApply={draft => {
-      if (providerApproved) (aiField === "body" ? setBody : setExtractedText)(draft.body);
+      if (providerApproved) (aiField === "body" ? changeBody : setExtractedText)(draft.body);
     }} /> : null}
-  {manual ? <BottomSheet visible={sectionOpen} title="Коллекция для записи" onClose={() => setSectionOpen(false)}>
-        {collections.map(c =>
-          <Pressable key={c.id} disabled={busy} accessibilityRole="button"
-            accessibilityLabel={"Коллекция: " + c.name}
-            onPress={() => { setCollectionId(c.id);  setModelCollectionHint(null); setSectionOpen(false); }}
-            style={choiceStyle(c.id === collectionId, busy)}>
-            <Text style={{ color: c.id === collectionId ? t.secondary : t.text }}>
-              {c.id === collectionId ? "● " : "○ "}{c.name}
-            </Text>
-          </Pressable>)}
-  </BottomSheet> : null}
   </View>;
 }

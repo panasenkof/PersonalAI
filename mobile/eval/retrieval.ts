@@ -68,7 +68,7 @@ async function seed(db:NodeSqlite, repo:SqliteMemoryRepository, mode:string) {
     await insertEntity(db as never,{collection_id:n.hidden==="collection"?closed.id:open.id,
       domain:"notes",title:n.title,payload:{type:"note",title:n.title,body:n.body,
         ...(n.extracted?{extracted_text:n.extracted}:{}),...(n.manual?{tags:n.manual}:{})},
-      sensitivity:n.hidden==="note"?"sensitive":"standard",source_kind:"user"},undefined,undefined,n.id);
+      sensitivity:n.hidden==="note"?"sensitive":"standard",source_kind:"user"},undefined,n.id);
     if (n.hidden==="archive") await repo.setEntityStatus(n.id,1,"archived");
     if (mode==="plain" || n.hidden) continue;
     await suggest(repo,n.id,n.words,[]);

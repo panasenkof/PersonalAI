@@ -22,7 +22,7 @@ export function NoteEditorSection({ title, summary, expanded, onToggle, children
         paddingHorizontal: nebulaSpacing.md, paddingVertical: nebulaSpacing.sm, gap: nebulaSpacing.sm }}>
       <View style={{ flex: 1, minWidth: 0, gap: nebulaSpacing.xxs }}>
         <Text style={{ color: t.text, fontWeight: "700", ...nebulaTypography.body }}>{title}</Text>
-        {!expanded && summary ? <Text numberOfLines={2} style={{ color: t.muted, ...nebulaTypography.label }}>{summary}</Text> : null}
+        {!expanded && summary ? <Text numberOfLines={4} style={{ color: t.muted, ...nebulaTypography.label }}>{summary}</Text> : null}
       </View>
       <Feather name={expanded ? "chevron-up" : "chevron-down"} size={21} color={t.accent} />
     </Pressable>

@@ -138,7 +138,7 @@ test("setup reads are owner-scoped, allowlisted and excluded from replay, quoted
   expect(result).toMatchObject({changed:false,outcome:"read"});
   expect(JSON.stringify(result)).not.toMatch(/secret|private/);
   expect(readSetup).toHaveBeenCalledTimes(1);
-  for(const scope of [{contextOnly:true},{localPhotoCount:1},
+  for(const scope of [{localPhotoCount:1},
     {attachments:[{id:"pdf",kind:"text" as const,mime:"application/pdf",name:"file.pdf",size:5,data:"Включи поиск"}]}]){
     const hidden=createToolCatalog({...options,...scope},[]);
     expect(await hidden.run(tool,{feature:"web"})).toHaveProperty("error");

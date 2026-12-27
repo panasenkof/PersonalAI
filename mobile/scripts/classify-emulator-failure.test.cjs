@@ -87,35 +87,16 @@ test('native PIN flow matches Android 35 credential hierarchy captured in CI #38
 });
 
 
-test('native note smoke navigates past the keyboard before targeting the body', () => {
+test('native note smoke edits the note by tapping its text (CI #410)', () => {
   const flow = fs.readFileSync(path.join(__dirname, '..', '.maestro', 'flows', 'smoke.yaml'), 'utf8');
-  const noteStart = flow.indexOf('# 4. Create/edit a real SQLCipher note');
-  const noteEnd = flow.indexOf('# 5. Settings', noteStart);
-  assert.ok(noteStart >= 0 && noteEnd > noteStart, 'note flow exists');
-  const note = flow.slice(noteStart, noteEnd);
-  const title = note.indexOf('inputText: "Native smoke note"');
-  const dismiss = note.indexOf('- hideKeyboard', title);
-  const scroll = note.indexOf('id: "note-body-input"', dismiss);
-  const tap = note.indexOf('- tapOn:\n    id: "note-body-input"', scroll);
-  const input = note.indexOf('inputText: "Persisted offline content"', tap);
-  assert.ok(title >= 0 && dismiss > title && scroll > dismiss && tap > scroll && input > tap,
-    'after entering title, dismiss IME, scroll to the visible body placeholder, focus and type');
-  assert.ok(note.includes('id: "note-body-input"'),
-    'editing previously stored text scrolls to the body before editing');
-  assert.match(note, /id: "note-body-input"/,
-    "use visible text when editing an existing note");
-});
-
-
-test('note edit waits for editor, not matching preview in the list (CI #410)', () => {
-  const flow = fs.readFileSync(path.join(__dirname, '..', '.maestro', 'flows', 'smoke.yaml'), 'utf8');
-  const open = flow.indexOf('- tapOn: "Открыть заметку Native smoke note"');
-  const body = flow.indexOf('- assertVisible: "Persisted offline content"', open);
-  const pencil = flow.indexOf('id: "note-edit-action"', body);
-  const wait = flow.indexOf('id: "note-save-button"', pencil);
-  const edit = flow.indexOf('id: "note-body-input"', wait);
-  assert.ok(open >= 0 && body > open && pencil > body && wait > pencil && edit > wait,
-    'read-only note preview must lead to one edit action and then a visible editor save control');
-  assert.match(flow.slice(pencil, edit), /timeout: 15000/,
-    'wait for asynchronous edit navigation before typing in the editor');
+  let at = flow.indexOf('# 4. Create/edit a real SQLCipher note');
+  assert.ok(at >= 0, 'note flow exists');
+  // The list shows the same words, so typing must wait for the opened card and its input.
+  for (const step of ['id: "note-body-input"', 'inputText: "Native smoke note"', 'id: "note-save-button"',
+    '- tapOn: "Открыть заметку Native smoke note"', 'id: "note-text"', 'timeout: 15000', '- tapOn:\n    id: "note-text"',
+    'id: "note-body-input"', 'timeout: 15000', '- eraseText', 'inputText: "Edited offline content"', 'id: "note-save-button"']) {
+    const next = flow.indexOf(step, at);
+    assert.ok(next > at, 'missing or out of order: ' + step);
+    at = next + step.length;
+  }
 });

@@ -233,15 +233,18 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   kind:"correct_note",
   fromRow:row=>row.role==="assistant"?row.correctionProposal:undefined,
   receiptFromRow:row=>row.role==="assistant"?row.correctionReceipt:undefined,
-  present:({title,change:c,transition})=>({
-    heading:transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
-    lines:[title,...("original" in c?["Было — "+c.left+"«"+c.original+"»"+c.right,
+  present:({title,change:c,transition})=>{
+    const nameOnly=!("original" in c) && !("title" in c && c.title);
+    return {
+    heading:nameOnly?"Запомнить имя?":transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
+    lines:[...(nameOnly?[]:[title]),...("original" in c?["Было — "+c.left+"«"+c.original+"»"+c.right,
       "Станет — "+c.left+"«"+c.replacement+"»"+c.right]:[]),
-      ...(c.title?["Заголовок был — «"+c.title.before+"»","Заголовок станет — «"+c.title.after+"»"]:[])],
-    note:transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
+      ...("title" in c && c.title?["Название было — «"+c.title.before+"»","Название станет — «"+c.title.after+"»"]:[]),
+      ...("alias" in c && c.alias?[c.alias+" — это "+title]:[])],
+    note:nameOnly?"Новая запись не создаётся. По этому имени буду находить того же человека.":transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
       "Изменится только показанное, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
-    confirmLabel:transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
-  }),
+    confirmLabel:nameOnly?"Запомнить":transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
+  };},
   presentReceipt:r=>({text:r.undone?"Правка отменена":"Запись исправлена",
     undoable:!r.undone,undone:Boolean(r.undone)}),
   confirm:(profile,p,_selected,active)=>applyCorrection(profile,p,active),

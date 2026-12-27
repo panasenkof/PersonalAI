@@ -9,7 +9,7 @@ const mockNote={id:"n",record_version:1,record_status:"active",collection_id:"c"
   title:"Бронь",kind:"note",sensitivity:"sensitive",payload:{body:"Отпуск",source_file:"бронь.txt",source_unread_files:[0]}};
 const mockRevise=jest.fn();
 const mockChange=jest.fn(),mockUndo=jest.fn(),mockBack=jest.fn();
-const mockParams:{entityId:string;edit?:boolean;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
+const mockParams:{entityId:string;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
 const mockCurrent=jest.fn();
 const mockSegment=jest.fn();
 jest.mock("../../local-memory/source-retrieval",()=>({
@@ -23,7 +23,7 @@ const mockFile={id:"a",entity_id:"n",name:"бронь.txt",mime:"text/plain"};
 jest.mock("@react-navigation/native",()=>({useNavigation:()=>({goBack:mockBack}),useRoute:()=>({params:mockParams}),usePreventRemove:jest.fn()}));
 jest.mock("@react-navigation/elements",()=>({useHeaderHeight:()=>56}));
 jest.mock("react-native-safe-area-context",()=>({useSafeAreaInsets:()=>({bottom:16})}));
-let mockSection="sensitive";
+let mockSection="sensitive",mockAvailable=false,mockAiDraft:unknown;
 // The stand-in asks permission exactly like the real reader does.
 const mockRead=jest.fn(async(_profile:string,_file:unknown,_signal:AbortSignal,maySend:()=>Promise<boolean>)=>
   await maySend() ? {text:"Итого 1 240 ₽",producer:"service:api.deepseek.com"} : {text:"Поезд 145",producer:"android-tesseract-5-rus"});
@@ -33,13 +33,15 @@ jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>(
   changeNotes:mockChange,undoNotes:mockUndo,
   reviseEntity:mockRevise,observation:mockObservation,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:mockSection}],aliases:async()=>[],indexTerms:async()=>[]})}));
 jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
-jest.mock("../../local-memory/sections",()=>({SECTIONS:[],collectionTree:()=>[],ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:mockSection}]}));
+jest.mock("../../local-memory/sections",()=>({...jest.requireActual("../../local-memory/sections"),ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:mockSection}]}));
 jest.mock("../../components/BottomSheet",()=>({BottomSheet:({visible,children}:any)=>visible?children:null}));
-jest.mock("../../components/NoteAiEditor",()=>({NoteAiEditor:()=>null}));
+jest.mock("../../components/NoteAiEditor",()=>({NoteAiEditor:({draft,onApply,onClose}:any)=>{
+  const {Text}=require("react-native");
+  mockAiDraft=draft;
+  return <Text onPress={()=>{onApply({title:"Новый заголовок",body:"Правка модели"});onClose();}}>Применить правку</Text>;
+}}));
 jest.mock("../../components/VoiceInput",()=>({VoiceInput:()=>null}));
-jest.mock("../../screens/MemoryTemporalTimeline",()=>({MemoryTemporalTimeline:()=>null}));
-jest.mock("../../screens/VerifiedRelativeConversations",()=>({VerifiedRelativeConversations:()=>null}));
-jest.mock("../../direct-agent/enrich-runner",()=>({scheduleIndexTerms:jest.fn()}));
+jest.mock("../../direct-agent/enrich-runner",()=>({scheduleIndexTerms:jest.fn(),indexTermsAvailable:async()=>mockAvailable}));
 jest.mock("../vector-runner",()=>({scheduleVectors:jest.fn()}));
 jest.mock("../saved-text",()=>({pendingAttachmentText:jest.fn()}));
 jest.mock("../AppendNoteAttachments",()=>({AppendNoteAttachments:()=>null}));
@@ -85,7 +87,7 @@ test("X013: reading finishes while the note is open, a private note is read by t
   expect(applyRecognitionCandidate).not.toHaveBeenCalled();
   (applyRecognitionCandidate as jest.Mock).mockResolvedValue({...mockNote,record_version:2,payload:{...mockNote.payload,extracted_text:"Поезд 145"}});
   fireEvent.press(screen.getByLabelText("Применить новый текст"));
-  expect(await screen.findByTestId("note-extracted-summary")).toBeTruthy();
+  expect(await screen.findByTestId("note-extracted-toggle")).toBeTruthy();
   expect(applyRecognitionCandidate).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({
     attachment:mockFile,expectedSourceVersion:"fingerprint",text:"Поезд 145"}));
 });
@@ -112,8 +114,7 @@ test("a range from a chat opens at the checked version and never substitutes ano
     const revoked=render(<MemoryNoteScreen/>);
     expect(await revoked.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
     expect(revoked.queryByText("Фрагмент из ответа · тпу")).toBeNull();
-    expect(revoked.queryByTestId("note-edit-action")).toBeNull();
-    expect(revoked.queryByLabelText("Меню записи")).toBeNull();
+    expect(revoked.queryByTestId("note-text")).toBeNull();
     expect(revoked.queryByText(/Отпуск|Бронь/)).toBeNull();
   } finally {delete mockParams.eventSource;}
 });
@@ -129,7 +130,7 @@ test.each(["version","owner","event","permission","range","lock"])("D04: %s inva
   try {
     const ui=render(<MemoryNoteScreen/>);
     expect(await ui.findByText("Событие изменилось или больше недоступно.")).toBeTruthy();
-    expect(ui.queryByTestId("note-edit-action")).toBeNull();
+    expect(ui.queryByTestId("note-text")).toBeNull();
     expect(ui.queryByText(/Петуния|Отпуск|Бронь/)).toBeNull();
   } finally {delete mockParams.eventSource;mockUnlocked.mockReturnValue(true);}
 });
@@ -145,18 +146,18 @@ test.each([true,false])("D04: event access must remain uninterrupted up to rende
   try {
     const ui=render(<MemoryNoteScreen/>);
     await waitFor(()=>expect(mockCurrent).toHaveBeenCalledWith([mockParams.eventSource]));
-    expect(ui.queryByTestId("note-edit-action")).toBeNull();
+    expect(ui.queryByTestId("note-text")).toBeNull();
     if (interrupted) act(()=>{mockSession(false);mockSession(true);});
     await act(async()=>allow(true));
     if(interrupted){
       expect(await ui.findByText("Событие изменилось или больше недоступно.")).toBeTruthy();
-      expect(ui.queryByTestId("note-edit-action")).toBeNull();
+      expect(ui.queryByTestId("note-text")).toBeNull();
       expect(ui.queryByText(/Петуния|Бронь|Отпуск/)).toBeNull();
       return;
     }
     expect(await ui.findByText(/Событие.*01\.03\.2026.*Петуния 5 мая/)).toBeTruthy();
     expect(ui.queryByText(/Другая фраза/)).toBeNull();
-    expect(ui.getByTestId("note-edit-action")).toBeTruthy();
+    expect(ui.getByTestId("note-text")).toBeTruthy();
   } finally {delete mockParams.eventSource;}
 });
 
@@ -168,11 +169,11 @@ test.each([true,false])("opening the complete note also requires its exact versi
     const ui=render(<MemoryNoteScreen/>);
     await waitFor(()=>expect(mockCurrent).toHaveBeenCalledWith([{id:"n",version:1}]));
     if(allowed) {
-      expect(await ui.findByTestId("note-edit-action")).toBeTruthy();
+      expect(await ui.findByTestId("note-text")).toBeTruthy();
       expect(ui.queryByText(/Событие из ответа ИИ|Событие изменилось/)).toBeNull();
     } else {
       expect(await ui.findByText("Запись изменилась или больше недоступна.")).toBeTruthy();
-      expect(ui.queryByTestId("note-edit-action")).toBeNull();
+      expect(ui.queryByTestId("note-text")).toBeNull();
       expect(ui.queryByText(/Отпуск|Бронь/)).toBeNull();
     }
   } finally {delete mockParams.eventSource;}
@@ -200,7 +201,7 @@ test.each(["page","time","unknown","revision","different","short","failure"])(
       if(mode==="unknown")expect(ui.queryByText(/по данным обработки/)).toBeNull();
     } else {
       expect(await ui.findByText("Фрагмент изменился или больше недоступен.")).toBeTruthy();
-      expect(ui.queryByTestId("note-edit-action")).toBeNull();
+      expect(ui.queryByTestId("note-text")).toBeNull();
       expect(ui.queryByText(/ЭЮЯ|private filename|Бронь|Отпуск/)).toBeNull();
     }
     expect(mockSegment).toHaveBeenCalledWith("guest","n",1,"a","r","s",1,3);
@@ -208,26 +209,81 @@ test.each(["page","time","unknown","revision","different","short","failure"])(
   } finally {delete mockParams.eventSource;}
 });
 
-test.each(["title","body"])("R1: manual %s edit does not normalize other fields or replace private metadata",async field=>{
-  const original=mockNote.payload;
-  const full={...original,body:"  Строка  \n",extracted_text:"  МАРКЕР  \n",type:"custom",extra:{v:1}};
-  mockNote.payload=full;
-  mockParams.edit=true;
+const openNote=async(note:object,section="standard")=>{
+  const original={...mockNote};
+  Object.assign(mockNote,{sensitivity:"inherit"},note); mockSection=section;
   mockUnlocked.mockReturnValue(true);
   mockRevise.mockReset().mockResolvedValue({...mockNote,record_version:2});
   (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
   const screen=render(<MemoryNoteScreen/>);
-  try{
-    fireEvent.changeText(await screen.findByTestId("note-"+field+"-input"),"Правка");
+  await screen.findByTestId("note-text");
+  return {screen,save:async()=>{
     fireEvent.press(screen.getByTestId("note-save-button"));
     await waitFor(()=>expect(mockRevise).toHaveBeenCalledTimes(1));
-    const [id,version,payload,,collection,allow,files,metadata,guard]=mockRevise.mock.calls[0];
-    expect([id,version,collection,allow,files,metadata]).toEqual(["n",1,"c",undefined,undefined,undefined]);
-    expect(payload).toEqual({...full,[field]:"Правка"});
+    return mockRevise.mock.calls[0];
+  },close:()=>{screen.unmount();Object.assign(mockNote,original);mockSection="sensitive";mockAvailable=false;}};
+};
+
+test("one card: a tap on the text edits it, nothing about the memory structure is shown, saving appears with a change",async()=>{
+  const {screen,close}=await openNote({});
+  try{
+    expect(screen.queryByTestId("note-body-input")).toBeNull();
+    expect(screen.queryByTestId("note-save-button")).toBeNull();
+    expect(screen.queryByLabelText(/заголов|названи|раздел|тип записи|связ|истори|меню/i)).toBeNull();
+    expect(screen.queryByText(/Раздел|Тип|Связ|История|Имена|Слова для поиска|Дата события/)).toBeNull();
+    fireEvent.press(screen.getByTestId("note-text"));
+    const input=screen.getByTestId("note-body-input");
+    expect(screen.queryByTestId("note-save-button")).toBeNull();
+    fireEvent.changeText(input,"Правка");
+    expect(screen.getByTestId("note-save-button")).toBeTruthy();
+    fireEvent.changeText(input,"Бронь\nОтпуск");
+    expect(screen.queryByTestId("note-save-button")).toBeNull();
+  }finally{close();}
+});
+
+test("R1: a manual edit changes only the text and never replaces private metadata",async()=>{
+  const full={...mockNote.payload,body:"  Строка  \n",extracted_text:"  МАРКЕР  \n",type:"custom",extra:{v:1}};
+  const {screen,save,close}=await openNote({sensitivity:"sensitive",payload:full},"sensitive");
+  try{
+    fireEvent.press(screen.getByTestId("note-text"));
+    // Nothing keeps the old title of a private note up to date, so it is the first line.
+    expect(screen.getByTestId("note-body-input").props.value).toBe("Бронь\n  Строка  \n");
+    fireEvent.changeText(screen.getByTestId("note-body-input"),"Бронь\nПравка");
+    const [id,version,payload,,collection,allow,files,guard]=await save();
+    expect([id,version,collection,allow,files]).toEqual(["n",1,"c",undefined,undefined]);
+    expect(payload).toEqual({...full,body:"Бронь\nПравка"});
     expect(guard.active()).toBe(true);
     act(()=>mockSession(false));
     expect(guard.active()).toBe(false);
-  }finally{screen.unmount();delete mockParams.edit;mockNote.payload=original;}
+  }finally{close();}
+});
+
+test("where the model runs the old title stays hidden and is only marked for a check",async()=>{
+  mockAvailable=true;
+  const {screen,save,close}=await openNote({});
+  try{
+    expect(screen.queryByText(/Бронь/)).toBeNull();
+    fireEvent.press(screen.getByTestId("note-text"));
+    fireEvent.changeText(screen.getByTestId("note-body-input"),"Отпуск в июне");
+    expect((await save())[2]).toEqual({...mockNote.payload,body:"Отпуск в июне",title_check:true});
+  }finally{close();}
+});
+
+test("an AI edit brings its own title, so no check is asked; undo returns the old text",async()=>{
+  mockAvailable=true;
+  const {screen,save,close}=await openNote({});
+  const improve=()=>{
+    fireEvent.press(screen.getByTestId("note-ai-edit-action"));
+    fireEvent.press(screen.getByText("Применить правку"));
+  };
+  try{
+    improve();
+    expect(mockAiDraft).toEqual({title:"Бронь",body:"Отпуск"});
+    fireEvent.press(screen.getByLabelText("Вернуть текст до правки ИИ"));
+    expect(screen.queryByTestId("note-save-button")).toBeNull();
+    improve();
+    expect((await save())[2]).toEqual({...mockNote.payload,title:"Новый заголовок",body:"Правка модели"});
+  }finally{close();}
 });
 
 test("trash from a cited range offers undo without reopening the stale source",async()=>{
@@ -240,7 +296,6 @@ test("trash from a cited range offers undo without reopening the stale source",a
   try {
     const screen=render(<MemoryNoteScreen/>);
     await screen.findByText("Фрагмент из ответа · тпу");
-    fireEvent.press(screen.getByLabelText("Меню записи"));
     fireEvent.press(screen.getByLabelText("Убрать открытую запись в корзину"));
     expect(mockChange).not.toHaveBeenCalled();
     fireEvent.press(screen.getByLabelText("Переместить 1 запись в корзину"));
@@ -248,8 +303,7 @@ test("trash from a cited range offers undo without reopening the stale source",a
     expect(mockChange).toHaveBeenCalledWith("trash",[{id:"n",record_version:1}]);
     expect(mockCurrent).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/Фрагмент|Отпуск|Бронь|Не сохранено/)).toBeNull();
-    expect(screen.queryByLabelText("Меню записи")).toBeNull();
-    expect(screen.queryByTestId("note-edit-action")).toBeNull();
+    expect(screen.queryByTestId("note-text")).toBeNull();
     fireEvent.press(undo);
     await waitFor(()=>expect(mockBack).toHaveBeenCalled());
     expect(mockUndo).toHaveBeenCalledWith("notes:trash:one");
@@ -263,8 +317,7 @@ test("lock cancels the confirmation and a stale version never offers undo",async
   mockUndo.mockClear();
   const screen=render(<MemoryNoteScreen/>);
   const offer=async()=>{
-    fireEvent.press(await screen.findByLabelText("Меню записи"));
-    fireEvent.press(screen.getByLabelText("Убрать открытую запись в корзину"));
+    fireEvent.press(await screen.findByLabelText("Убрать открытую запись в корзину"));
   };
   await offer();
   act(()=>{mockSession(false);mockSession(true);});

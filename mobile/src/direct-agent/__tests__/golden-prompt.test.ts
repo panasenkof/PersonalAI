@@ -1,4 +1,4 @@
-import { buildAgentSystemPrompt, restrictedSystemPrompt, TOOL_GUIDANCE } from "../prompt";
+import { buildAgentSystemPrompt, TOOL_GUIDANCE } from "../prompt";
 
 // Snapshot the complete serialized values in stable JSON, without Jest's
 // noisy object-wrapper formatting. No prompts, names, descriptions or schemas
@@ -21,8 +21,3 @@ test("ARCH-0: the active chat instructions, including old dialogue topics", () =
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });
 
-test("ARCH-1: exact restricted prompt", () => {
-  const actual = restrictedSystemPrompt();
-  // The snapshot pins the privacy-restricted import prefix
-  expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
-});

@@ -35,21 +35,17 @@ const full = (): DirectAgentOptions => ({
 const modes: Array<{ name: string; options: () => DirectAgentOptions }> = [
   { name: "minimum", options: base },
   { name: "all-available-tools", options: full },
-  { name: "context-only", options: () => ({
-    ...base(), contextOnly: true, contextClassificationEnabled: true,
-  }) },
 ];
 
-test("ARCH-0: complete registry definitions in three configurations", () => {
+test("ARCH-0: complete registry definitions in both configurations", () => {
   const actual = modes.map(({ name, options }) => ({
     name,
     // This is the entire advertised array including actual descriptions,
     // property types, required keys and their order. Do not filter or sort.
     definitions: createToolCatalog(options(), []).definitions,
   }));
-  expect(actual).toHaveLength(3);
+  expect(actual).toHaveLength(2);
   expect(actual[0].definitions).toHaveLength(3);
-  expect(actual[2].definitions.map(d => d.name)).toEqual(["set_conversation_context"]);
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });
 
@@ -97,9 +93,4 @@ test("ARCH-3b: guidance literals are attached only to active canonical definitio
   expect(minimum.guidance.every(item => minimum.definitions.some(d => d.name === item.name))).toBe(true);
   expect(minimum.guidance.map(item => item.name)).not.toContain("search_local_photos");
   expect(minimum.guidance.map(item => item.name)).not.toContain("list_local_notes");
-  const restricted = createToolCatalog({
-    ...base(), contextOnly: true, contextClassificationEnabled: true,
-  }, []);
-  expect(restricted.guidance.map(item => item.name)).toEqual(["set_conversation_context"]);
-  expect(restricted.guidance[0].guidance).toContain("set_conversation_context");
 });

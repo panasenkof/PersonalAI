@@ -24,11 +24,11 @@ export type { ToolDefinition, ToolSpec } from "./types";
 /** Scope before prefetch, prompt construction and replay, including private
  * turns started by a button. The caller retains the original chat state. */
 export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions {
-  if (!options.listInboxForTriage && !options.contextOnly && !options.skipLocalMemory) return options;
+  if (!options.listInboxForTriage && !options.skipLocalMemory) return options;
   return {...options, skipLocalMemory:true,
     history:[], attachments:[], previousSources:[], pendingNotes:[], localPhotoCount:0,
     approvedHistory:undefined, taskState:undefined, onTaskState:undefined, context:undefined,
-    contextClassificationEnabled:options.contextOnly && options.contextClassificationEnabled};
+    contextClassificationEnabled:false};
 }
 
 export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
@@ -54,7 +54,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const edits=correctionTool(options,turn);
   const memory = memoryTools(options,turn,edits);
   const proposals = proposalTools(options,turn);
-  const conversations = conversationTools(options,turn);
+  const conversations = conversationTools(turn);
   const inbox = inboxTriageTools(options);
   const specs: ToolSpec[] = [
     ...(options.contextClassificationEnabled ? [conversations.contextTool] : []),
@@ -99,11 +99,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const guidance = TOOL_GUIDANCE[spec.definition.name];
     if (guidance) spec.guidance = guidance;
   }
-  // Import classification uses THIS catalog/engine, but no memory/web tools.
-  // The host must separately authorize transmission before setting contextOnly.
-  const activeSpecs = options.contextOnly
-    ? specs.filter(s => s.definition.name === "set_conversation_context")
-    : options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
+  const activeSpecs = options.listInboxForTriage ? specs.filter(s => s.definition.name === "list_inbox_for_triage" || s.definition.name === "propose_inbox_triage")
     : options.skipLocalMemory ? []
     : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
@@ -168,13 +164,13 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function verifiedText(raw:string):string | undefined {
     citedReport=undefined;
     if(memory.answerOverride)raw=memory.answerOverride;
-    else if(!options.skipLocalMemory && !options.contextOnly && raw.includes("[[coverage:"))
+    else if(!options.skipLocalMemory && raw.includes("[[coverage:"))
       raw=memory.coverageReply(raw);
     const state=facts();
     const malformed=malformedToolText(raw);
     const answer=proseForOwner(raw).trim();
     if (!answer) return "Не удалось получить читаемый ответ. Повторите сообщение.";
-    if (!malformed && (options.skipLocalMemory || options.contextOnly)) return answer;
+    if (!malformed && options.skipLocalMemory) return answer;
     if (!malformed) return withCitations(answer);
     options.onText?.("");
     // Never replay a malformed message or any inline image. Keep the
@@ -202,7 +198,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       correction+=" Предыдущий текст не принят. Вызовы разрешены только через штатный API инструментов. Не пиши команды или служебную разметку в тексте. Если вызов не нужен, дай обычный ответ.";
       repair="used";
     }
-    const privateScope=!options.contextOnly && !options.skipLocalMemory;
+    const privateScope=!options.skipLocalMemory;
     if(privateScope) correction+=turnStatus(budget,facts(),offered.includes(proposals.draft))+memory.readCoverage();
     // On the closing request, the last data may be an unsuccessful lookup
     // or an unrelated lead. Re-state the actual task at user priority, never
@@ -279,7 +275,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
     // Only verified answer annotations and proposals may leave a protected turn.
-    if (options.skipLocalMemory && !options.contextOnly) return {
+    if (options.skipLocalMemory) return {
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
     };
     const protectedTurn=turn.protectedTurn();

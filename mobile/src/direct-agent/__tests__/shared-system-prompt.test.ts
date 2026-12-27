@@ -72,20 +72,6 @@ test("ARCH-3c: context classification respects pinned state", () => {
   expect(prompt).toContain("set_conversation_context");
 });
 
-test("ARCH-3c: no leakage of full prompt into restricted import modes", () => {
-  {
-    const options = { ...full(), contextOnly: true };
-    const tools = createToolCatalog(options, []).guidance;
-    const prompt = buildSystemPrompt({
-      contextEnabled: true, tools,
-    });
-    expect(prompt).not.toContain("read_local_note");
-    expect(prompt).not.toContain("read_web_page");
-    expect(prompt).not.toContain("search_local_photos");
-    expect(tools.map(t => t.name)).toEqual(["set_conversation_context"]);
-  }
-});
-
 test("ARCH-3c: deterministic prompt for identical tool options across protocols", () => {
   const tools = createToolCatalog(full(), []).guidance;
   const build = () => buildSystemPrompt({
@@ -194,7 +180,7 @@ test("ARCH-3c: evidence and coverage rules survive when only basic memory search
   expect(comprehensive.split("coverage=excerpt значит источник прочитан частично").length - 1).toBe(1);
   expect(comprehensive).toContain("locationConfidence=producer_reported");
 
-  const restricted = {...full(), contextOnly: true};
+  const restricted = {...full(), skipLocalMemory: true};
   const restrictedPrompt = buildSystemPrompt({
     contextEnabled: false,
     tools: createToolCatalog(restricted, []).guidance,

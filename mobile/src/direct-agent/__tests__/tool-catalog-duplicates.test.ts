@@ -54,7 +54,3 @@ test("S9-2a: malformed candidate lists are not accepted as search evidence",asyn
   expect(await c.run("find_duplicate_candidates",{kind:"same_url",limit:10}))
     .toHaveProperty("error","invalid_duplicate_candidate_result");
 });
-test("S9-2a: import-only agent does not expose duplicate discovery",()=>{
-  const c=createToolCatalog({...context(jest.fn()),contextOnly:true},[]);
-  expect(c.definitions.map(x=>x.name)).not.toContain("find_duplicate_candidates");
-});

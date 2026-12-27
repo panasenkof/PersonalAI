@@ -107,8 +107,7 @@ export type ChatRow = { listing?: ChatListing; id: string; role: "user" | "assis
   /** One-based, render-only positions. Missing only on old rows that showed all links. */
   historyCitations?:number[] };
 const VIA = new Set(["search", "rewrite", "assistant"]);
-export type DraftField = "title" | "body" | "date" | "person";
-export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string; reviewDate?: boolean; reviewPerson?: boolean;
+export type ChatDraft = NoteProposal & { id: string; historyAnswerId?:string;
   textSource?:true; photos?:{count:number; originals:number} };
 export type SavedConversation = {
   excludeFromHistory?: true;
@@ -316,7 +315,6 @@ export function parseConversation(json: string): SavedConversation | null {
       // Re-validate the stored proposal exactly like a fresh one from the model.
       // Re-validated, not looked up again: the section was resolved when proposed.
       const proposal = restoredProposal(d);
-      // An unfinished manual date must stay visible and block approval after restart.
       const photos = d.photos;
       return { id: d.id, title: d.title, body: d.body, ...proposal,
         ...("historyAnswerId" in d ? {historyAnswerId:typeof d.historyAnswerId==="string" ? d.historyAnswerId : ""} : {}),
@@ -324,9 +322,10 @@ export function parseConversation(json: string): SavedConversation | null {
         ...(Number.isInteger(photos?.count) && photos.count>0 && photos.count<=MAX_CHAT_FILES &&
           Number.isInteger(photos.originals) && photos.originals>=0 && photos.originals<=photos.count
           ? {photos:{count:photos.count,originals:photos.originals}} : {}),
-        ...(typeof d.date === "string" && d.date && d.date.length <= 10 ? { date:d.date } : {}),
-        ...(d.reviewDate === true && typeof d.date === "string" && d.date && d.date.length <= 10 ? { reviewDate:true } : {}),
-        ...(d.reviewPerson === true && proposal.person ? { reviewPerson:true } : {}) };
+        ...(d.titleCheck === true ? {titleCheck:true as const} : {}),
+        // Drafts of earlier versions: a date or a name left behind by an edited text is not saved.
+        ...(d.reviewDate === true ? {date:undefined} : {}),
+        ...(d.reviewPerson === true ? {person:undefined} : {}) };
     });
   return {
     id: value.id, title: typeof value.title === "string" && value.title ? value.title : "Диалог",

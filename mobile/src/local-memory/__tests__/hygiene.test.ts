@@ -76,7 +76,8 @@ test("dry-run reports incoming/outgoing graph links, attached bytes, and does no
   const col = await repo.createCollection({ name: "Архив", slug: "notes",sensitivity:"standard" });
   const original = await note("Статья", col.id);
   const other = await note("Цитата", col.id);
-  await repo.linkEntities(other.id, original.id, "cites");
+  native.sqlite.prepare(`INSERT INTO memory_relations(id,source_entity_id,target_entity_id,kind,created_at)
+    VALUES (?,?,?,?,?)`).run("link", other.id, original.id, "cites", "now");
   native.sqlite.prepare(`INSERT INTO memory_attachments(id,entity_id,name,mime,size,created_at)
     VALUES (?,?,?,?,?,?)`).run("file", original.id, "article.pdf", "application/pdf", 1024, "now");
   native.sqlite.prepare("INSERT INTO memory_attachment_parts VALUES ('file',0,X'010203','sha')").run();

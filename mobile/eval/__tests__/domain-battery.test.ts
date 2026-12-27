@@ -3,6 +3,7 @@
  * Questions are retained as blind LLM eval prompts; phrase is the controlled
  * retrieval hint and MUST NOT be mistaken for natural-language LLM accuracy.
  */
+import { relationsOf } from "../../src/test-support/relations";
 import {createHash,randomUUID} from "node:crypto";
 import {SqliteMemoryRepository} from "../../src/local-memory/repository";
 import {SCHEMA_SQL} from "../../src/local-memory/storage";
@@ -58,7 +59,7 @@ async function seed():Promise<Fixture>{
       source_ref:row.source??null,
     });
     ids.set(row.id,entity.id);
-    if(row.owner)await repo.linkEntities(entity.id,people.get(row.owner)!,"about");
+    if(row.owner)await repo.linkToPerson(entity.id,people.get(row.owner)!);
   }
   return {sql,repo,ids,collections,people};
 }
@@ -277,7 +278,7 @@ test("MED-FAMILY: explicit per-person relations and three independent lab measur
     const entity=(await f.repo.entity(id))!;
     expect(entity.payload.body).toContain(values[index]);
     expect(entity.payload.subject_id).toBe(spec.owner);
-    const links=await f.repo.relationsForEntity(id);
+    const links=await relationsOf(f.repo,id);
     expect(links.map(x=>x.target_entity_id)).toContain(f.people.get(spec.owner!)!);
     expect(links.filter(x=>x.kind==="about")).toHaveLength(1);
     expect(await searchApprovedNotes("fixture",spec.phrase,f.repo)).toEqual([]);
@@ -355,6 +356,6 @@ test("MED-FAMILY correction does not modify another person's lab original or his
   expect((await f.repo.entity(mariaId))!.payload.body).toContain("33 нг/мл");
   expect((await f.repo.revisions("entity",mariaId))).toHaveLength(1);
   expect((await f.repo.revisions("entity",alexId))).toHaveLength(0);
-  expect((await f.repo.relationsForEntity(mariaId)).map(x=>x.target_entity_id))
+  expect((await relationsOf(f.repo,mariaId)).map(x=>x.target_entity_id))
     .toEqual([f.people.get("person-maria")!]);
 });

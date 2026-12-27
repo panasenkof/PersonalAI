@@ -59,7 +59,6 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     const {definitions:tools,guidance,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
       ...evidence,hasHistoryEvidence:Boolean(search.historySources?.length),
-      contextOnly:options.contextOnly,
       context:options.context, contextEnabled:options.contextClassificationEnabled,
       tools:guidance,
     }) + correction;

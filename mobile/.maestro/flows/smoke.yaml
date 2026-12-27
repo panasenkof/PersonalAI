@@ -49,18 +49,8 @@ name: PersAI native offline smoke
 - tapOn: "Добавить в память"
 - tapOn: "Текст или голос"
 - tapOn:
-    id: "note-title-input"
-- inputText: "Native smoke note"
-# Android keyboard obscures the body input below the title on Pixel 2.
-# Navigate like a user instead of relying on an off-screen accessibility node.
-- hideKeyboard
-- scrollUntilVisible:
-    element:
-      id: "note-body-input"
-    direction: DOWN
-- tapOn:
     id: "note-body-input"
-- inputText: "Persisted offline content"
+- inputText: "Native smoke note"
 - hideKeyboard
 - extendedWaitUntil:
     visible:
@@ -72,24 +62,18 @@ name: PersAI native offline smoke
     visible: "Открыть заметку Native smoke note"
     timeout: 15000
 - tapOn: "Открыть заметку Native smoke note"
-# Viewing a note is distinct from editing it; tapping the header pencil
-# enters the editor exactly once, without a second 'Редактировать' button.
-- assertVisible: "Persisted offline content"
+# Reading and editing are one card: a tap on the text puts the cursor into it.
+- assertVisible: "Native smoke note"
 - extendedWaitUntil:
     visible:
-      id: "note-edit-action"
+      id: "note-text"
     timeout: 15000
 - tapOn:
-    id: "note-edit-action"
+    id: "note-text"
 - extendedWaitUntil:
     visible:
-      id: "note-save-button"
-    timeout: 15000
-- hideKeyboard
-- scrollUntilVisible:
-    element:
       id: "note-body-input"
-    direction: DOWN
+    timeout: 15000
 - tapOn:
     id: "note-body-input"
 - eraseText
@@ -130,7 +114,7 @@ name: PersAI native offline smoke
     element: "Управление памятью"
     direction: DOWN
 - tapOn: "Управление памятью"
-- tapOn: "Открыть заметку Native smoke note"
+- tapOn: "Открыть заметку Edited offline content"
 - assertVisible: "Edited offline content"
 - back
 - tapOn: "Вернуться в настройки"

@@ -232,7 +232,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           const input = JSON.parse(body.messages[1].content);
           assert.equal(body.tools, undefined);
           assert.deepEqual(Object.keys(input).sort(), ['instruction', 'note']);
-          await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ title: input.note.title, body: 'Чеснок, паприка и перец' }) } }] } }); return;
+          await route.fulfill({ json: { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ title: input.note.title, body: 'Индейка\nЧеснок, паприка и перец' }) } }] } }); return;
         }
         if (!isHelper(body)) {
           replyNumber++;
@@ -302,7 +302,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       for (let visit = 0; visit < 3; visit++) {
         await openSettings(); await openLibrary();
         await page.getByLabel('Добавить в память', { exact: true }).waitFor();
-        assert.equal(await page.getByLabel('Заголовок заметки', { exact: true }).count(), 0, 'The editor is separate from the memory overview');
+        assert.equal(await page.getByLabel('Текст заметки', { exact: true }).count(), 0, 'The editor is separate from the memory overview');
         await leaveLibrary(); await returnToChat();
         assert.equal(await initialComposer.inputValue(), 'Черновик без подключения');
       }
@@ -437,7 +437,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Сведения из файла',{exact:true}).waitFor();
       assert.equal(await page.getByLabel('Сведения из файла',{exact:true}).inputValue(),'Тестовая входящая заметка');
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')),notesBeforeShare,'Choosing memory does not autosave');
-      assert.equal(await page.getByLabel(/Выбрать коллекцию|Добавить теги|Определить раздел с ИИ/).count(),0);
+      assert.equal(await page.getByLabel(/коллекци|раздел|теги/i).count(),0);
       await page.getByLabel(/back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).waitFor();
       assert.equal(await page.evaluate(()=>localStorage.getItem('qa.notes')), notesBeforeShare,
@@ -784,8 +784,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Текст или голос', { exact: true }).click();
       assert.equal(await page.getByLabel('Сохранить запись', { exact: true }).isDisabled(), true, 'Empty drafts cannot save');
       assert.equal(await page.getByLabel('Изменить заметку с ИИ', { exact: true }).isDisabled(), true, 'Empty drafts cannot request an edit');
-      await page.getByLabel('Заголовок заметки', { exact: true }).fill('Индейка');
-      await page.getByLabel('Текст заметки', { exact: true }).fill('Чеснок и паприка');
+      assert.equal(await page.getByLabel(/Заголовок|Тип записи|Дополнительно|имена|Меню записи/).count(), 0, 'The person sees one text');
+      await page.getByLabel('Текст заметки', { exact: true }).fill('Индейка\nЧеснок и паприка');
       // On a short keyboard-sized viewport the Save action stays outside the scrolling form.
       await page.setViewportSize({ width, height: 470 }); await page.evaluate(() => window.__insets(48));
       await page.waitForFunction(() => document.querySelector('[aria-label="Сохранить запись"]').getBoundingClientRect().bottom <= innerHeight - 48);
@@ -808,9 +808,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
       assert.equal(await page.getByLabel('Текст заметки', { exact: true }).count(), 0, 'Opening a saved note shows reading, not a form');
       // Reader actions belong above the body/attachments, not below a long document.
-      const quickActions = page.getByTestId('note-edit-action');
+      const quickActions = page.getByTestId('note-ai-edit-action');
       await quickActions.waitFor();
-      assert.equal(await page.getByLabel('Редактировать запись', { exact: true }).count(), 1, 'Reader has one Edit action');
+      assert.equal(await page.getByLabel(/Редактировать|Заголовок|Тип записи|Дополнительно|имена|Меню записи/).count(), 0, 'The card shows only the text');
+      assert.equal(await page.getByLabel('Сохранить запись', { exact: true }).count(), 0, 'Nothing to save before a change');
       assert.equal(await page.getByLabel('Изменить заметку с ИИ', { exact: true }).count(), 1, 'Reader has one AI edit action');
       const editAction=page.getByLabel('Изменить заметку с ИИ', { exact: true });
       const editBorder=await editAction.evaluate(el=>parseFloat(getComputedStyle(el).borderTopWidth));
@@ -833,57 +834,37 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Сохранить новые вложения', { exact: true }).waitFor();
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `append-files-${width}.png`) });
       await page.getByLabel('Сохранить новые вложения', { exact: true }).click();
-      await page.getByText('Вложения · 1', { exact: true }).waitFor();
+      await page.getByText('Файлы · 1', { exact: true }).waitFor();
+      assert.equal(await page.getByLabel('Распознать заново recipe.pdf', {exact:true}).count(), 0, 'A closed file row stays short');
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `note-card-${width}.png`) });
+      await page.getByLabel('Открыть PDF recipe.pdf', {exact:true}).click();
       await page.getByLabel('Распознать заново recipe.pdf', {exact:true}).scrollIntoViewIfNeeded();
-      await page.getByLabel('Открыть PDF recipe.pdf', {exact:true}).waitFor();
       await captureAction('pdf-actions', 'Распознать заново recipe.pdf');
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('qa.notes')).find(n => n.title === 'Индейка').payload.body), 'Чеснок и паприка', 'Appending preserves note text');
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('qa.notes')).find(n => n.title === 'Индейка').payload.body), 'Индейка\nЧеснок и паприка', 'Appending preserves note text');
       await page.getByLabel('Изменить заметку с ИИ', { exact: true }).click();
       await page.getByLabel('Команда для редактирования заметки', { exact: true }).click();
       await page.getByLabel('Команда для редактирования заметки', { exact: true }).fill('Добавь перец');
       await page.getByLabel('Запросить правку ИИ', { exact: true }).click();
       await page.getByTestId('note-ai-preview').waitFor();
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `note-ai-${width}.png`) });
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('qa.notes')).find(n => n.title === 'Индейка').payload.body), 'Чеснок и паприка', 'LLM preview never persists itself');
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('qa.notes')).find(n => n.title === 'Индейка').payload.body), 'Индейка\nЧеснок и паприка', 'LLM preview never persists itself');
       await page.getByText('Сравнить с исходным', { exact: true }).click();
-      assert.equal(await page.getByTestId('note-ai-preview').innerText(), 'Чеснок и паприка');
+      assert.equal(await page.getByTestId('note-ai-preview').innerText(), 'Индейка\nЧеснок и паприка');
       await page.getByLabel('Применить правку ИИ', { exact: true }).click();
-      assert.equal(await page.getByLabel('Текст заметки', { exact: true }).inputValue(), 'Чеснок, паприка и перец');
+      await page.getByTestId('note-text').getByText(/Чеснок, паприка и перец/).waitFor();
       await page.getByLabel('Вернуть текст до правки ИИ', { exact: true }).click();
-      assert.equal(await page.getByLabel('Текст заметки', { exact: true }).inputValue(), 'Чеснок и паприка');
-      await page.getByLabel('Текст заметки', { exact: true }).fill('Чеснок, паприка и перец');
-      // Schema v3: advanced fields are accessible without crowding the text editor.
-      assert.equal(await page.getByLabel('Тип записи: Факт', { exact: true }).count(), 0, 'Metadata starts collapsed');
-      await page.getByLabel('Дополнительно', { exact: true }).click();
-      assert.equal(await page.getByLabel('Дополнительно', { exact: true }).getAttribute('aria-expanded'), 'true');
-      await page.getByLabel('Тип записи: Факт', { exact: true }).click();
-      await page.getByLabel('Другие имена и прозвища', { exact: true }).fill('Индюшка, индюк');
-      // Assert the field using its accessible locator. The real persistence
-      // contract is checked after reopening; polling the transient DOM input
-      // here caused intermittent 30-second timeouts on wider viewports.
-      assert.equal(await page.getByLabel('Другие имена и прозвища', { exact: true }).inputValue(), 'Индюшка, индюк');
+      await page.getByTestId('note-text').getByText(/Чеснок и паприка/).waitFor();
+      assert.equal(await page.getByLabel('Сохранить запись', { exact: true }).count(), 0, 'Undoing the AI edit leaves nothing to save');
+      const editText = async text => {
+        await page.getByTestId('note-text').click();
+        await page.getByLabel('Текст заметки', { exact: true }).fill(text);
+      };
+      await editText('Индейка\nЧеснок, паприка и перец');
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `note-editing-${width}.png`) });
       await page.getByLabel('Сохранить запись', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
-      await page.getByLabel('Редактировать запись', { exact: true }).click();
-      await page.getByLabel('Дополнительно', { exact: true }).click();
-      // Aliases arrive asynchronously after opening a note. Poll through the
-      // accessible Playwright locator, which works for RN Web input AND
-      // textarea; the old raw CSS selector was browser-implementation-specific.
-      // This still fails if the persisted alias is actually missing.
-      const aliasInput = page.getByLabel('Другие имена и прозвища', { exact: true });
-      let persistedAliases = '';
-      for (let attempt = 0; attempt < 50; attempt++) {
-        persistedAliases = await aliasInput.inputValue();
-        if (persistedAliases === 'Индюшка, индюк') break;
-        await page.waitForTimeout(100);
-      }
-      assert.equal(persistedAliases, 'Индюшка, индюк', 'Aliases persist after save and reopen');
-      assert.equal(await page.getByLabel('Тип записи: Факт', { exact: true }).getAttribute('aria-selected'), 'true', 'The chosen record type is kept');
-      await page.getByLabel('История, события и связи', { exact: true }).click();
-      // Text, type and names now share one revision (the former sequential Save added two).
-      await page.getByText('История изменений · версия 3', { exact: true }).waitFor();
       // Rejecting an unsaved edit must return to the list without overwriting the saved record.
-      await page.getByLabel('Текст заметки', { exact: true }).fill('Черновик — НЕ СОХРАНЯТЬ');
+      await editText('Черновик — НЕ СОХРАНЯТЬ');
       await page.getByLabel(/Память, back/i).click();
       await page.getByLabel('Продолжить редактирование', { exact: true }).click();
       assert.equal(await page.getByLabel('Текст заметки', { exact: true }).inputValue(),
@@ -892,18 +873,21 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Выйти без сохранения', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
-      await page.getByLabel('Редактировать запись', { exact: true }).click();
-      assert.equal(await page.getByLabel('Текст заметки', { exact: true }).inputValue(), 'Чеснок, паприка и перец');
-      await page.getByLabel('Архивировать запись', { exact: true }).click();
+      await page.getByTestId('note-text').getByText(/Чеснок, паприка и перец/).waitFor();
+      await page.getByLabel(/Память, back/i).click();
+      const fromMenu = async label => {
+        await page.getByLabel('Действия с заметкой Индейка', { exact: true }).click();
+        await page.getByRole('button', { name: label, exact: true }).click();
+        await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor({ state: 'hidden' });
+      };
+      await fromMenu('В архив');
       assert.equal(await page.getByLabel('Открыть заметку Индейка', { exact: true }).count(), 0);
       // This note belongs to the «Рецепты» collection. Return to the root first:
       // archive/trash are global sections, not unrelated actions of that collection.
       await page.getByLabel('Ко всем записям', { exact: true }).click();
       await page.getByLabel('Меню памяти', {exact:true}).click();
       await page.getByLabel('Открыть архив', { exact: true }).click();
-      await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
-      await page.getByLabel('Редактировать запись', { exact: true }).click();
-      await page.getByLabel('Вернуть запись из архива', { exact: true }).click();
+      await fromMenu('Вернуть из архива');
       await page.getByLabel('Ко всем записям', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       await page.getByLabel('Поиск по заметкам', { exact: true }).fill('НичегоПодобного');
@@ -920,7 +904,6 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       const beforeTrash = await currentNote();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
       const offerTrash = async () => {
-        await page.getByLabel('Меню записи', { exact: true }).click();
         await page.getByLabel('Убрать открытую запись в корзину', { exact: true }).click();
         await page.getByText('Убрать запись в корзину?', { exact: true }).waitFor();
       };
@@ -932,7 +915,6 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Переместить 1 запись в корзину', { exact: true }).click();
       await page.getByLabel('Восстановить запись из корзины', { exact: true }).waitFor();
       assert.equal((await currentNote()).record_status, 'trashed');
-      assert.equal(await page.getByLabel('Меню записи', { exact: true }).count(), 0);
       await page.getByLabel('Восстановить запись из корзины', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).waitFor();
       const restored = await currentNote();
@@ -1003,7 +985,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Действия с выбранными записями', { exact: true }).isDisabled(), true);
       await page.getByLabel('Выбрать заметку Индейка', { exact: true }).click();
       await page.getByLabel('Действия с выбранными записями', { exact: true }).click();
-      await page.getByRole('button', { name: 'Редактировать', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Открыть запись', exact: true }).waitFor();
       assert.equal(await page.getByText('Объединить записи', { exact: true }).count(), 0, 'One record cannot be merged');
       await page.clock.runFor(500);
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `selection-menu-${width}.png`), animations: "disabled" });
@@ -1014,7 +996,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await page.getByLabel('Закрыть панель Действия с записью', { exact: true }).count(), 0, 'Confirmation replaces actions without stacking another modal');
       await page.getByLabel('Закрыть панель В корзину?', { exact: true }).click();
       await page.getByText('Выбрано: 1', { exact: true }).waitFor();
-      const selectedActionBox = await page.getByRole('button', { name: 'Редактировать', exact: true }).boundingBox();
+      const selectedActionBox = await page.getByRole('button', { name: 'Открыть запись', exact: true }).boundingBox();
       assert(selectedActionBox && selectedActionBox.y >= 0 && selectedActionBox.y + selectedActionBox.height <= 876, 'Selection actions are inside the visible screen');
       await page.getByLabel('Закрыть панель Действия с записью', { exact: true }).click();
       await page.getByLabel('Отменить выбор записей', { exact: true }).click();
@@ -1099,7 +1081,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByLabel('Закрыть панель Очистить данные', { exact: true }).click();
       await page.getByLabel('Открыть заметку Индейка', { exact: true }).click();
       await page.getByLabel('Восстановить запись из корзины', { exact: true }).waitFor();
-      assert.equal(await page.getByLabel('Редактировать запись', { exact: true }).count(), 0,
+      assert.equal(await page.getByTestId('note-ai-edit-action').count(), 0,
         'Trashed note shows Restore, not an edit action');
       await page.getByLabel('Восстановить запись из корзины', { exact: true }).click();
       await page.getByLabel('Ко всем записям', { exact: true }).click();
@@ -1294,17 +1276,13 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await action('Управление памятью').click();
       await action('Добавить в память').click();
       await action('Текст или голос').click();
-      await action('Заголовок заметки').fill('Без сети');
       await dictate(action('Текст заметки'),'Блокнот цвета индиго');
       assert.equal((await savedNotes()).length,0);
-      await action('Выбрать раздел записи').waitFor();
-      await entry.getByTestId('note-metadata-toggle').click();
-      assert.equal(await action('Теги заметки').count(),0);
-      await action('Другие имена и прозвища').fill('Синий блокнот');
+      assert.equal(await entry.getByLabel(/раздел|папк|теги|имена|Заголовок/i).count(),0);
       await action('Сохранить запись').click();
       await action('Поиск по заметкам').fill('индиго');
-      await action('Открыть заметку Без сети').click();
-      await entry.getByTestId('note-read-body').getByText('Блокнот цвета индиго',{exact:true}).waitFor();
+      await action('Открыть заметку Блокнот цвета индиго').click();
+      await entry.getByTestId('note-text').getByText('Блокнот цвета индиго',{exact:true}).waitFor();
       await entry.getByLabel(/Память, back/i).click();
       await action('Вернуться в настройки').click();
       await entry.getByLabel(/Чат, back/i).click();
@@ -1347,7 +1325,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         await action('Сохранить ответ в заметки').waitFor();
         await composer.fill(unsent);
         await action('Открыть запись '+note.title).click();
-        await entry.getByTestId('note-read-body').getByText(note.payload.body,{exact:true}).waitFor();
+        await entry.getByTestId('note-text').getByText(note.payload.body).waitFor();
         assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
       }
       for (const [i,{title,body,question,query}] of examples.entries()) {
@@ -1383,11 +1361,6 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
           const calls = requests.length;
           await action('Изменить запись перед сохранением').click();
           await action('Текст черновика').fill(body);
-          assert(await action('Сохранить').isDisabled());
-          await action('Убрать связь').click();
-          await action('Дата события').fill('2026-02-29');
-          assert(await action('Сохранить').isDisabled());
-          await action('Дата события').fill('2026-12-18');
           assert(await action('Сохранить').isEnabled());
           if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`draft-correction-${width}.png`)});
           await action('Закрыть панель Изменить запись').click();
@@ -1411,8 +1384,9 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         if (i === 1) {
           const notes = await savedNotes();
           const saved = notes.find(n => n.title === title);
-          assert.equal(saved.payload.date, '2026-12-18');
-          assert.equal(saved.valid_from, saved.payload.date);
+          // The date and the person belonged to the replaced text.
+          assert.equal(saved.payload.date, undefined);
+          assert.equal(saved.payload.title_check, true);
           assert(!notes.some(n => n.title === 'Лина'));
         }
         assert.equal(await action('Сохранить ответ в заметки').count(),0);
@@ -1427,7 +1401,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         if (process.env.SCREENSHOT_DIR) await entry.screenshot({path:path.join(process.env.SCREENSHOT_DIR,`receipt-${width}-${i}.png`)});
         const beforeOpen = requests.length;
         await action('Открыть запись '+title).click();
-        await entry.getByTestId('note-read-body').getByText(body,{exact:true}).waitFor();
+        await entry.getByTestId('note-text').getByText(body).waitFor();
         await entry.getByLabel(/back/i).click();
         await action('Открыть запись '+title).waitFor();
         assert.equal(requests.length,beforeOpen);
@@ -1442,20 +1416,17 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
         assert.equal(await composer.inputValue(),unsent);
         assert.deepEqual(await savedNotes(),notes);
       }
-      // Edit an original from chat. User aliases must survive
-      // the edit, and saving locally must not require another model call.
-      const original = (await savedNotes()).find(n=>n.title==='Без сети');
+      // Edit an original from chat. Saving locally must not require another model call.
+      const original = (await savedNotes()).find(n=>n.title==='Блокнот цвета индиго');
       assert.equal(original.payload.tags,undefined);
       await openByQuestion('Какого оттенка моя записная книжка?','индиго',original);
       const beforeEdit = requests.length;
-      await action('Редактировать запись').click();
       const corrected = 'Блокнот цвета индиго с золотой каймой';
+      await entry.getByTestId('note-text').click();
       await action('Текст заметки').fill(corrected);
-      await entry.getByTestId('note-metadata-toggle').click();
-      assert.equal(await action('Другие имена и прозвища').inputValue(),'Синий блокнот');
-      assert.equal(await entry.getByLabel(/раздел|папк|теги/i).count(),0);
+      assert.equal(await entry.getByLabel(/раздел|папк|теги|имена/i).count(),0);
       await action('Сохранить запись').click();
-      await action('Открыть запись Без сети').waitFor();
+      await action('Открыть запись Блокнот цвета индиго').waitFor();
       assert.equal(await composer.inputValue(),unsent);
       const afterEdit = await savedNotes();
       assert.equal(afterEdit.length,examples.length+1);

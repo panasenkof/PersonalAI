@@ -352,6 +352,9 @@ export async function saveApprovedNote(
         throw new Error("Личность неоднозначна. Уточните человека или сохраните запись без связи.");
       }
       target = matches[0];
+      if (proposal.personAlias &&
+          (await db.entitiesByAlias(proposal.personAlias, "person")).some(other => other.id !== target?.id))
+        throw new Error("Имя «" + proposal.personAlias + "» уже относится к другому человеку. Уберите строку с именем и сохраните запись.");
       if (target) {
         if (target.record_status !== "active" ||
             !allowed.has(target.collection_id) ||
@@ -362,7 +365,8 @@ export async function saveApprovedNote(
     }
     const saved = await db.createEntity({
       collection_id: col.id, domain: "notes", title,
-      payload: { type: "note", title, body: text, ...(proposal.date ? { date: proposal.date } : {}) },
+      payload: { type: "note", title, body: text, ...(proposal.date ? { date: proposal.date } : {}),
+        ...(proposal.titleCheck ? { title_check: true } : {}) },
       sensitivity: plannedSensitivity, source_kind: "user", source_ref: "device-approved-agent",
       ...(kind ? { kind } : {}),
       ...(proposal.date ? { valid_from: proposal.date } : {}),
@@ -377,7 +381,12 @@ export async function saveApprovedNote(
           payload: { type: "note", title: person.slice(0, 160), body: "" }, sensitivity: people.sensitivity === "standard" ? "standard" : "inherit",
           source_kind: "user", source_ref: "device-approved-agent", kind: "person" });
       }
-      if (target && target.id !== saved.id) await db.linkEntities(saved.id, target.id, "about");
+      if (target && target.id !== saved.id) await db.linkToPerson(saved.id, target.id);
+      if (target && proposal.personAlias) {
+        const names = await db.aliases(target.id);
+        if (![target.title ?? "", ...names].some(n => normalizeName(n) === normalizeName(proposal.personAlias!)))
+          await db.setAliases(target.id, [...names, proposal.personAlias]);
+      }
     } else if (person && kind === "person") {
       if (normalizeName(person) !== normalizeName(title)) await db.setAliases(saved.id, [person]);
     }
@@ -394,7 +403,8 @@ export async function saveApprovedNote(
   const key=approval ? {
     id:await hash(["chat-draft-v1",approval.conversationId,approval.draftId]),
     digest:await hash([title,body,proposal.date,proposal.person,proposal.kind,proposal.section,proposal.newSection,
-      ...(proposal.private ? ["private"] : [])]),
+      ...(proposal.private ? ["private"] : []),...(proposal.personAlias ? ["alias",proposal.personAlias] : []),
+      ...(proposal.titleCheck ? ["title-check"] : [])]),
   } : undefined;
   return (repo as SqliteMemoryRepository).commitDraft(key,write);
 }

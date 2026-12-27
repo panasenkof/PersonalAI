@@ -143,7 +143,7 @@ export const telegramSavedAlbumAlreadyImported=(profile:string,chatId:string,
   },signal);
 
 /** Note + original + receipt commit together. Cancellation never leaves a partial note. */
-export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
+export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
   let job: Parameters<typeof scheduleAttachmentText>[0] | undefined;
   const savedId = await withLocalMemoryDatabase(profile, async db => {
     check(signal);
@@ -196,9 +196,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
         input.allowSeparateCopy || !(album ? validAlbum : regular))
         throw new Error("invalid_telegram_saved_provenance");
     }
-    // LLM suggestions are derived metadata, not a user-authored change of Share
-    // identity. Variable model wording must not defeat exact replay detection.
-    const receiptCollectionId = input.generatedSection ? "" : input.collectionId || "";
+    const receiptCollectionId = input.collectionId || "";
     if (input.publicationClaim) {
       const claim=input.publicationClaim;
       const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(claim.date);

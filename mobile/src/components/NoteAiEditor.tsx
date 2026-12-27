@@ -44,7 +44,7 @@ export function NoteAiEditor({ profile, draft, allowed, onApply, onClose }: {
   };
   return <BottomSheet visible title="Изменить с ИИ" onClose={() => { stop(); onClose(); }}>
     <Text style={{ color: t.muted, ...nebulaTypography.label }}>{allowed
-      ? "Команда, заголовок и текст будут переданы выбранной LLM. Файлы не отправляются."
+      ? "Команда и текст записи будут переданы выбранной LLM. Файлы не отправляются."
       : "Запись закрыта для модели. Редактирование вручную и диктовка доступны."}</Text>
     <TextInput accessibilityLabel="Команда для редактирования заметки" placeholder="Например: оформи по шагам" placeholderTextColor={t.muted}
       value={instruction} multiline maxLength={2000} editable={!busy && !voice && allowed && !result}
@@ -62,7 +62,6 @@ export function NoteAiEditor({ profile, draft, allowed, onApply, onClose }: {
           accessibilityLabel={showOriginal ? "Показать результат" : "Сравнить с исходным"}
           onPress={() => setShowOriginal(v => !v)} />
       </View>
-      <Text style={{ color: t.text, ...nebulaTypography.heading }}>{(showOriginal ? original.current : result)?.title}</Text>
       <Text testID="note-ai-preview" selectable style={{ color: t.text, ...nebulaTypography.body }}>{(showOriginal ? original.current : result)?.body}</Text>
       <NebulaAction icon="check" variant="primary" label="Применить к черновику"
         accessibilityLabel="Применить правку ИИ" onPress={() => {

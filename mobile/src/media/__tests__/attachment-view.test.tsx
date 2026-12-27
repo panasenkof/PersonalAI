@@ -73,13 +73,15 @@ test("labels types and sizes without accessing original bytes", () => {
 
 test("lists attachments encrypted and only decrypts the explicitly opened one", async () => {
   const screen = render(<AttachmentView profile="guest" entityId="note" />);
-  await waitFor(() => expect(screen.getByText("Вложения · 3")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Файлы · 3")).toBeTruthy());
   expect(materializeAttachment).not.toHaveBeenCalled();
   expect(screen.queryByText("document.bin")).toBeNull();
   expect(screen.getByLabelText("Показать остальные · 1")).toBeTruthy();
   fireEvent.press(screen.getByLabelText("Показать остальные · 1"));
   expect(screen.getByText("document.bin")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Открыть файл document.bin"));
   expect(screen.getByText(/Встроенный просмотр этого формата/)).toBeTruthy();
+  expect(materializeAttachment).not.toHaveBeenCalled();
   fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
   await waitFor(() => expect(screen.getByLabelText("Просмотр изображения снимок.jpg")).toBeTruthy());
   expect(materializeAttachment).toHaveBeenCalledTimes(1);
@@ -97,7 +99,7 @@ test("lists attachments encrypted and only decrypts the explicitly opened one", 
 
 test("losing focus closes and cleans the preview", async () => {
   const screen = render(<AttachmentView profile="guest" entityId="note" />);
-  await waitFor(() => expect(screen.getByText("Вложения · 3")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Файлы · 3")).toBeTruthy());
   fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
   await waitFor(() => expect(screen.getByLabelText("Просмотр изображения снимок.jpg")).toBeTruthy());
   mockFocused = false;
@@ -109,10 +111,10 @@ test("losing focus closes and cleans the preview", async () => {
 test("failed decryption shows retry instead of losing the encrypted original", async () => {
   (materializeAttachment as jest.Mock).mockRejectedValueOnce(new Error("Оригинал повреждён"));
   const screen = render(<AttachmentView profile="guest" entityId="note" />);
-  await waitFor(() => expect(screen.getByText("Вложения · 3")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Файлы · 3")).toBeTruthy());
   fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
   await waitFor(() => expect(screen.getByText("Оригинал повреждён")).toBeTruthy());
-  fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
+  fireEvent.press(screen.getByLabelText("Повторить просмотр снимок.jpg"));
   await waitFor(() => expect(screen.getByLabelText("Просмотр изображения снимок.jpg")).toBeTruthy());
   expect(materializeAttachment).toHaveBeenCalledTimes(2);
 });
@@ -120,13 +122,12 @@ test("failed decryption shows retry instead of losing the encrypted original", a
 
 test("native media preview error hides the broken image and offers a retry", async () => {
   const screen = render(<AttachmentView profile="guest" entityId="note" />);
-  await waitFor(() => expect(screen.getByText("Вложения · 3")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Файлы · 3")).toBeTruthy());
   fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
   await waitFor(() => expect(screen.getByLabelText("Просмотр изображения снимок.jpg")).toBeTruthy());
   fireEvent(screen.getByLabelText("Просмотр изображения снимок.jpg"), "onError");
   await waitFor(() => expect(screen.queryByLabelText("Просмотр изображения снимок.jpg")).toBeNull());
-  expect(screen.getByText(/Для повторной попытки/)).toBeTruthy();
-  fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
+  fireEvent.press(screen.getByLabelText("Повторить просмотр снимок.jpg"));
   await waitFor(() => expect(screen.getByLabelText("Просмотр изображения снимок.jpg")).toBeTruthy());
   expect(materializeAttachment).toHaveBeenCalledTimes(2);
 });
@@ -150,7 +151,7 @@ test("F1: transcript stays local until the original is opened; a verified time s
     ],
   });
   const ui = render(<AttachmentView profile="guest" entityId="note" />);
-  await waitFor(() => expect(ui.getByText("Вложения · 3")).toBeTruthy());
+  await waitFor(() => expect(ui.getByText("Файлы · 3")).toBeTruthy());
   notRead();
   expect(materializeAttachment).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText("Прослушать аудио голос.mp3"));
@@ -224,48 +225,9 @@ test("F1: absent ASR evidence never claims that a transcript exists", async () =
   expect(ui.queryByLabelText(/Перейти к/)).toBeNull();
 });
 
-const proofOriginal = {
-  attachmentId: "audio", recordId: "note", recordVersion: 1,
-  name: "голос.mp3", mime: "audio/mpeg", size: 880000,
-  kind: "audio" as const, metadataOnly: true as const,
-  originalTime: null, originalPage: null,
-};
-
-test("R3b2a/REL-06/SEC-08: only the verified audio appears; opening uses the source-bound materializer", async () => {
-  const ui = render(<AttachmentView profile="guest" entityId="note" verifiedOriginal={proofOriginal} />);
-  await waitFor(() => expect(ui.getByText("Вложения · 1")).toBeTruthy());
-  expect(ui.queryByText("снимок.jpg")).toBeNull();
-  expect(ui.queryByText("document.bin")).toBeNull();
-  expect(materializeAttachment).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText("Прослушать аудио голос.mp3"));
-  await waitFor(() => expect(materializeAttachment).toHaveBeenCalledWith(
-    "guest", items[1], expect.anything(), proofOriginal,
-  ));
-  await waitFor(() => expect(ui.getByLabelText("Воспроизвести аудио")).toBeTruthy());
-});
-
-test("R3b2a/SEC-08: a missing verified original must never fall back to other local originals", async () => {
-  (attachmentsForEntity as jest.Mock).mockResolvedValue([items[0], items[2]]);
-  const ui = render(<AttachmentView profile="guest" entityId="note" verifiedOriginal={proofOriginal} />);
-  await waitFor(() => expect(ui.getByText("Источник изменён или недоступен. Повторите поиск.")).toBeTruthy());
-  expect(ui.queryByLabelText("Открыть фото снимок.jpg")).toBeNull();
-  expect(materializeAttachment).not.toHaveBeenCalled();
-});
-
-test("R3b2a/SEARCH-06: invalid or stale source version never exposes bytes or a different attachment", async () => {
-  (materializeAttachment as jest.Mock).mockRejectedValueOnce(new Error("memory_source_not_available_or_stale"));
-  const ui = render(<AttachmentView profile="guest" entityId="note" verifiedOriginal={{...proofOriginal,recordVersion:7}} />);
-  await waitFor(() => ui.getByLabelText("Прослушать аудио голос.mp3"));
-  fireEvent.press(ui.getByLabelText("Прослушать аудио голос.mp3"));
-  await waitFor(() => expect(ui.getByText("memory_source_not_available_or_stale")).toBeTruthy());
-  expect(ui.queryByLabelText("Воспроизвести аудио")).toBeNull();
-  expect(materializeAttachment).toHaveBeenCalledTimes(1);
-  expect((materializeAttachment as jest.Mock).mock.calls[0][3]).toMatchObject({recordVersion:7});
-});
-
 test("search photo opens the exact original immediately and never substitutes a missing id", async () => {
   const screen = render(<AttachmentView profile="guest" entityId="note" photoAttachmentId="photo" />);
-  await waitFor(() => expect(materializeAttachment).toHaveBeenCalledWith("guest",items[0],expect.anything(),undefined));
+  await waitFor(() => expect(materializeAttachment).toHaveBeenCalledWith("guest",items[0],expect.anything()));
   expect(screen.queryByText("голос.mp3")).toBeNull();
   screen.rerender(<AttachmentView profile="guest" entityId="note" photoAttachmentId="deleted" />);
   await waitFor(() => expect(screen.getByText("Источник изменён или недоступен. Повторите поиск.")).toBeTruthy());
@@ -347,7 +309,7 @@ test("four+ files stay compact until requested; collapsing securely unmounts the
   ];
   (attachmentsForEntity as jest.Mock).mockResolvedValueOnce(many);
   const ui = render(<AttachmentView profile="guest" entityId="note" />);
-  await waitFor(() => expect(ui.getByText("Вложения · 5")).toBeTruthy());
+  await waitFor(() => expect(ui.getByText("Файлы · 5")).toBeTruthy());
   expect(ui.getByText("снимок.jpg")).toBeTruthy();
   expect(ui.getByText("голос.mp3")).toBeTruthy();
   expect(ui.queryByText("дополнение.jpg")).toBeNull();
@@ -360,36 +322,30 @@ test("four+ files stay compact until requested; collapsing securely unmounts the
   fireEvent.press(ui.getByLabelText("Свернуть вложения"));
   await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("file:///preview/fourth"));
   expect(ui.queryByText("дополнение.jpg")).toBeNull();
-  expect(ui.getByText("Вложения · 5")).toBeTruthy();
+  expect(ui.getByText("Файлы · 5")).toBeTruthy();
   expect(ui.getByLabelText("Показать остальные · 3")).toBeTruthy();
 });
 
-test("verified original and photo search keep their exact source without disclosure", async () => {
-  const proof = { ...proofOriginal };
-  const ui = render(<AttachmentView profile="guest" entityId="note" verifiedOriginal={proof} />);
-  await waitFor(() => expect(ui.getByText("Вложения · 1")).toBeTruthy());
-  expect(ui.queryByLabelText(/Показать остальные/)).toBeNull();
-  expect(ui.queryByText("снимок.jpg")).toBeNull();
-  ui.rerender(<AttachmentView profile="guest" entityId="note" photoAttachmentId="photo" />);
-  await waitFor(() => expect(ui.getByText("Вложения · 1")).toBeTruthy());
+test("photo search keeps its exact source without disclosure", async () => {
+  const ui = render(<AttachmentView profile="guest" entityId="note" photoAttachmentId="photo" />);
+  await waitFor(() => expect(ui.getByText("Файлы · 1")).toBeTruthy());
   expect(ui.queryByLabelText(/Показать остальные/)).toBeNull();
   expect(ui.queryByText("голос.mp3")).toBeNull();
 });
 
-test("photo notes hide duplicate JPG metadata until requested, without decrypting the original", async () => {
- const screen = render(<AttachmentView profile="guest" entityId="note" collapsedByDefault />);
- await waitFor(() => screen.getByLabelText("Показать оригиналы и распознавание"));
- expect(screen.getByText("Оригиналы · 3")).toBeTruthy();
- expect(screen.queryByText("снимок.jpg")).toBeNull();
- expect(materializeAttachment).not.toHaveBeenCalled();
- fireEvent.press(screen.getByLabelText("Показать оригиналы и распознавание"));
- expect(screen.getByText("снимок.jpg")).toBeTruthy();
- expect(materializeAttachment).not.toHaveBeenCalled();
- fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
- await waitFor(() => screen.getByLabelText("Просмотр изображения снимок.jpg"));
- fireEvent.press(screen.getByLabelText("Скрыть сведения о вложениях"));
- await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("file:///preview/photo"));
- expect(screen.queryByText("снимок.jpg")).toBeNull();
+test("a file row opens the preview and recognition together, without decrypting before", async () => {
+  const recognize = jest.fn();
+  const screen = render(<AttachmentView profile="guest" entityId="note" onRecognize={recognize} />);
+  await waitFor(() => screen.getByText("снимок.jpg"));
+  expect(screen.queryByText("Распознать заново")).toBeNull();
+  expect(materializeAttachment).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
+  await waitFor(() => screen.getByLabelText("Просмотр изображения снимок.jpg"));
+  fireEvent.press(screen.getByLabelText("Распознать заново снимок.jpg"));
+  expect(recognize).toHaveBeenCalledWith(items[0]);
+  fireEvent.press(screen.getByLabelText("Открыть фото снимок.jpg"));
+  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("file:///preview/photo"));
+  expect(screen.queryByText("Распознать заново")).toBeNull();
 });
 
 test("X013: reading, gaps and retry follow the actual original even when names and list order differ",async()=>{
@@ -407,7 +363,9 @@ test("X013: reading, gaps and retry follow the actual original even when names a
   expect(await screen.findByText(/нет текста для поиска/)).toBeTruthy();
   expect(screen.getByText(/Без извлечённого текста: стр. 2/)).toBeTruthy();
   expect(screen.queryByText(/OCR пока не выполнялся/)).toBeNull();
-  fireEvent.press(screen.getByLabelText("Распознать заново файл 1 билет.pdf"));
+  // The action belongs to the opened file, the closed rows stay short.
+  expect(screen.queryByText("Распознать заново")).toBeNull();
+  fireEvent.press(screen.getAllByLabelText("Открыть PDF билет.pdf")[1]);
+  fireEvent.press(await screen.findByLabelText("Распознать заново файл 1 билет.pdf"));
   expect(onRecognize).toHaveBeenCalledWith(unread);
-  expect(materializeAttachment).not.toHaveBeenCalled();
 });

@@ -46,7 +46,7 @@ export function plainHistoryMessage(row:ChatRow) {
 
 export function webAllowed(options: DirectAgentOptions): boolean {
   return options.transferAvailable?.("web") !== false && Boolean(options.confirmWeb) &&
-    !options.contextOnly && !options.skipLocalMemory && !options.listInboxForTriage;
+    !options.skipLocalMemory && !options.listInboxForTriage;
 }
 
 /** Keep the end (often an offered next action) as well as the beginning. */
