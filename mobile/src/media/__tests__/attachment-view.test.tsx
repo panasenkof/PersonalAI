@@ -380,6 +380,6 @@ test("X013: reading, gaps and retry follow the actual original even when names a
   // Several files share one text, so the action asks which original to read.
   fireEvent.press(screen.getByTestId("note-recognize"));
   expect(onRecognize).not.toHaveBeenCalled();
-  fireEvent.press(await screen.findByText("Файл 1 · билет.pdf"));
+  fireEvent.press(await screen.findByLabelText("Распознать файл 1 билет.pdf"));
   expect(onRecognize).toHaveBeenCalledWith(unread);
 });

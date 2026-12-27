@@ -338,6 +338,7 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
     <BottomSheet visible={choosing && readable.length > 1} title="Какой файл распознать?" onClose={() => setChoosing(false)}>
       {readable.map(file => <NebulaAction key={file.id} icon="file-text"
         label={(position(file) > 0 ? "Файл " + position(file) + " · " : "") + file.name}
+        accessibilityLabel={"Распознать " + (position(file) > 0 ? "файл " + position(file) + " " : "") + file.name}
         onPress={() => { setChoosing(false); onRecognize?.(file); }} />)}
     </BottomSheet>
   </View>;
