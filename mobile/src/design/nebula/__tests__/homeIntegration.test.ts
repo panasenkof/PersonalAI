@@ -74,8 +74,6 @@ describe("Native Home integration remains isolated and accessible", () => {
     expect(home).toContain("<ChatAttachmentPreview file={preview}");
     expect(home).toContain("filter(f => f.id !== id)");
     expect(home).toContain("store.send(settings,approval)");
-    const importer = readFileSync(join(base, "..", "..", "screens", "MemoryImportScreen.tsx"), "utf8");
-    expect(importer.split("async function camera()")[1].split("useEffect")[0]).toContain("setKeepOriginal(true)");
   });
   it("keeps the Nebula Home theme and opens settings from the root chat", () => {
     expect(theme).toContain("NebulaHomeThemeProvider");

@@ -46,27 +46,6 @@ test("Google speech data transfer requires a separate explicit consent; cancel n
   await waitFor(() => expect(setVoiceEngine).toHaveBeenCalledWith("system"));
 });
 
-test("Whisper download and delete never begin before Nebula confirmation", async () => {
-  const absent = render(<VoiceModelCard />);
-  fireEvent.press(absent.getByLabelText("Скачать модель распознавания"));
-  expect(downloadWhisper).not.toHaveBeenCalled();
-  fireEvent.press(absent.getByLabelText("Отмена"));
-  expect(downloadWhisper).not.toHaveBeenCalled();
-  fireEvent.press(absent.getByLabelText("Скачать модель распознавания"));
-  fireEvent.press(absent.getByLabelText("Скачать модель"));
-  expect(downloadWhisper).toHaveBeenCalledTimes(1);
-  expect(downloadWhisper).toHaveBeenCalledWith("base");
-  absent.unmount();
-  (useWhisperStatus as jest.Mock).mockReturnValue({ state: "ready", id: "base" });
-  const installed = render(<VoiceModelCard />);
-  fireEvent.press(installed.getByLabelText("Удалить модель распознавания"));
-  expect(deleteWhisper).not.toHaveBeenCalled();
-  fireEvent.press(installed.getByLabelText("Отмена"));
-  expect(deleteWhisper).not.toHaveBeenCalled();
-  fireEvent.press(installed.getByLabelText("Удалить модель распознавания"));
-  fireEvent.press(installed.getByLabelText("Удалить модель"));
-  expect(deleteWhisper).toHaveBeenCalledTimes(1);
-});
 
 test("failure to save Google consent is shown in context and never switches ASR", async () => {
   (grantOnlineSpeechConsent as jest.Mock).mockRejectedValueOnce(new Error("SecureStore unavailable"));

@@ -40,8 +40,6 @@ test("Google settings opens the Android system speech UI directly, then returns 
   fireEvent.press(v.getByLabelText("Google — системное окно"));
   await waitFor(() => expect(v.getByLabelText("Google — системное окно").props.accessibilityState.checked).toBe(true));
   expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith("pia.voice.engine.v1", "system");
-  // Whisper settings are hidden for the system engine; the model stays downloaded.
-  expect(v.queryByText("Скачано: Whisper base.")).toBeNull();
   expect(v.queryByLabelText("Удалить модель распознавания")).toBeNull();
   fireEvent.press(v.getByLabelText("Голосовой ввод"));
   await waitFor(() => expect(launchAndroidVoiceActivity).toHaveBeenCalledTimes(1));
@@ -50,7 +48,7 @@ test("Google settings opens the Android system speech UI directly, then returns 
 
   fireEvent.press(v.getByLabelText("Whisper на телефоне"));
   await waitFor(() => expect(v.getByLabelText("Whisper на телефоне").props.accessibilityState.checked).toBe(true));
-  expect(v.getByText("Скачано: Whisper base.")).toBeTruthy();
+  expect(v.getByText("Без интернета. Модель уже на телефоне.")).toBeTruthy();
   fireEvent.press(v.getByLabelText("Голосовой ввод"));
   await waitFor(() => expect(startWhisperDictation).toHaveBeenCalledTimes(1));
   expect(launchAndroidVoiceActivity).toHaveBeenCalledTimes(1);
@@ -72,9 +70,9 @@ test("an explicitly selected missing Whisper asks for its model without silently
   mockStatus.current = { state: "absent" };
   const error = jest.fn(); const v = render(<Inputs error={error} />);
   fireEvent.press(v.getByLabelText("Голосовой ввод"));
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("Скачайте модель"));
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("Скачайте «Речь, Whisper»"));
   expect(Speech.start).not.toHaveBeenCalled(); expect(startWhisperDictation).not.toHaveBeenCalled();
-  expect(v.getByLabelText("Скачать модель распознавания")).toBeTruthy();
+  expect(v.getByText("Скачайте «Речь, Whisper» в разделе «Для работы офлайн».")).toBeTruthy();
 });
 test("switching away while Android speech dialog is pending drops its late result", async () => {
   await setVoiceEngine("system");

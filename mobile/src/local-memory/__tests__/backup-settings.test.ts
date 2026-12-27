@@ -60,6 +60,7 @@ jest.mock("../../direct-agent/limits", () => ({
   }),
 }));
 jest.mock("../../media/preferences", () => ({
+  ...jest.requireActual("../../media/preferences"),
   loadMediaPreferences: jest.fn(), saveMediaPreferences: jest.fn(),
 }));
 jest.mock("../../media/photo-result-preferences", () => ({
@@ -89,7 +90,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   (loadDirectConnections as jest.Mock).mockResolvedValue(connections);
   (loadModelCallLimit as jest.Mock).mockResolvedValue(9);
-  (loadMediaPreferences as jest.Mock).mockResolvedValue({visionId:"deepseek",speechId:"anthropic",fileAsrMode:"device"});
+  (loadMediaPreferences as jest.Mock).mockResolvedValue({mode:"online",connectionId:"anthropic"});
   (loadPhotoResultCount as jest.Mock).mockResolvedValue(6);
   (loadTelegramApiCredentials as jest.Mock).mockResolvedValue(null);
   (loadTelegramSyncMode as jest.Mock).mockResolvedValue("manual");
@@ -113,7 +114,7 @@ test("captures every connection, provider, API/search key and selected portable 
   expect(parsed.modelCallLimit).toBe(9);
   expect(parsed.voiceEngine).toBe("whisper");
   expect(parsed.indexTermsEnabled).toBe(false);
-  expect(parsed.media).toMatchObject({visionId:"deepseek",speechId:"anthropic"});
+  expect(parsed.media).toEqual({mode:"online",connectionId:"anthropic"});
   await applyPortableBackupSettings("guest", parsed);
   expect(saveDirectConnections).toHaveBeenCalledWith("guest", parsed.connections);
   expect(saveModelCallLimit).toHaveBeenCalledWith("guest", 9);
@@ -143,7 +144,12 @@ test("rejects unknown schema, malformed secrets, endpoint or wrong active connec
   tamper(v => { v.connections.connections[0].searchKeys = {unknown:"key"}; });
   tamper(v => { v.modelCallLimit = 999; });
   tamper(v => { v.voiceEngine = "remote"; });
-  tamper(v => { v.media.photoTextMode = "always"; });
+});
+
+test("only an exact earlier choice of the service is restored, everything else reads on the phone", async () => {
+  const raw = JSON.parse(await capturePortableBackupSettings("guest"));
+  for (const media of [{ photoTextMode: "online", fileAsrMode: "online", visionId: "deepseek" }, { mode: "always" }, undefined])
+    expect(parsePortableBackupSettings(JSON.stringify({ ...raw, media })).media).toEqual({ mode: "device", connectionId: "" });
 });
 
 test("encrypted snapshot includes full Telegram configuration, but not TDLib device secrets",async()=>{

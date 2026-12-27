@@ -4,6 +4,7 @@ import { MediaSettings } from "../MediaSettings";
 import { loadMediaPreferences, saveMediaPreferences } from "../preferences";
 
 jest.mock("../preferences", () => ({
+  DEFAULT_MEDIA_PREFERENCES: { mode: "device", connectionId: "" },
   loadMediaPreferences: jest.fn(),
   saveMediaPreferences: jest.fn(),
 }));
@@ -14,77 +15,48 @@ jest.mock("../../theme", () => ({
   }),
 }));
 
-const connections: any[] = [
-  { id: "openai", name: "OpenAI" },
-  { id: "anthropic", name: "Anthropic" },
-];
+const connections: any = { activeId: "deepseek", connections: [
+  { id: "deepseek", name: "DeepSeek", model: "m", baseUrl: "https://a.example" },
+  { id: "claude", name: "Claude", model: "m", baseUrl: "https://b.example" },
+] };
+const open = async () => {
+  const screen = render(<MediaSettings profile="guest" connections={connections} />);
+  await waitFor(() => expect(screen.getByLabelText("На телефоне, офлайн").props.accessibilityState.disabled).toBe(false));
+  return screen;
+};
+const checked = (screen: any, label: string) => screen.getByLabelText(label).props.accessibilityState.checked;
 beforeEach(() => {
   jest.clearAllMocks();
-  (loadMediaPreferences as jest.Mock).mockResolvedValue({ visionId: "", speechId: "", fileAsrMode: "device", photoTextMode: "device" });
+  (loadMediaPreferences as jest.Mock).mockResolvedValue({ mode: "device", connectionId: "" });
   (saveMediaPreferences as jest.Mock).mockResolvedValue(undefined);
 });
 
-test("media settings have one immediate Save per choice, not a second hidden save action", async () => {
-  const screen = render(<MediaSettings profile="guest" connections={connections as any} />);
-  const photo = screen.getByLabelText("Изображения и кадры видео: Anthropic");
-  await waitFor(() => expect(photo.props.accessibilityState.disabled).toBe(false));
-  expect(screen.queryByText("Сохранить выбор для медиа")).toBeNull();
-  fireEvent.press(photo);
-  await waitFor(() => expect(saveMediaPreferences).toHaveBeenCalledWith("guest", { visionId: "anthropic", speechId: "", fileAsrMode: "device", photoTextMode: "device" }));
-  await waitFor(() => expect(screen.getByLabelText("Изображения и кадры видео: Anthropic").props.accessibilityState.checked).toBe(true));
-  expect(screen.getByText("Выбор для медиа сохранён.")).toBeTruthy();
-
-  fireEvent.press(screen.getByLabelText("Речь из аудио и видео: OpenAI"));
-  await waitFor(() => expect(saveMediaPreferences).toHaveBeenCalledWith("guest", { visionId: "anthropic", speechId: "openai", fileAsrMode: "device", photoTextMode: "device" }));
-  expect(saveMediaPreferences).toHaveBeenCalledTimes(2);
+test("the phone reads until the owner chooses the service, one press saves the choice", async () => {
+  const screen = await open();
+  expect(checked(screen, "На телефоне, офлайн")).toBe(true);
+  expect(screen.queryByText("Кто читает")).toBeNull();
+  fireEvent.press(screen.getByLabelText("Через ИИ в интернете"));
+  await waitFor(() => expect(checked(screen, "Через ИИ в интернете")).toBe(true));
+  expect(saveMediaPreferences).toHaveBeenCalledWith("guest", { mode: "online", connectionId: "" });
+  expect(checked(screen, "Текущее подключение · DeepSeek")).toBe(true);
+  fireEvent.press(screen.getByLabelText("Claude"));
+  await waitFor(() => expect(checked(screen, "Claude")).toBe(true));
+  expect(saveMediaPreferences).toHaveBeenLastCalledWith("guest", { mode: "online", connectionId: "claude" });
 });
 
-test("a failed write does not pretend the unsaved provider is selected", async () => {
+test("a failed write does not pretend the unsaved choice is in effect", async () => {
   (saveMediaPreferences as jest.Mock).mockRejectedValueOnce(new Error("disk full"));
-  const screen = render(<MediaSettings profile="guest" connections={connections as any} />);
-  const photo = screen.getByLabelText("Изображения и кадры видео: Anthropic");
-  await waitFor(() => expect(photo.props.accessibilityState.disabled).toBe(false));
-  fireEvent.press(photo);
-  await waitFor(() => screen.getByText(/Прежнее подключение остаётся действующим/));
-  expect(screen.getByLabelText("Изображения и кадры видео: Anthropic").props.accessibilityState.checked).toBe(false);
-  expect(screen.getByLabelText("Изображения и кадры видео: Активное подключение").props.accessibilityState.checked).toBe(true);
+  const screen = await open();
+  fireEvent.press(screen.getByLabelText("Через ИИ в интернете"));
+  await screen.findByText("Не удалось сохранить выбор. Действует прежний.");
+  expect(checked(screen, "На телефоне, офлайн")).toBe(true);
 });
 
-test("a removed connection is flagged and the user can repair the routing", async () => {
-  (loadMediaPreferences as jest.Mock).mockResolvedValueOnce({ visionId: "removed", speechId: "", fileAsrMode: "device", photoTextMode: "device" });
-  const screen = render(<MediaSettings profile="guest" connections={connections as any} />);
-  await waitFor(() => screen.getByText("Одно из выбранных подключений удалено. Выберите актуальное подключение."));
-  fireEvent.press(screen.getByLabelText("Изображения и кадры видео: OpenAI"));
-  await waitFor(() => expect(saveMediaPreferences).toHaveBeenCalledWith("guest", { visionId: "openai", speechId: "", fileAsrMode: "device", photoTextMode: "device" }));
-  await waitFor(() => expect(screen.queryByText("Одно из выбранных подключений удалено. Выберите актуальное подключение.")).toBeNull());
-});
-
-test("reloading a profile shows the persisted choice, not an unsaved draft", async () => {
-  (loadMediaPreferences as jest.Mock).mockResolvedValueOnce({ visionId: "anthropic", speechId: "openai", fileAsrMode: "device", photoTextMode: "device" });
-  const screen = render(<MediaSettings profile="guest" connections={connections as any} />);
-  await waitFor(() => expect(screen.getByLabelText("Речь из аудио и видео: OpenAI").props.accessibilityState.checked).toBe(true));
-  expect(screen.getByLabelText("Изображения и кадры видео: Anthropic").props.accessibilityState.checked).toBe(true);
-  expect(saveMediaPreferences).not.toHaveBeenCalled();
-});
-
-test("online file ASR is an explicit saved choice, distinct from speech connection", async () => {
-  const screen = render(<MediaSettings profile="guest" connections={connections as any} />);
-  const choice = screen.getByLabelText("Распознавание файла: Онлайн · OpenAI (gpt-transcribe)");
-  await waitFor(() => expect(choice.props.accessibilityState.disabled).toBe(false));
-  fireEvent.press(choice);
-  await waitFor(() => expect(saveMediaPreferences).toHaveBeenCalledWith("guest", {
-    visionId: "", speechId: "", fileAsrMode: "online", photoTextMode: "device",
-  }));
-  expect(screen.getByLabelText("Распознавание файла: На телефоне · Whisper").props.accessibilityState.checked).toBe(false);
-});
-
-test("reading saved photos by the model is an explicit choice next to the phone reader", async () => {
-  const screen = render(<MediaSettings profile="guest" connections={connections as any} />);
-  const choice = screen.getByLabelText("Чтение текста на фото: Через модель для изображений");
-  await waitFor(() => expect(choice.props.accessibilityState.disabled).toBe(false));
-  expect(screen.getByLabelText("Чтение текста на фото: На телефоне").props.accessibilityState.checked).toBe(true);
-  fireEvent.press(choice);
-  await waitFor(() => expect(saveMediaPreferences).toHaveBeenCalledWith("guest", {
-    visionId: "", speechId: "", fileAsrMode: "device", photoTextMode: "online",
-  }));
+test("a removed connection is flagged and can be replaced", async () => {
+  (loadMediaPreferences as jest.Mock).mockResolvedValue({ mode: "online", connectionId: "removed" });
+  const screen = await open();
+  expect(screen.getByText("Подключение не найдено. Пока читает телефон.")).toBeTruthy();
+  fireEvent.press(screen.getByLabelText("Текущее подключение · DeepSeek"));
+  await waitFor(() => expect(screen.queryByText(/Подключение не найдено/)).toBeNull());
+  expect(saveMediaPreferences).toHaveBeenCalledWith("guest", { mode: "online", connectionId: "" });
 });

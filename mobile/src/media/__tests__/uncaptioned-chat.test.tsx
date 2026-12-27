@@ -7,7 +7,6 @@ import {ChatDraftFooter} from "../../components/chat/ChatListExtras";
 import {ChatComposer} from "../../components/chat/ChatComposer";
 import {ChatRowView} from "../../components/chat/ChatRowView";
 import {themeFor} from "../../theme";
-import {defaultDirectPreferences} from "../../direct-agent/settings";
 
 jest.mock("react-native-safe-area-context",()=>({
   SafeAreaProvider:({children}:any)=>children,
@@ -25,7 +24,7 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
   const send=jest.fn(), preview=jest.fn(), remove=jest.fn();
   const props:React.ComponentProps<typeof ChatComposer>={
     t,ready:true,canSend:true,busy:false,failedFiles:[],question:"",attachments,
-    pickingAttachment:false,audioPreparing:false,draftImageSupport:"no-images",
+    pickingAttachment:false,audioPreparing:false,draftPhotos:false,
     dictating:false,cameraBusy:false,voiceReset:0,showWhisperImprove:false,
     normalizationBusy:false,normalizationNormalized:false,normalizationAlternate:false,
     onCancelAttachmentPreparation:noop,onPickAttachment:noop,onDismissFailure:noop,
@@ -44,7 +43,7 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
   expect(send).toHaveBeenCalledTimes(1);
   ui.rerender(<ChatComposer {...props} question="Прочти итог"/>);
   expect(ui.queryByText(/Подпись необязательна/)).toBeNull();
-  ui.rerender(<ChatComposer {...props} draftImageSupport="supported"
+  ui.rerender(<ChatComposer {...props} draftPhotos
     attachments={[{id:"i",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}]}/>);
   expect(ui.getByText(/Фото останутся на телефоне/)).toBeTruthy();
   expect(ui.queryByText(/получит модель/)).toBeNull();
@@ -94,18 +93,17 @@ test("X016: Android Back and Close only dismiss the attachment preview",()=>{
 test("X016: review prepared copy and extracted text, opt in and block a lost photo without silently saving text",()=>{
   const draft={id:"d",title:"Цена",body:"70 ₽",photos:{count:1,originals:0},textSource:true as const};
   const onApprove=jest.fn(),onDismiss=jest.fn();
-  const actions={t,onApprove,onDismiss,onChange:noop,onEdit:noop};
+  const actions={t,onApprove,onDismiss,onPrivate:noop,onChange:noop,onEdit:noop};
   const ui=render(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[
     {id:"p",name:"img.jpg",kind:"image",mime:"image/jpeg",data:"/9j/2Q==",size:4}
   ]}/>);
   expect(ui.getByText(/Копий из чата/)).toBeTruthy();
-  expect(ui.getByText(/Исходный файл/)).toBeTruthy();
+  expect(ui.getByText(/Сохранится только текст/)).toBeTruthy();
   const savePhoto=()=>ui.getByRole("button",{name:"Сохранить с фото"});
-  const saveText=()=>ui.getByRole("button",{name:"Сохранить только текст без фото"});
-  expect(ui.queryByRole("checkbox")).toBeNull();
+  const saveText=()=>ui.getByRole("button",{name:"Сохранить только текст без файлов"});
   expect(ui.getByText("Новая запись")).toBeTruthy();
   fireEvent.press(savePhoto());
-  expect(onApprove).toHaveBeenCalledWith(draft,true);
+  expect(onApprove).toHaveBeenCalledWith(draft,true,[]);
   ui.rerender(<ChatDraftFooter {...actions} drafts={[draft]} photosFor={()=>[]}/>);
   expect(ui.getByText(/Фото недоступно/)).toBeTruthy();
   fireEvent.press(savePhoto());
@@ -116,36 +114,33 @@ test("X016: review prepared copy and extracted text, opt in and block a lost pho
   expect(onDismiss).toHaveBeenCalledWith(draft);
 });
 
-test("X016: the import action distinguishes a bound document from a separate file before tapping",()=>{
-  const draft={id:"invoice",title:"Смета",body:"70 ₽",textSource:true as const};
-  const onImport=jest.fn(),onApprove=jest.fn();
-  const card=(linked:boolean)=><ChatDraftFooter t={t} drafts={[draft]} originals={()=>linked?[{id:"f",name:"file.txt"}]:[]}
-    onImport={onImport} photosFor={()=>[]} onApprove={onApprove} onDismiss={noop} onChange={noop} onEdit={noop}/>;
-  const ui=render(card(true));
-  fireEvent.press(ui.getByText("Импортировать с оригиналом"));
-  expect(onImport).toHaveBeenLastCalledWith(draft);
-  ui.rerender(card(false));
-  expect(ui.queryByText("Импортировать с оригиналом")).toBeNull();
-  fireEvent.press(ui.getByText("Выбрать файл для отдельной записи"));
-  expect(onImport).toHaveBeenLastCalledWith(undefined);
-  expect(onApprove).not.toHaveBeenCalled();
+test("the attached files are saved with the text unless the owner unticks them",()=>{
+  const draft={id:"d",title:"Отчёт",body:"Новая версия",textSource:true as const};
+  const onApprove=jest.fn();
+  const card=(ids:string[])=><ChatDraftFooter t={t} drafts={[draft]} originals={()=>ids.map(id=>({id,name:id+".pdf"}))}
+    photosFor={()=>[]} onApprove={onApprove} onPrivate={noop} onDismiss={noop} onChange={noop} onEdit={noop}/>;
+  const ui=render(card(["a","b"]));
+  fireEvent.press(ui.getByText("Сохранить с файлами"));
+  expect(onApprove).toHaveBeenLastCalledWith(draft,true,["a","b"]);
+  fireEvent.press(ui.getByLabelText("Сохранить файл a.pdf"));
+  fireEvent.press(ui.getByText("Сохранить с файлом"));
+  expect(onApprove).toHaveBeenLastCalledWith(draft,true,["b"]);
+  fireEvent.press(ui.getByLabelText("Сохранить только текст без файлов"));
+  expect(onApprove).toHaveBeenLastCalledWith(draft,false);
+  ui.rerender(card([]));
   fireEvent.press(ui.getByText("Сохранить текст"));
-  expect(onApprove).toHaveBeenCalledWith(draft);
+  expect(onApprove).toHaveBeenLastCalledWith(draft);
 });
 
-test("the owner selects positions independently of text-only save",()=>{
-  const draft={id:"d",title:"Отчёт",body:"Новая версия",textSource:true as const};
-  const onImport=jest.fn(),onApprove=jest.fn();
-  const ui=render(<ChatDraftFooter t={t} drafts={[draft]} originals={()=>["a","b"].map(id=>({id,name:"01.txt"}))}
-    onImport={onImport} photosFor={()=>[]} onApprove={onApprove} onDismiss={noop} onChange={noop} onEdit={noop}/>);
-  const review=()=>fireEvent.press(ui.getByText("Проверить выбранные оригиналы"));
-  review();expect(onImport).not.toHaveBeenCalled();
-  fireEvent.press(ui.getByLabelText("2 · 01.txt"));review();
-  expect(onImport).toHaveBeenLastCalledWith(draft,["b"]);
-  fireEvent.press(ui.getByLabelText("1 · 01.txt"));review();
-  expect(onImport).toHaveBeenLastCalledWith(draft,["a","b"]);
-  fireEvent.press(ui.getByText("Сохранить текст"));
-  expect(onApprove).toHaveBeenCalledWith(draft);
+test("the model's private mark is shown before saving and the owner has the last word",()=>{
+  const draft={id:"d",title:"Анализы",body:"Гемоглобин 140",private:true as const};
+  const onPrivate=jest.fn();
+  const ui=render(<ChatDraftFooter t={t} drafts={[draft]} photosFor={()=>[]} onApprove={noop} onPrivate={onPrivate}
+    onDismiss={noop} onChange={noop} onEdit={noop}/>);
+  const mark=ui.getByRole("switch");
+  expect(mark.props.value).toBe(true);
+  fireEvent(mark,"valueChange",false);
+  expect(onPrivate).toHaveBeenCalledWith("d",false);
 });
 
 test("D04: a parent report keeps the event link and every checked version on navigation",()=>{

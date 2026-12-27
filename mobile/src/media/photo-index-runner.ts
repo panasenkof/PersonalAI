@@ -35,7 +35,9 @@ export function schedulePhotoIndex(profile: string, delayMs = 1500): void {
 }
 
 export function indexWaitingPhotos(profile: string): Promise<void> {
-  return current ??= run(profile).catch(() => undefined).finally(() => {
+  // A photo saved during a pass can sort before the ones already seen.
+  if (current) { again = true; return current; }
+  return current = run(profile).catch(() => undefined).finally(() => {
     current = null;
     publish({ running: false });
     if (again) { again = false; schedulePhotoIndex(profile); }

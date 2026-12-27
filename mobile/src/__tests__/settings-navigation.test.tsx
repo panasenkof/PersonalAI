@@ -38,21 +38,17 @@ jest.mock("../components/AgentLimitsCard", () => ({
   AgentLimitsCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
     "Лимит: " + (defaultOpen ? "открыт" : "закрыт")),
 }));
-jest.mock("../components/SmartSearchCard", () => ({
-  SmartSearchCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
-    "Умный поиск: " + (defaultOpen ? "открыт" : "закрыт")),
+jest.mock("../components/OfflineModels", () => ({
+  OfflineModels: () => require("react").createElement(require("react-native").Text, null, "Список загрузок"),
 }));
-jest.mock("../components/VisionModelCard", () => ({
-  VisionModelCard: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
-    "Фото: " + (defaultOpen ? "открыт" : "закрыт")),
-}));
+jest.mock("../components/TermsCard", () => ({ TermsCard: () => null }));
 jest.mock("../components/PhotoResultsSettings", () => ({
   PhotoResultsSettings: ({ defaultOpen }: any) => require("react").createElement(require("react-native").Text, null,
     "Результаты: " + (defaultOpen ? "открыт" : "закрыт")),
 }));
 jest.mock("../media/MediaSettings", () => ({
   MediaSettings: ({ connections }: any) => require("react").createElement(require("react-native").Text, null,
-    "Распознавание: " + connections.length + " подключения"),
+    "Распознавание: " + connections.connections.length + " подключения"),
 }));
 beforeEach(() => {
   jest.clearAllMocks();
@@ -111,12 +107,18 @@ test("each detail opens only its canonical editor; legacy photo route shares the
   await waitFor(() => media.getByText("Распознавание: 1 подключения"));
   media.unmount();
 
+  mockTopic = "offline";
+  const offline = render(<SettingsDetailScreen />);
+  expect(offline.getByText("Список загрузок")).toBeTruthy();
+  offline.unmount();
+
   mockTopic = "photos";
-  const photos = render(<SettingsDetailScreen />);
-  expect(photos.getByText("Фото: открыт")).toBeTruthy();
-  expect(photos.getByText("Результаты: закрыт")).toBeTruthy();
-  photos.unmount();
-  const legacy = render(<PhotoSearchSettingsScreen />);
-  expect(legacy.getByText("Фото: открыт")).toBeTruthy();
-  expect(legacy.getByText("Результаты: закрыт")).toBeTruthy();
+  for (const Screen of [SettingsDetailScreen, PhotoSearchSettingsScreen]) {
+    const photos = render(<Screen />);
+    expect(photos.getByText("Результаты: закрыт")).toBeTruthy();
+    expect(photos.queryByText("Список загрузок")).toBeNull();
+    fireEvent.press(photos.getByLabelText("Загрузки для работы офлайн"));
+    expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail", { topic: "offline" });
+    photos.unmount();
+  }
 });

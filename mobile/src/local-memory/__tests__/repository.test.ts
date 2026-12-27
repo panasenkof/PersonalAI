@@ -444,9 +444,9 @@ test("explicit approval makes an old private imported note visible; ordinary mov
   const note = await repo.createEntity({ collection_id: inbox.id, domain: "notes", payload: { body: "Рецепт супа" }, sensitivity: "sensitive" });
   const moved = await repo.reviseEntity(note.id, 1, note.payload, "Перенос", notes.id);
   expect(moved.sensitivity).toBe("sensitive");
-  const approved = await repo.reviseEntity(note.id, 2, note.payload, "Разрешён доступ", notes.id, true);
+  const approved = await repo.reviseEntity(note.id, 2, note.payload, "Разрешён доступ", notes.id, "open");
   expect(approved.sensitivity).toBe("standard");
-  await expect(repo.reviseEntity(note.id, 2, note.payload, "Устаревшее разрешение", notes.id, true)).rejects.toThrow();
+  await expect(repo.reviseEntity(note.id, 2, note.payload, "Устаревшее разрешение", notes.id, "open")).rejects.toThrow();
 });
 
 test('bulk move and trash are atomic, private notes stay private, undo survives repository recreation', async () => {
@@ -1786,7 +1786,7 @@ test("C3: card saves type, names, user words and content as one entity version",
   expect(await repo.aliases(first.id)).toEqual(["Лиза", "Лизавета"]);
   expect((await repo.indexTerms(first.id)).find(x => x.source === "user")?.terms).toEqual(["сестра", "семья"]);
   const edited = await repo.reviseEntity(
-    first.id, 1, { title: "Лиза", body: "Переехала" }, "Правка карточки", c.id, false, undefined,
+    first.id, 1, { title: "Лиза", body: "Переехала" }, "Правка карточки", c.id, undefined, undefined,
     { kind: "fact", aliases: ["Лизонька"], userTerms: ["переезд"] });
   expect(edited.record_version).toBe(2);
   expect(edited.kind).toBe("fact");
@@ -1807,7 +1807,7 @@ test("C3: card edit rolls back everything when metadata SQL fails after entity U
     undefined, { kind: "note", aliases: ["Первое имя"], userTerms: ["старое"] });
   fake.failOnAliasInsert = true;
   await expect(repo.reviseEntity(old.id, 1, { title: "Новая", body: "Изменение" },
-    "Попытка изменить", c.id, false, undefined,
+    "Попытка изменить", c.id, undefined, undefined,
     { kind: "document", aliases: ["Новое имя"], userTerms: ["новое"] })).rejects.toThrow("injected_alias_failure");
   fake.failOnAliasInsert = false;
   const found = await repo.entity(old.id);
@@ -1905,7 +1905,7 @@ test("C3-3: card and standalone edits preserve the same user metadata across FTS
   expect(await repo.searchNotes("яйца")).toEqual([]);
 
   const edited = await repo.reviseEntity(first.id, first.record_version,
-    { title: "Завтрак", body: "Приготовить утром" }, "Одна карточка", c.id, false, undefined,
+    { title: "Завтрак", body: "Приготовить утром" }, "Одна карточка", c.id, undefined, undefined,
     { kind: "note", aliases: ["Завтрак на скорую руку"], userTerms: ["быстро"] });
   expect(edited.record_version).toBe(2);
   await reindexAll(fake as never);

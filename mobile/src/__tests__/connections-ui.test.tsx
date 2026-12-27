@@ -87,9 +87,8 @@ test("first-run setup opens straight on the chosen provider", async () => {
 });
 test("each search service keeps its own key when switching", async () => {
   mockParams.current={web:true};
-  const v=render(<DirectAgentSettingsScreen/>);await waitFor(()=>v.getByLabelText("Разрешить веб-поиск"));
+  const v=render(<DirectAgentSettingsScreen/>);await waitFor(()=>v.getByLabelText("Поиск Tavily"));
   expect(v.queryByLabelText("Адрес API LLM")).toBeNull();
-  fireEvent(v.getByLabelText("Разрешить веб-поиск"), "valueChange", true);
   fireEvent.press(v.getByLabelText("Поиск Tavily"));
   fireEvent.changeText(v.getByLabelText("Ключ Tavily"), "tvly-1");
   fireEvent.press(v.getByLabelText("Поиск Яндекс"));

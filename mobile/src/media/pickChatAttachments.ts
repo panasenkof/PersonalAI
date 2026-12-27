@@ -31,10 +31,10 @@ export function safeChatFileFailure(error:unknown):string {
   // Only fixed human-readable phrases reach the UI. Never leak a provider URI,
   // a local cache path or an arbitrary native exception.
   if (message.startsWith("В чат можно прикрепить")) return "Формат файла не поддерживается в чате.";
-  if (message.includes("Для работы офлайн")) return message;
+  if (message.includes("Для работы офлайн") || message.startsWith("Google на телефоне")) return message;
   if (message.includes("20 МБ")) return "Аудиофайл превышает 20 МБ.";
   if (message.includes("Нет распознанной речи")) return "В аудио не удалось распознать речь.";
-  if (message.includes("Текст записи превышает")) return "Расшифровка превышает временный лимит чата 24 000 символов, а не предел выбранной ИИ-модели. Расшифровка не добавлена.";
+  if (message.includes("Текст записи превышает")) return "Расшифровка длиннее 60 000 символов. Она не обрезана и не добавлена, разделите запись.";
   if (message.includes("Длительность записи")) return "Запись длиннее 20 минут или длительность неизвестна.";
   if (message.includes("не удалось прочитать аудиофайл")) return "Не удалось прочитать аудио или кодек не поддерживается.";
   if (message.includes("не является PDF")) return "Файл не является настоящим PDF.";

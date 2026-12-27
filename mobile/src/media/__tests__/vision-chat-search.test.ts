@@ -1,4 +1,4 @@
-import { photoSearchReadiness83 } from "../vision-index-pages";
+import { photoSearchReadiness83 } from "../photo-readiness";
 import { searchLocalPhotosFromChat83 } from "../vision-chat-search";
 import { searchWithVision83 } from "../vision-memory-query";
 import { preparePhotoMatchChatAttachment83 } from "../vision-photo-query";
@@ -6,7 +6,7 @@ import { withLocalMemoryDatabase,localMemorySessionUnlocked } from "../../local-
 import { SqliteMemoryRepository } from "../../local-memory/repository";
 import type { ChatAttachment } from "../../direct-agent/chat-attachments";
 
-jest.mock("../vision-index-pages",()=>({photoSearchReadiness83:jest.fn()}));
+jest.mock("../photo-readiness",()=>({photoSearchReadiness83:jest.fn()}));
 jest.mock("../vision-memory-query",()=>({searchWithVision83:jest.fn()}));
 jest.mock("../vision-photo-query",()=>({preparePhotoMatchChatAttachment83:jest.fn()}));
 jest.mock("../../local-memory/storage",()=>({

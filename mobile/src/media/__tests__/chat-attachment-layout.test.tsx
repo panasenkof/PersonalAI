@@ -38,10 +38,10 @@ test("H1: PDF attachment is visibly labeled as extracted text, not an original P
 
 test("H3b: a transcript card explains that only text, not original audio, is sent",()=>{
   const audio:any={id:'a1',name:'Транскрипт аудио: lecture.mp3',kind:'text',
-    mime:'text/plain',data:'Локальная расшифровка Whisper. Текст записи',size:300};
+    mime:'text/plain',data:'Расшифровка речи из аудиофайла. Текст записи',size:300};
   const screen=render(<ChatAttachmentList files={[audio]} onRemove={jest.fn()}/>);
-  expect(screen.getByText(/Текст Whisper/)).toBeTruthy();
-  expect(screen.getByText(/аудио не отправится/)).toBeTruthy();
+  expect(screen.getByText(/Текст речи/)).toBeTruthy();
+  expect(screen.getByText(/само аудио модель не получит/)).toBeTruthy();
   expect(screen.getByLabelText('Убрать вложение Транскрипт аудио: lecture.mp3')).toBeTruthy();
 });
 

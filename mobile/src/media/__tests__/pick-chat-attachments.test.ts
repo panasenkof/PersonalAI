@@ -1,8 +1,10 @@
 import { Platform } from "react-native";
 import { pickChatAttachmentsWithResults, safeChatFileFailure } from '../pickChatAttachments';
 import { chatContent } from "../../direct-agent/chat-attachments";
-import { extractPdfPages } from "../pdf-pages";
-import { getWhisperStatus, initWhisper, transcribeAudioFile } from "../whisper";
+import { extractPdfPages, pdfCoverageMessage } from "../pdf-pages";
+import { readFile } from "../extract";
+import { GOOGLE_SPEECH, TESSERACT } from "../producers";
+import { needsTransferPrompt } from "../../direct-agent/transfer-prompts";
 import { getDocumentAsync } from 'expo-document-picker';
 import { readAsStringAsync } from 'expo-file-system/legacy';
 import { manipulateAsync } from 'expo-image-manipulator';
@@ -34,20 +36,22 @@ jest.mock('expo-file-system',()=>({
   }
 }));
 jest.mock('../../local-memory/storage',()=>({localMemorySessionUnlocked:()=>mockUnlocked}));
-jest.mock('../whisper',()=>({getWhisperStatus:jest.fn(),initWhisper:jest.fn(),transcribeAudioFile:jest.fn()}));
+jest.mock('../extract',()=>({readFile:jest.fn()}));
+jest.mock('../../direct-agent/transfer-prompts',()=>({loadTransferPrompts:jest.fn(),needsTransferPrompt:jest.fn()}));
 jest.mock('../pdf-pages',()=>({
   extractPdfPages:jest.fn(),
   pdfCoverageMessage:jest.fn(()=> 'Текст PDF: 1 из 1 стр.'),
 }));
 jest.mock('../../security/native-interaction',()=>({withNativeInteraction:async (work:any)=>work()}));
 const asset={uri:'file:///cache/a.txt',name:'a.txt',mimeType:'text/plain',size:100};
-beforeEach(()=>{jest.resetAllMocks();mockUnlocked=true;mockSize=100;
+beforeEach(()=>{jest.resetAllMocks();
+  (pdfCoverageMessage as jest.Mock).mockReturnValue('Текст PDF: 1 из 1 стр.');
+  mockUnlocked=true;mockSize=100;
   mockPdfHeader=new Uint8Array([37,80,68,70,45]);
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[asset]});
   (readAsStringAsync as jest.Mock).mockResolvedValue('Text');
-  (getWhisperStatus as jest.Mock).mockReturnValue({state:'ready',id:'base'});
-  (initWhisper as jest.Mock).mockResolvedValue(undefined);
-  (transcribeAudioFile as jest.Mock).mockResolvedValue('Привет, проверь договор.');
+  (needsTransferPrompt as jest.Mock).mockReturnValue(true);
+  (readFile as jest.Mock).mockResolvedValue({text:'Привет, проверь договор.',producer:GOOGLE_SPEECH});
   (extractPdfPages as jest.Mock).mockResolvedValue({text:"Страница 1:\\nДоговор",totalPageCount:1,
     extractedPageCount:1,missingPages:[],coverage:"partial",segments:[]});
 });
@@ -81,10 +85,11 @@ test("H1: a digital PDF becomes explicitly labeled, untrusted text; original PDF
   const {files}=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(files).toHaveLength(2);
   expect(files[0]).toMatchObject({kind:"text",mime:"text/plain",name:"Текст PDF: invoice.pdf"});
-  expect(files[0].data).toContain("Исходный файл в модель не отправляется");
+  expect(files[0].data).toContain("Текст PDF: 1 из 1 стр.");
+  expect(readFile).not.toHaveBeenCalled();
   expect(files[0].data).toContain("Договор");
   expect(extractPdfPages).toHaveBeenCalledWith({uri:pdf.uri,name:pdf.name,mimeType:"application/pdf"},expect.anything());
-  const content=JSON.stringify(chatContent("Сравни",files,"responses"));
+  const content=JSON.stringify(chatContent("Сравни",files,"chat"));
   expect(content).toContain("Текст PDF: invoice.pdf");
   expect(content).not.toContain("data:application/pdf;base64");
   expect(readAsStringAsync).toHaveBeenCalledTimes(1); // only the ordinary text attachment
@@ -103,14 +108,33 @@ test("H1: forged PDF extension or magic header never reads as UTF-8 or enters ch
   expect(mockDelete).toHaveBeenCalledWith(pdf.uri);
 });
 
-test("H1: empty/scanned or overlong PDF refuses upload and cleans cache, never truncates",async()=>{
+test("H1: a scan is read like a photo, a partly scanned PDF keeps its text layer when that fails",async()=>{
   const pdf={uri:"file:///cache/scan.pdf",name:"scan.pdf",mimeType:"application/pdf"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[pdf]});
   (extractPdfPages as jest.Mock).mockRejectedValueOnce(new Error("В PDF не найден текстовый слой"));
-  expect(await pickChatAttachmentsWithResults(new AbortController().signal)).toMatchObject({
-    files:[],failures:[{name:pdf.name,reason:expect.stringContaining("текстового слоя")}],
-  });
+  (readFile as jest.Mock).mockResolvedValueOnce({text:"Страница 1:\nИТОГО 1 240",producer:TESSERACT});
+  const scan=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"all",[],"guest");
+  expect(readFile).toHaveBeenCalledWith("guest",{uri:pdf.uri,name:pdf.name,mimeType:pdf.mimeType},expect.anything(),expect.any(Function));
+  expect(scan.files[0].data).toContain("ИТОГО 1 240");
+  expect(scan.files[0].data).toContain("возможны ошибки");
   expect(mockDelete).toHaveBeenCalledWith(pdf.uri);
+
+  const partial={text:"Страница 1:\nДоговор",totalPageCount:2,extractedPageCount:1,missingPages:[2],coverage:"partial",segments:[]};
+  (extractPdfPages as jest.Mock).mockResolvedValueOnce(partial);
+  (readFile as jest.Mock).mockRejectedValueOnce(new Error("no reader"));
+  const kept=await pickChatAttachmentsWithResults(new AbortController().signal);
+  expect(kept.files[0].data).toContain("Договор");
+
+  (extractPdfPages as jest.Mock).mockRejectedValueOnce(new Error("В PDF не найден текстовый слой"));
+  (readFile as jest.Mock).mockRejectedValueOnce(new Error("Скачайте чтение текста в настройках «Для работы офлайн»."));
+  const missing=await pickChatAttachmentsWithResults(new AbortController().signal);
+  expect(missing.files).toEqual([]);
+  expect(missing.failures[0].reason).toContain("Для работы офлайн");
+});
+
+test("H1: a long PDF is never truncated, an oversized one is refused",async()=>{
+  const pdf={uri:"file:///cache/long.pdf",name:"long.pdf",mimeType:"application/pdf"};
+  (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[pdf]});
   (extractPdfPages as jest.Mock).mockResolvedValueOnce({text:"Л".repeat(24_000),totalPageCount:1,
     extractedPageCount:1,missingPages:[],coverage:"partial",segments:[]});
   const {files:long}=await pickChatAttachmentsWithResults(new AbortController().signal);
@@ -183,21 +207,20 @@ test("UTF-8 decoding errors identify the text file",()=>{
   expect(safeChatFileFailure(new Error('Ошибка текстового файла UTF-8'))).toContain('UTF-8');
 });
 
-test("H3b: explicit picker MP3 becomes offline Whisper text, no audio bytes in any adapter",async()=>{
+test("H3b: a chosen MP3 becomes text, no audio bytes in any adapter",async()=>{
   const audio={uri:"file:///cache/meeting.mp3",name:"meeting.mp3",mimeType:"audio/mpeg"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[audio]});
   const onPreparing=jest.fn();
-  const result=await pickChatAttachmentsWithResults(new AbortController().signal,onPreparing);
+  const result=await pickChatAttachmentsWithResults(new AbortController().signal,onPreparing,"all",[],"guest");
   expect(onPreparing).toHaveBeenCalledTimes(1);
-  expect(transcribeAudioFile).toHaveBeenCalledWith(audio.uri,expect.anything());
+  expect(readFile).toHaveBeenCalledWith("guest",audio,expect.anything(),expect.any(Function));
   expect(result.failures).toEqual([]);
   expect(result.files).toHaveLength(1);
   expect(result.files[0]).toMatchObject({kind:'text',mime:'text/plain',name:'Транскрипт аудио: meeting.mp3'});
   expect(result.files[0].data).toContain('Привет, проверь договор.');
-  expect(result.files[0].data).toContain('Оригинальное аудио не отправляется');
-  for(const protocol of ['chat','responses','anthropic'] as const){
+  for(const protocol of ['chat','anthropic'] as const){
     const blocks=JSON.stringify(chatContent('Обобщи',result.files,protocol));
-    expect(blocks).toContain('Локальная расшифровка Whisper');
+    expect(blocks).toContain('Расшифровка речи из аудиофайла');
     expect(blocks).not.toContain('data:audio');
     expect(blocks).not.toContain('file:///cache/');
   }
@@ -205,46 +228,47 @@ test("H3b: explicit picker MP3 becomes offline Whisper text, no audio bytes in a
   expect(mockDelete).toHaveBeenCalledWith(audio.uri);
 });
 
-test("H3b: absent Whisper leaves other text ready without any network fallback",async()=>{
+test("H3b: before Send a service may read the file only when the owner turned the questions off",async()=>{
+  const audio={uri:"file:///cache/meeting.mp3",name:"meeting.mp3",mimeType:"audio/mpeg"};
+  (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[audio]});
+  await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"all",[],"guest");
+  const maySend=(readFile as jest.Mock).mock.calls[0][3];
+  await expect(maySend()).resolves.toBe(false);
+  expect(needsTransferPrompt).toHaveBeenCalledWith("guest","audio");
+  (needsTransferPrompt as jest.Mock).mockReturnValue(false);
+  await expect(maySend()).resolves.toBe(true);
+  mockUnlocked=false;
+  await expect(maySend()).resolves.toBe(false);
+});
+
+test("H3b: a phone without speech reading leaves other files ready and says what to download",async()=>{
   const audio={uri:"file:///cache/meeting.m4a",name:"meeting.m4a",mimeType:"audio/mp4"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[audio,asset]});
-  (getWhisperStatus as jest.Mock).mockReturnValue({state:'absent'});
+  (readFile as jest.Mock).mockRejectedValueOnce(new Error('Скачайте распознавание речи в настройках «Для работы офлайн».'));
   const result=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(result.files.map(x=>x.name)).toEqual(['a.txt']);
-  expect(result.failures).toMatchObject([{name:'meeting.m4a',reason:expect.stringContaining('Whisper')}]);
-  expect(transcribeAudioFile).not.toHaveBeenCalled();
+  expect(result.failures).toMatchObject([{name:'meeting.m4a',reason:expect.stringContaining('Для работы офлайн')}]);
   expect(mockDelete).toHaveBeenCalledWith(audio.uri);
 });
 
-test("H3b: silence and excessive transcript cannot be treated as valid chat attachment",async()=>{
-  const audio={uri:"file:///cache/silent.wav",name:"silent.wav",mimeType:"audio/wav"};
+test("H3b: a transcript over the chat limit is refused whole, not cut",async()=>{
+  const audio={uri:"file:///cache/long.wav",name:"long.wav",mimeType:"audio/wav"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[audio]});
-  (transcribeAudioFile as jest.Mock).mockResolvedValueOnce('  ');
-  const silence=await pickChatAttachmentsWithResults(new AbortController().signal);
-  expect(silence.files).toEqual([]);
-  expect(silence.failures[0].reason).toContain('не удалось распознать');
-  (transcribeAudioFile as jest.Mock).mockResolvedValueOnce('а'.repeat(24_000));
+  (readFile as jest.Mock).mockResolvedValueOnce({text:'а'.repeat(240_000),producer:GOOGLE_SPEECH});
   const big=await pickChatAttachmentsWithResults(new AbortController().signal);
   expect(big.files).toEqual([]);
-  expect(big.failures[0].reason).toContain('24 000');
+  expect(big.failures[0].reason).toContain('240 000');
 });
 
 test("H3b: abort or profile lock while decoding stops late result and clears picker copy",async()=>{
   const audio={uri:"file:///cache/late.ogg",name:"late.ogg",mimeType:"audio/ogg"};
   (getDocumentAsync as jest.Mock).mockResolvedValue({canceled:false,assets:[audio]});
   const controller=new AbortController();
-  (transcribeAudioFile as jest.Mock).mockImplementationOnce(async()=>{controller.abort();return 'Поздний текст';});
+  (readFile as jest.Mock).mockImplementationOnce(async()=>{controller.abort();return {text:'Поздний текст',producer:GOOGLE_SPEECH};});
   await expect(pickChatAttachmentsWithResults(controller.signal)).rejects.toThrow('прерван');
   expect(mockDelete).toHaveBeenCalledWith(audio.uri);
-  (transcribeAudioFile as jest.Mock).mockImplementationOnce(async()=>{mockUnlocked=false;return 'Поздний текст';});
+  (readFile as jest.Mock).mockImplementationOnce(async()=>{mockUnlocked=false;return {text:'Поздний текст',producer:GOOGLE_SPEECH};});
   await expect(pickChatAttachmentsWithResults(new AbortController().signal)).rejects.toThrow('прерван');
-});
-
-test("H3b: Share/non-picker reader never starts local ASR without explicit picker action",async()=>{
-  const audio={uri:"file:///cache/incoming.mp3",name:"incoming.mp3",mimeType:"audio/mpeg"};
-  const {readChatAttachments}=require('../pickChatAttachments') as typeof import('../pickChatAttachments');
-  await expect(readChatAttachments([audio],new AbortController().signal)).rejects.toThrow('Share');
-  expect(transcribeAudioFile).not.toHaveBeenCalled();
 });
 
 test("H-DOC1a: four selected valid files keep three attached and report fourth separately",async()=>{
@@ -338,12 +362,10 @@ test.each([true,false])("a rejected third file frees a slot, accepted %s does no
   const audio={uri:"file:///cache/voice.mp3",name:"lecture.mp3",mimeType:"audio/mpeg"};
   (getDocumentAsync as jest.Mock).mockResolvedValueOnce({canceled:false,assets:[
     accepted?asset:{...asset,name:"photo.bmp",mimeType:"image/bmp"},audio]});
-  (transcribeAudioFile as jest.Mock).mockResolvedValueOnce("лекция");
   const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"all",existing);
   expect(result.files).toHaveLength(1);
   expect(result.failures).toHaveLength(1);
-  expect(initWhisper).toHaveBeenCalledTimes(accepted?0:1);
-  expect(transcribeAudioFile).toHaveBeenCalledTimes(accepted?0:1);
+  expect(readFile).toHaveBeenCalledTimes(accepted?0:1);
 });
 
 test("known oversize audio from Android is rejected before caching or recognition",async()=>{
@@ -354,7 +376,7 @@ test("known oversize audio from Android is rejected before caching or recognitio
     const result=await pickChatAttachmentsWithResults(new AbortController().signal,undefined,"audio");
     expect(result.failures[0]).toMatchObject({name:"123456789012.mp3",reason:expect.stringContaining("20 МБ")});
     expect(mockOpen).not.toHaveBeenCalled();
-    expect(initWhisper).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
   }finally{platform.restore();}
 });
 
@@ -371,7 +393,7 @@ test.each([["photo",true],["photo",false],["audio",true],["audio",false]] as con
     expect(result.failures).toEqual([]);
     expect(result.files.map(f=>f.name.replace("Транскрипт аудио: ",""))).toEqual(assets.map(f=>f.name));
     for(const caption of ["","Сравни материалы"]){
-      const parts=JSON.stringify(chatContent(caption,result.files,"responses"));
+      const parts=JSON.stringify(chatContent(caption,result.files,"chat"));
       expect(parts.indexOf(assets[0].name)).toBeLessThan(parts.indexOf(assets[1].name));
       expect(parts).not.toContain("file://");
       if(caption)expect(parts.indexOf(caption)).toBeGreaterThan(parts.indexOf(assets[1].name));

@@ -56,6 +56,12 @@ beforeEach(() => {
   (materializeAttachment as jest.Mock).mockImplementation(async (_profile, att) => "file:///preview/" + att.id);
 });
 
+/** The full text is read on opening; the card asks only who read the file last. */
+const saved = (run: unknown) => (localExtractionEvidence as jest.Mock).mockImplementation(
+  async (_profile, _entity, _file, limit) => limit === 10 ? [run] : []);
+const notRead = () => expect(localExtractionEvidence).not.toHaveBeenCalledWith(
+  expect.anything(), expect.anything(), expect.anything(), 10);
+
 test("labels types and sizes without accessing original bytes", () => {
   expect(attachmentPreviewKind({ name: "sound.mp3", mime: "application/octet-stream" })).toBe("audio");
   expect(attachmentPreviewKind({ name: "photo.png", mime: "image/png" })).toBe("image");
@@ -136,16 +142,16 @@ test("a released native player cannot throw from cleanup", async () => {
 });
 
 test("F1: transcript stays local until the original is opened; a verified time seeks the same player", async () => {
-  (localExtractionEvidence as jest.Mock).mockResolvedValueOnce([{
+  saved({
     producerKind: "asr", status: "partial", coverage: "unknown",
     segments: [
       { id: "first", text: "Привет", location: { kind: "time", startMs: 1250, endMs: 2450 } },
       { id: "second", text: "Это аудиозаметка", location: { kind: "time", startMs: 2450, endMs: 3900 } },
     ],
-  }]);
+  });
   const ui = render(<AttachmentView profile="guest" entityId="note" />);
   await waitFor(() => expect(ui.getByText("Вложения · 3")).toBeTruthy());
-  expect(localExtractionEvidence).not.toHaveBeenCalled();
+  notRead();
   expect(materializeAttachment).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText("Прослушать аудио голос.mp3"));
   await waitFor(() => expect(ui.getByLabelText("Перейти к 0:01 · Привет")).toBeTruthy());
@@ -160,13 +166,13 @@ test("F1: transcript stays local until the original is opened; a verified time s
 });
 
 test("F1: unknown positions show searchable transcript as text without a fake seek", async () => {
-  (localExtractionEvidence as jest.Mock).mockResolvedValueOnce([{
+  saved({
     producerKind: "asr", status: "partial", coverage: "unknown",
     segments: [
       { id: "unknown", text: "Запись без таймкодов", location: { kind: "unknown" } },
       { id: "invalid", text: "Некорректный таймкод", location: { kind: "time", startMs: 0, endMs: 90_000_000 } },
     ],
-  }]);
+  });
   const ui = render(<AttachmentView profile="guest" entityId="note" />);
   await waitFor(() => ui.getByLabelText("Прослушать аудио голос.mp3"));
   fireEvent.press(ui.getByLabelText("Прослушать аудио голос.mp3"));
@@ -178,10 +184,10 @@ test("F1: unknown positions show searchable transcript as text without a fake se
 
 test("F1: a reported time beyond actual duration never seeks or plays", async () => {
   mockAudioPlayer.duration = 2;
-  (localExtractionEvidence as jest.Mock).mockResolvedValueOnce([{
+  saved({
     producerKind: "asr", status: "partial", coverage: "unknown",
     segments: [{ id: "future", text: "Дальше конца", location: { kind: "time", startMs: 5000, endMs: 6000 } }],
-  }]);
+  });
   const ui = render(<AttachmentView profile="guest" entityId="note" />);
   await waitFor(() => ui.getByLabelText("Прослушать аудио голос.mp3"));
   fireEvent.press(ui.getByLabelText("Прослушать аудио голос.mp3"));
@@ -270,17 +276,17 @@ test("search photo opens the exact original immediately and never substitutes a 
 test("step 8 D: PDF text opens only on demand and stays bound to actual page evidence", async () => {
   const pdf={id:"pdf",entity_id:"note",name:"manual.pdf",mime:"application/pdf",size:12345};
   (attachmentsForEntity as jest.Mock).mockResolvedValue([pdf]);
-  (localExtractionEvidence as jest.Mock).mockResolvedValue([{
+  saved({
     producerKind:"pdf",segments:[
       {text:"Первая часть",location:{kind:"page",page:1}},
       {text:"Вторая часть",location:{kind:"page",page:1}},
       {text:"Последняя фраза",location:{kind:"page",page:3}},
     ],
-  }]);
+  });
   const ui=render(<AttachmentView profile="guest" entityId="note" />);
   await waitFor(()=>expect(ui.getByText("manual.pdf")).toBeTruthy());
   expect(materializeAttachment).not.toHaveBeenCalled();
-  expect(localExtractionEvidence).not.toHaveBeenCalled();
+  notRead();
   fireEvent.press(ui.getByLabelText("Открыть PDF manual.pdf"));
   await waitFor(()=>expect(ui.getByText("Страница 3 · текстовый слой")).toBeTruthy());
   expect(ui.getByText("Первая частьВторая часть")).toBeTruthy();
@@ -395,7 +401,7 @@ test("X013: reading, gaps and retry follow the actual original even when names a
   const onRecognize=jest.fn();
   const props={profile:"guest",entityId:"note",payload};
   const screen=render(<AttachmentView {...props} reading />);
-  expect(await screen.findByText(/Читаю вложения на телефоне/)).toBeTruthy();
+  expect(await screen.findByText(/Читаю вложения/)).toBeTruthy();
   expect(screen.queryByText(/нет текста для поиска/)).toBeNull();
   screen.rerender(<AttachmentView {...props} onRecognize={onRecognize} />);
   expect(await screen.findByText(/нет текста для поиска/)).toBeTruthy();

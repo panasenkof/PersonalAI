@@ -48,7 +48,6 @@ test("private download verifies immutable vendor SHA and cannot replace trusted 
     ok: true,
     json: async () => url.includes("/tree/") ? [
       { path: VISION_MODELS[0].filename, type: "file", lfs: { oid: "b".repeat(64), size: 388000000 } },
-      { path: VISION_MODELS[1].filename, type: "file", lfs: { oid: "b".repeat(64), size: 388000000 } },
     ] : { sha: "a".repeat(40) },
   }));
   await downloadVisionModel("eg2-vision-440");
@@ -60,11 +59,11 @@ test("private download verifies immutable vendor SHA and cannot replace trusted 
   expect((await verifiedActiveVisionModel())?.space).toBe("eg2|vision|768|sha256:" + "b".repeat(64));
   expect(SecureStore.setItemAsync).toHaveBeenCalled();
   // The vendor's expected digest is unchanged, but the next downloaded bytes
-  // are different. The new (larger) model MUST NOT become installed or active.
+  // are different. They MUST NOT replace the verified model.
   mockHash = "f".repeat(64);
-  await downloadVisionModel("eg2-vision-440-mt6991");
+  await downloadVisionModel("eg2-vision-440");
   expect(getVisionModelStatus().installed).toHaveLength(1);
   expect(getVisionModelStatus().activeId).toBe("eg2-vision-440");
   expect(getVisionModelStatus().error).toMatch(/проверить файл/);
-  expect(mockFiles.has("/app-private/persai-vision-models/eg2-vision-440-mt6991-" + "b".repeat(24) + ".litertlm")).toBe(false);
+  expect(mockFiles.has("/app-private/persai-vision-models/eg2-vision-440-" + "b".repeat(24) + ".litertlm")).toBe(true);
 });
