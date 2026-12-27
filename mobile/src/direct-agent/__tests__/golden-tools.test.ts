@@ -16,9 +16,9 @@ expect.addSnapshotSerializer({
  * catalog mock. Preserve name/order, all descriptions and every JSON schema.
  */
 const settings: DirectAgentOptions["settings"] = {
-  provider: "openai", model: "golden-test-model",
-  baseUrl: "https://api.openai.com/v1", apiKey: "local-fixture-only",
-  webSearchKey: "", allowWeb: false,
+  provider: "openai-compatible", model: "golden-test-model",
+  baseUrl: "https://model.example/v1", apiKey: "local-fixture-only",
+  webSearchKey: "", 
 };
 const base = (): DirectAgentOptions => ({
   settings, prompt: "Проверь мои заметки", history: [],

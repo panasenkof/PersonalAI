@@ -6,7 +6,7 @@ const jpeg=(id:string):ChatAttachment=>({id,name:id+".jpg",kind:"image",mime:"im
   data:Buffer.from([255,216,255,1,2,3]).toString("base64"),size:6});
 const note={id:"trip",version:2,title:"Поездка",body:"Прогулка у реки",photos:2};
 const settings={provider:"openai-compatible",baseUrl:"https://api.deepseek.com/v1",model:"deepseek-flash",
-  apiKey:"test-only",webSearchKey:"",allowWeb:false} as DirectAgentOptions["settings"];
+  apiKey:"test-only",webSearchKey:""} as DirectAgentOptions["settings"];
 const granted=()=>jest.fn(async()=>({ids:["a1"],otherIds:["a2"],photos:()=>[jpeg("a1")]}));
 const options=(more:Partial<DirectAgentOptions>={}):DirectAgentOptions=>({
   settings,prompt:"Какого цвета куртка на снимке у реки?",history:[],

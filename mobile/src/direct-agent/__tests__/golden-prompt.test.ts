@@ -10,23 +10,19 @@ expect.addSnapshotSerializer({
     (value as { actual: unknown }).actual, null, 2),
 });
 
-test("ARCH-0: both protocols render the same active chat instructions, including old dialogue topics", () => {
+test("ARCH-0: the active chat instructions, including old dialogue topics", () => {
   const tools=Object.entries(TOOL_GUIDANCE).map(([name,guidance])=>({name,guidance}));
-  const render = (protocol:"responses"|"compatible", pinned:boolean) =>
-    buildAgentSystemPrompt({protocol,tools,contextEnabled:true,context:{topic:"Тест",sectionSlug:"hidden-pin",pinned}});
-  const actual = render("responses", false);
+  const render = (pinned:boolean) =>
+    buildAgentSystemPrompt({tools,contextEnabled:true,context:{topic:"Тест",sectionSlug:"hidden-pin",pinned}});
+  const actual = render(false);
   expect(actual).toContain("Текущая тема диалога");
   expect(actual).not.toContain("hidden-pin");
-  for (const protocol of ["responses","compatible"] as const) {
-    for (const pinned of [true,false]) expect(render(protocol,pinned)).toBe(actual);
-  }
+  expect(render(true)).toBe(actual);
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });
 
-test("ARCH-1: exact restricted prompts in both protocols", () => {
-  const actual = (["responses", "compatible"] as const).map(protocol =>
-    ({protocol,content:restrictedSystemPrompt(protocol)}));
-  expect(actual).toHaveLength(2);
-  // These snapshots pin the two different privacy-restricted import prefixes
+test("ARCH-1: exact restricted prompt", () => {
+  const actual = restrictedSystemPrompt();
+  // The snapshot pins the privacy-restricted import prefix
   expect({ __arch0Snapshot: true, actual }).toMatchSnapshot();
 });

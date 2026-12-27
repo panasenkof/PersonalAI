@@ -76,7 +76,7 @@ export function VoiceModelCard() {
     {voice.error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{voice.error}</Text> : null}
     {notice ? <Text accessibilityRole="alert" style={{ color: t.err }}>{notice}</Text> : null}
     {voice.loaded && !voice.error && selected === "whisper" && status.state !== "ready" && status.state !== "unsupported" ?
-      <Text style={{ color: t.secondary }}>Скачайте «Речь» в разделе «Для работы офлайн».</Text> : null}
+      <Text style={{ color: t.secondary }}>Скачайте «Речь, Whisper» в разделе «Для работы офлайн».</Text> : null}
     <NebulaConfirmSheet visible={asking}
       title={googleOnAndroid ? "Распознавание Google" : "Системное распознавание"}
       message={googleOnAndroid

@@ -8,8 +8,8 @@ const base = (provider: Provider, extra: Partial<DirectAgentOptions> = {}): Dire
   settings: {
     provider, model: "fixture-model", apiKey: "synthetic-key",
     baseUrl: provider === "anthropic" ? "https://api.anthropic.com/v1"
-      : provider === "openai" ? "https://api.openai.com/v1" : "https://api.deepseek.com/v1",
-    webSearchKey: "", allowWeb: false,
+      : "https://api.deepseek.com/v1",
+    webSearchKey: "", 
   },
   prompt: "Найди мои заметки", history: [],
   sections: [{ slug: "notes", name: "Заметки" }],
@@ -23,11 +23,7 @@ async function request(provider: Provider, extra: Partial<DirectAgentOptions> = 
   settingsExtra: Partial<DirectAgentOptions["settings"]> = {}) {
   const outbound: Array<Record<string, any>> = [];
   const diagnostic = jest.fn();
-  const result = provider === "openai"
-    ? { status: "completed", output: [{
-      type: "message", content: [{ type: "output_text", text: "Готово" }],
-    }] }
-    : provider === "anthropic"
+  const result = provider === "anthropic"
       ? { content: [{ type: "text", text: "Готово" }], stop_reason: "end_turn" }
       : { choices: [{ message: { role: "assistant", content: "Готово" }, finish_reason: "stop" }] };
   const transport = jest.fn(async (_url: unknown, init: any) => {
@@ -42,14 +38,13 @@ async function request(provider: Provider, extra: Partial<DirectAgentOptions> = 
   expect(response.text).toBe("Готово");
   expect(outbound).toHaveLength(1);
   const body = outbound[0];
-  const system = provider === "openai" ? body.input[0].content :
-    provider === "anthropic" ? body.system : body.messages[0].content;
+  const system = provider === "anthropic" ? body.system : body.messages[0].content;
   expect(typeof system).toBe("string");
   expect(diagnostic).toHaveBeenCalledWith("agent.prompt", { chars: system.length });
   return { body, system: system as string };
 }
 
-test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instructions for identical tools", async () => {
+test("ARCH-3c2: chat-compatible and Anthropic send IDENTICAL instructions for identical tools", async () => {
   const common: Partial<DirectAgentOptions> = {
     context: { topic: "Личные заметки", sectionSlug: "canary-pin", pinned: true },
     sections: Array.from({length:50},(_,i)=>({
@@ -60,22 +55,20 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
     previewMove: jest.fn(), previewSectionAction: jest.fn(),
     searchPhotos: jest.fn(), localPhotoCount: 1, requestPhotoAccess: jest.fn(),
   };
-  const responses = await request("openai", common);
   const compatible = await request("openai-compatible", common);
   const anthropic = await request("anthropic", common);
-  expect(responses.system).toBe(compatible.system);
   expect(compatible.system).toBe(anthropic.system);
-  expect(responses.system).toContain("list_local_notes");
-  expect(responses.system).not.toContain("Личные заметки");
-  for (const request of [responses, compatible, anthropic]) {
-    expect(JSON.stringify(request.body.input ?? request.body.messages)).toContain("Личные заметки");
+  expect(compatible.system).toContain("list_local_notes");
+  expect(compatible.system).not.toContain("Личные заметки");
+  for (const request of [compatible, anthropic]) {
+    expect(JSON.stringify(request.body.messages)).toContain("Личные заметки");
   }
-  const expectedNames = responses.body.tools.map((tool: any) => tool.name);
+  const expectedNames = compatible.body.tools.map((tool: any) => tool.function.name);
   // Tool count depends on enabled host adapters. Assert
   // the actual advertised registry, not a fragile hard-coded fixture size.
   expect(expectedNames).toContain("list_local_notes");
   expect(expectedNames).toContain("request_photo_access");
-  for (const item of [responses, compatible, anthropic]) {
+  for (const item of [compatible, anthropic]) {
     const names = item.body.tools.map((tool: any) => tool.function?.name || tool.name);
     expect(names).toEqual(expectedNames);
     expect(JSON.stringify(item.body)).not.toMatch(/canary-|Маркер|Скрытая ветка|Подсказка|Дела и проекты/);
@@ -87,14 +80,13 @@ test("ARCH-3c2: Responses, chat-compatible and Anthropic send IDENTICAL instruct
   }
 });
 
-test.each(["openai", "openai-compatible", "anthropic"] as const)(
+test.each(["openai-compatible", "anthropic"] as const)(
   "ARCH-3c2: %s only mentions present tools in normal and restricted calls", async provider => {
     const ordinary = await request(provider);
     expect(ordinary.system).toContain("search_local_notes");
     for (const absent of [
       "search_local_photos", "read_local_note", "read_web_page",
-      "propose_move_local_note", "web_search",
-    ]) expect(ordinary.system).not.toContain(absent);
+      "propose_move_local_note"    ]) expect(ordinary.system).not.toContain(absent);
 
     const contextOnly = await request(provider, { contextOnly: true });
     expect(contextOnly.system).toContain("set_conversation_context");
@@ -106,14 +98,3 @@ test.each(["openai", "openai-compatible", "anthropic"] as const)(
   },
 );
 
-test("ARCH-3c2: the built-in search consent tool is advertised and described only when allowed", async () => {
-  const allowed = await request("openai", { confirmWeb:async () => true, prompt: "Поищи в интернете новости технологий" },
-    { allowWeb: true, searchProvider: "builtin" });
-  // The wording is not a grant. The native tool appears only after the owner's tap.
-  expect(allowed.body.tools.some((t: any) => t.type === "web_search")).toBe(false);
-  expect(allowed.body.tools.some((t: any) => t.name === "request_online_access")).toBe(true);
-  expect(allowed.system).toContain("request_online_access");
-  const blocked = await request("openai", { prompt: "Найди мои заметки" });
-  expect(blocked.body.tools.some((t: any) => t.type === "web_search" || t.name === "request_online_access")).toBe(false);
-  expect(blocked.system).not.toContain("request_online_access");
-});

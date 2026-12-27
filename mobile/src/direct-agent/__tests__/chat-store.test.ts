@@ -1,7 +1,7 @@
+import { testModel } from "../../test-support/connection";
 import * as corrections from "../note-correction";
 import { DirectChatStore } from "../chat-store";
 import type { ConversationRepository, SavedConversation } from "../conversations";
-import { defaultDirectPreferences } from "../settings";
 import { saveApprovedNote } from "../memory";
 import { waitForApplicationSession } from "../../local-memory/storage";
 import { loadModelCallLimit } from "../agent-preferences";
@@ -14,7 +14,7 @@ jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), sa
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(async () => null), setItemAsync: jest.fn(async () => {}) }));
 jest.mock("../agent-preferences", () => ({ loadModelCallLimit: jest.fn(async () => 4) }));
-const settings = { ...defaultDirectPreferences, apiKey: "secret-key", webSearchKey: "search-secret" };
+const settings = { ...testModel, apiKey: "secret-key", webSearchKey: "search-secret" };
 function repository() {
   const records = new Map<string, SavedConversation>();
   const repo: ConversationRepository = {
@@ -528,14 +528,14 @@ test.each(["deepseek-v4-pro","deepseek-flash","custom"])("H5: no historical phot
   expect(records.get("old")!.rows[0].attachments).toEqual([tinyImage]);
   store.dispose();
 });
-test("H5: a text-only model can use a local photo without permission to view it",async()=>{
+test("H5: a photo is searched on the phone, viewing it needs permission",async()=>{
   const {repo}=repository(),runner=jest.fn(async(_opts:any)=>({text:"Поиск",sources:[],requests:1}));
   const store=new DirectChatStore("guest",repo,runner);await store.initialize();
   const id=store.getSnapshot().activeId!;
   store.setQuestion("Это у меня уже было?");store.setAttachments(id,[tinyImage]);
   await store.send(deepseekPro);
   expect(runner.mock.calls[0][0]).toMatchObject({localPhotoCount:1,attachments:[]});
-  expect(runner.mock.calls[0][0].requestPhotoAccess).toBeUndefined();
+  expect(runner.mock.calls[0][0].requestPhotoAccess).toEqual(expect.any(Function));
   store.dispose();
 });
 
@@ -568,7 +568,6 @@ test("H-DOC1b2: long documents require an explicit approval key before store/mod
   expect(store.getSnapshot().conversations[0].rows.at(-1)).toMatchObject({role:"assistant",text:"Общий вывод"});
   expect(records.get(id)?.rows[0].attachments).toEqual(sources);
   expect(runner.mock.calls[0][0].settings.apiKey).toBe(settings.apiKey);
-  expect(runner.mock.calls[0][0].settings.allowWeb).toBe(false);
   (loadModelCallLimit as jest.Mock).mockResolvedValueOnce(2);
   store.setQuestion("Следующий вопрос");
   await store.send(settings);
@@ -593,7 +592,6 @@ test("H-SAVE1b: confirmed summary is durable in SQLCipher chat, but not a memory
   expect(snapshot.rows.at(-1)?.text).toContain("2 текстовых сообщений из 2");
   expect(snapshot.interrupted).toBe(false);
   expect(runner).toHaveBeenCalledTimes(1);
-  expect(runner.mock.calls[0][0].settings.allowWeb).toBe(false);
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();
 });
@@ -786,7 +784,7 @@ test.each(["switch","stop","lock","allow"])("web approval is scoped to an active
   const store = new DirectChatStore("guest", repo, runner);
   await store.initialize();
   store.setQuestion("Уточни");
-  const sending = store.send({...settings, allowWeb:true});
+  const sending = store.send({...settings});
   await requested.promise;
   const approval = store.getSnapshot().transferApproval!;
   expect(approval.value).toBe("тестовый запрос");
@@ -881,7 +879,7 @@ describe("standing transfer choice", () => {
     const id=store.getSnapshot().activeId!;
     store.setAttachments(id,[tinyImage]);
     store.setQuestion("Что это?");
-    await store.send({...settings,allowWeb:true});
+    await store.send({...settings});
     const chat=store.getSnapshot().conversations.find(c=>c.id===id)!;
     expect(chat.rows.at(-1)?.text).toBe("Готово");
     store.dispose();

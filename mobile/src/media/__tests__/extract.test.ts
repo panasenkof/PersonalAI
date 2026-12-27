@@ -1,3 +1,4 @@
+import { testModel } from "../../test-support/connection";
 import * as FileSystem from "expo-file-system/legacy";
 import { createVideoPlayer } from "expo-video";
 import { ImageManipulator } from "expo-image-manipulator";
@@ -9,7 +10,6 @@ jest.mock("../preferences",()=>({loadMediaPreferences:jest.fn(async()=>({fileAsr
 import { readSavedMedia, savedPhotoConnection, extractMedia, parseProviderTimeSegments } from "../extract";
 import { getWhisperStatus, transcribeAudioFile } from "../whisper";
 import { recognizeRussianPhoto, recognizeRussianPdf } from "../russian-ocr";
-import { defaultDirectPreferences } from "../../direct-agent/settings";
 jest.mock("expo-file-system/legacy", () => ({ getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), deleteAsync: jest.fn(async () => {}), EncodingType: { Base64: "base64" } }));
 jest.mock("expo-video", () => ({ createVideoPlayer: jest.fn() }));
 jest.mock("../video-audio", () => ({ videoAudio: jest.fn(async () => { throw new Error("Нет звуковой дорожки"); }) }));
@@ -19,7 +19,7 @@ jest.mock("expo-image-manipulator", () => ({ ImageManipulator: { manipulate: jes
 const mockPlayer = { muted: false, release: jest.fn(), generateThumbnailsAsync: jest.fn(), replaceAsync: jest.fn(),
   listeners: {} as Record<string, (e: any) => void>,
   addListener(name: string, fn: (e: any) => void) { this.listeners[name] = fn; return { remove() {} }; } };
-const settings = { ...defaultDirectPreferences, apiKey: "secret", webSearchKey: "" };
+const settings = { ...testModel, apiKey: "secret", webSearchKey: "" };
 beforeEach(() => {
   jest.clearAllMocks();
   (getWhisperStatus as jest.Mock).mockReturnValue({ state: "absent" });
@@ -99,7 +99,7 @@ test("official Whisper-1 requests real segment timestamps in one approved upload
   })}));
   const captured=jest.fn();
   const text=await extractMedia({uri:"file:///cache/audio.mp3",name:"audio.mp3",mimeType:"audio/mpeg"},
-    { ...settings, provider:"openai",baseUrl:"https://api.openai.com/v1",transcriptionModel:"whisper-1" },
+    { ...settings, provider:"openai-compatible",baseUrl:"https://model.example/v1",transcriptionModel:"whisper-1" },
     true,undefined,transport as unknown as typeof fetch,
       {...settings,transcriptionModel:"whisper-1",fileAsrMode:"online"},captured);
   expect(text).toBe("Привет Как дела?");
@@ -130,7 +130,7 @@ test("broken vendor time positions are never passed to memory, but full plain te
   })}));
   const captured=jest.fn();
   expect(await extractMedia({uri:"file:///cache/audio.mp3",name:"audio.mp3"},
-    {...settings,provider:"openai",baseUrl:"https://api.openai.com/v1",transcriptionModel:"whisper-1"},
+    {...settings,provider:"openai-compatible",baseUrl:"https://model.example/v1",transcriptionModel:"whisper-1"},
     true,undefined,transport as unknown as typeof fetch,
       {...settings,transcriptionModel:"whisper-1",fileAsrMode:"online"},captured)).toBe("Слова остаются");
   expect(captured).not.toHaveBeenCalled();

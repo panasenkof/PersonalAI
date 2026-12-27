@@ -1,6 +1,6 @@
+import { testModel } from "../../test-support/connection";
 import { SqliteMemoryRepository } from "../../local-memory/repository";
 import { MODEL_TERMS_SOURCE, enrichEntity, enrichPending, parseSuggestion, suggestIndexTerms } from "../enrich";
-import { defaultDirectPreferences } from "../settings";
 
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
 const { DatabaseSync } = require("node:sqlite");
@@ -13,7 +13,7 @@ class FakeSqlite {
   async runAsync(sql: string, params: unknown[] = []) { return { changes: Number(this.sqlite.prepare(sql).run(...params).changes) }; }
   async execAsync(sql: string) { this.sqlite.exec(sql); }
 }
-const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://llm.example.org/v1", model: "some-model", apiKey: "sk-test-key-123", webSearchKey: "" };
+const settings = { ...testModel, provider: "openai-compatible" as const, baseUrl: "https://llm.example.org/v1", model: "some-model", apiKey: "sk-test-key-123", webSearchKey: "" };
 const reply = (content: string) => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { role: "assistant", content } }] }) });
 
 function delayedReply(content = '{"terms":["устаревшее"],"people":["Аня"]}') {

@@ -1,6 +1,6 @@
+import { testModel } from "../../test-support/connection";
 import { editNote, mayEditNoteText, parseNoteEdit } from "../edit-note";
-import { defaultDirectPreferences } from "../settings";
-const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://llm.example.org/v1", model: "test", apiKey: "secret", webSearchKey: "" };
+const settings = { ...testModel, provider: "openai-compatible" as const, baseUrl: "https://llm.example.org/v1", model: "test", apiKey: "secret", webSearchKey: "" };
 const draft = { title: "Рецепт", body: "Испечь хлеб" };
 const output = { title: "Рецепт", body: "1. Испечь хлеб." };
 const response = (finish_reason = "stop") => ({ ok: true, json: async () => ({ choices: [{ finish_reason, message: { content: JSON.stringify(output) } }] }) });

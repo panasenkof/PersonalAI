@@ -6,9 +6,9 @@ test('validates byte limits, type signatures and text without silently truncatin
   expect(checkedChatAttachments([image,text])).toHaveLength(2);
   for(const files of [[{...image,mime:'image/jpeg'}],[{...image,data:'a'.repeat(3000000)}],[{...image,data:'http://example.org/file'}],[{...text,data:'x'.repeat(240001)}],[{...text,data:'bad\0text'}],Array(4).fill(image)])expect(()=>checkedChatAttachments(files)).toThrow();
 });
-test.each(['responses','chat','anthropic'] as const)('encodes real image bytes and untrusted text for %s',protocol=>{
+test.each(['chat','anthropic'] as const)('encodes real image bytes and untrusted text for %s',protocol=>{
   const content=chatContent('Сравни',[image,text],protocol) as any[];
-  const part=content.find(x=>['input_image','image','image_url'].includes(x.type));
+  const part=content.find(x=>['image','image_url'].includes(x.type));
   if(protocol==='anthropic')expect(part.source).toEqual({type:'base64',media_type:'image/png',data:image.data});
   else expect(JSON.stringify(part)).toContain('data:image/png;base64,'+image.data);
   expect(JSON.stringify(content)).toContain('Индейка');

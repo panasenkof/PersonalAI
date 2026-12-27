@@ -69,7 +69,7 @@ function optionsFor(item: ToolChoiceCase, config: ReturnType<typeof providerConf
   const opts: DirectAgentOptions = {
     settings: {
       provider: config.provider, model: config.model, apiKey: config.apiKey,
-      baseUrl: config.baseUrl, allowWeb: false, webSearchKey: "",
+      baseUrl: config.baseUrl, webSearchKey: "",
     },
     prompt: item.prompt, history: [],
     lookup: async () => item.fixture === "read" || item.fixture === "move"

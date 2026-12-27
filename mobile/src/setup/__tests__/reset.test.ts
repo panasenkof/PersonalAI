@@ -1,10 +1,11 @@
+import { testConnection } from "../../test-support/connection";
 import * as SecureStore from "expo-secure-store";
 import { resetSettings } from "../reset";
 import { loadModelCallLimit, saveModelCallLimit } from "../../direct-agent/agent-preferences";
 import { saveTransferPrompts, transferPrompts } from "../../direct-agent/transfer-prompts";
 import { getDiagnosticSettings, setDiagnosticSettings } from "../../direct-agent/diagnostics";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../../direct-agent/limits";
-import { loadDirectConnections, newDirectConnection, saveDirectConnections } from "../../direct-agent/settings";
+import { loadDirectConnections, saveDirectConnections } from "../../direct-agent/settings";
 import { loadMediaPreferences, saveMediaPreferences } from "../../media/preferences";
 import { getVoiceEngine, grantOnlineSpeechConsent, hasOnlineSpeechConsent, setVoiceEngine } from "../../media/voice-engine";
 import { inspectTelegramBot, saveVerifiedBot } from "../../telegram/bot-settings";
@@ -29,7 +30,7 @@ beforeEach(async () => {
   (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (key: string) => vault.get(key) ?? null);
   (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (key: string, value: string) => { vault.set(key, value); });
   (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(async (key: string) => { vault.delete(key); });
-  await saveDirectConnections("guest", { activeId: "one", connections: [{ ...newDirectConnection("openai", "one"), apiKey: "model-secret" }] });
+  await saveDirectConnections("guest", { activeId: "one", connections: [{ ...testConnection("openai-compatible", "one"), apiKey: "model-secret" }] });
   await saveMediaPreferences("guest", { visionId: "one", speechId: "one", fileAsrMode: "online", photoTextMode: "online" });
   await saveModelCallLimit("guest", DEFAULT_MODEL_CALL_LIMIT + 1);
   await saveTransferPrompts("guest", "none");

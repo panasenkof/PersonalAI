@@ -1,5 +1,5 @@
+import { testModel } from "../../test-support/connection";
 import { createToolCatalog } from "../tool-catalog";
-import { defaultDirectPreferences } from "../settings";
 import type { DirectAgentOptions } from "../engine";
 import type { DuplicateCandidatesPage } from "../../local-memory/agent-catalog";
 
@@ -17,7 +17,7 @@ const example:DuplicateCandidatesPage={
   }],
 };
 const context=(findDuplicates?:DirectAgentOptions["findDuplicates"]):DirectAgentOptions=>({
-  settings:{...defaultDirectPreferences,apiKey:"test-key",webSearchKey:"",allowWeb:false},
+  settings:{...testModel,apiKey:"test-key",webSearchKey:""},
   prompt:"Найди дубли",history:[],lookup:async()=>[],
   propose:()=>undefined,...(findDuplicates?{findDuplicates}:{}),
 });

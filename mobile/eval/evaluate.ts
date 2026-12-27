@@ -67,7 +67,7 @@ async function runQuestions(repo: SqliteMemoryRepository, options: { withTerms?:
     // an unsolicited request nor a missing/broken tool can satisfy the gate.
     const queries: string[] = [];
     const opts: DirectAgentOptions = {
-      settings: { ...defaultDirectPreferences, provider: "openai-compatible", allowWeb: true, searchProvider: "tavily", apiKey: "k", webSearchKey: "tvly-eval" },
+      settings: { ...defaultDirectPreferences, provider: "openai-compatible", searchProvider: "tavily", apiKey: "k", webSearchKey: "tvly-eval" },
       prompt: item.q, history: [], propose: () => {}, lookup: async () => notes,
       confirmWeb: async action => item.category === "absent" && action.kind === "search" && action.value === item.q,
       transport: (async (_url: string, init: RequestInit) => {

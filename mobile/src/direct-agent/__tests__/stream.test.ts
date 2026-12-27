@@ -31,14 +31,13 @@ test("SSE events split across chunks and CRLF line ends are reassembled", () => 
   expect(parsed.rest).toBe("data: par");
 });
 
-test("Responses stream shows growing text and returns the final response object", async () => {
+test("Chat Completions stream shows growing text and returns the whole answer", async () => {
   const texts: string[] = [];
-  const result = await postModel("u", {}, { model: "m" }, { protocol: "responses", stream: true, onText: t => texts.push(t), signal: undefined, xhr: fakeXhr([
-    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Пр', 'ивет"}\n\n',
-    'data: {"type":"response.output_text.delta","delta":", мир"}\n\n',
-    'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Привет, мир"}]}]}}\n\n']) });
+  const result = await postModel("u", {}, { model: "m" }, { protocol: "chat", stream: true, onText: t => texts.push(t), signal: undefined, xhr: fakeXhr([
+    'data: {"choices":[{"delta":{"content":"Пр', 'ивет"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":", мир"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']) });
   expect(texts).toEqual(["Привет", "Привет, мир"]);
-  expect(result.status).toBe("completed");
+  expect(result.choices[0]).toMatchObject({ finish_reason: "stop", message: { content: "Привет, мир" } });
 });
 
 test("Chat Completions stream rebuilds tool calls from argument fragments", async () => {

@@ -28,8 +28,8 @@ jest.mock("../transfer-prompts",()=>({
 const saved=()=>require("../../media/saved-photos").savedPhotos as jest.Mock;
 const asks=()=>require("../transfer-prompts").needsTransferPrompt as jest.Mock;
 const search=searchLocalPhotosFromChat83 as jest.Mock;
-const settings={provider:"openai",apiKey:"never-send",model:"remote",
-  baseUrl:"https://api.openai.com/v1",allowWeb:false} as any;
+const settings={provider:"openai-compatible",apiKey:"never-send",model:"remote",
+  baseUrl:"https://model.example/v1"} as any;
 function fixture(){
   const records=new Map<string,SavedConversation>();
   const repo:ConversationRepository={
@@ -222,18 +222,17 @@ describe("saved photos of a found note",()=>{
   });
   test("the question names the note, the count and the recipient; the originals are read only after a yes",async()=>{
     const yes=await open(true);
-    expect(yes.shown).toEqual(["remote · api.openai.com\nЗапись: Поездка\nФото: 3 из 4"]);
+    expect(yes.shown).toEqual(["remote · model.example\nЗапись: Поездка\nФото: 3 из 4"]);
     expect(yes.result).toEqual({ids:["a","b","c"],otherIds:["d"],photos:[image]});
     read.mockClear();
     const no=await open(false);
     expect(no.result.photos).toBeUndefined();
     expect(read).not.toHaveBeenCalled();
   });
-  test("the standing choice skips the question; a closed note stays closed; a text-only model is not offered photos",async()=>{
+  test("the standing choice skips the question; a closed note stays closed",async()=>{
     asks().mockReturnValue(false);
     expect(await open()).toMatchObject({shown:[],result:{photos:[image]}});
     saved().mockResolvedValue(undefined);
     expect((await open()).result).toBeUndefined();
-    expect((await open(true,{...settings,provider:"openai-compatible",baseUrl:"https://api.deepseek.com/v1",model:"deepseek-v4-pro"})).offered).toBe(false);
   });
 });

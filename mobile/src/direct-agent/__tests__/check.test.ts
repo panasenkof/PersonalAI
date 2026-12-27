@@ -9,7 +9,7 @@ const chat = (content: string) => ({ ok: true, status: 200, json: async () => ({
 
 test("a working connection answers through the chat code path without web search or memory", async () => {
   const transport = jest.fn().mockResolvedValue(chat("Готово"));
-  const result = await checkConnection({ ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", allowWeb: true }, transport as any);
+  const result = await checkConnection({ ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k"}, transport as any);
   expect(result).toEqual({ ok: true, reply: "Готово" });
   expect(transport).toHaveBeenCalledTimes(1);
   expect(transport.mock.calls[0][0]).toBe("https://api.deepseek.com/chat/completions");
@@ -17,7 +17,7 @@ test("a working connection answers through the chat code path without web search
 
 test("a rejected key is reported in plain words and the key is never echoed", async () => {
   const transport = jest.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({ error: "bad key sk-secret" }) });
-  const result = await checkConnection({ ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "openrouter")!), apiKey: "sk-secret" }, transport as any);
+  const result = await checkConnection({ ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "openrouter")!), model: "some/model", apiKey: "sk-secret" }, transport as any);
   expect(result.ok).toBe(false);
   if (!result.ok) { expect(result.message).toContain("401"); expect(result.message).not.toContain("sk-secret"); }
 });
@@ -42,7 +42,7 @@ test("a preset with an unfilled placeholder cannot be saved and says what to rep
 });
 
 describe("search check", () => {
-  const tavily = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", allowWeb: true, searchProvider: "tavily" as const, webSearchKey: "tvly-dev-secret123" };
+  const tavily = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", searchProvider: "tavily" as const, webSearchKey: "tvly-dev-secret123" };
   test("a working Tavily key reports how many links came back", async () => {
     const transport = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ results: [{ title: "ЦБ", url: "https://cbr.ru/", content: "курс" }] }) });
     const { checkWebSearch } = require("../check");
@@ -67,16 +67,16 @@ describe("search check", () => {
     const { checkWebSearch } = require("../check");
     expect((await checkWebSearch(tavily, transport as any)).message).toContain("api.tavily.com: адрес сервера не найден");
   });
-  test("search switched off is reported without a request", async () => {
+  test("a search without a key is reported without a request", async () => {
     const transport = jest.fn();
     const { checkWebSearch } = require("../check");
-    expect((await checkWebSearch({ ...tavily, allowWeb: false }, transport as any)).message).toContain("выключен");
+    expect((await checkWebSearch({ ...tavily, webSearchKey: "", searchKeys: {} }, transport as any)).message).toContain("Введите ключ Tavily");
     expect(transport).toHaveBeenCalledTimes(0);
   });
 });
 
 describe("search errors read what the service said", () => {
-  const tavily = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", allowWeb: true, searchProvider: "tavily" as const, webSearchKey: "tvly-dev-secret123" };
+  const tavily = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", searchProvider: "tavily" as const, webSearchKey: "tvly-dev-secret123" };
   test("Tavily's detail.error text is shown", async () => {
     const transport = jest.fn().mockResolvedValue({ ok: false, status: 432, text: async () => JSON.stringify({ detail: { error: "This request exceeds your plan's set usage limit" } }) });
     const { checkWebSearch } = require("../check");
@@ -106,16 +106,19 @@ describe("search providers after removing Bing and Brave", () => {
     expect(migrateSearchProvider("brave")).toEqual({ provider: "tavily", dropKey: true });
     expect(migrateSearchProvider("yandex")).toEqual({ provider: "yandex", dropKey: false });
   });
-  test("Yandex search needs a key and a folder ID before saving", async () => {
-    const base = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", allowWeb: true, searchProvider: "yandex" as const };
-    await expect(saveDirectConnections("guest", { activeId: base.id, connections: [{ ...base, webSearchKey: "" }] })).rejects.toThrow("API-ключ Yandex Cloud");
-    await expect(saveDirectConnections("guest", { activeId: base.id, connections: [{ ...base, webSearchKey: "AQVNkey", searchFolderId: "" }] })).rejects.toThrow("идентификатор каталога");
+  test("Yandex search asks for a key and a folder ID, a wrong folder is never saved", async () => {
+    const base = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), apiKey: "k", searchProvider: "yandex" as const };
+    const transport = jest.fn();
+    const { checkWebSearch } = require("../check");
+    expect((await checkWebSearch({ ...base, webSearchKey: "" }, transport as any)).message).toContain("Yandex Cloud");
+    expect((await checkWebSearch({ ...base, webSearchKey: "AQVNkey", searchFolderId: "" }, transport as any)).message).toContain("идентификатор каталога");
+    expect(transport).not.toHaveBeenCalled();
     await expect(saveDirectConnections("guest", { activeId: base.id, connections: [{ ...base, webSearchKey: "AQVNkey", searchFolderId: "b1g/../x" }] })).rejects.toThrow("латинские буквы и цифры");
   });
   test("a Yandex search check reports a rejected key with the host", async () => {
     const transport = jest.fn().mockResolvedValue({ ok: false, status: 401, text: async () => JSON.stringify({ code: 16, message: "Unknown api key 'AQVNkey'" }) });
     const { checkWebSearch } = require("../check");
-    const message = (await checkWebSearch({ ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), allowWeb: true, searchProvider: "yandex", webSearchKey: "AQVNkey", searchFolderId: "b1gfolder" }, transport as any)).message;
+    const message = (await checkWebSearch({ ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), searchProvider: "yandex", webSearchKey: "AQVNkey", searchFolderId: "b1gfolder" }, transport as any)).message;
     expect(message).toContain("searchapi.api.cloud.yandex.net: ключ не принят");
     expect(message).not.toContain("AQVNkey");
   });
@@ -143,7 +146,7 @@ describe("Tavily credits left", () => {
 
 describe("Yandex access errors list what to check in the console", () => {
   const { checkWebSearch } = require("../check");
-  const yandex = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), allowWeb: true, searchProvider: "yandex" as const, webSearchKey: "AQVNsecretkey", searchFolderId: "b1gfolder" };
+  const yandex = { ...connectionFromPreset(PROVIDER_PRESETS.find(p => p.id === "deepseek")!), searchProvider: "yandex" as const, webSearchKey: "AQVNsecretkey", searchFolderId: "b1gfolder" };
   test("403 PermissionDenied is a missing role, not a blocked country", async () => {
     const transport = jest.fn().mockResolvedValue({ ok: false, status: 403, text: async () => JSON.stringify({ code: 7, message: "rpc error: code = PermissionDenied desc = Permission denied" }) });
     const message = (await checkWebSearch(yandex, transport as any)).message;
@@ -160,11 +163,10 @@ describe("Yandex access errors list what to check in the console", () => {
 });
 
 test.each([
-  ["openai",{status:"completed",output:[{type:"message",content:[{type:"output_text",text:"Привет"}]}]}],
   ["anthropic",{content:[{type:"text",text:"Привет"}]}],
   ["deepseek",{choices:[{message:{content:"Привет"}}]}],
 ] as const)("a %s greeting has one request, no tools, replay, or implicit fallback",async(id,response)=>{
-  const settings={...connectionFromPreset(PROVIDER_PRESETS.find(p=>p.id===id)!),apiKey:"private-key",allowHistory:true,allowWeb:true};
+  const settings={...connectionFromPreset(PROVIDER_PRESETS.find(p=>p.id===id)!),apiKey:"private-key",allowHistory:true};
   const send=jest.fn(async(_url:unknown,_init:any)=>({ok:true,status:200,json:async()=>response}));
   await expect(checkConnection(settings,send as any)).resolves.toEqual({ok:true,reply:"Привет"});
   expect(send).toHaveBeenCalledTimes(1);

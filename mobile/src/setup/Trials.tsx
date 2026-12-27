@@ -45,7 +45,7 @@ export function VoiceTrial(){
   const blocked=mic.data && !mic.data.granted && !mic.data.canAskAgain;
   return <Card hero icon="mic" title="Проверка микрофона">
     <Copy>Надиктуйте короткую фразу. После проверки вы увидите, как помощник её распознал. В чат она не попадёт.</Copy>
-    <Copy prominent>{local?model.state==="ready"?"Whisper · Модель установлена":"Сначала скачайте «Речь» в разделе «Для работы офлайн»":
+    <Copy prominent>{local?model.state==="ready"?"Whisper · Модель установлена":"Сначала скачайте «Речь, Whisper» в разделе «Для работы офлайн»":
       consent?"Системная служба может передать речь через интернет.":"Сначала подтвердите выбор системной диктовки."}</Copy>
     {error && <Copy alert>{error}</Copy>}
     {blocked?<>

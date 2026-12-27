@@ -1,14 +1,14 @@
+import { testModel } from "../../test-support/connection";
 import { act, renderHook } from "@testing-library/react-native";
 import type { DirectChatStore } from "../chat-store";
 import { normalizeDraft } from "../normalize-draft";
-import { defaultDirectPreferences } from "../settings";
 import { useDraftNormalization } from "../use-draft-normalization";
 
 jest.mock("expo-crypto", () => ({ randomUUID: () => "normalization-turn" }));
 jest.mock("../diagnostics", () => ({ diagnosticTrace: () => jest.fn() }));
 jest.mock("../normalize-draft", () => ({ normalizeDraft: jest.fn() }));
 const normalize = normalizeDraft as jest.Mock;
-const settings = { ...defaultDirectPreferences, apiKey: "test", webSearchKey: "" };
+const settings = { ...testModel, apiKey: "test", webSearchKey: "" };
 
 function fixture() {
   let activeId = "first";

@@ -1,19 +1,18 @@
+import { testModel } from "../../test-support/connection";
 import { memoryFirst } from "../__fixtures__/memory-first";
 import { runDirectAgent } from "../engine";
 import { dialogueHistory } from "../dialogue";
 import { createWebTools } from "../web-tools";
-import { defaultDirectPreferences } from "../settings";
 import { DEEPSEEK_FETCH_URL, DEEPSEEK_SEARCH_URL } from "../web-search";
-const settings = { ...defaultDirectPreferences, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "test", apiKey: "key", webSearchKey: "", allowWeb: true, searchProvider: "deepseek" as const };
+const settings = { ...testModel, provider: "openai-compatible" as const, baseUrl: "https://api.deepseek.com", model: "test", apiKey: "key", webSearchKey: "", searchProvider: "deepseek" as const };
 const json = (data: unknown) => ({ ok: true, status: 200, json: async () => data });
 const note = { id: "1", title: "Салат", body: "Ссылка: https://recipe.example/trout" };
 const opts = () => ({ settings, confirmWeb: async () => true, prompt: "Давай с форелью и огурцами", history: [{ role: "assistant" as const, content: "Описание ".repeat(300) + "Хотите рецепт с форелью и огурцами?" }], lookup: jest.fn(async () => [note]), propose: jest.fn() });
 function reply(protocol: string, name?: string, args?: object) {
-  if (protocol === "openai") return json({ status: "completed", output: name ? [{ type: "function_call", name, call_id: name, arguments: JSON.stringify(args) }] : [{ type: "message", content: [{ type: "output_text", text: "Рецепт" }] }] });
   if (protocol === "anthropic") return json({ content: name ? [{ type: "tool_use", name, id: name, input: args }] : [{ type: "text", text: "Рецепт" }] });
   return json({ choices: [{ message: { role: "assistant", content: name ? null : "Рецепт", ...(name ? { tool_calls: [{ id: name, type: "function", function: { name, arguments: JSON.stringify(args) } }] } : {}) } }] });
 }
-test.each(["openai-compatible", "anthropic", "openai"] as const)("%s searches after matching memory, reads and cites", async provider => {
+test.each(["openai-compatible", "anthropic"] as const)("%s searches after matching memory, reads and cites", async provider => {
   let step = 0;
   const diagnostic = jest.fn();
   const transport = jest.fn(async (url: string, init: RequestInit) => {
@@ -28,7 +27,7 @@ test.each(["openai-compatible", "anthropic", "openai"] as const)("%s searches af
     if (step === 2) { expect(JSON.stringify(body)).toContain("https://recipe.example/new"); return reply(provider, "read_web_page", { url: "https://recipe.example/new" }); }
     expect(JSON.stringify(body)).toContain("Настоящий рецепт"); return reply(provider);
   });
-  const result = await runDirectAgent({ ...opts(), settings: { ...settings, provider, baseUrl: provider === "openai" ? "https://api.openai.com/v1" : provider === "anthropic" ? "https://api.anthropic.com/v1" : settings.baseUrl, searchKeys: { deepseek: "search-key" } }, transport: transport as unknown as typeof fetch, diagnostic });
+  const result = await runDirectAgent({ ...opts(), settings: { ...settings, provider, baseUrl: provider === "anthropic" ? "https://api.anthropic.com/v1" : settings.baseUrl, searchKeys: { deepseek: "search-key" } }, transport: transport as unknown as typeof fetch, diagnostic });
   expect(result.sources).toContain("https://recipe.example/new"); expect(result.requests).toBe(3);
   expect(diagnostic).toHaveBeenCalledWith("agent.tools_available", expect.objectContaining({ names: expect.arrayContaining(["search_web", "read_web_page"]) }));
 });
@@ -111,14 +110,14 @@ test("long history keeps the beginning and last proposal", () => {
   expect(result).toContain("Начало"); expect(result).toContain("Предлагаю второй вариант"); expect(result.length).toBeLessThan(6100);
 });
 
-test.each(["openai-compatible", "anthropic", "openai"] as const)("%s updates working state and passes it into the next turn", async provider => {
+test.each(["openai-compatible", "anthropic"] as const)("%s updates working state and passes it into the next turn", async provider => {
   let step = 0;
   const transport = jest.fn(async (_url: string, init: RequestInit) => {
     if (++step === 1) return reply(provider, "update_task_state", { goal: "Ужин на двоих", selection: "Форель", openQuestions: [] });
     if (step === 3) expect(String(init.body)).toContain("Форель");
     return reply(provider);
   });
-  const options = { ...opts(), settings: { ...settings, provider, allowWeb: false, baseUrl: provider === "openai" ? "https://api.openai.com/v1" : provider === "anthropic" ? "https://api.anthropic.com/v1" : settings.baseUrl }, transport: transport as unknown as typeof fetch };
+  const options = { ...opts(), settings: { ...settings, provider, baseUrl: provider === "anthropic" ? "https://api.anthropic.com/v1" : settings.baseUrl }, transport: transport as unknown as typeof fetch };
   const first = await runDirectAgent(options);
   expect(first.taskState).toMatchObject({ goal: "Ужин на двоих", selection: "Форель", turnStatus: "answered" });
   const second = await runDirectAgent({ ...options, prompt: "Без огурцов", history: [], lookup: async () => [], taskState: first.taskState });

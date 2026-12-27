@@ -6,8 +6,8 @@ import type { DirectAgentSettings } from "../settings";
 import type { ChatMemoryRef } from "../conversations";
 
 const settings:DirectAgentSettings={
-  provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",
-  apiKey:"test-only",webSearchKey:"",allowWeb:false,
+  provider:"openai-compatible",baseUrl:"https://model.example/v1",model:"gpt-4.1-mini",
+  apiKey:"test-only",webSearchKey:"",
 };
 const found:ChatMemoryRef[]=[
   {id:"note-bike",title:"Красный велосипед у дерева",via:"search",
@@ -28,14 +28,12 @@ function harness(searchPhotos?:DirectAgentOptions["searchPhotos"],
 }
 const query=(description="красный велосипед у дерева")=>({mode:"text",description});
 const toolResponse=(name:string,args:unknown,callId="photo-1")=>({
-  ok:true,status:200,json:async()=>({status:"completed",output:[
-    {type:"function_call",name,call_id:callId,arguments:JSON.stringify(args)},
-  ]}),
+  ok:true,status:200,json:async()=>({choices:[{finish_reason:"tool_calls",message:{role:"assistant",content:null,tool_calls:[
+    {id:callId,type:"function",function:{name,arguments:JSON.stringify(args)}},
+  ]}}]}),
 });
 const final=(answer:string)=>({
-  ok:true,status:200,json:async()=>({status:"completed",output:[
-    {type:"message",content:[{type:"output_text",text:answer}]},
-  ]}),
+  ok:true,status:200,json:async()=>({choices:[{finish_reason:"stop",message:{role:"assistant",content:answer}}]}),
 });
 
 test("9T1-R2: photo tool requires a host adapter and permission to access memory",async()=>{
@@ -186,15 +184,15 @@ test("9T1-R2: scripted Responses loop renders photo result from catalog and surv
   expect(result.memory).toEqual(found);
   expect(result.text).toContain("откройте найденные фото");
   const modelInput=JSON.parse(transport.mock.calls[1][1].body);
-  const photoToolResult=modelInput.input.find((part:any)=>
-    part.type==="function_call_output" && part.call_id==="photo-1");
-  const data=JSON.parse(photoToolResult.output);
+  const photoToolResult=modelInput.messages.find((part:any)=>
+    part.role==="tool" && part.tool_call_id==="photo-1");
+  const data=JSON.parse(photoToolResult.content);
   expect(data).toMatchObject({scope:"standard_active_local_photos",
     count:3,photos:expect.arrayContaining([
       expect.objectContaining({id:"note-bike",photoAttachmentId:"photo-front"}),
       expect.objectContaining({id:"note-bike",photoAttachmentId:"photo-side"}),
     ]),imageBytesIncluded:false});
-  expect(modelInput.input.some((part:any)=>
+  expect(modelInput.messages.some((part:any)=>
     JSON.stringify(part).includes("data:image"))).toBe(false);
   const fixture={id:"photos",title:"Фотографии",
     createdAt:"2026-11-06T10:00:00.000Z",

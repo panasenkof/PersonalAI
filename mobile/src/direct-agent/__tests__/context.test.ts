@@ -1,10 +1,10 @@
+import { testModel } from "../../test-support/connection";
 import { createToolCatalog } from "../tool-catalog";
 import { inEventOrder, prepareDirectContext } from "../context";
-import { defaultDirectPreferences } from "../settings";
 import { parseConversation } from "../conversations";
 import { prepareTurnHistory } from "../agent-host";
-const defaults = { ...defaultDirectPreferences, provider: "openai-compatible" as const, searchProvider: "tavily" as const,
-  apiKey: "key", webSearchKey: "tvly-k", allowWeb: true };
+const defaults = { ...testModel, provider: "openai-compatible" as const, searchProvider: "tavily" as const,
+  apiKey: "key", webSearchKey: "tvly-k"};
 const options = (prompt: string, lookup: jest.Mock, transport: jest.Mock) => ({ settings: defaults, confirmWeb: async () => true, prompt, lookup, transport, history: [], propose: jest.fn() });
 const found = { ok: true, status: 200, json: async () => ({ results: [{ title: "Источник", url: "https://example.org/reference", content: "Данные и факты" }] }) };
 test("preparing a turn searches nothing, only the tool's selected query reaches the search provider", async () => {
@@ -42,12 +42,12 @@ test("a memory error is reported to the model as a failure, not as an empty resu
   expect(result).toHaveProperty("error");
   expect(result).not.toHaveProperty("notes");
 });
-test("the setting alone decides whether the web tool exists, a refusal in words is read by the model", () => {
+test("a configured search alone decides whether the web tool exists, a refusal in words is read by the model", () => {
   for (const prompt of ["Какая погода сегодня?", "Не используй интернет, расскажи про погоду сегодня"])
-    for (const allowWeb of [true, false]) {
+    for (const webSearchKey of ["tvly-k", ""]) {
       const opts = options(prompt, jest.fn(), jest.fn());
-      const names = createToolCatalog({ ...opts, settings: { ...defaults, allowWeb } }, []).definitions.map(t => t.name);
-      expect(names.includes("search_web")).toBe(allowWeb);
+      const names = createToolCatalog({ ...opts, settings: { ...defaults, webSearchKey } }, []).definitions.map(t => t.name);
+      expect(names.includes("search_web")).toBe(Boolean(webSearchKey));
     }
 });
 test("a broken search is reported and a successful retry clears the notice", async () => {
@@ -71,12 +71,12 @@ test("an unanswered search is cut off and reported instead of stalling the answe
   expect(failure.message).toContain("api.tavily.com: ответ не завершился за 12 с");
   expect(Date.now() - started).toBeLessThan(13_500);
 }, 20_000);
-test("the web restriction from the settings remains explicit", async () => {
+test("a search that is not configured is named as such", async () => {
   const notify = jest.fn(); const transport = jest.fn();
-  const result = await prepareDirectContext({ ...options("Расскажи про остров", jest.fn(async () => []), transport), settings: { ...defaults, allowWeb: false }, notify });
+  const result = await prepareDirectContext({ ...options("Расскажи про остров", jest.fn(async () => []), transport), settings: { ...defaults, webSearchKey: "" }, notify });
   expect(transport).not.toHaveBeenCalled();
   expect(notify).not.toHaveBeenCalled();
-  expect(result.context).toContain("Интернет-поиск сейчас недоступен по настройкам");
+  expect(result.context).toContain("Внешний поиск не настроен");
   expect(result.context).not.toMatch(/без совпадений|проверена память телефона|\[\]/i);
 });
 test("active chat times follow the transmitted window, leaving missing and invalid dates unknown",async()=>{
@@ -91,7 +91,7 @@ test("active chat times follow the transmitted window, leaving missing and inval
 test("the model is told today's date from the phone clock", async () => {
   const { todayLine } = require("../context");
   expect(todayLine(new Date(2026, 9, 15, 15, 22))).toContain("Сегодня 15 октября 2026 г., четверг, 15:22");
-  const context = await prepareDirectContext({ ...options("Сколько лет Де Ниро", jest.fn(async () => []), jest.fn()), settings: { ...options("x", jest.fn(async () => []), jest.fn()).settings, allowWeb: false }, now: new Date(2026, 9, 15) });
+  const context = await prepareDirectContext({ ...options("Сколько лет Де Ниро", jest.fn(async () => []), jest.fn()), settings: { ...options("x", jest.fn(async () => []), jest.fn()).settings}, now: new Date(2026, 9, 15) });
   expect(context.context.startsWith("Сегодня 15 октября 2026 г.")).toBe(true);
 });
 

@@ -1,11 +1,11 @@
+import { testModel } from "../../test-support/connection";
 import { historyWithoutLargeDocuments, planDocumentSynthesis, runDocumentSynthesis } from "../document-synthesis";
 import { chatContent, type ChatAttachment } from "../chat-attachments";
-import { defaultDirectPreferences } from "../settings";
 import { createToolCatalog } from "../tool-catalog";
 import type { DirectAgentOptions } from "../engine";
 
 const text=(id:string,data:string):ChatAttachment=>({id,name:id+".txt",kind:"text",mime:"text/plain",data,size:data.length*3});
-const settings={...defaultDirectPreferences,apiKey:"test-token",webSearchKey:""};
+const settings={...testModel,apiKey:"test-token",webSearchKey:""};
 function options(files:ChatAttachment[],calls=5,signal?:AbortSignal):DirectAgentOptions {
   return {settings,prompt:"Сделай вывод по обоим файлам",history:[],attachments:files,signal,
     lookup:async()=>[],propose:()=>undefined,maxRequests:calls};
@@ -37,7 +37,7 @@ test("H-DOC1b2: all parts are analyzed via same provider with explicit final syn
   expect(answer.text).toContain("общий итог");
   expect(answer.notice).toContain("4 частей 2 файлов");
   expect(statuses).toHaveLength(5);
-  expect(calls.every(c=>c.settings.model===settings.model&&c.settings.allowWeb===false)).toBe(true);
+  expect(calls.every(c=>c.settings.model===settings.model)).toBe(true);
   expect(calls.every(c=>c.attachments?.length===0 && c.skipLocalMemory===true && c.maxRequests===1 && c.contextClassificationEnabled===false)).toBe(true);
   expect(createToolCatalog(calls[0],[]).definitions).toEqual([]);
   expect(calls[4].prompt).toContain("first.txt");

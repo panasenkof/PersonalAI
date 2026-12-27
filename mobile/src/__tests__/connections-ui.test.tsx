@@ -1,7 +1,8 @@
+import { testConnection } from "../test-support/connection";
 import React from "react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { DirectAgentSettingsScreen } from "../screens/DirectAgentSettingsScreen";
-import { loadDirectConnections, newDirectConnection, saveDirectConnections } from "../direct-agent/settings";
+import { loadDirectConnections, saveDirectConnections } from "../direct-agent/settings";
 jest.mock("../setup/SetupOrb",()=>({SetupOrb:()=>null}));
 jest.mock("../setup/status",()=>({configured:(c:any)=>!!c.apiKey,localSearch:()=>({text:"Поиск по словам"})}));
 jest.mock("../local-memory/storage",()=>({localMemorySessionUnlocked:()=>true}));
@@ -26,8 +27,8 @@ beforeEach(() => {
   mockParams.current = undefined;
   mockGuard.enabled = false; mockGuard.callback = null;
   (loadDirectConnections as jest.Mock).mockResolvedValue({ activeId: "one", connections: [
-    { ...newDirectConnection("openai", "one"), name: "OpenAI", apiKey: "key-a", allowHistory:true },
-    { ...newDirectConnection("anthropic", "two"), name: "Anthropic", allowHistory:true, baseUrl: "https://my.example/v1", apiKey: "key-b", model: "my-claude" },
+    { ...testConnection("openai-compatible", "one"), name: "OpenAI", apiKey: "key-a", allowHistory:true },
+    { ...testConnection("anthropic", "two"), name: "Anthropic", allowHistory:true, baseUrl: "https://my.example/v1", apiKey: "key-b", model: "my-claude" },
   ] });
   (saveDirectConnections as jest.Mock).mockResolvedValue(undefined);
 });

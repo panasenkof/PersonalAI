@@ -25,8 +25,8 @@ const preview:ChatMoveProposal={
   reason:request.reason,attachmentCount:2,hasSource:true,
 };
 const settings:DirectAgentSettings={
-  provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",
-  apiKey:"test-only",webSearchKey:"",allowWeb:false,
+  provider:"openai-compatible",baseUrl:"https://model.example/v1",model:"gpt-4.1-mini",
+  apiKey:"test-only",webSearchKey:"",
 };
 function repository(note:any=entity,collections:any[]=[from,to]){
   return {entity:jest.fn().mockResolvedValue(note),
@@ -185,19 +185,18 @@ test("9T2: snapshot validates preview + receipt; rejects forged status and damag
   }]}))?.rows[0].moveReceipt).toBeUndefined();
 });
 
-test("9T2: scripted Responses function calling creates preview, NEVER a write tool",async()=>{
+test("9T2: scripted function calling creates preview, NEVER a write tool",async()=>{
   const transport=jest.fn()
     .mockResolvedValueOnce({ok:true,status:200,json:async()=>({
-      status:"completed",output:[{type:"function_call",name:"search_local_notes",
-        call_id:"find",arguments:JSON.stringify({query:"велосипед"})}],
+      choices:[{finish_reason:"tool_calls",message:{role:"assistant",content:null,tool_calls:[{id:"find",type:"function",
+        function:{name:"search_local_notes",arguments:JSON.stringify({query:"велосипед"})}}]}}],
     })})
     .mockResolvedValueOnce({ok:true,status:200,json:async()=>({
-      status:"completed",output:[{type:"function_call",name:"propose_move_local_note",
-        call_id:"proposal",arguments:JSON.stringify(request)}],
+      choices:[{finish_reason:"tool_calls",message:{role:"assistant",content:null,tool_calls:[{id:"proposal",type:"function",
+        function:{name:"propose_move_local_note",arguments:JSON.stringify(request)}}]}}],
     })})
     .mockResolvedValueOnce({ok:true,status:200,json:async()=>({
-      status:"completed",output:[{type:"message",content:[{
-        type:"output_text",text:"Предлагаю перенос. Нажмите «Подтвердить перенос»."}]}],
+      choices:[{finish_reason:"stop",message:{role:"assistant",content:"Предлагаю перенос. Нажмите «Подтвердить перенос»."}}],
     })});
   const lookup=jest.fn().mockResolvedValue([{
     id:"note-bike",version:4,title:"Красный велосипед",body:"Рама красная",
@@ -213,10 +212,10 @@ test("9T2: scripted Responses function calling creates preview, NEVER a write to
   expect(previewMove).toHaveBeenCalledTimes(1);
   expect(result.text).toContain("Подтвердить перенос");
   const input=JSON.parse(transport.mock.calls[2][1].body);
-  expect(input.tools.some((t:any)=>t.name==="changeNotes"||t.name==="undoNotes"))
+  expect(input.tools.some((t:any)=>t.function.name==="changeNotes"||t.function.name==="undoNotes"))
     .toBe(false);
-  const receipt=input.input.find((v:any)=>v.type==="function_call_output"&&v.call_id==="proposal");
-  expect(JSON.parse(receipt.output)).toMatchObject({
+  const receipt=input.messages.find((v:any)=>v.role==="tool"&&v.tool_call_id==="proposal");
+  expect(JSON.parse(receipt.content)).toMatchObject({
     saved:false,requiresUserTap:true,status:"awaiting_user_confirmation",
   });
 });

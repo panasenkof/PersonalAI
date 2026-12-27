@@ -3,8 +3,8 @@ import type { DirectAgentOptions } from "../engine";
 import type { ChatSectionProposal } from "../section-actions";
 
 const settings:DirectAgentOptions["settings"]={
-  provider:"openai",model:"test-model",baseUrl:"https://api.openai.com/v1",
-  apiKey:"key",webSearchKey:"",allowWeb:false,
+  provider:"openai-compatible",model:"test-model",baseUrl:"https://model.example/v1",
+  apiKey:"key",webSearchKey:"",
 };
 const proposal:ChatSectionProposal={
   kind:"create",name:"Обучение",parentId:"parent-id",parentName:"ИИ",

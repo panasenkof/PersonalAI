@@ -234,7 +234,7 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
         const inspectedFetch=guardedFetch(()=>{requests++;},n=>{tokens+=n;});
         try{
           const result=await runDirectAgent({
-            settings:{...defaultDirectPreferences,provider:"openai-compatible",allowWeb:online,
+            settings:{...defaultDirectPreferences,provider:"openai-compatible",
               baseUrl:process.env.PERSAI_EVAL_LLM_BASE_URL!,
               model:process.env.PERSAI_EVAL_LLM_MODEL!,
               apiKey:process.env.PERSAI_EVAL_LLM_API_KEY!,
@@ -294,7 +294,7 @@ testLive("NATURAL LIVE: real LLM chooses the search terms for ordinary dialogues
       let requests=0,drafts=0,answer="";
       try{
         answer=(await runDirectAgent({
-          settings:{...defaultDirectPreferences,provider:"openai-compatible",allowWeb:false,
+          settings:{...defaultDirectPreferences,provider:"openai-compatible",
             baseUrl:process.env.PERSAI_EVAL_LLM_BASE_URL!,model:process.env.PERSAI_EVAL_LLM_MODEL!,
             apiKey:process.env.PERSAI_EVAL_LLM_API_KEY!,webSearchKey:""},
           prompt:question,history:[],transport:guardedFetch(()=>{requests++;}),maxRequests:MAX_REQUESTS_PER_TURN,

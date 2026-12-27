@@ -1,20 +1,17 @@
+import { testModel } from "../../test-support/connection";
 import { runDirectAgent } from "../engine";
 import type { DirectProvider } from "../settings";
-import { defaultDirectPreferences } from "../settings";
 
-const protocols: DirectProvider[] = ["openai", "openai-compatible", "anthropic"];
+const protocols: DirectProvider[] = ["openai-compatible", "anthropic"];
 function response(provider: DirectProvider, done = false) {
-  const data = provider === "openai" ? { status: "completed", output: done
-    ? [{ type: "message", content: [{ type: "output_text", text: "Готово" }] }]
-    : [{ type: "function_call", name: "search_local_notes", call_id: "call", arguments: '{"query":"заметки"}' }] }
-    : provider === "anthropic" ? { content: done ? [{ type: "text", text: "Готово" }]
+  const data = provider === "anthropic" ? { content: done ? [{ type: "text", text: "Готово" }]
       : [{ type: "tool_use", id: "call", name: "search_local_notes", input: { query: "заметки" } }] }
     : { choices: [{ message: done ? { role: "assistant", content: "Готово" }
       : { role: "assistant", content: null, tool_calls: [{ id: "call", function: { name: "search_local_notes", arguments: '{"query":"заметки"}' } }] } }] };
   return { ok: true, status: 200, json: async () => data };
 }
 function run(provider: DirectProvider, maxRequests: number, transport: jest.Mock, status = jest.fn()) {
-  return runDirectAgent({ settings: { ...defaultDirectPreferences, provider, apiKey: "test-key", webSearchKey: "" },
+  return runDirectAgent({ settings: { ...testModel, provider, apiKey: "test-key", webSearchKey: "" },
     prompt: "Что в моих заметках?", history: [], lookup: async () => [], propose: () => {},
     maxRequests, transport: transport as any, status });
 }
@@ -39,7 +36,7 @@ test.each(protocols)("%s rejects six calls before executing even the first looku
     for(let i=1;i<6;i++)calls.push({...calls[0],id:"call"+i,call_id:"call"+i});
     return {ok:true,status:200,json:async()=>packet};
   });
-  await expect(runDirectAgent({settings:{...defaultDirectPreferences,provider,apiKey:"test",webSearchKey:""},
+  await expect(runDirectAgent({settings:{...testModel,provider,apiKey:"test",webSearchKey:""},
     prompt:"Проверь график",history:[],lookup,propose:jest.fn(),transport:transport as any}))
     .rejects.toThrow("слишком много инструментов");
   expect(lookup).not.toHaveBeenCalled();
@@ -60,7 +57,7 @@ test.each(protocols)("%s rejects invalid limits before spending a request", asyn
 
 test.each(protocols)("%s defaults to five calls with no explicit user override", async provider => {
   const transport = jest.fn(async () => response(provider));
-  const settings = { ...defaultDirectPreferences, provider, apiKey: "test-key", webSearchKey: "" };
+  const settings = { ...testModel, provider, apiKey: "test-key", webSearchKey: "" };
   const status = jest.fn();
   await expect(runDirectAgent({
     settings, prompt: "Найди заметку", history: [], lookup: async () => [],

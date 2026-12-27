@@ -6,6 +6,9 @@ import type { DirectAgentOptions, DirectResult } from "./engine";
 import type { DirectAgentSettings } from "./settings";
 import { validateBaseUrl, validateModel } from "./settings";
 
+/** Hidden reasoning can use up the whole reply. */
+const SPENT_REPLY = "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос.";
+
 export { fetchWebContext } from "./web-search";
 import { createToolCatalog, checkToolBatch, toolArguments } from "./tool-catalog";
 import { buildAgentSystemPrompt } from "./prompt";
@@ -100,7 +103,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         contentBlocks: blocks.length, toolCalls: calls.length });
       const raw = blocks.filter(block => block.type === "text").map(block => safe(block.text, MAX_REPLY_CHARS)).join("\n").trim();
       if (!calls.length || malformedToolText(raw)) {
-        if (!raw) throw new Error("Модель не вернула текст ответа");
+        if (!raw) throw new Error(data.stop_reason === "max_tokens" ? SPENT_REPLY : "Модель не вернула текст ответа");
         const answer=catalog.finalReply(raw);
         if (answer===undefined) continue;
         return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
@@ -129,7 +132,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         answerChars: typeof message.content === "string" ? message.content.length : 0 });
       const raw = safe(message.content, MAX_REPLY_CHARS).trim();
       if (!calls.length || malformedToolText(raw)) {
-        if (!raw) throw new Error("Модель не вернула текст ответа");
+        if (!raw) throw new Error(data.choices?.[0]?.finish_reason === "length" ? SPENT_REPLY : "Модель не вернула текст ответа");
         const answer=catalog.finalReply(raw);
         if (answer===undefined) continue;
         return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };

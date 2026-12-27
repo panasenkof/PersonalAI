@@ -281,8 +281,8 @@ test("coverage rechecks the exact prefix even at equal timestamps and equal coun
 
 function dateCatalog(db:Db) {
   const {createToolCatalog}=require("../../direct-agent/tool-catalog") as typeof import("../../direct-agent/tool-catalog");
-  return createToolCatalog({settings:{provider:"openai",model:"offline",baseUrl:"https://api.openai.com/v1",
-    apiKey:"example",webSearchKey:"",allowWeb:false},prompt:"Проверь сохранённое за период",
+  return createToolCatalog({settings:{provider:"openai-compatible",model:"offline",baseUrl:"https://model.example/v1",
+    apiKey:"example",webSearchKey:""},prompt:"Проверь сохранённое за период",
     history:[],lookup:jest.fn(),propose:jest.fn(),
     list:(options,prior)=>listAllowedNotes(db as never,options,prior),
     count:options=>countAllowedNotes(db as never,options),

@@ -66,6 +66,10 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
               ],
               "description": "Имя человека, о котором факт, если он не о самом пользователе; иначе null"
             },
+            "private": {
+              "type": "boolean",
+              "description": "true — личная запись: ИИ не будет её находить, её файлы читает только телефон. Реши сам по содержанию и словам пользователя. Перед сохранением он видит отметку и может её изменить"
+            },
             "date": {
               "type": [
                 "string",
@@ -81,7 +85,8 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "copyTo",
             "kind",
             "person",
-            "date"
+            "date",
+            "private"
           ],
           "additionalProperties": false
         },
@@ -754,6 +759,10 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
               ],
               "description": "Имя человека, о котором факт, если он не о самом пользователе; иначе null"
             },
+            "private": {
+              "type": "boolean",
+              "description": "true — личная запись: ИИ не будет её находить, её файлы читает только телефон. Реши сам по содержанию и словам пользователя. Перед сохранением он видит отметку и может её изменить"
+            },
             "date": {
               "type": [
                 "string",
@@ -769,7 +778,8 @@ exports[`ARCH-0: complete registry definitions in three configurations 1`] = `
             "copyTo",
             "kind",
             "person",
-            "date"
+            "date",
+            "private"
           ],
           "additionalProperties": false
         },

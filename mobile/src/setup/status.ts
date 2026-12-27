@@ -1,3 +1,4 @@
+import {getGoogleSpeechStatus} from "../media/google-speech";
 import {Platform} from "react-native";
 import {ExpoSpeechRecognitionModule as Speech} from "expo-speech-recognition";
 import {loadDirectConnections,searchKeyOf,anonymousLocalAllowed,type DirectConnection} from "../direct-agent/settings";
@@ -48,7 +49,7 @@ export function localSearch(){
   return v.total>0?status("verified","Поиск готов"):status("unknown","Модель установлена · Охват неизвестен");
 }
 function offlineState(){
-  const ready=[getRussianOcrStatus().ready,getWhisperStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
+  const ready=[getRussianOcrStatus().ready,getGoogleSpeechStatus().state==="ready"||getWhisperStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
     .filter(Boolean).length;
   return ready?status(ready===4?"verified":"partial","Скачано "+ready+" из 4"):status("needsPrerequisite","Ничего не скачано");
 }
@@ -97,7 +98,7 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
     web:!saved?unreadable:!active?missing:webState(active),
     voice:!voice.loaded?checking:voice.error || mic===undefined?unreadable:
       !system && whisper.state!=="ready"?status(whisper.state==="downloading"?"inProgress":whisper.state==="unsupported"?"unavailable":"needsPrerequisite",
-        whisper.state==="downloading"?"Загружаем «Речь»":whisper.state==="unsupported"?"Недоступно на телефоне":"Скачайте «Речь»"):
+        whisper.state==="downloading"?"Загружаем «Речь, Whisper»":whisper.state==="unsupported"?"Недоступно на телефоне":"Скачайте «Речь»"):
       mic && !mic.granted?status("needsPrerequisite","Нужен доступ к микрофону"):
       system && !consent?status("needsPrerequisite","Системный ввод · Нужно согласие"):
       status("savedUnverified",(system?"Системный ввод":"Whisper на телефоне")+" · Проверьте микрофон"),

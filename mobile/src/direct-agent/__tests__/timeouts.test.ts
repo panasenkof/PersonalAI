@@ -74,21 +74,21 @@ test("HTTP errors explain the status and quote only the redacted provider messag
 
 test("a hanging provider ends the chat turn with the precise error instead of waiting forever", async () => {
   const run = runDirectAgent({
-    settings: { provider: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini", apiKey: "k", webSearchKey: "", allowWeb: false },
+    settings: { provider: "openai-compatible", baseUrl: "https://model.example/v1", model: "gpt-4.1-mini", apiKey: "k", webSearchKey: ""},
     prompt: "Привет", history: [], lookup: async () => [], propose: () => {},
     onText: () => {}, streamXhr: scripted([]), timeouts: tiny,
   });
   await expect(run).rejects.toBeInstanceOf(ModelRequestError);
-  await expect(run).rejects.toThrow("api.openai.com: сервер не ответил за 0 с");
+  await expect(run).rejects.toThrow("model.example: сервер не ответил за 0 с");
 });
 
 test("X017: native transport with a quoted source withholds tokens and rejects a late answer",async()=>{
   const text=jest.fn();
   const original={conversationId:"old",rowId:"u",role:"user" as const,version:"a".repeat(64),text:"Смета"};
   let granted=true;
-  const response=JSON.stringify({status:"completed",output:[{type:"message",content:[{type:"output_text",text:"Поздно"}]}]});
+  const response=JSON.stringify({choices:[{finish_reason:"stop",message:{role:"assistant",content:"Поздно"}}]});
   const run=runDirectAgent({
-    settings:{provider:"openai",baseUrl:"https://api.openai.com/v1",model:"gpt-4.1-mini",apiKey:"k",webSearchKey:"",allowWeb:false},
+    settings:{provider:"openai-compatible",baseUrl:"https://model.example/v1",model:"gpt-4.1-mini",apiKey:"k",webSearchKey:""},
     prompt:"Сколько стоил ремонт?",history:[],lookup:async()=>[],propose:()=>undefined,
     approvedHistory:async()=>{if(!granted)throw new Error("revoked");return {rows:[original]};},onText:text,
     streamXhr:()=>{

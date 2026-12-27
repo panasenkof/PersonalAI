@@ -35,7 +35,7 @@ jest.mock("../../media/model-backup-recovery", () => ({
 jest.mock("../../direct-agent/settings", () => ({
   loadDirectConnections: jest.fn(), saveDirectConnections: jest.fn(),
   validateProvider: jest.fn((value: string) => {
-    if (!["openai", "openai-compatible", "anthropic"].includes(value))
+    if (!["openai-compatible", "anthropic"].includes(value))
       throw new Error("invalid_provider");
     return value;
   }),
@@ -77,11 +77,11 @@ const connections = {
   activeId: "deepseek",
   connections: [
     {id:"deepseek",name:"DeepSeek",provider:"openai-compatible",baseUrl:"https://api.deepseek.com",
-      model:"deepseek-flash",transcriptionModel:"whisper-1",allowWeb:true,
+      model:"deepseek-flash",transcriptionModel:"whisper-1",
       searchProvider:"deepseek",apiKey:"sk-deepseek-test-private",
       webSearchKey:"sk-deepseek-web-private",searchKeys:{deepseek:"sk-deepseek-web-private"}},
     {id:"anthropic",name:"Claude",provider:"anthropic",baseUrl:"https://api.anthropic.com/v1",
-      model:"claude-sonnet-4-5",allowWeb:false,searchProvider:"tavily",
+      model:"claude-sonnet-4-5",searchProvider:"tavily",
       apiKey:"sk-anthropic-test-private",webSearchKey:"",searchKeys:{tavily:"tvly-private-search"}},
   ],
 } as const;

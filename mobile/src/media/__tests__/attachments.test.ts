@@ -78,7 +78,7 @@ test("X002/X011/X013: the reviewed camera draft writes one original, rolls back 
     options.propose({title:"Покупка",body:"Итого 420 ₽",kind:"fact"});
     return {text:"Проверьте сумму",sources:[],requests:1};
   });
-  const settings={provider:"openai",apiKey:"test",model:"model",allowWeb:false} as any;
+  const settings={provider:"openai-compatible",apiKey:"test",model:"model"} as any;
   const store=new DirectChatStore("guest",repo,runner);
   await store.initialize();
   const chat=()=>store.getSnapshot().conversations[0];

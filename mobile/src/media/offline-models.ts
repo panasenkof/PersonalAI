@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { cancelEmbedderDownload, deleteEmbedder, downloadEmbedder, EMBEDDER_APPROX_MB, getEmbedderStatus, useEmbedderStatus } from "./embedder";
+import { cancelGoogleSpeechDownload, downloadGoogleSpeech, getGoogleSpeechStatus, useGoogleSpeechStatus } from "./google-speech";
 import { schedulePhotoIndex } from "./photo-index-runner";
 import { cancelRussianOcrDownload, getRussianOcrStatus, installRussianOcr, refreshRussianOcrStatus, removeRussianOcrModel, useRussianOcrStatus } from "./russian-ocr";
 import { scheduleVectors, stopVectors } from "./vector-runner";
@@ -10,15 +11,20 @@ import { WHISPER_CHOICES } from "./whisper-core";
 
 /** Everything the phone needs to work without the internet, in one list for
  * the settings and the setup wizard. Each model keeps its own loader. */
-export type OfflineId = "text" | "speech" | "search" | "photos";
+export type OfflineId = "text" | "speech" | "whisper" | "search" | "photos";
 export type OfflineModel = {
-  id: OfflineId; title: string; purpose: string; approxMb: number;
+  id: OfflineId; title: string; purpose: string;
+  /** Absent when the system does not tell the size. */
+  approxMb?: number;
+  /** Absent when the system owns the model. */
+  removable: boolean;
   state: "checking" | "absent" | "downloading" | "ready" | "unsupported"; percent: number; error: string;
 };
 const [vision] = VISION_MODELS, [whisper] = WHISPER_CHOICES;
-const loaders: Record<OfflineId, { ready: () => boolean; download: () => Promise<void>; cancel: () => void; remove: () => Promise<void> }> = {
+const loaders: Record<OfflineId, { ready: () => boolean; download: () => Promise<void>; cancel: () => void; remove?: () => Promise<void> }> = {
   text: { ready: () => getRussianOcrStatus().ready, download: installRussianOcr, cancel: cancelRussianOcrDownload, remove: removeRussianOcrModel },
-  speech: { ready: () => getWhisperStatus().state === "ready", download: () => downloadWhisper(whisper.id), cancel: cancelWhisperDownload, remove: deleteWhisper },
+  speech: { ready: () => getGoogleSpeechStatus().state === "ready", download: downloadGoogleSpeech, cancel: cancelGoogleSpeechDownload },
+  whisper: { ready: () => getWhisperStatus().state === "ready", download: () => downloadWhisper(whisper.id), cancel: cancelWhisperDownload, remove: deleteWhisper },
   search: { ready: () => getEmbedderStatus().state === "ready", download: downloadEmbedder, cancel: cancelEmbedderDownload,
     remove: async () => { stopVectors(); await deleteEmbedder(); } },
   photos: { ready: () => Boolean(getVisionModelStatus().activeId), download: () => downloadVisionModel(vision.id), cancel: cancelVisionModelDownload,
@@ -51,21 +57,23 @@ export function cancelOffline(): void {
   const [active] = queue;
   if (active) { publish([active]); loaders[active].cancel(); }
 }
-export const removeOffline = (id: OfflineId) => loaders[id].remove();
+export const removeOffline = async (id: OfflineId) => loaders[id].remove?.();
 
 export function useOfflineModels(): OfflineModel[] {
-  const ocr = useRussianOcrStatus(), speech = useWhisperStatus(), search = useEmbedderStatus(), photos = useVisionModelStatus();
+  const ocr = useRussianOcrStatus(), google = useGoogleSpeechStatus(), speech = useWhisperStatus(), search = useEmbedderStatus(), photos = useVisionModelStatus();
   useEffect(() => { void refreshRussianOcrStatus(); }, []);
   const common = (s: typeof speech | typeof search) => ({
     state: s.state === "error" ? "absent" as const : s.state,
     percent: s.state === "downloading" ? s.progress : 0, error: s.state === "error" ? s.message : "" });
-  return [
+  const models: Omit<OfflineModel, "removable">[] = [
     { id: "text", title: "Текст на фото и сканах", purpose: "Чтение русского текста", approxMb: 3.9,
       state: ocr.busy ? "downloading" : !ocr.checked ? "checking" : ocr.ready ? "ready" : "absent", percent: ocr.percent, error: ocr.error },
-    { id: "speech", title: "Речь", purpose: "Диктовка и чтение аудиофайлов", approxMb: whisper.approxMb, ...common(speech) },
+    { id: "speech", title: "Речь, Google", purpose: "Чтение аудиофайлов", percent: 0, ...google },
+    { id: "whisper", title: "Речь, Whisper", purpose: "Диктовка без интернета и запасное чтение аудио", approxMb: whisper.approxMb, ...common(speech) },
     { id: "search", title: "Поиск по смыслу", purpose: "Находит записи без точных слов", approxMb: EMBEDDER_APPROX_MB, ...common(search) },
     { id: "photos", title: "Поиск по фото", purpose: "Находит снимки по описанию и похожие", approxMb: vision.approxMB,
       state: photos.busy ? "downloading" : !photos.loaded ? "checking" : photos.activeId ? "ready" : "absent",
       percent: photos.progress, error: photos.error },
   ];
+  return models.map(m => ({ ...m, removable: Boolean(loaders[m.id].remove) }));
 }
