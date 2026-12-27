@@ -2,13 +2,16 @@ package expo.modules.persaipdf
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -26,6 +29,8 @@ internal object LocalRussianOcr {
   const val MODEL_BYTES = 3_861_738L
   private const val MAX_PDF_PAGES = 128
   private const val MAX_CHARS = 60_000
+  private const val MAX_IMAGE_SIDE = 1_800.0
+  private const val MAX_IMAGE_PIXELS = 3_000_000.0
   private const val OCR_PAGES_PER_ACTION = 8
   private val serial = Any()
 
@@ -60,16 +65,35 @@ internal object LocalRussianOcr {
       } finally { tess.recycle() }
     }
 
+  /** Upright, as the camera showed it, and as large as the limits allow. A
+   * smaller copy would lose the small print of a receipt. */
   private fun boundedImage(file: File): Bitmap {
-    require(file.isFile && file.length() in 1..(8L * 1024 * 1024)) { "russian_ocr_image_limit" }
+    require(file.isFile && file.length() in 1..(80L * 1024 * 1024)) { "russian_ocr_image_limit" }
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.absolutePath, opts)
-    require(opts.outWidth in 1..12_000 && opts.outHeight in 1..12_000) { "russian_ocr_invalid_image" }
+    require(opts.outWidth in 1..32_768 && opts.outHeight in 1..32_768) { "russian_ocr_invalid_image" }
+    val factor = min(
+      MAX_IMAGE_SIDE / max(opts.outWidth, opts.outHeight),
+      sqrt(MAX_IMAGE_PIXELS / (opts.outWidth.toDouble() * opts.outHeight))
+    ).coerceAtMost(1.0)
     var sample = 1
-    while (opts.outWidth / sample > 1800 || opts.outHeight / sample > 1800 ||
-      opts.outWidth.toLong() * opts.outHeight > 3_000_000L * sample * sample) sample *= 2
-    val decode = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeFile(file.absolutePath, decode) ?: error("russian_ocr_decode_failed")
+    while (factor * sample * 2 <= 1.0) sample *= 2
+    val decoded = BitmapFactory.decodeFile(file.absolutePath,
+      BitmapFactory.Options().apply { inSampleSize = sample }) ?: error("russian_ocr_decode_failed")
+    val scale = (factor * sample).toFloat()
+    val transform = Matrix().apply {
+      postScale(scale, scale)
+      when (ExifInterface(file.absolutePath).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+      }
+    }
+    if (transform.isIdentity) return decoded
+    val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, transform, true)
+    if (upright !== decoded) decoded.recycle()
+    return upright
   }
 
   fun photo(root: File, image: File): String = withEngine(root) { tess ->

@@ -2,13 +2,13 @@ import { incomingName } from './kinds';
 import { Platform } from "react-native";
 import * as Crypto from 'expo-crypto';
 import * as DocumentPicker from 'expo-document-picker';
-import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import { File, FileMode } from 'expo-file-system';
 import { extractPdfPages, pdfCoverageMessage } from './pdf-pages';
 import { readPdfTextWindows } from './pdf-window-reader';
 import { readUtf8SourceSlices } from './document-chunks';
 import { readFile, type FileReading } from './extract';
+import { photoForModel } from './photo-copy';
 import { readerLabel } from './producers';
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from '../direct-agent/transfer-prompts';
 import { localMemorySessionUnlocked } from '../local-memory/storage';
@@ -156,42 +156,6 @@ export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudio
   }
 }
 
-/** Downsample only oversized chat images on-device. The source file is never
- * overwritten: an original saved as a note is kept byte-exact. Bounded JPEG
- * copies are disposable and are never sent to a provider without the user's
- * normal explicit send action.
- */
-async function prepareChatPhoto(uri:string, size:number, signal:AbortSignal):Promise<{uri:string;mime:string;temporary:boolean}>{
-  if(size<=MAX_CHAT_FILE_BYTES)return {uri,mime:"",temporary:false};
-  if(size>MAX_CHAT_IMAGE_SOURCE_BYTES)throw new Error("Для чата выберите фото до 80 МБ. Большие оригиналы сохраните как заметку.");
-  const check=()=>{if(signal.aborted || !localMemorySessionUnlocked())throw new Error("Выбор файлов прерван.");};
-  let previous="";
-  try{
-    // Never shrink an already suitable original. Quality is intentionally high;
-    // only if needed, reduce dimensions to fit the bounded chat payload.
-    for(const width of [2560, 2048, 1600, 1280]){
-      check();
-      const resized=await manipulateAsync(uri,[{resize:{width}}],{compress:0.88,format:SaveFormat.JPEG});
-      if(previous) {try {const old=new File(previous);if(old.exists)old.delete();}catch {}}
-      previous=resized.uri;
-      check();
-      const bytes=new File(previous).size;
-      if(bytes>0 && bytes<=MAX_CHAT_FILE_BYTES){
-        const ready=previous;
-        previous="";
-        return {uri:ready,mime:"image/jpeg",temporary:true};
-      }
-    }
-    throw new Error("Не удалось подготовить фото для чата. Попробуйте сохранить оригинал в заметку.");
-  }catch(e){
-    if(e instanceof Error && e.message.startsWith("Не удалось подготовить фото"))throw e;
-    if(signal.aborted || !localMemorySessionUnlocked())throw new Error("Выбор файлов прерван.");
-    throw new Error("Не удалось уменьшить фотографию для чата. Оригинал не изменён.");
-  }finally{
-    if(previous) {try {const f=new File(previous);if(f.exists)f.delete();}catch {}}
-  }
-}
-
 /** Read already-owned local files; the caller owns their cleanup. Shared by picker and Android Share. */
 export async function readChatAttachments(assets: Array<{uri:string; name:string; mimeType?:string|null}>, signal: AbortSignal, profile: string): Promise<ChatAttachment[]> {
   const check = () => { if (signal.aborted || !localMemorySessionUnlocked()) throw new Error('Выбор файлов прерван.'); };
@@ -212,7 +176,7 @@ export async function readChatAttachments(assets: Array<{uri:string; name:string
       // Bound text reads as well as image reads before bringing bytes into JS.
       if (kind === 'text' && size > MAX_CHAT_FILE_BYTES) throw new Error('Текстовый файл превышает ресурсный предел 6 МБ.');
       const prepared = kind === 'image'
-        ? await prepareChatPhoto(asset.uri,size,signal)
+        ? await photoForModel(asset.uri,size,signal)
         : {uri:asset.uri,mime:"",temporary:false};
       try {
         check();

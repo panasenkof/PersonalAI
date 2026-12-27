@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.media.ExifInterface
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -60,6 +61,37 @@ class LocalRussianOcrInstrumentedTest {
       assertTrue("Native OCR must emit Cyrillic, not only numeric guesses", text.any { it in 'А'..'я' || it == 'Ё' || it == 'ё' })
     } finally {
       bitmap.recycle()
+      source.delete()
+    }
+  }
+
+  /** A phone stores a portrait shot sideways and marks how to turn it. */
+  @Test fun portraitCameraShotWithSmallPrintIsReadUpright() {
+    assumeTrue(Build.VERSION.SDK_INT >= 35)
+    val root = verifiedRoot()
+    // 3072 x 4096 as shown, 4096 x 3072 as stored, letters about 1/60 of the height.
+    val stored = Bitmap.createBitmap(4096, 3072, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(stored)
+    canvas.drawColor(Color.WHITE)
+    canvas.translate(0f, 3072f)
+    canvas.rotate(-90f)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 64f }
+    listOf("МОЛОКО 118", "ХЛЕБ 64", "ЯБЛОКИ 237", "ИТОГО 419").forEachIndexed { row, line ->
+      canvas.drawText(line, 900f, 1500f + row * 130f, paint)
+    }
+    val source = File.createTempFile("rus-portrait-", ".jpg",
+      InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+    try {
+      source.outputStream().use { stored.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+      ExifInterface(source.absolutePath).apply {
+        setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+        saveAttributes()
+      }
+      val text = LocalRussianOcr.photo(root, source)
+      for (expected in listOf("118", "237", "419", "ИТОГО"))
+        assertTrue("Expected $expected in: $text", text.contains(expected))
+    } finally {
+      stored.recycle()
       source.delete()
     }
   }
