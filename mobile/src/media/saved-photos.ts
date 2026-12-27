@@ -60,7 +60,7 @@ export async function savedPhotos(profile:string,noteId:string,photoAttachmentId
           metadataOnly:true, originalTime:null, originalPage:null,
         });
         try {
-          photos.push(...await readChatAttachments([{uri,name:row.name,mimeType:row.mime}],signal));
+          photos.push(...await readChatAttachments([{uri,name:row.name,mimeType:row.mime}],signal,profile));
         } finally {
           try { const file=new File(uri); if (file.exists) file.delete(); } catch { /* AppLock also purges previews. */ }
         }

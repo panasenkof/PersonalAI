@@ -9,7 +9,18 @@ export function mediaKind(file: ImportFile): MediaKind {
   if (mime.startsWith("audio/") || ["mp3", "m4a", "wav", "ogg", "flac", "aac"].includes(ext || "")) return "audio";
   if (mime.startsWith("video/") || ["mp4", "mov", "webm", "mkv"].includes(ext || "")) return "video";
   if (mime.startsWith("text/") || ["txt", "md", "csv", "json", "log", "srt", "vtt"].includes(ext || "")) return "text";
-  throw new Error("Выберите изображение, PDF, аудио, видео или текстовый файл.");
+  throw new Error("Выберите изображение, PDF, аудио или текстовый файл.");
+}
+
+/** Video is not accepted anywhere for now. Videos saved earlier still open. */
+export const ORIGINAL_TYPES = ["image/*", "audio/*", "text/*", "application/json", "application/pdf"];
+export class VideoNotAccepted extends Error {
+  constructor() { super("Видео пока не добавляется. Выберите фото, PDF, аудио или текстовый файл."); }
+}
+export function newOriginalKind(file: ImportFile): Exclude<MediaKind, "video"> {
+  const kind = mediaKind(file);
+  if (kind === "video") throw new VideoNotAccepted();
+  return kind;
 }
 
 /** Picker/share providers sometimes expose a MediaStore row number in place of

@@ -97,7 +97,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
   }
   const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
-  return { settings: inboxTriage?.listInboxForTriage ? {...settings,allowWeb:false} : settings,
+  return { settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
     history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
       d.historyAnswerId===undefined && (localPhotos.length ? d.id===input.pendingPhotoDraft : !d.photos)),

@@ -20,13 +20,12 @@ import { inboxTriageTools } from "./inbox-tools";
 import { setupTool } from "./setup";
 import { createTurnState } from "./turn-state";
 import { text, queryParameters } from "./helpers";
-import { builtinConsentTool, REQUEST_BUILTIN } from "../web-tools";
 export type { ToolDefinition, ToolSpec } from "./types";
 /** Scope before prefetch, prompt construction and replay, including private
  * turns started by a button. The caller retains the original chat state. */
 export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions {
   if (!options.listInboxForTriage && !options.contextOnly && !options.skipLocalMemory) return options;
-  return {...options, settings:{...options.settings,allowWeb:false}, skipLocalMemory:true,
+  return {...options, skipLocalMemory:true,
     history:[], attachments:[], previousSources:[], pendingNotes:[], localPhotoCount:0,
     approvedHistory:undefined, taskState:undefined, onTaskState:undefined, context:undefined,
     contextClassificationEnabled:options.contextOnly && options.contextClassificationEnabled};
@@ -47,7 +46,7 @@ export function toolArguments(value: unknown): Record<string, unknown> {
 }
 
 /** All provider adapters advertise and execute the same catalog. No dynamic code loading. */
-export function createToolCatalog(options: DirectAgentOptions, sources: string[], offerBuiltin = false) {
+export function createToolCatalog(options: DirectAgentOptions, sources: string[]) {
   const turn: TurnState = createTurnState(options,sources);
   const {web,used,articleCoverage,photoMatches,emit,observe,proposalIds} = turn;
   const chosen=answerSources(used);
@@ -88,7 +87,6 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ...inbox.specs,
     proposals.draft,
     conversations.taskTool,
-    ...(offerBuiltin ? [builtinConsentTool(options)] : []),
     ...web.definitions.map((definition): ToolSpec => ({ definition, effect: "read", availability:()=>web.availability(definition.name),
       unavailable:()=>web.unavailable(definition.name),
       execute: args => web.run(definition.name, args) as Promise<Record<string, unknown>>,
@@ -109,7 +107,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     : options.skipLocalMemory ? []
     : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
-  const onlineTools = new Set([REQUEST_BUILTIN, ...web.definitions.map(tool=>tool.name)]);
+  const onlineTools = new Set(web.definitions.map(tool=>tool.name));
   // A refinement can add private evidence after the catalog was built.
   // The same live policy gates both advertisement and execution.
   let remaining=(options.maxRequests??DEFAULT_MODEL_CALL_LIMIT)-1;
@@ -192,19 +190,19 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (state.otherPreview) return "Проверьте предложенное действие в карточке.";
     throw new Error("Модель вернула служебную команду вместо ответа. Повторите сообщение.");
   }
-  function forRequest(budget:number,publicOnly=false) {
+  function forRequest(budget:number) {
     remaining=budget;
     const afterTools=callsInBatch>0;
     callsInBatch=0;
     // A batch can use only passages already delivered to the model.
     edits.beginRequest();
-    offered=publicOnly ? [] : activeSpecs.filter(permitted);
+    offered=activeSpecs.filter(permitted);
     let correction="";
-    if (repair && repair!=="used" && !publicOnly) {
+    if (repair && repair!=="used") {
       correction+=" Предыдущий текст не принят. Вызовы разрешены только через штатный API инструментов. Не пиши команды или служебную разметку в тексте. Если вызов не нужен, дай обычный ответ.";
       repair="used";
     }
-    const privateScope=!publicOnly && !options.contextOnly && !options.skipLocalMemory;
+    const privateScope=!options.contextOnly && !options.skipLocalMemory;
     if(privateScope) correction+=turnStatus(budget,facts(),offered.includes(proposals.draft))+memory.readCoverage();
     // On the closing request, the last data may be an unsuccessful lookup
     // or an unrelated lead. Re-state the actual task at user priority, never
@@ -315,11 +313,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(inbox.proposal() ? {inboxTriageProposal:inbox.proposal()} : {}),
       ...(!protectedTurn && turn.contextCandidate ? {contextCandidate:turn.contextCandidate} : {}) };
   }
-  const observeSources = (urls: string[]) => { if (urls.length) observe({ tool: "web_search", outcome: "found", subject: options.prompt.slice(0, 120), excerpt: urls.join("\n").slice(0, 600) }); };
   // A projection already has its complete text. Finish the batch through
   // the normal reply policy without another generation or a context replay.
-  async function checkedResult(requests:number,historySources:DirectResult["historySources"],
-    urls:Iterable<string>=sources):Promise<DirectResult|undefined>{
+  async function checkedResult(requests:number,historySources:DirectResult["historySources"]):Promise<DirectResult|undefined>{
     if(!memory.shownReply)return;
     if(options.signal?.aborted)throw new Error("Запрос остановлен");
     if(options.verifyHistory)await options.verifyHistory();
@@ -331,7 +327,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(!text)throw new Error("Не удалось проверить результат.");
     const partial=callsInBatch<=1 ? "" : operationFailed
       ? "\n\nЧасть действий выполнить не удалось." : "\n\nПоказан только один результат из нескольких действий.";
-    return {text:text+partial,requests,sources:[...urls].slice(0,8),...finish(historySources)};
+    return {text:text+partial,requests,sources:sources.slice(0,8),...finish(historySources)};
   }
   return { forRequest, finalReply, checkedResult,
     onText: options.onText && ((text:string)=>{
@@ -340,7 +336,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},
-    run, finish, observeSources, takePhotos: photos.takePhotos,
+    run, finish, takePhotos: photos.takePhotos,
     memory: memoryLinks,
   };
 }

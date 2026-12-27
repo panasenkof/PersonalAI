@@ -56,7 +56,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     const {definitions:tools,guidance,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
       ...evidence,hasHistoryEvidence:Boolean(search.historySources?.length),
-      protocol:"compatible", contextOnly:options.contextOnly,
+      contextOnly:options.contextOnly,
       context:options.context, contextEnabled:options.contextClassificationEnabled,
       tools:guidance,
     }) + correction;
@@ -89,7 +89,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
       : { "Content-Type": "application/json", ...(settings.apiKey ? { Authorization: "Bearer " + settings.apiKey } : {}),
           // Yandex AI Studio identifies the cloud folder from the model URI.
           ...(yandexFolder(model) ? { "OpenAI-Project": yandexFolder(model)! } : {}) },
-      payload, anthropic ? "anthropic" : "chat", false, photos) as Record<string, any>;
+      payload, anthropic ? "anthropic" : "chat", photos) as Record<string, any>;
     if (!data || typeof data !== "object") throw new Error("Неожиданный ответ модели");
     if (data.error) { options.diagnostic?.("llm.provider_error", { protocol: anthropic ? "anthropic" : "chat", attempt });
       throw new Error("Модель не смогла обработать запрос"); }

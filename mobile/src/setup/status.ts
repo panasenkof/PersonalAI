@@ -8,6 +8,8 @@ import {getVectorState} from "../media/vector-runner";
 import {getVisionModelStatus} from "../media/vision-model-manager";
 import {getVoiceEngine,resolveVoiceEngine,hasOnlineSpeechConsent} from "../media/voice-engine";
 import {getWhisperStatus} from "../media/whisper";
+import {getRussianOcrStatus} from "../media/russian-ocr";
+import {getPhotoIndexState} from "../media/photo-index-runner";
 import {loadMediaPreferences} from "../media/preferences";
 import {inspectTelegramBot} from "../telegram/bot-settings";
 import {tdlibAvailable,tdlibAccountState} from "../telegram/account";
@@ -20,18 +22,16 @@ const status=(kind:Kind,text:string):Status=>({kind,text});
 const unreadable=status("readError","Не удалось проверить");
 const missing=status("needsPrerequisite","Нет подключения");
 export const checking=status("checking","Проверяем…");
-export const systems={builtin:"Встроенный поиск OpenAI",tavily:"Tavily",deepseek:"DeepSeek",yandex:"Яндекс"};
+export const systems={tavily:"Tavily",deepseek:"DeepSeek",yandex:"Яндекс"};
 export function configured(c:DirectConnection){
   return !!c.model && !!c.baseUrl && (!!c.apiKey || anonymousLocalAllowed(c));
 }
 function webState(c:DirectConnection){
-  if(!c.allowWeb)return status("off","Для "+c.name+" выключен");
   const engine=c.searchProvider||"tavily";
   const name=systems[engine];
-  if(engine==="builtin" && c.provider!=="openai")return status("unavailable","Нужен OpenAI Responses");
-  if(engine!=="builtin" && !searchKeyOf(c,engine))return status("needsPrerequisite",name+" · Нужен ключ");
+  if(!searchKeyOf(c,engine))return status("needsPrerequisite",name+" · Нужен ключ");
   if(engine==="yandex" && !c.searchFolderId)return status("needsPrerequisite","Нужен идентификатор каталога");
-  return status("savedUnverified",name+" · Разрешено");
+  return status("savedUnverified",name+" · Готов к поиску");
 }
 export async function readMic(){
   if(Platform.OS==="web")return null;
@@ -47,13 +47,19 @@ export function localSearch(){
   if(v.error || v.done<v.total)return status("partial","Подготовлено фрагментов · "+v.done+" из "+v.total);
   return v.total>0?status("verified","Поиск готов"):status("unknown","Модель установлена · Охват неизвестен");
 }
+function offlineState(){
+  const ready=[getRussianOcrStatus().ready,getWhisperStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
+    .filter(Boolean).length;
+  return ready?status(ready===4?"verified":"partial","Скачано "+ready+" из 4"):status("needsPrerequisite","Ничего не скачано");
+}
 export function photoState(){
   const p=getVisionModelStatus();
   if(!p.loaded)return checking;
   if(p.busy)return status("inProgress","Подготовка модели · "+p.progress+"%");
   if(p.error)return status("failed","Проверьте модель");
   if(!p.activeId)return status("needsPrerequisite","Нужна модель на телефоне");
-  return status("unknown","Модель выбрана · Охват не подтверждён");
+  const index=getPhotoIndexState();
+  return index.running?status("inProgress","Готовлю фото, осталось "+index.left):status("partial","Работает на телефоне");
 }
 
 async function safe<T>(work:()=>Promise<T>){try{return await work();}catch{return undefined;}}
@@ -78,7 +84,7 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
   const terms=active && !chat?await safe(()=>termsAccess(profile,active)):false;
   const recipients=chat?undefined:saved?.connections.filter(configured).map(c=>({
     label:[c.name,new URL(c.baseUrl).host,c.model].join(" · "),active:c===active,history:!!c.allowHistory,
-    web:webState(c).text,local:anonymousLocalAllowed(c),vision:c.id===media?.visionId,speech:c.id===media?.speechId
+    web:webState(c).text,local:anonymousLocalAllowed(c),reads:media?.mode==="online" && c.id===(media.connectionId||saved.activeId)
   }));
   const voice=getVoiceEngine(),whisper=getWhisperStatus();
   const system=resolveVoiceEngine(voice.preference,whisper.state==="ready")==="system";
@@ -91,20 +97,20 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
     web:!saved?unreadable:!active?missing:webState(active),
     voice:!voice.loaded?checking:voice.error || mic===undefined?unreadable:
       !system && whisper.state!=="ready"?status(whisper.state==="downloading"?"inProgress":whisper.state==="unsupported"?"unavailable":"needsPrerequisite",
-        whisper.state==="downloading"?"Загружаем Whisper":whisper.state==="unsupported"?"Whisper недоступен":"Нужна модель Whisper"):
+        whisper.state==="downloading"?"Загружаем «Речь»":whisper.state==="unsupported"?"Недоступно на телефоне":"Скачайте «Речь»"):
       mic && !mic.granted?status("needsPrerequisite","Нужен доступ к микрофону"):
       system && !consent?status("needsPrerequisite","Системный ввод · Нужно согласие"):
       status("savedUnverified",(system?"Системный ввод":"Whisper на телефоне")+" · Проверьте микрофон"),
     photos:photoState(),
     memory:!saved?unreadable:status(semantic.kind,[active?.allowHistory?"Беседы разрешены":"Беседы выключены",semantic.text,
       terms?"Подбор слов включён":terms===undefined?"Проверьте подбор слов":""].filter(Boolean).join(" · ")),
-    files:!media?unreadable:status("partial","Текст доступен · "+(media.fileAsrMode==="online"?
-      recipients?.some(c=>c.speech)?"Аудио через сервис":"Для аудио нужно подключение":
-      whisper.state==="ready"?"Аудио на телефоне":"Для аудио нужна модель")),
+    files:!media?unreadable:status("partial",media.mode==="online"?
+      recipients && !recipients.some(c=>c.reads)?"Через ИИ · Нужно подключение":"Через ИИ в интернете":"На телефоне, офлайн"),
+    offline:offlineState(),
     telegram:status(bot?.paired?"partial":tdlibAvailable()?"unknown":"unavailable",account+" · "+channel),
     backup:status("unknown","Сохранение не подтверждено")
   };
   if(!localMemorySessionUnlocked())throw new Error("locked");
-  return {states,limit,recipients,terms,system,account,channel,online:media?.fileAsrMode==="online",mic:mic?.granted};
+  return {states,limit,recipients,terms,system,account,channel,mic:mic?.granted};
 }
 export type SetupFacts=Awaited<ReturnType<typeof readSetup>>;

@@ -21,7 +21,7 @@ export function parseTaskState(value: unknown): TaskState | undefined {
       // Old local tool results can contain whole records in either field.
       // Keep public web evidence and durable draft receipts, never local text.
       const tool=clip(e.tool,60);
-      const web=["search_web","web_search","read_web_page"].includes(tool);
+      const web=["search_web","read_web_page"].includes(tool);
       const receipt=tool==="draft_memory_fact" && ["saved","dismissed","pending_confirmation"].includes(e.outcome);
       return [{tool,outcome:e.outcome,subject:web || receipt ? clip(e.subject,600) : "",
         excerpt:web ? clip(e.excerpt,600) : ""}];

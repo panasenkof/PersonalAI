@@ -33,8 +33,8 @@ export function ChatAttachmentIssues({issues, onImportFile, onVoiceSetup, onRese
         <View style={{flexDirection:"row",flexWrap:"wrap",gap:nebulaSpacing.xl}}>
           {onImportFile && issue.reason.includes("текстового слоя") ?
             <NebulaAction icon="file-plus" label="Импортировать отдельно" disabled={disabled} onPress={onImportFile}/> : null}
-          {onVoiceSetup && issue.reason.includes("Whisper") ?
-            <NebulaAction icon="mic" label="Настроить Whisper" disabled={disabled} onPress={onVoiceSetup}/> : null}
+          {onVoiceSetup && issue.reason.includes("Для работы офлайн") ?
+            <NebulaAction icon="download" label="Скачать" disabled={disabled} onPress={onVoiceSetup}/> : null}
           <NebulaAction icon="refresh-cw" label="Выбрать заново" size="compact"
             accessibilityLabel={"Выбрать заново "+issue.name}
             disabled={disabled} onPress={onReselect} />

@@ -11,15 +11,14 @@ import {useWhisperStatus} from "../media/whisper";
 import {useVoiceEngine,resolveVoiceEngine,hasOnlineSpeechConsent} from "../media/voice-engine";
 import {VoiceInput} from "../components/VoiceInput";
 import {NebulaAction} from "../design/nebula/components";
-import {NebulaConfirmSheet} from "../components/NebulaConfirmSheet";
-import {mediaKind,readSavedMedia,extractMedia,officialAudioProvider,type ImportFile,mediaLimitMb} from "../media/extract";
-import {loadMediaPreferences} from "../media/preferences";
-import {loadDirectConnections} from "../direct-agent/settings";
+import {readFile} from "../media/extract";
+import {newOriginalKind,ORIGINAL_TYPES} from "../media/kinds";
+import {readerLabel} from "../media/producers";
 import {pdfCoverageMessage} from "../media/pdf-pages";
 import {Card,Copy,Link} from "./Surface";
 import type {SetupNav} from "./features";
 import {useLocalRead} from "./useLocalRead";
-import {configured,readMic} from "./status";
+import {readMic} from "./status";
 
 export function VoiceTrial(){
   const n=useNavigation<SetupNav>(),choice=useVoiceEngine(),model=useWhisperStatus();
@@ -46,7 +45,7 @@ export function VoiceTrial(){
   const blocked=mic.data && !mic.data.granted && !mic.data.canAskAgain;
   return <Card hero icon="mic" title="Проверка микрофона">
     <Copy>Надиктуйте короткую фразу. После проверки вы увидите, как помощник её распознал. В чат она не попадёт.</Copy>
-    <Copy prominent>{local?model.state==="ready"?"Whisper · Модель установлена":"Сначала скачайте модель Whisper":
+    <Copy prominent>{local?model.state==="ready"?"Whisper · Модель установлена":"Сначала скачайте «Речь» в разделе «Для работы офлайн»":
       consent?"Системная служба может передать речь через интернет.":"Сначала подтвердите выбор системной диктовки."}</Copy>
     {error && <Copy alert>{error}</Copy>}
     {blocked?<>
@@ -60,92 +59,38 @@ export function VoiceTrial(){
   </Card>;
 }
 
-const kinds={document:"Документы с текстом",image:"Изображения и сканы",audio:"Аудио и дорожка видео"};
-type Kind=keyof typeof kinds;
-async function target(profile:string,kind:Kind){
-  if(kind==="document")return;
-  const prefs=await loadMediaPreferences(profile);
-  if(kind==="audio" && prefs.fileAsrMode==="device")return;
-  const saved=await loadDirectConnections(profile);
-  const id=(kind==="audio"?prefs.speechId:prefs.visionId)||saved.activeId;
-  const c=saved.connections.find(item=>item.id===id);
-  if(!c || !configured(c) || (kind==="audio" && !officialAudioProvider(c)))throw Error();
-  return {...c,generation:saved.generation};
-}
-type Trial={file:ImportFile;recipient?:Pick<NonNullable<Awaited<ReturnType<typeof target>>>,"generation"|"id"|"name"|"baseUrl"|"model"|"provider">;online:boolean};
+/** Reads one chosen file exactly as a saved one, without saving anything. */
 export function FileTrial(){
   const profile=useProfile();
-  const [kind,pick]=useState<Kind>("document"),[remote,send]=useState(false);
-  const [trial,stage]=useState<Trial>(),[confirm,ask]=useState(false);
-  const [result,show]=useState(""),[error,fail]=useState(""),[busy,start]=useState(false);
+  const [result,show]=useState<{text:string;reader:string}>(),[error,fail]=useState(""),[busy,start]=useState(false);
   const controller=useRef<AbortController|null>(null);
-  const cache=useRef<File|null>(null);
-  function clear(){
-    controller.current?.abort();controller.current=null;
-    try{if(cache.current?.uri.startsWith(Paths.cache.uri) && cache.current.exists)cache.current.delete();}catch{}
-    cache.current=null;stage(undefined);show("");fail("");ask(false);start(false);
-  }
+  function clear(){controller.current?.abort();controller.current=null;show(undefined);fail("");start(false);}
   useFocusEffect(React.useCallback(()=>clear,[profile]));
-  async function select(){
+  async function run(){
     if(controller.current)return;
     clear();start(true);
     const op=controller.current=new AbortController();
+    let copy:File|undefined;
     try{
-      const picked=await withNativeInteraction(()=>DocumentPicker.getDocumentAsync({
-        multiple:false,copyToCacheDirectory:true,type:kind==="document"?["application/pdf","text/*"]:kind==="image"?"image/*":["audio/*","video/*"]
-      }));
+      const picked=await withNativeInteraction(()=>DocumentPicker.getDocumentAsync({multiple:false,copyToCacheDirectory:true,type:ORIGINAL_TYPES}));
       if(picked.canceled||picked.assets.length!==1)return;
-      const file=picked.assets[0];
-      const cached=new File(file.uri);
+      copy=new File(picked.assets[0].uri);
       if(op.signal.aborted || !localMemorySessionUnlocked())return;
-      cache.current=cached;
-      const actual=mediaKind(file);
-      if((actual==="text"?"document":actual==="video"?"audio":actual)!==kind)throw Error();
-      const recipient=kind==="image"&&!remote?undefined:await target(profile,kind);
-      if(!op.signal.aborted && localMemorySessionUnlocked()){
-        stage({file:{...file,size:cached.size},recipient:recipient && {
-          id:recipient.id,name:recipient.name,generation:recipient.generation,baseUrl:recipient.baseUrl,model:recipient.model,provider:recipient.provider
-        },online:!!recipient});ask(true);
-      }
-    }catch{if(!op.signal.aborted)fail("Проверьте тип файла и подключение для этого способа распознавания.");}
-    finally{if(controller.current===op){controller.current=null;start(false);}}
+      const file={...picked.assets[0],size:copy.size};
+      newOriginalKind(file);
+      const read=await readFile(profile,file,op.signal,async()=>!op.signal.aborted && localMemorySessionUnlocked());
+      if(!op.signal.aborted)show({text:(read.pdfCoverage?pdfCoverageMessage(read.pdfCoverage,"result")+"\n":"")+(read.text.trim().slice(0,800)||"Текст не найден."),
+        reader:readerLabel(read.producer)});
+    }catch(e){if(!op.signal.aborted)fail(e instanceof Error?e.message:"Не удалось прочитать файл.");}
+    finally{
+      try{if(copy?.uri.startsWith(Paths.cache.uri) && copy.exists)copy.delete();}catch{}
+      if(controller.current===op){controller.current=null;start(false);}
+    }
   }
-  async function run(){
-    if(!trial||controller.current)return;
-    const op=controller.current=new AbortController();
-    ask(false);start(true);fail("");show("");
-    try{
-      const {file,recipient}=trial;
-      if(!localMemorySessionUnlocked())return;
-      if(recipient){
-        const current=await target(profile,kind);
-        if(!current || current.id!==recipient.id || current.baseUrl!==recipient.baseUrl || current.model!==recipient.model ||
-           current.generation!==recipient.generation || current.provider!==recipient.provider || op.signal.aborted || !localMemorySessionUnlocked())throw Error();
-        const text=await extractMedia(file,current,true,op.signal,fetch,{...current,fileAsrMode:"online"});
-        if(!op.signal.aborted)show(text.trim().slice(0,800)||"Текст не найден.");
-      }else{
-        const {text,pdfCoverage}=await readSavedMedia(profile,file,op.signal);
-        if(!op.signal.aborted)show((pdfCoverage?pdfCoverageMessage(pdfCoverage,"result")+"\n":"")+(text.trim().slice(0,800)||"Текст не найден."));
-      }
-    }catch{if(!op.signal.aborted)fail("Проверьте размер файла и доступность распознавания."+(trial.online?" Запрос мог быть оплачен.":" Для скана или звука нужна локальная модель."));}
-    finally{if(controller.current===op){controller.current=null;start(false);}}
-  }
-  return <Card icon="file-text" hero title="Проверить распознавание">
-    <Copy>Выберите тип. Проба не добавит файл в чат или память. Способ обработки можно настроить ниже.</Copy>
-    {(Object.keys(kinds) as Kind[]).map(id=><NebulaAction key={id} disabled={busy} label={kinds[id]} variant={kind===id?"primary":"quiet"} onPress={()=>{clear();pick(id);}}/>)}
-    <Copy>{kind==="document"?"Текст PDF читается на телефоне. Для скана нужна модель распознавания.":kind==="image"?
-       remote?"Запрос описания изображения у модели":"Распознавание текста на телефоне":"Используем выбор для готовых файлов ниже. Диктовка в чате на него не влияет."}</Copy>
-    {kind==="image" && <Link disabled={busy} label={remote?"Распознать на телефоне":"Выбрать описание через модель"} onPress={()=>{clear();send(!remote);}}/>}
+  return <Card icon="file-text" title="Проверить на своём файле">
+    <Copy>Выберите фото, PDF или аудио. Файл прочитается так, как задано выше, и не попадёт в чат или память.</Copy>
     {error && <Copy alert>{error}</Copy>}
-    {result && <><Copy prominent>Результат · первые 800 символов</Copy><Copy>{result}</Copy></>}
-    {busy?<Link label="Отменить пробу" onPress={clear}/>:<>
-      <NebulaAction label="Выбрать один файл для пробы" onPress={()=>void select()}/>
-      {trial && <Link label="Повторить пробу" onPress={()=>ask(true)}/>}
-    </>}
-    {trial && <NebulaConfirmSheet visible={confirm} title="Проверить выбранный файл?"
-      message={kinds[kind]+" · "+Math.ceil((trial.file.size||0)/1024)+" КБ · до "+mediaLimitMb(mediaKind(trial.file))+" МБ. "+
-        (trial.recipient?"Получатель — "+trial.recipient.name+" · "+new URL(trial.recipient.baseUrl).host+". Возможна оплата.":"Обработка на телефоне.")}
-      confirmLabel={trial.online?"Отправить файл для пробы":"Проверить на телефоне"} cancelLabel="Отмена"
-      onConfirm={()=>void run()} onCancel={()=>ask(false)}/>}
+    {result && <><Copy prominent>Прочитано {result.reader}</Copy><Copy>{result.text}</Copy></>}
+    {busy?<Link label="Отменить" onPress={clear}/>:<NebulaAction label="Выбрать файл" onPress={()=>void run()}/>}
   </Card>;
 }

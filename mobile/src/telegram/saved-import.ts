@@ -1,7 +1,6 @@
 import {localMemorySessionUnlocked} from "../local-memory/storage";
 import {saveMediaNote,MAX_TOTAL_ORIGINAL_BYTES,telegramSavedAlreadyImported,
   telegramSavedAlbumAlreadyImported} from "../media/attachments";
-import {autoIndexNotePhotos83} from "../media/auto-index-note-photos";
 import {scheduleVectors} from "../media/vector-runner";
 import {readSavedMessagesPage,type SavedMessagePreview} from "./saved-messages";
 import {readSavedTopicPage,safeTopicId} from "./saved-topics";
@@ -11,12 +10,14 @@ import {planSavedAlbum,safeSavedAlbumId} from "./saved-album-plan";
 import {loadSavedWatermark,saveSavedWatermark} from "./settings";
 import {requireTelegramTarget,type TelegramImportTarget} from "./import-target";
 import {telegramLinkedText} from "./links";
+import {VideoNotAccepted} from "../media/kinds";
 
 export type SavedTextImportResult={
   saved:number;duplicates:number;unsupported:number;empty:number;withFiles:number;tooLarge:number;
   nextCursor:string; selfChatId:string; pendingAlbum?:number;
   maxMessageId:string;minMessageId:string;
 };
+const isSavedVideo=(kind:string)=>["messageVideo","messageAnimation","messageVideoNote"].includes(kind);
 const running=new Map<string,Promise<void>>();
 const waiting=new Set<string>();
 function unlocked(signal?:AbortSignal){
@@ -87,7 +88,6 @@ export async function importSavedTextPage(profile:string,cursor="0",
       ?await withAlbumBoundary(profile,topicId,page,signal):page.messages;
     let safeNextCursor=messages.length?messages[messages.length-1].id:"";
     let pendingAlbum=0,saved=0,duplicates=0,unsupported=0,empty=0,withFiles=0,tooLarge=0;
-    const newPhotos=new Set<string>();
     const units:Unit[]=[];
     for(let i=0;i<messages.length;){
       const item=messages[i];
@@ -120,6 +120,7 @@ export async function importSavedTextPage(profile:string,cursor="0",
         try{
           for(const item of oldestFirst){
             unlocked(signal);
+            if(isSavedVideo(item.kind))throw new VideoNotAccepted();
             if(!item.hasMedia||!supportsSavedOriginal(item.kind))
               throw new Error("telegram_saved_album_kind_unsupported");
             const original=await downloadSavedAlbumOriginal(profile,page.selfChatId,item,signal);
@@ -158,11 +159,10 @@ export async function importSavedTextPage(profile:string,cursor="0",
           },signal);
           if(replayed)duplicates++;else{
             saved++;withFiles++;
-            if(staged.some(x=>x.file.mimeType?.startsWith("image/")))newPhotos.add(noteId);
           }
         }catch(error){
-          if(!isOversize(error))throw error;
-          unsupported++;tooLarge++;
+          if(!isOversize(error)&&!(error instanceof VideoNotAccepted))throw error;
+          unsupported++;if(isOversize(error))tooLarge++;
         }finally{
           // Failure of ANY original/cipher operation must never create a
           // partial album; safely release only each previously staged file.
@@ -175,7 +175,7 @@ export async function importSavedTextPage(profile:string,cursor="0",
       if(item.hasAlbum===true){unsupported++;continue;} // old signed TDLib APK
       const textOnly=!item.hasMedia&&item.kind==="messageText";
       const originalRequested=mediaPolicy==="supported-originals"&&item.hasMedia&&
-        supportsSavedOriginal(item.kind);
+        supportsSavedOriginal(item.kind)&&!isSavedVideo(item.kind);
       if(!textOnly&&!originalRequested){unsupported++;continue;}
       const linked=telegramLinkedText(item.text,item.urls);
       const body=linked.body;
@@ -206,19 +206,17 @@ export async function importSavedTextPage(profile:string,cursor="0",
           saved++;
           if(originalRequested){
             withFiles++;
-            if(original?.file.mimeType?.startsWith("image/"))newPhotos.add(noteId);
           }
         }
       }catch(error){
-        if(!originalRequested||!isOversize(error))throw error;
-        unsupported++;tooLarge++;
+        if(!originalRequested||!(isOversize(error)||error instanceof VideoNotAccepted))throw error;
+        unsupported++;if(isOversize(error))tooLarge++;
       }finally{
         if(original)await releaseSavedOriginal(profile,original);
       }
     }
     unlocked(signal);
     if(saved)scheduleVectors(profile);
-    await Promise.allSettled([...newPhotos].map(id=>autoIndexNotePhotos83(profile,id,signal)));
     unlocked(signal);
     return {saved,duplicates,unsupported,empty,withFiles,tooLarge,nextCursor:safeNextCursor,
       maxMessageId:messages[0]?.id||"",minMessageId:messages[messages.length-1]?.id||"",

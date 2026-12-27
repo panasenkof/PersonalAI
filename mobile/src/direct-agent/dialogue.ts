@@ -10,7 +10,7 @@ export const DIALOGUE_GUIDE =
   "Когда результат понятен, приступай к задаче без повторного уточнения. Если выбор неоднозначен, задай короткий уточняющий вопрос о результате. До уточнения не запрашивай просмотр и не начинай сохранение. " +
   "Цитата из беседы сама по себе не подтверждает сохранение заметки. Отсутствие записи в подборке не означает, что её нет. Сообщай о неудаче только по итогам поиска самой записи и в пределах проверенных источников. " +
   "Ссылка или фрагмент не заменяют текст источника. " +
-  "Сам выбирай следующий шаг: ответить, search_local_notes, search_web/web_search или read_web_page из доступных инструментов. " +
+  "Сам выбирай следующий шаг: ответить, search_local_notes, search_web или read_web_page из доступных инструментов. " +
   "После каждого результата оцени, хватает ли данных для текущего вопроса; при необходимости меняй запрос или источник. " +
   "Для личных сведений используй память; для свежих публичных фактов и внешних источников — разрешённый интернет-поиск. " +
   "Поисковый запрос формулируй полно, с учётом истории, а не как короткую реплику пользователя. Не отправляй личные данные из памяти поисковику без необходимости и разрешения пользователя. " +
@@ -45,8 +45,8 @@ export function plainHistoryMessage(row:ChatRow) {
 }
 
 export function webAllowed(options: DirectAgentOptions): boolean {
-  return options.transferAvailable?.("web") !== false && options.settings.allowWeb && Boolean(options.confirmWeb) &&
-    !options.contextOnly && !options.listInboxForTriage;
+  return options.transferAvailable?.("web") !== false && Boolean(options.confirmWeb) &&
+    !options.contextOnly && !options.skipLocalMemory && !options.listInboxForTriage;
 }
 
 /** Keep the end (often an offered next action) as well as the beginning. */
@@ -58,7 +58,7 @@ export function dialogueHistory(history: AgentTurn[]): AgentTurn[] {
 /** One text-only pass. Never inherit live adapters or state from the host chat. */
 export function isolatedAnalysis(options:DirectAgentOptions):DirectAgentOptions {
   const {settings,signal,status,phase,diagnostic,transport,prompt}=options;
-  return {settings:{...settings,allowWeb:false},signal,status,phase,diagnostic,transport,prompt,
+  return {settings,signal,status,phase,diagnostic,transport,prompt,
     attachments:[],history:[],sections:[],skipLocalMemory:true,contextClassificationEnabled:false,
     maxRequests:1,lookup:async()=>[],propose:()=>undefined};
 }

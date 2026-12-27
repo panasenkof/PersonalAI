@@ -47,7 +47,7 @@ export type RootStackParams = {
   SettingsDetail: { topic: SettingsTopic; step?:"history"|"semantic"|"terms"; single?:boolean };
   MemoryBackup: {restore?:boolean}|undefined;
   MemoryTemporalReview: { collectionId: string };
-  MemoryImport: { chatDraftId?:string; originalIds?:string[]; manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
+  MemoryImport: { manual?: boolean; incoming?: SharePayload[]; camera?: boolean; source?: "camera" | "gallery" | "photo" | "file" | "link"; collectionId?: string } | undefined;
   ShareDestination: { incoming: SharePayload[] };
   DiagnosticLogs: undefined;
   TelegramSettings: undefined;

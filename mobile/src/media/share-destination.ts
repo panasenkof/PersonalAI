@@ -6,7 +6,7 @@ import { copyAsync } from 'expo-file-system/legacy';
 import { localMemorySessionUnlocked } from '../local-memory/storage';
 import { MAX_CHAT_FILES, MAX_CHAT_FILE_BYTES, MAX_CHAT_TEXT_CHARS, MAX_CHAT_IMAGE_SOURCE_BYTES, checkedChatAttachments, type ChatAttachment } from '../direct-agent/chat-attachments';
 import { readChatAttachments, chatFileFormat, safeChatFileFailure } from './pickChatAttachments';
-import { incomingName, mediaKind, type ImportFile } from './kinds';
+import { incomingName, newOriginalKind, VideoNotAccepted, type ImportFile } from './kinds';
 
 export type SharedMaterial = {text:string; names:string[]; files:ImportFile[]; memoryError:string; chatError:string};
 export type SharedChatStatus = { name:string; state:'ready'|'error'; reason?:string };
@@ -30,10 +30,10 @@ export function inspectSharedMaterial(payloads: SharePayload[]): SharedMaterial 
     const source = new File(p.value);
     const file={uri:p.value, name:incomingName(source.name,p.mimeType,files.length,"uri"), mimeType:p.mimeType};
     files.push(file);names.push(file.name);
-    try { mediaKind(file); } catch { memoryError='Этот формат пока нельзя импортировать в память. Выберите изображение, PDF, аудио, видео или текстовый файл.'; }
+    try { newOriginalKind(file); } catch (e) { memoryError=e instanceof VideoNotAccepted ? e.message : 'Этот формат пока нельзя импортировать в память. Выберите изображение, PDF, аудио или текстовый файл.'; }
     let chatKind: "image" | "text" | "pdf" | "audio" | undefined;
     try { chatKind = chatFileFormat(file).kind; }
-    catch { chatError='В чат доступны JPEG, PNG, WebP, текст UTF-8 и PDF с текстовым слоем. Для аудио выберите файл в чате после открытия приложения.'; }
+    catch { chatError='В чат доступны JPEG, PNG, WebP, текст UTF-8, PDF и аудио.'; }
     // Preflight mirrors the native picker: an oversized image is resized on
     // device before chat, whereas text must fit the bounded UTF-8 read.
     // ContentResolver metadata can be unavailable; readChatAttachments checks
@@ -44,10 +44,10 @@ export function inspectSharedMaterial(payloads: SharePayload[]): SharedMaterial 
         chatError='Фото для чата должно быть не больше 80 МБ.';
       if (chatKind === "text" && size > MAX_CHAT_FILE_BYTES)
         chatError='Текстовый файл для чата превышает ресурсный предел 6 МБ.';
-      if (chatKind === "audio")
-        chatError='Аудио можно расшифровать только при явном выборе файла в чате с установленным Whisper.';
+      if (chatKind === "audio" && size > 20*1024*1024)
+        chatError='Аудио для чата должно быть не больше 20 МБ.';
       if (chatKind === "pdf" && size > MAX_CHAT_FILE_BYTES)
-        chatError='Для чата выберите PDF до 6 МБ; в модель отправится только извлечённый текст.';
+        chatError='Для чата выберите PDF до 6 МБ.';
       if (size > 80*1024*1024)
         memoryError='Оригинал для памяти должен быть не больше 80 МБ.';
     } catch { /* Copy/read gives a recoverable access error. */ }
@@ -62,7 +62,7 @@ export function inspectSharedMaterial(payloads: SharePayload[]): SharedMaterial 
  * of foreign content URIs. A broken file is not permitted to erase valid ones.
  * Memory-import eligibility refers to the originals and remains independent.
  */
-export async function prepareSharedMaterial(payloads:SharePayload[],signal:AbortSignal):Promise<PreparedShare>{
+export async function prepareSharedMaterial(payloads:SharePayload[],signal:AbortSignal,profile:string):Promise<PreparedShare>{
   const check=()=>{if(signal.aborted || !localMemorySessionUnlocked())throw new Error('Приём прерван. Поделитесь материалом ещё раз после разблокировки.');};
   check();
   const material=inspectSharedMaterial(payloads);
@@ -84,10 +84,6 @@ export async function prepareSharedMaterial(payloads:SharePayload[],signal:Abort
       let error='';
       try{
         const {kind}=chatFileFormat(file);
-        if(kind==='audio'){
-          chatStatuses.push({name:label,state:'error',reason:'Откройте чат и выберите аудиофайл для локальной расшифровки Whisper. Автоматического распознавания Share нет.'});
-          continue;
-        }
         // Reject known unsupported sources before copying, without affecting
         // Memory Import or other attachments in this same Share.
         const size=new File(file.uri).size;
@@ -112,7 +108,7 @@ export async function prepareSharedMaterial(payloads:SharePayload[],signal:Abort
         // An Android provider can omit/underreport ContentResolver size. The
         // original-to-Memory limit must not be weakened by partial Chat mode.
         if(target.size>80*1024*1024)material.memoryError='Оригинал для памяти должен быть не больше 80 МБ.';
-        const [ready]=await readChatAttachments([{...file,uri:target.uri}],signal);
+        const [ready]=await readChatAttachments([{...file,uri:target.uri}],signal,profile);
         check();
         // This also rechecks cumulative text and all the actual media bytes,
         // not only the size reported by Android ContentResolver.

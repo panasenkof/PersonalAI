@@ -4,14 +4,14 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
-import { PROVIDER_PRESETS, apiTypeOf, isDeepSeekApi, connectionFromPreset, defaultBaseUrl, loadDirectConnections, newDirectConnection, providerFor, saveDirectConnections, searchKeyOf } from "../direct-agent/settings";
+import { PROVIDER_PRESETS, isDeepSeekApi, connectionFromPreset, defaultBaseUrl, loadDirectConnections, newDirectConnection, saveDirectConnections, searchKeyOf } from "../direct-agent/settings";
 import { useTransferPrompts } from "../direct-agent/transfer-prompts";
 import { TRANSFER_MODES } from "../components/TransferPromptsCard";
 import { checkConnection, checkWebSearch } from "../direct-agent/check";
 import type { ConnectionCheck, SearchCheck } from "../direct-agent/check";
-import type { ApiType, DirectConnection, DirectConnections, KeyedSearch, ProviderPreset, SearchKeys, SearchProvider } from "../direct-agent/settings";
+import type { DirectConnection, DirectProvider, DirectConnections, ProviderPreset, SearchKeys, SearchProvider } from "../direct-agent/settings";
 import { yandexFolder } from "../direct-agent/compatible";
 import { fetchTavilyUsage, formatTavilyUsage } from "../direct-agent/web-search";
 import type { RootStackParams } from "../navigation";
@@ -27,15 +27,14 @@ import {localMemorySessionUnlocked} from "../local-memory/storage";
 import { NebulaConfirmSheet } from "../components/NebulaConfirmSheet";
 import { NebulaAction } from "../design/nebula/components";
 
-const API_TYPES: Array<{ id: ApiType; name: string; hint: string }> = [
-  { id: "openai", name: "OpenAI-совместимый", hint: "DeepSeek, YandexGPT, OpenRouter, OpenAI, Ollama, LM Studio и большинство других сервисов." },
+const API_TYPES: Array<{ id: DirectProvider; name: string; hint: string }> = [
+  { id: "openai-compatible", name: "OpenAI-совместимый", hint: "DeepSeek, YandexGPT, OpenRouter, OpenAI, Ollama, LM Studio и большинство других сервисов." },
   { id: "anthropic", name: "Anthropic", hint: "Модели Claude напрямую через API Anthropic." },
 ];
 const SEARCH_OPTIONS: Array<{ id: SearchProvider; name: string; hint: string }> = [
   { id: "yandex", name: "Яндекс", hint: "Нужны API-ключ сервисного аккаунта (роль «search-api.webSearch.user», область «yc.search-api.execute») и идентификатор каталога." },
   { id: "deepseek", name: "DeepSeek", hint: "Если подключение — DeepSeek, отдельный ключ не нужен. Модель может прочитать страницу из результатов целиком (DeepSeek Fetch, возможна плата)." },
   { id: "tavily", name: "Tavily", hint: "Ключ доступен на tavily.com. Условия и доступность уточните у сервиса." },
-  { id: "builtin", name: "Встроенный OpenAI", hint: "Поиск самой модели OpenAI; оплачивается OpenAI." },
 ];
 
 export function DirectAgentSettingsScreen() {
@@ -104,10 +103,10 @@ export function DirectAgentSettingsScreen() {
   useEffect(() => { if (leaving) {if(exitAction.current)navigation.dispatch(exitAction.current);else navigation.goBack();} }, [leaving, navigation]);
 
   const selected = value?.connections.find(c => c.id === selectedId);
-  const type = selected ? apiTypeOf(selected.provider) : "openai";
+  const type = selected?.provider ?? "openai-compatible";
   const preset = selected && PROVIDER_PRESETS.find(p => p.provider === selected.provider && p.baseUrl === selected.baseUrl);
-  const search = selected ? (selected.searchProvider === "builtin" && selected.provider !== "openai" ? "tavily" : selected.searchProvider || "tavily") : "tavily";
-  const keys: SearchKeys = selected ? selected.searchKeys ?? (search !== "builtin" && selected.webSearchKey ? { [search]: selected.webSearchKey } as SearchKeys : {}) : {};
+  const search = selected?.searchProvider || "tavily";
+  const keys: SearchKeys = selected ? selected.searchKeys ?? (selected.webSearchKey ? { [search]: selected.webSearchKey } as SearchKeys : {}) : {};
 
   function invalidate(){
     checkAbort.current?.abort();searchAbort.current?.abort();usageAbort.current?.abort();
@@ -142,16 +141,15 @@ export function DirectAgentSettingsScreen() {
       { ...c, ...patch, ...(recipientChanged ? {allowHistory:undefined} : {}) } : c) } : v);
   }
   /** The model key is bound to its address: a new address or type needs the key of that service. */
-  function setAddress(baseUrl: string) { update({ baseUrl, provider: providerFor(type, baseUrl), apiKey: "" }); }
-  function setType(next: ApiType) {
+  function setAddress(baseUrl: string) { update({ baseUrl, apiKey: "" }); }
+  function setType(next: DirectProvider) {
     if (!selected || next === type) return;
-    const baseUrl = defaultBaseUrl(next === "anthropic" ? "anthropic" : "openai");
-    update({ provider: providerFor(next, baseUrl), baseUrl, apiKey: "", model: next === "anthropic" ? "claude-sonnet-4-5" : "gpt-4.1-mini" });
+    update({ provider: next, baseUrl: defaultBaseUrl(next), apiKey: "", model: "" });
   }
   function applyPreset(p: ProviderPreset) {
     update({ name: p.name, provider: p.provider, baseUrl: p.id==="local"?"":p.baseUrl, model: p.id==="local"?"":p.model, apiKey: "" });
   }
-  function setSearchKey(id: KeyedSearch, key: string) {
+  function setSearchKey(id: SearchProvider, key: string) {
     const searchKeys: SearchKeys = { ...keys, [id]: key };
     update({ searchKeys, webSearchKey: searchKeyOf({ searchKeys, webSearchKey: "" }, search) });
   }
@@ -193,8 +191,7 @@ export function DirectAgentSettingsScreen() {
     pending.current = true;
     setBusy(true); setNotice("");
     try {
-      await saveDirectConnections(profile, { ...value, activeId: web?value.activeId:selectedId,
-        connections: value.connections.map(c => c.searchProvider === "builtin" && c.provider !== "openai" ? { ...c, searchProvider: "tavily" as const } : c) }, "owner");
+      await saveDirectConnections(profile, { ...value, activeId: web?value.activeId:selectedId }, "owner");
       if(guided){
         savedAs(selected.name);scroll.current?.scrollTo({y:0,animated:false});
       }else setLeaving(true);
@@ -229,7 +226,7 @@ export function DirectAgentSettingsScreen() {
           </>}
       </View>:<>
       {!guided && <Card hero title={web?"Находите свежую информацию с источниками":"Ваши модели"}>
-        <Copy>{web?"Выберите подключение. Разрешение действует только для него.":"Подключите сервис или компьютер в вашей сети."}</Copy>
+        <Copy>{web?"Когда ключ введён, помощник сам решает, нужен ли поиск. Настройка относится к выбранному подключению.":"Подключите сервис или компьютер в вашей сети."}</Copy>
         {!web && <NebulaAction label="Настроить пошагово" disabled={dirty} variant="primary" onPress={()=>openSetup(navigation,"connect")}/>}
       </Card>}
       {dirty && !guided && !check?.ok ? <Text accessibilityLiveRegion="polite" accessibilityLabel="Несохранённые настройки подключения" style={{ color: t.secondary, fontSize: 13 }}>Изменения не сохранены. Нажмите «Сохранить настройки», чтобы применить их.</Text> : null}
@@ -284,7 +281,7 @@ export function DirectAgentSettingsScreen() {
 
           <Text style={label}>Заполнить по шаблону</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {PROVIDER_PRESETS.filter(p => apiTypeOf(p.provider) === type).map(p => <Pressable key={p.id} disabled={busy} accessibilityRole="button"
+            {PROVIDER_PRESETS.filter(p => p.provider === type).map(p => <Pressable key={p.id} disabled={busy} accessibilityRole="button"
               accessibilityLabel={"Шаблон " + p.name} style={chip(preset?.id === p.id)} onPress={() => applyPreset(p)}>
               <Text style={{ color: t.secondary }}>{p.name}</Text>
             </Pressable>)}
@@ -321,19 +318,14 @@ export function DirectAgentSettingsScreen() {
         </Card>:<View style={card}>
           <Copy prominent>{selected.name} · {selected.model} · {host(selected.baseUrl)}</Copy>
           <Copy>Поисковую фразу получит {SEARCH_OPTIONS.find(o=>o.id===search)?.name}. Чтение страниц и поиск могут оплачиваться отдельно.</Copy>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Text style={{ color: t.text, flex: 1 }}>Разрешить модели предлагать поиск в интернете</Text>
-            <Switch disabled={busy} accessibilityLabel="Разрешить веб-поиск" value={selected.allowWeb} onValueChange={allowWeb => update({ allowWeb })} />
-          </View>
-          {selected.allowWeb ? <>
+          <>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              {SEARCH_OPTIONS.filter(o => o.id !== "builtin" || selected.provider === "openai").map(o => <Pressable key={o.id} disabled={busy} accessibilityRole="button"
+              {SEARCH_OPTIONS.map(o => <Pressable key={o.id} disabled={busy} accessibilityRole="button"
                 accessibilityLabel={"Поиск " + o.name} accessibilityState={{ selected: search === o.id }} style={chip(search === o.id)} onPress={() => chooseSearch(o.id)}>
                 <Text style={{ color: search === o.id ? t.secondary : t.text, fontWeight: search === o.id ? "700" : "400" }}>{search === o.id ? "● " : "○ "}{o.name}</Text>
               </Pressable>)}
             </View>
-            <Text style={small}>{prompts !== "all" ? "Поиск идёт без вопроса, отправленный текст виден в чате. Это задано в разделе «Конфиденциальность и безопасность»." : search === "builtin"
-              ? "Перед поиском вы увидите текст для OpenAI и сможете разрешить поиск один раз или отказаться. OpenAI сам составит поисковые запросы по этому тексту."
+            <Text style={small}>{prompts !== "all" ? "Поиск идёт без вопроса, отправленный текст виден в чате. Это задано в разделе «Конфиденциальность и безопасность»."
               : "Перед каждой отправкой вы увидите поисковый запрос или ссылку и сможете отказаться."}</Text>
             <Text style={small}>{SEARCH_OPTIONS.find(o => o.id === search)!.hint} Ключи сервисов сохраняются раздельно.</Text>
             {search === "tavily" ? <TextInput editable={!busy} accessibilityLabel="Ключ Tavily" secureTextEntry autoCapitalize="none" autoCorrect={false}
@@ -354,7 +346,7 @@ export function DirectAgentSettingsScreen() {
               {searching ? <ActivityIndicator accessibilityLabel="Проверка поиска" /> : <Text style={{ color: t.secondary, fontWeight: "700" }}>Проверить поиск</Text>}
             </Pressable>
             {searchCheck ? <Text selectable accessibilityRole="alert" style={{ color: searchCheck.ok ? t.ok : t.err }}>{searchCheck.ok ? "Поиск работает: найдено ссылок — " + searchCheck.count + (searchCheck.first ? ", первая: " + searchCheck.first : "") + "." : searchCheck.message}</Text> : null}
-          </> : <Text style={small}>Модель сможет запросить внешние сведения. Пустая память сама по себе не запускает поиск.</Text>}
+          </>
         </View>
         )}
         {!web && value.activeId!==selectedId && value.connections.some(c=>c.id===value.activeId && configured(c)) && <Copy>Активное подключение изменится с «{value.connections.find(c=>c.id===value.activeId)?.name}» на «{selected.name}».</Copy>}

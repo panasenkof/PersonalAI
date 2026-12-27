@@ -166,7 +166,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
     definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
       (count ? " Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»." : "") +
       (count>1 ? " Один набор фото — одна заметка. Разделяй только по явной просьбе. Один снимок нельзя включать дважды." : "") +
-      (textSource ? " В заметку доступен только извлечённый текст. Исходный файл из чата не прикрепляется." : "")},
+      (textSource ? " Если черновик один, исходный файл сохранится вместе с заметкой по выбору владельца." : "")},
     effect:"proposal",
     execute: async args=>{
       const numbers=args.photoNumbers===undefined && count<2 ? all : args.photoNumbers;
@@ -193,7 +193,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       if (proposalId && options.draftIsActive?.(proposalId)===false) return {error:"draft_closed"};
       if (proposalId) turn.proposalIds.add(proposalId);
       return {status:"awaiting_user_confirmation",saved:false,...(duplicate?{duplicate:true}:{}),
-        ...(proposalId?{proposalId}:{}),...(textSource?{file:"text_only"}:{}),
+        ...(proposalId?{proposalId}:{}),...(textSource?{file:"owner_opt_in"}:{}),
         ...(copied ? {copied:{chars:proposal.body.length,start:proposal.body.slice(0,80),end:proposal.body.slice(-80)}} : {}),
         ...(numbers.length?{photos:"owner_opt_in",photoNumbers:numbers}:{})};
     },

@@ -1,41 +1,8 @@
-import type { DirectAgentOptions, WebRequest } from "./engine";
-import type { ToolSpec } from "./tools/types";
+import type { DirectAgentOptions } from "./engine";
 import type { MemorySnippet } from "./memory";
 import { webAllowed } from "./dialogue";
 import { searchKeyOf } from "./settings";
 import { fetchWebContext, fetchWebPage, searchProviderOf } from "./web-search";
-
-export const REQUEST_BUILTIN = "request_online_access";
-
-/** Both direct and proposed native searches use only the displayed text. */
-export function builtinWebRequest(value:string): WebRequest {
-  return {provider:"builtin",kind:"builtin",value,publicOnly:true};
-}
-
-export function builtinConsentTool(options:DirectAgentOptions):ToolSpec {
-  let decision:"consent"|"exhausted"|"declined"="consent";
-  const allowed=()=>webAllowed(options) && options.settings.provider==="openai" &&
-    searchProviderOf(options.settings)==="builtin" && !options.signal?.aborted;
-  return {
-    definition:{
-      name:REQUEST_BUILTIN,
-      description:"Предложи самостоятельный публичный запрос без личных данных. Пользователь решает, разрешить ли встроенный поиск. Передаётся только показанный текст. При отказе продолжи без интернета.",
-      parameters:SEARCH_WEB_TOOL.parameters,
-    },
-    effect:"conversation",
-    availability:remaining=>!allowed()?"forbidden":remaining<2?"exhausted":decision,
-    async execute(args) {
-      const publicQuery=checkedQuery(args);
-      if (!publicQuery || decision!=="consent" || !allowed()) return {error:"tool_not_allowed"};
-      decision="declined";
-      const granted=await options.confirmWeb?.(builtinWebRequest(publicQuery));
-      const approved=granted===true && allowed();
-      if(approved)decision="exhausted";
-      return {approved,...(approved?{publicQuery}:{})};
-    },
-    verify: result => typeof result.approved==="boolean" ? "state_updated" : "failed",
-  };
-}
 
 export const SEARCH_WEB_TOOL = {
   name: "search_web", description: "Поиск в интернете, в том числе после поиска в памяти. Передай самостоятельный запрос с учётом диалога, без лишних личных данных.",
@@ -66,7 +33,9 @@ function normalizedUrl(raw: string): string | null {
 
 export function missingSearchKey({settings}:DirectAgentOptions) {
   const provider=searchProviderOf(settings);
-  if (provider==="builtin" || searchKeyOf(settings,provider).trim()) return;
+  if (provider==="yandex" && searchKeyOf(settings,provider).trim() && !settings.searchFolderId)
+    return "Введите идентификатор каталога Yandex Cloud в настройках поиска.";
+  if (searchKeyOf(settings,provider).trim()) return;
   const name={deepseek:"DeepSeek",yandex:"Yandex Cloud",tavily:"Tavily"}[provider];
   return "Введите ключ "+name+" в настройках поиска.";
 }
@@ -77,7 +46,6 @@ export function createWebTools(options: DirectAgentOptions, sources: string[]) {
   const provider = searchProviderOf(options.settings);
   const searchKey=enabled ? searchKeyOf(options.settings,provider) : "";
   const key=provider==="deepseek" ? searchKey : "";
-  const canSearch=enabled && provider!=="builtin";
   const missingKey=enabled ? missingSearchKey(options) : undefined;
   const allowed = new Set<string>();
   const add = (raw: string) => { const url = normalizedUrl(raw); if (url) allowed.add(url); };
@@ -111,12 +79,12 @@ export function createWebTools(options: DirectAgentOptions, sources: string[]) {
   let searchError: string | undefined;
   const readUrls = new Set<string>();
   const remember = (url: string) => { if (!sources.includes(url)) sources.push(url); };
-  const definitions = [...(canSearch ? [SEARCH_WEB_TOOL] : []), ...(key ? [READ_PAGE_TOOL] : [])];
+  const definitions = [...(enabled ? [SEARCH_WEB_TOOL] : []), ...(key ? [READ_PAGE_TOOL] : [])];
   async function run(name: string, args: Record<string, unknown>): Promise<object> {
     if (!enabled) return { error: "web_disabled" };
     if (missingKey) return unavailable(name);
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
-    if (name === SEARCH_WEB_TOOL.name && canSearch) {
+    if (name === SEARCH_WEB_TOOL.name) {
       const query = checkedQuery(args);
       if (!query) return { error: "invalid_search_query" };
       if (queries.has(query.toLowerCase())) return { error: "duplicate_search", hint: "Измени запрос или используй уже полученные результаты." };

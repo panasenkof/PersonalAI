@@ -10,7 +10,7 @@ import { SEARCH_PAGE_SIZE } from "../direct-agent/search-window";
 import { localMemorySessionUnlocked } from "../local-memory/storage";
 import { useProfile } from "../profile/ProfileContext";
 import { useTheme } from "../theme";
-import { loadDirectConnections, loadHistoryRecipients, saveHistoryGrant, type HistoryRecipients, type DirectConnection } from "../direct-agent/settings";
+import { loadDirectConnections, loadHistoryRecipients, saveHistoryGrant, type HistoryRecipients, type DirectConnections } from "../direct-agent/settings";
 import { MediaSettings } from "../media/MediaSettings";
 import { ChatAppearanceSettings } from "../components/ChatAppearanceSettings";
 import { VoiceModelCard } from "../components/VoiceModelCard";
@@ -20,14 +20,14 @@ import {NebulaConfirmSheet} from "../components/NebulaConfirmSheet";
 import {updateFlags} from "../setup/preferences";
 import {openSetup} from "../setup/features";
 import {localSearch} from "../setup/status";
-import { SmartSearchCard,TermsCard } from "../components/SmartSearchCard";
+import { TermsCard } from "../components/TermsCard";
+import { OfflineModels } from "../components/OfflineModels";
 import { AgentLimitsCard } from "../components/AgentLimitsCard";
-import { VisionModelCard } from "../components/VisionModelCard";
 import { PhotoResultsSettings } from "../components/PhotoResultsSettings";
 import { NebulaAction, NebulaSection } from "../design/nebula/components";
 import { nebulaSpacing, nebulaTypography } from "../design/nebula/tokens";
 
-export type SettingsTopic = "appearance" | "voice" | "smart-search" | "limits" | "photos" | "media";
+export type SettingsTopic = "appearance" | "voice" | "smart-search" | "limits" | "photos" | "media" | "offline";
 
 export function SettingsDetailScreen() {
   const route = useRoute<RouteProp<RootStackParams, "SettingsDetail">>();
@@ -45,21 +45,22 @@ function SettingsDetailContent({topic,step,single}:RootStackParams["SettingsDeta
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const header = useHeaderHeight();
-  const [connections, setConnections] = useState<DirectConnection[]>([]);
+  const [connections, setConnections] = useState<DirectConnections>();
   const [mediaState, setMediaState] = useState<"loading" | "ready" | "error">("loading");
 
   useFocusEffect(useCallback(() => {
     if (topic !== "media") return;
     let active = true;
-    setConnections([]);
+    setConnections(undefined);
     setMediaState("loading");
     if (!profile) { setMediaState("error"); return; }
     void loadDirectConnections(profile).then(saved => {
-      if (active) { setConnections(saved.connections); setMediaState("ready"); }
+      if (active) { setConnections(saved); setMediaState("ready"); }
     }).catch(() => { if (active) setMediaState("error"); });
     return () => { active = false; };
   }, [profile, topic]));
 
+  const offline = <Link label="Загрузки для работы офлайн" onPress={()=>navigation.push("SettingsDetail",{topic:"offline"})}/>;
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }}
     behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? header : 0}>
     <ScrollView testID="settings-detail" style={{ flex: 1 }}
@@ -67,7 +68,8 @@ function SettingsDetailContent({topic,step,single}:RootStackParams["SettingsDeta
       contentContainerStyle={{ padding: nebulaSpacing.md, gap: 16,width:"100%",maxWidth:720,alignSelf:"center",
         paddingBottom: insets.bottom + nebulaSpacing.xl }}>
       {topic === "appearance" ? <ChatAppearanceSettings /> : null}
-      {topic === "voice" ? <><VoiceTrial/><VoiceModelCard /></> : null}
+      {topic === "offline" ? <OfflineModels/> : null}
+      {topic === "voice" ? <><VoiceTrial/><VoiceModelCard />{offline}</> : null}
       {topic === "smart-search" ? <>
         {!step && <Card hero title="Где искать ответы">
           <Copy>Вы решаете, какие данные помощник может использовать.</Copy>
@@ -76,7 +78,7 @@ function SettingsDetailContent({topic,step,single}:RootStackParams["SettingsDeta
         </Card>}
         {step && !single && <Copy>Вы решаете, чем делиться. Любой пункт можно оставить выключенным.</Copy>}
         {(!step||step==="history") && profile ? <HistoryAccess key={profile} profile={profile} onConnect={()=>openSetup(navigation,"connect")} /> : null}
-        {(!step||step==="semantic") && <SmartSearchCard/>}
+        {step==="semantic" ? <OfflineModels/> : !step ? offline : null}
         {(!step||step==="terms") && <TermsCard onConnect={()=>openSetup(navigation,"connect")}/>}
         {step && !single && <>
           <NebulaAction variant="primary" label={step==="terms"?"Готово":"Далее"} onPress={()=>{
@@ -89,26 +91,17 @@ function SettingsDetailContent({topic,step,single}:RootStackParams["SettingsDeta
       {topic === "limits" ? <><Card icon="bar-chart-2" title="Как считаются расходы"><Copy>Лимит ограничивает обращения к модели на одно сообщение. Модель, интернет-поиск и распознавание могут оплачиваться разным сервисам. Расходы смотрите у каждого сервиса.</Copy></Card><AgentLimitsCard key={profile} defaultOpen title="Лимит обращений" /></> : null}
       {topic === "photos" ? <>
         <Card title="Ищите сохранённые фотографии" hero icon="image">
-          <Copy>Выберите модель на телефоне и подготовьте снимки. Затем ищите их по описанию или другому фото.</Copy>
+          <Copy>Ищите снимки в чате по описанию или другому фото. Поиск работает на телефоне, новые фото готовятся к нему сами.</Copy>
           <NebulaAction label="Попробовать поиск в чате" onPress={()=>navigation.popToTop()}/>
         </Card>
-        <VisionModelCard defaultOpen />
+        {offline}
         <PhotoResultsSettings key={profile} />
       </> : null}
-      {topic === "media" ? <><FileTrial/><Card icon="sliders" title="Способ обработки">
-        {mediaState === "ready" && profile && connections.length > 0
+      {topic === "media" ? <><Card hero icon="file-text" title="Как читать фото, аудио и сканы">
+        {mediaState === "ready" && profile && connections
           ? <MediaSettings profile={profile} connections={connections} />
-          : <Text accessibilityLiveRegion="polite"
-              style={{ color: t.muted, ...nebulaTypography.label }}>
-              {mediaState === "loading" ? "Загружаю подключения…" :
-                mediaState === "error" ? "Не удалось прочитать подключения." :
-                "Сначала настройте хотя бы одно подключение модели."}
-            </Text>}
-        {(mediaState === "error" || (mediaState === "ready" && !connections.length))
-          ? <NebulaAction icon="cpu" label="Открыть модели и подключения"
-              onPress={() => navigation.navigate("ModelConnections")} />
-          : null}
-      </Card></> : null}
+          : <Copy>{mediaState === "loading" ? "Загружаю подключения…" : "Не удалось прочитать подключения."}</Copy>}
+      </Card><FileTrial/>{offline}</> : null}
     </ScrollView>
   </KeyboardAvoidingView>;
 }

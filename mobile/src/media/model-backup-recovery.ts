@@ -9,7 +9,7 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { VECTOR_MODEL } from "../local-memory/vectors";
-import { getVisionModel, REVISION_HEX, SHA256_HEX, type VisionModelId } from "./vision-model-catalog";
+import { getVisionModel, RETIRED_VISION_MODELS, REVISION_HEX, SHA256_HEX, type VisionModelId } from "./vision-model-catalog";
 import { isWhisperId, type WhisperId } from "./whisper-core";
 
 export type RecoveryModel =
@@ -53,6 +53,7 @@ export function parseRecoveryModels(raw: unknown): RecoveryModelsManifest {
     if (!item || typeof item !== "object" || Array.isArray(item))
       throw new Error("backup_models_invalid");
     const m = item as Record<string, unknown>;
+    if (m.kind === "vision" && RETIRED_VISION_MODELS.includes(String(m.id))) continue;
     let valid = false;
     if (m.kind === "whisper" && isWhisperId(m.id)) {
       const hashes = m.hashes as Record<string, unknown> | null;
@@ -242,15 +243,6 @@ export async function downloadMissingRecoveryModels(
     }
   }
   if (!isCancelled()) {
-    // Preserve the original image-model selection even if an unrelated
-    // Whisper/MiniLM request failed; never select an unverified image model.
-    const active = plan.models.find(m => m.kind === "vision" && m.active);
-    if (active?.kind === "vision" && await installedMatches(active)) {
-      try {
-        await (require("./vision-model-manager") as typeof import("./vision-model-manager"))
-          .chooseVisionModel(active.id);
-      } catch { failed.push("Не удалось вернуть выбор модели поиска фотографий"); }
-    }
     if (!failed.length && (await missingRecoveryModels(profile)).length === 0)
       await saveRecoveryModels(profile);
   }

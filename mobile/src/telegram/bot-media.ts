@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto";
 import {Directory,File,Paths} from "expo-file-system";
 import type {ImportFile} from "../media/kinds";
-import {mediaKind} from "../media/kinds";
+import {newOriginalKind} from "../media/kinds";
 import {getTelegramBotFile,TELEGRAM_BOT_MAX_FILE_BYTES,type BotMessage} from "./bot-api";
 
 type TelegramAsset={file_id:string;file_size?:number;file_name?:string;mime_type?:string};
@@ -52,7 +52,7 @@ function classify(message:BotMessage,allowAlbum:boolean):{asset:TelegramAsset;na
     name="document."+ext;
   }
   const selected={uri:"file:///placeholder",name,mimeType:mime};
-  mediaKind(selected);
+  newOriginalKind(selected);
   if(asset.file_size!==undefined&&(!Number.isSafeInteger(asset.file_size)||
     asset.file_size<=0||asset.file_size>TELEGRAM_BOT_MAX_FILE_BYTES))
     throw new Error("Telegram-файл превышает доступный лимит 20 МБ или имеет неверный размер.");

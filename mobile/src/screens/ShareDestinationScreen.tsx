@@ -26,7 +26,7 @@ export function ShareDestinationScreen(){
     setLoading(true);setMaterial(null);setError('');
     const off=onLocalMemorySessionChange(unlocked=>{if(!unlocked){controller.abort();if(alive){setMaterial(null);setError('Сеанс завершён. Повторите проверку после разблокировки.');setLoading(false);}}});
     if(profile!==owner.current){setLoading(false);setError('Профиль изменился. Поделитесь материалом ещё раз.');}
-    else void prepareSharedMaterial(route.params.incoming,controller.signal).then(value=>{if(alive && !controller.signal.aborted)setMaterial(value);}).catch(()=>{if(alive && !controller.signal.aborted)setError('Не удалось прочитать входящий материал. Повторите проверку или поделитесь им заново.');}).finally(()=>{if(alive)setLoading(false);});
+    else void prepareSharedMaterial(route.params.incoming,controller.signal,profile).then(value=>{if(alive && !controller.signal.aborted)setMaterial(value);}).catch(()=>{if(alive && !controller.signal.aborted)setError('Не удалось прочитать входящий материал. Повторите проверку или поделитесь им заново.');}).finally(()=>{if(alive)setLoading(false);});
     return ()=>{alive=false;controller.abort();off();};
   },[route.params.incoming,profile,attempt]);
   let chatError=material?.chatError || '';

@@ -141,7 +141,6 @@ export function protectHistoryTurn(guarded:DirectAgentOptions,options:DirectAgen
   guarded.onText=undefined;
   guarded.onTaskState=undefined;
   guarded.confirmWeb=options.confirmWeb && (async request=>{
-    if (request.kind==="builtin" && !request.publicOnly) return false;
     const approved=await options.confirmWeb!(request);
     if (approved) await guarded.verifyHistory!();
     return approved;

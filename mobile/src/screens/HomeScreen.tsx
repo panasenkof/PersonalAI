@@ -7,11 +7,10 @@ import Feather from "@expo/vector-icons/Feather";
 import { useChatAttachments } from "../media/useChatAttachments";
 import { capturePhotoDraft83, discardCameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { hostOf } from "../direct-agent/net";
-import { photoSearchReadiness83 } from "../media/vision-index-pages";
+import { photoSearchReadiness83 } from "../media/photo-readiness";
 import { MAX_CHAT_FILES } from "../direct-agent/chat-attachments";
 import { planDocumentSynthesis } from "../direct-agent/document-synthesis";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
-import { imageCapability } from "../direct-agent/attachment-capabilities";
 import { ChatAttachmentPreview } from "../media/ChatAttachmentList";
 import { loadPhotoResultCount, DEFAULT_PHOTO_RESULT_COUNT } from "../media/photo-result-preferences";
 import { memoryErrorMessage } from "../local-memory/errors";
@@ -161,7 +160,7 @@ function NebulaHomeContent() {
   const needsSetup = Boolean(settings && !settings.apiKey && !anonymousLocalAllowed(settings));
   const canSend = Boolean(ready && !pickingAttachment && !cameraBusy && !active?.deleting && settings && !needsSetup);
   const photoPrompt = useTransferPrompts(profile || "") !== "none";
-  const draftImageSupport = settings ? imageCapability(settings,active?.attachments || []) : "no-images";
+  const draftPhotos = Boolean(active?.attachments?.some(f => f.kind === "image"));
   const example=store.exampleText?.();
   const question = example ?? active?.question ?? "";
   const photoReply = active?.turnPhotos?.awaitingReply ? active.turnPhotos : undefined;
@@ -357,21 +356,13 @@ function NebulaHomeContent() {
       const source=store.originalCandidates(draft.id);
       return source?.draft===draft ? source.files.map(({id,name})=>({id,name})) : [];
     },
-    onImport: (draft?:ChatDraft,originalIds?:string[]) => {
-      if(importing.current)return;
-      if(draft && store.originalForImport(draft.id,originalIds)?.draft!==draft){
-        setNotice("Состав изменился. Проверьте черновик ещё раз.");return;
-      }
-      importing.current=true;
-      setEditingIds([]);
-      navigation.navigate("MemoryImport", draft ? {chatDraftId:draft.id,originalIds} : {source:"file"});
-    },
-    onApprove: (draft: ChatDraft, includePhotos?:boolean) => {
+    onPrivate: (id:string,value:boolean) => store.setDraftPrivate(id,value),
+    onApprove: (draft: ChatDraft, includeOriginals?:boolean, documentIds?:string[]) => {
       if(!active || guarding)return;
       void firstWrite.guard(()=>{
       if(store.getSnapshot().activeId!==active.id)return;
       setSaveGuard({chatId:active.id,draftId:draft.id,previous:new Set(active.rows.map(row=>row.id))});
-      void store.approve(draft,includePhotos);
+      void store.approve(draft,includeOriginals,documentIds);
       });
     },
     onChange: (id: string, field: DraftField, value: string) => store.editDraft(id, field, value),
@@ -392,8 +383,8 @@ function NebulaHomeContent() {
       onClose={()=>setAttachmentMenu(false)}>
       {([
         ["photo","Фото","image","JPEG, PNG или WebP"],
-        ["audio","Аудио","headphones","Распознавание на телефоне через Whisper"],
-        ["document","Документ","file-text","PDF с текстовым слоем, текст или JSON"],
+        ["audio","Аудио","headphones","Прочитаю речь из записи"],
+        ["document","Документ","file-text","PDF, текст или JSON"],
         ["all","Другое","folder","Все поддерживаемые форматы вместе"],
       ] as const).map(([category,title,icon,summary])=>
         <NebulaSettingRow key={category} title={title} icon={icon} summary={summary}
@@ -484,15 +475,13 @@ function NebulaHomeContent() {
           ? "Модель получит сохранённые снимки из этой записи для одного запроса."
           : transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
-          : transferApproval.kind === "builtin"
-          ? "Разрешить OpenAI поиск для этого ответа? Передадим только текст ниже. Сервис сам составит поисковые запросы. Проверьте, нет ли в тексте личных данных."
           : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
             " в " + SEARCH_SERVICE[transferApproval.provider] + "?"}
       </Text>
       <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
         {transferApproval.value}
       </Text>
-      <NebulaAction label={transferApproval.kind === "builtin" ? "Разрешить для этого ответа" : "Отправить один раз"}
+      <NebulaAction label="Отправить один раз"
         onPress={() => transferApproval.decide(true)} />
       <NebulaAction label={transferApproval.kind === "photos" ? "Продолжить без фото" : "Продолжить без интернета"} onPress={() => transferApproval.decide(false)} />
     </BottomSheet> : null}
@@ -532,7 +521,7 @@ function NebulaHomeContent() {
     {firstWrite.sheet}
     <ChatComposer t={t}
       pickingAttachment={pickingAttachment} audioPreparing={audioPreparing}
-      draftImageSupport={draftImageSupport} photoPrompt={photoPrompt} failedFiles={failedFiles}
+      draftPhotos={draftPhotos} photoPrompt={photoPrompt} failedFiles={failedFiles}
       ready={ready} busy={busy} dictating={dictating} cameraBusy={cameraBusy}
       attachments={active?.attachments}
       question={question} example={isFocused && !!example} activeId={active?.id} voiceReset={voiceReset}
@@ -566,7 +555,7 @@ function NebulaHomeContent() {
       onCaptureCamera={() => { void captureToDraft(); }}
       onVoiceChange={value => { if (store.getSnapshot().activeId === active?.id) store.setQuestion(value); }}
       onVoiceError={setNotice}
-      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "voice" }); }}
+      onVoiceSetup={() => { Keyboard.dismiss(); navigation.navigate("SettingsDetail", { topic: "offline" }); }}
       onVoiceBegin={() => { normalization.reset(); setNotice(""); }}
       onVoicePhaseChange={setVoicePhase}
       onToggleNormalization={() => { void normalization.toggle(settings); }}

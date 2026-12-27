@@ -1,6 +1,7 @@
 import { scheduleAttachmentText } from "./saved-text";
 import { checkedRecognitions, pdfCoverageRows, unknownSegments, writeRecognition } from "./recognition-evidence";
 import { attachmentSourceIndex, replaceFileText } from "./batch-recognition";
+import { producerKind } from "./producers";
 import * as Crypto from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -12,7 +13,7 @@ import { appendExtractionInTransaction, fingerprintExtractionSource } from '../l
 import type { ExtractionSegmentInput } from '../local-memory/extractions';
 import type { ImportFile } from './kinds';
 import type { FileRecognition } from './batch-recognition';
-import { mediaKind, MAX_ORIGINALS_PER_NOTE } from './kinds';
+import { mediaKind, newOriginalKind, MAX_ORIGINALS_PER_NOTE } from './kinds';
 import { sharedLinkPreview } from './messenger-share-links';
 import { validSourceCoverage, validTelegramTextObservation, type SourceCoverage, type TelegramTextObservation } from './source-provenance';
 
@@ -142,7 +143,7 @@ export const telegramSavedAlbumAlreadyImported=(profile:string,chatId:string,
   },signal);
 
 /** Note + original + receipt commit together. Cancellation never leaves a partial note. */
-export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; recognitions?: FileRecognition[]; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
+export async function saveMediaNote(profile: string, input: { file?: ImportFile; files?: ImportFile[]; title: string; body: string; extractedText?: string; sensitivity: 'sensitive' | 'standard'; receipt?: string; onReplay?: ShareReplayCallback; allowSeparateCopy?: boolean; collectionId?: string; sourceUrl?: string; sourceCoverage?: SourceCoverage; generatedSection?: boolean; indexEnrichmentOptOut?: boolean; telegramObservation?: TelegramTextObservation; botMessage?: TelegramBotMessageRef; telegramSavedMessage?: TelegramSavedMessageRef; publicationClaim?: {date:string;evidence:'html_meta';sourceAttribute:'article:published_time'|'datePublished'} }, signal?: AbortSignal): Promise<string> {
   let job: Parameters<typeof scheduleAttachmentText>[0] | undefined;
   const savedId = await withLocalMemoryDatabase(profile, async db => {
     check(signal);
@@ -228,7 +229,6 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     if (input.file && input.files !== undefined) throw new Error('Передайте оригиналы одним способом.');
     const originals = input.files || (input.file ? [input.file] : []);
     if (originals.length > MAX_ORIGINALS_PER_NOTE) throw new Error('Не более 10 вложений в одной заметке.');
-    const verified = checkedRecognitions(originals, input.recognitions);
     const originalHashes: string[] = [];
     const receivedDigests: string[] = [];
     let combinedSize = 0;
@@ -236,7 +236,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     // decrypted originals. File bytes are never loaded into JS all at once.
     for (const original of originals) {
       if (!/^(file|content):\/\//.test(original.uri)) throw new Error('Для оригинала нужен локальный файл.');
-      mediaKind(original);
+      newOriginalKind(original);
       const source = new File(original.uri);
       if (!source.size || source.size > MAX_ORIGINAL_BYTES) throw new Error('Выберите непустой файл размером до 80 МБ.');
       combinedSize += source.size;
@@ -247,16 +247,11 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
       if (input.receipt) receivedDigests.push(await incomingOriginalDigest(original, signal));
     }
     const contentHash: string | string[] | null = originals.length > 1 ? originalHashes : originalHashes[0] || null;
-    const pdfCoverage = pdfCoverageRows(verified);
-    const recognitionSignature = verified ? verified.filter(x => x.status === 'success').map(x =>
-      [x.index, x.text, x.segments || null, x.pdfCoverage || null, x.imageMode || null,
-        ...(x.asrProducerId ? [x.asrProducerId] : [])]) : null;
     // The old key is still checked so identical imports saved before MSG-6.B
     // remain idempotent. Only Android Share gets a new content-derived key.
     const legacyReceipt = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,
       JSON.stringify([input.receipt || 'device-import', contentHash, input.title, input.body,
         input.extractedText || "", input.sensitivity, receiptCollectionId, input.sourceUrl || "",
-        ...(recognitionSignature ? [recognitionSignature] : []),
       ]));
     const preview = input.receipt && input.sourceUrl ?
       sharedLinkPreview({ shareType: 'url', value: input.sourceUrl }) : null;
@@ -284,7 +279,9 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
           receivedDigests, originals.map(mediaKind),
           normalizedTitle, normalizedBody,
           input.extractedText || "", input.sensitivity, receiptCollectionId,
-          postKey || input.sourceUrl || "", recognitionSignature,
+          // The last place belonged to a reading before the save. It stays so that
+          // a material saved by an earlier release is still recognized.
+          postKey || input.sourceUrl || "", null,
         ]))
       : legacyReceipt;
     async function replayIfFound(): Promise<string | null> {
@@ -315,38 +312,26 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     const title = input.title.trim().slice(0, 160) || originals[0]?.name || 'Входящая запись';
     // Bind stable identities in selection order, including for identical names.
     const attachmentIds = originals.map(() => Crypto.randomUUID());
-    const completed = new Set(verified?.filter(r => r.status === "success").map(r => r.index));
-    const targets = verified?.length || !input.extractedText?.trim()
-      ? attachmentIds.flatMap((id, index) => completed.has(index) ? [] : [{id,index}]) : [];
+    const targets = input.extractedText?.trim() ? [] : attachmentIds.map((id, index) => ({id, index}));
     let entity: EntityRecord;
     try {
       entity = await repo.createEntity({ collection_id: col.id, domain: 'notes', title,
-      payload: { type: 'note', title, ...(input.indexEnrichmentOptOut ? {index_enrichment_opt_out:true} : {}),  ...(input.sourceUrl ? { source_url: input.sourceUrl } : {}), ...(input.sourceCoverage ? { source_text_coverage: input.sourceCoverage } : {}), ...(input.telegramObservation ? {source_observation:input.telegramObservation} : {}), ...(input.botMessage ? {source_bot_message:{service:'telegram',channel:'bot',...input.botMessage}} : {}), ...(input.telegramSavedMessage ? {source_telegram_saved:{service:'telegram',channel:'saved',...input.telegramSavedMessage}} : {}), ...(input.publicationClaim ? { source_publication_date:input.publicationClaim.date, source_publication_evidence:input.publicationClaim.evidence, source_publication_attribute:input.publicationClaim.sourceAttribute } : {}), ...(pdfCoverage?.length ? { source_pdf_coverage: pdfCoverage } : {}), body: input.body.trim(), ...(input.extractedText ? { extracted_text: input.extractedText.trim() } : {}), ...(originals.length ? { source_file: originals[0].name, source_media: mediaKind(originals[0]),
+      payload: { type: 'note', title, ...(input.indexEnrichmentOptOut ? {index_enrichment_opt_out:true} : {}),  ...(input.sourceUrl ? { source_url: input.sourceUrl } : {}), ...(input.sourceCoverage ? { source_text_coverage: input.sourceCoverage } : {}), ...(input.telegramObservation ? {source_observation:input.telegramObservation} : {}), ...(input.botMessage ? {source_bot_message:{service:'telegram',channel:'bot',...input.botMessage}} : {}), ...(input.telegramSavedMessage ? {source_telegram_saved:{service:'telegram',channel:'saved',...input.telegramSavedMessage}} : {}), ...(input.publicationClaim ? { source_publication_date:input.publicationClaim.date, source_publication_evidence:input.publicationClaim.evidence, source_publication_attribute:input.publicationClaim.sourceAttribute } : {}), body: input.body.trim(), ...(input.extractedText ? { extracted_text: input.extractedText.trim() } : {}), ...(originals.length ? { source_file: originals[0].name, source_media: mediaKind(originals[0]),
         ...(targets.length ? { source_unread_files: targets.map(t => t.index) } : {}),
         ...(originals.length > 1 ? { source_attachment_ids: attachmentIds, source_files: originals.map(f => f.name.slice(0,240)), source_media_types: originals.map(mediaKind) } : {}) } : {}) },
       sensitivity: input.sensitivity, source_kind: 'user', source_ref: input.telegramSavedMessage ? 'telegram-saved' : input.botMessage ? 'telegram-bot' : input.receipt ? 'android-share' : 'device-import',
     }, async (tx, entityId) => {
       for (const [index, original] of originals.entries()) await writeOriginal(tx, entityId, original, signal, receivedDigests[index], attachmentIds[index]);
-      // Use only indexed recognition results that were captured separately
-      // for the very same ORIGINAL selection. A failed file has no evidence.
-      // The user-edited/joint text in payload remains a distinct summary.
-      if (verified) {
-        for (const run of verified) {
-          if (run.status !== 'success') continue;
-          await writeRecognition(tx, attachmentIds[run.index], mediaKind(originals[run.index]), run);
-        }
-      } else {
-        // Backward-compatible single-file fallback: never bind an edited
-        // multi-file or joint summary to a made-up original.
-        const extracted = input.extractedText?.trim();
-        if (attachmentIds.length === 1 && extracted) {
-          await appendExtractionInTransaction(tx, {
-            attachmentId: attachmentIds[0], producerKind: 'unknown',
-            producerId: 'legacy-media-extract', producerRevision: 'unspecified-v1',
-            status: 'partial', coverage: 'unknown',
-            segments: unknownSegments(extracted),
-          });
-        }
+      // Backward-compatible single-file fallback: never bind an edited
+      // multi-file summary to a made-up original.
+      const extracted = input.extractedText?.trim();
+      if (attachmentIds.length === 1 && extracted) {
+        await appendExtractionInTransaction(tx, {
+          attachmentId: attachmentIds[0], producerKind: 'unknown',
+          producerId: 'legacy-media-extract', producerRevision: 'unspecified-v1',
+          status: 'partial', coverage: 'unknown',
+          segments: unknownSegments(extracted),
+        });
       }
       check(signal);
       await tx.runAsync('INSERT INTO memory_received_shares(fingerprint,entity_id) VALUES (?,?)', [receipt, entityId]);
@@ -363,8 +348,7 @@ export async function saveMediaNote(profile: string, input: { file?: ImportFile;
     }
     // Already reviewed text belongs to the owner. Never re-read its originals
     // automatically, including when a user deliberately cleared a preview.
-    if (targets.length) job={profile,id:entity.id,version:entity.record_version,total:originals.length,targets,
-      imported:Boolean(input.botMessage || input.telegramSavedMessage)};
+    if (targets.length) job={profile,id:entity.id,version:entity.record_version,total:originals.length,targets};
     return entity.id;
   });
   if (job && !signal?.aborted) scheduleAttachmentText(job,materializeAttachment);
@@ -479,7 +463,7 @@ export async function appendNoteAttachments(profile: string, entityId: string, e
       source_attachment_ids: [...ids, ...targets.map(t => t.id)],
       source_unread_files: [...Array.isArray(unread) ? unread : [], ...targets.map(t => t.index)],
       source_files: [...priorNames, ...files.map(item => item.name.slice(0,240))], source_media_types: [...previousKinds, ...kinds] };
-    return repo.reviseEntity(entityId, expectedVersion, payload, `Добавлены вложения: ${files.length}`, undefined, false, async (tx, id) => {
+    return repo.reviseEntity(entityId, expectedVersion, payload, `Добавлены вложения: ${files.length}`, undefined, undefined, async (tx, id) => {
       check(signal);
       for (const [i,file] of files.entries()) await writeOriginal(tx,id,file,signal,undefined,targets[i].id);
       const totals = await tx.getFirstAsync<{ count: number; bytes: number }>('SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM memory_attachments WHERE entity_id=?', [id]);
@@ -510,7 +494,7 @@ export async function savedOriginalRevision(profile: string, attachment: Attachm
 
 export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, input: {
   note: EntityRecord; attachment: Attachment; expectedSourceVersion: string;
-  text: string; producerId: string; producerRevision: string;
+  text: string; producer: string;
   segments?: ExtractionSegmentInput[];
   pdfCoverage?: FileRecognition["pdfCoverage"];
 }): Promise<EntityRecord> {
@@ -531,13 +515,13 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
     source_unread_files: unread.filter(i=>i!==index)};
   if (kind==="document") {
     const verified=checkedRecognitions([{uri:"",name:attachment.name,mimeType:attachment.mime}],
-      [{index:0,name:attachment.name,status:"success",text:input.text,segments:input.segments,pdfCoverage:input.pdfCoverage}]);
+      [{index:0,name:attachment.name,status:"success",text:input.text,producer:input.producer,segments:input.segments,pdfCoverage:input.pdfCoverage}]);
     const old=note.payload.source_pdf_coverage;
     payload.source_pdf_coverage=[...Array.isArray(old) ? old.filter(row=>row?.index!==index) : [],
       ...(pdfCoverageRows(verified) || []).map(row=>({...row,index}))];
   }
   return repo.reviseEntity(note.id,note.record_version,payload,"Повторное распознавание оригинала",
-    undefined,false,async (tx,entityId) => {
+    undefined,undefined,async (tx,entityId) => {
       const current = await tx.getFirstAsync<{id:string;record_status:string}>(
         "SELECT a.id,e.record_status FROM memory_attachments a "+
         "JOIN memory_entities e ON e.id=a.entity_id "+
@@ -548,9 +532,7 @@ export async function applyRecognitionCandidate(repo: SqliteMemoryRepository, in
         throw new MemoryConflictError("stale_memory_version");
       await appendExtractionInTransaction(tx,{
         attachmentId:attachment.id,
-        producerKind:kind === "audio" || input.producerId==="local-whisper"?"asr":kind==="document"?"pdf":
-          kind==="image"?(input.producerId === "android-tesseract-5-rus"?"ocr":"vision"):kind==="text"?"text":"vision",
-        producerId:input.producerId,producerRevision:input.producerRevision,
+        producerKind:producerKind(kind,input.producer),producerId:input.producer,producerRevision:"file-reading-v2",
         status:"partial",coverage:input.pdfCoverage?"partial":"unknown",segments,
       });
     });

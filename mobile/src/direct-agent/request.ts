@@ -5,7 +5,23 @@ import { chatContent, type ChatAttachment } from "./chat-attachments";
 import type { DirectAgentOptions } from "./engine";
 import { postModel, streamingAvailable } from "./stream";
 import type { Protocol } from "./stream";
-import { DEFAULT_TIMEOUTS, ModelRequestError, REASONING_TIMEOUTS, fetchWithTimeout, hostOf, httpError, providerDetail } from "./net";
+import { DEFAULT_TIMEOUTS, ModelRequestError, fetchWithTimeout, hostOf, httpError, providerDetail } from "./net";
+
+// Some models take the reply budget only as max_completion_tokens. The service
+// says so itself, and the answer is remembered until the app restarts.
+const renamedBudget = new Set<string>();
+const budgetKey = (url: string, model: unknown) => url + "|" + String(model);
+export function replyBudget(url: string, model: string, tokens: number) {
+  return renamedBudget.has(budgetKey(url, model)) ? { max_completion_tokens: tokens } : { max_tokens: tokens };
+}
+/** True when the refused request can be repeated with the other parameter. */
+export function learnReplyBudget(url: string, payload: Record<string, unknown>, error: unknown): boolean {
+  const key = budgetKey(url, payload.model);
+  if (!(error instanceof ModelRequestError) || error.status !== 400 || !payload.max_tokens ||
+      !/max_completion_tokens/.test(error.message) || renamedBudget.has(key)) return false;
+  renamedBudget.add(key);
+  return true;
+}
 
 /** One model call, never longer than its time limits.
  *
@@ -16,33 +32,35 @@ import { DEFAULT_TIMEOUTS, ModelRequestError, REASONING_TIMEOUTS, fetchWithTimeo
  * non-streaming JSON shape. */
 export async function requestModel(options: DirectAgentOptions & { onBudgetFallback?: (limit: number) => void },
   url: string, headers: Record<string, string>,
-  payload: Record<string, unknown>, protocol: Protocol, reasoning = false, photos: ChatAttachment[] = []): Promise<any> {
+  payload: Record<string, unknown>, protocol: Protocol, photos: ChatAttachment[] = []): Promise<any> {
   if (photos.length) {
     // Append only to this request. Tool outputs, replay history and diagnostics
     // must not acquire an image or its local filename.
-    const key = protocol === "responses" ? "input" : "messages";
     const content = chatContent("", photos.map((file,i) => ({...file,name:"Фото " + (i+1)})), protocol);
-    payload = {...payload, [key]: [...payload[key] as unknown[], {role:"user",content}]};
+    payload = {...payload, messages: [...payload.messages as unknown[], {role:"user",content}]};
+  }
+  const budget = Number(payload.max_tokens ?? payload.max_completion_tokens);
+  if (protocol === "chat" && budget) {
+    const { max_tokens: _a, max_completion_tokens: _b, ...rest } = payload;
+    payload = { ...rest, ...replyBudget(url, String(payload.model), budget) };
   }
   const { signal } = options;
   // Do not publish partial text before its sources pass the final check.
   let protectedNotes=Boolean(options.noteSources?.length);
-  const timeouts = options.timeouts || (reasoning ? REASONING_TIMEOUTS : DEFAULT_TIMEOUTS);
+  const timeouts = options.timeouts || DEFAULT_TIMEOUTS;
   const secrets = [options.settings.apiKey, options.settings.webSearchKey, ...Object.values(options.settings.searchKeys || {})].filter((v): v is string => Boolean(v));
   const started = Date.now();
   const host = hostOf(url);
   const streaming = Boolean(options.streamXhr || (!options.transport && streamingAvailable()));
-  options.diagnostic?.("llm.request_started", { protocol, host, model: payload.model, reasoning,
-    inputChars: JSON.stringify(payload).length, streaming, maxOutputTokens: payload.max_output_tokens || payload.max_tokens || null,
+  options.diagnostic?.("llm.request_started", { protocol, host, model: payload.model,
+    inputChars: JSON.stringify(payload).length, streaming, maxOutputTokens: budget || null,
     connectTimeoutMs: timeouts.connectMs, idleTimeoutMs: timeouts.idleMs, totalTimeoutMs: timeouts.totalMs });
   // A paused or superseded turn cannot reuse a granted operation even on
   // a transport fallback. A normal text reply may continue in the background.
   // Protected notes and past conversations are rechecked by their own readers.
-  const web = Array.isArray(payload.tools) && payload.tools.some(tool=>tool.type === "web_search");
-  const limited = photos.length > 0 || web;
+  const limited = photos.length > 0;
   function checkTransfer() {
-    if ((photos.length > 0 && options.transferAvailable?.("photo") === false) ||
-        (web && options.transferAvailable?.("web") === false))
+    if (limited && options.transferAvailable?.("photo") === false)
       throw new Error("Разрешение на передачу истекло. Повторите запрос.");
   }
   try {
@@ -104,14 +122,17 @@ export async function requestModel(options: DirectAgentOptions & { onBudgetFallb
       httpStatus: e instanceof ModelRequestError ? e.status || null : null,
       errorType: e instanceof ModelRequestError ? e.kind : (e as Error)?.name || "Error",
       aborted: signal?.aborted || false }, { error: String((e as Error)?.message || e) });
+    if (!limited && !signal?.aborted && learnReplyBudget(url, payload, e)) {
+      options.diagnostic?.("llm.budget_fallback", { protocol, host, parameter: "max_completion_tokens" });
+      return requestModel(options, url, headers, payload, protocol);
+    }
     // The provider already received the payload, even on HTTP 400. Never
     // spend a one-shot grant twice. Remember a smaller budget only this turn.
-    const budget = payload.max_output_tokens ? "max_output_tokens" : "max_tokens";
-    if (!limited && e instanceof ModelRequestError && e.status === 400 && Number(payload[budget]) > FALLBACK_REPLY_TOKENS &&
+    if (!limited && e instanceof ModelRequestError && e.status === 400 && budget > FALLBACK_REPLY_TOKENS &&
         /max_\w*tokens|output tokens|context (?:length|window)|maximum context/i.test(e.message) && !signal?.aborted) {
       options.diagnostic?.("llm.budget_fallback", { protocol, host, maxOutputTokens: FALLBACK_REPLY_TOKENS });
       options.onBudgetFallback?.(FALLBACK_REPLY_TOKENS);
-      return requestModel(options, url, headers, { ...payload, [budget]: FALLBACK_REPLY_TOKENS }, protocol, reasoning);
+      return requestModel(options, url, headers, { ...payload, max_tokens: FALLBACK_REPLY_TOKENS }, protocol);
     }
     // A provider error may echo quoted personal data even after revocation.
     if (protectedNotes && e instanceof ModelRequestError && e.status) throw httpError(e.status,host);
