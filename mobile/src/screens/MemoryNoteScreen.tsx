@@ -34,8 +34,9 @@ import { scheduleVectors } from "../media/vector-runner";
 
 import type { RootStackParams } from "../navigation";
 import { File } from "expo-file-system";
-import { attachmentsForEntity, materializeAttachment, savedOriginalRevision, applyRecognitionCandidate } from "../media/attachments";
+import { attachmentsForEntity, materializeAttachment, savedOriginalRevision, applyRecognitionCandidate, removeNoteAttachment } from "../media/attachments";
 import type { Attachment } from "../media/attachments";
+import { noteWithoutFile } from "../media/batch-recognition";
 import type { NoteAccess } from "../local-memory/repository";
 import { readFile, type FileReading } from "../media/extract";
 import { readerLabel } from "../media/producers";
@@ -68,7 +69,7 @@ export function MemoryNoteScreen() {
   const extraction = useRef<AbortController | null>(null);
   const repeatRequest = useRef(0);
   const sourceLock = useRef(0);
-  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { sourceLock.current++; extraction.current?.abort(); repeatRequest.current++; setCandidate(null); setLeaveOpen(false); setTrashTarget(null); } }); return () => { off(); extraction.current?.abort(); }; }, []);
+  useEffect(() => { const off = onLocalMemorySessionChange(unlocked => { if (!unlocked) { sourceLock.current++; extraction.current?.abort(); repeatRequest.current++; setCandidate(null); setLeaveOpen(false); setTrashTarget(null); setRemoving(null); } }); return () => { off(); extraction.current?.abort(); }; }, []);
   const repository = useRef<SqliteMemoryRepository | null>(null); const alive = useRef(true); const pending = useRef(false);
   const loadSequence = useRef(0);
   /** The text shows a cursor. Reading and editing are the same card. */
@@ -76,6 +77,8 @@ export function MemoryNoteScreen() {
   const [aiField, setAiField] = useState<"body" | "extracted" | null>(null);
   const aiOpen = aiField !== null;
   const [trashTarget, setTrashTarget] = useState<NoteSelection | null>(null);
+  /** One file waiting for the confirmation; `only`: the note is nothing but this file. */
+  const [removing, setRemoving] = useState<{ file: Attachment; version: number; only: boolean; text: "none" | "removed" | "kept" } | null>(null);
   const [trashBatch, setTrashBatch] = useState<string | null>(null);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
@@ -149,7 +152,7 @@ export function MemoryNoteScreen() {
   });
   useEffect(() => { if (leaving) navigation.goBack(); }, [leaving, navigation]);
   useEffect(() => {
-    setTrashTarget(null); setTrashBatch(null);
+    setTrashTarget(null); setRemoving(null); setTrashBatch(null);
     const sequence = ++loadSequence.current;
     const openedAtLock=sourceLock.current;
     setSelected(null); setLinkedSource(undefined);
@@ -343,12 +346,35 @@ export function MemoryNoteScreen() {
     }
   });
   const recognize = !busy && !reading && !dirty && selected?.record_status === "active" ? rerunAttachment : undefined;
+  const live = selected ? ["active", "archived"].includes(selected.record_status) : false;
+  const canRemove = Boolean(live && !busy && !reading && !dirty && !voiceActive && !attachmentDraft);
+  const askRemove = canRemove && selected ? (file: Attachment, all: Attachment[]) => setRemoving({ file, version: selected.record_version,
+    only: all.length === 1 && !text.trim() && !selected.payload.source_url, text: noteWithoutFile(selected, all, file).text }) : undefined;
+  const removeFile = () => {
+    const target = removing;
+    setRemoving(null);
+    if (!target || !selected || !profile || !canRemove || target.version !== selected.record_version || !sameView()) return;
+    void run(async db => {
+      if (target.only) {
+        const batch = await db.changeNotes("trash", [{ id: selected.id, record_version: target.version }]);
+        if (sameView()) { setLinkedSource(undefined); setTrashBatch(batch); }
+        return;
+      }
+      const updated = await removeNoteAttachment(profile, selected.id, target.version, target.file.id);
+      scheduleIndexTerms(profile); scheduleVectors(profile);
+      if (!sameView()) return;
+      const next = noteText(updated, modelKeepsTitle);
+      baseline.current = { ...baseline.current, title: updated.title || "" };
+      setCandidate(null); setLinkedSource(undefined); setBeforeAi(null);
+      setShown(next); setText(next.text); setTitle(updated.title || "");
+      setExtractedText(String(updated.payload.extracted_text || "")); setSelected(updated);
+    });
+  };
   const field = { borderWidth: 1, borderColor: t.line, borderRadius: nebulaRadii.field, backgroundColor: t.panel, minHeight: nebulaTouch.minimum, padding: nebulaSpacing.md, color: t.text, ...nebulaTypography.body };
   // Files, a link or read text keep a record meaningful without a caption.
   const textMissing = !text.trim() && !(selected && (selected.payload.source_file ||
     (!shown.titleShown && (selected.payload.source_url || extractedText.trim()))));
   const trashed = selected?.record_status === "trashed";
-  const live = selected ? ["active", "archived"].includes(selected.record_status) : false;
   const saveDisabled = busy || voiceActive || textMissing;
   const readingTitle = selected ? memoryDisplayTitle(selected) : "";
   // A persisted note owns the same provenance fields as its import draft.
@@ -436,7 +462,7 @@ export function MemoryNoteScreen() {
         </View> : null}
 
         {selected && profile && !route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading}
-          key={selected.record_version} profile={profile} entityId={selected.id} onRecognize={recognize}>{fileText}</AttachmentView> : null}
+          key={selected.record_version} profile={profile} entityId={selected.id} onRecognize={recognize} onRemove={askRemove}>{fileText}</AttachmentView> : null}
         {selected && profile && live ? <AppendNoteAttachments
           key={profile + selected.id} profile={profile} note={selected} reading={reading} disabled={working || dirty || voiceActive}
           onBusyChange={setAttachmentBusy} onDraftChange={setAttachmentDraft}
@@ -511,6 +537,14 @@ export function MemoryNoteScreen() {
           disabled={!canTrash} onPress={trashOpenedNote} />
         <NebulaAction icon="x" label="Отмена" accessibilityLabel="Оставить запись" onPress={() => setTrashTarget(null)} />
     </BottomSheet>
+    <NebulaConfirmSheet visible={Boolean(removing)} title={removing?.only ? "Убрать запись в корзину?" : "Удалить файл?"}
+      message={!removing ? "" : removing.only
+        ? `Кроме файла «${removing.file.name}», в записи ничего нет. В корзину попадёт вся запись. Восстановить её можно до очистки корзины.`
+        : `«${removing.file.name}» ${removing.text === "removed" ? "удалится навсегда вместе с прочитанным из него текстом. Остальной текст записи сохранится."
+          : removing.text === "kept" ? "удалится навсегда. Прочитанный из него текст не удалось отделить, он останется в блоке «Текст из файлов», лишнее можно стереть."
+          : "удалится навсегда. Текст записи сохранится."}`}
+      confirmLabel={removing?.only ? "Убрать в корзину" : "Удалить файл"} danger disabled={busy}
+      onCancel={() => setRemoving(null)} onConfirm={removeFile} />
     <NebulaConfirmSheet visible={leaveOpen} title="Изменения не сохранены"
       message="Изменения в записи не сохранятся. Продолжить редактирование или выйти без сохранения?"
       confirmLabel="Выйти без сохранения" cancelLabel="Продолжить редактирование" danger disabled={busy}

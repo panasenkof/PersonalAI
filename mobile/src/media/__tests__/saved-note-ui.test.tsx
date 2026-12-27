@@ -2,7 +2,7 @@ import React from "react";
 import {act,fireEvent,render,waitFor} from "@testing-library/react-native";
 import {MemoryConflictError} from "../../local-memory/types";
 import {MemoryNoteScreen} from "../../screens/MemoryNoteScreen";
-import {applyRecognitionCandidate} from "../attachments";
+import {applyRecognitionCandidate,removeNoteAttachment} from "../attachments";
 import {pendingAttachmentText} from "../saved-text";
 
 const mockNote={id:"n",record_version:1,record_status:"active",collection_id:"c",domain:"notes",
@@ -44,12 +44,12 @@ jest.mock("../../direct-agent/enrich-runner",()=>({scheduleIndexTerms:jest.fn(),
 jest.mock("../vector-runner",()=>({scheduleVectors:jest.fn()}));
 jest.mock("../saved-text",()=>({pendingAttachmentText:jest.fn()}));
 jest.mock("../AppendNoteAttachments",()=>({AppendNoteAttachments:()=>null}));
-jest.mock("../AttachmentView",()=>({AttachmentView:({reading,onRecognize,children}:any)=>{
+jest.mock("../AttachmentView",()=>({AttachmentView:({reading,onRecognize,onRemove,children}:any)=>{
   const {Text}=require("react-native");
-  return <><Text onPress={()=>onRecognize(mockFile)}>{reading?"Читаю":"Повторить"}</Text>{children}</>;
+  return <><Text onPress={()=>onRecognize(mockFile)}>{reading?"Читаю":"Повторить"}</Text>{onRemove?<Text onPress={()=>onRemove(mockFile,[mockFile])}>Удалить бронь</Text>:null}{children}</>;
 }}));
 jest.mock("../attachments",()=>({materializeAttachment:async()=>"file:///preview.txt",
-  savedOriginalRevision:async()=>"fingerprint",applyRecognitionCandidate:jest.fn()}));
+  savedOriginalRevision:async()=>"fingerprint",applyRecognitionCandidate:jest.fn(),removeNoteAttachment:jest.fn()}));
 jest.mock("../extract",()=>({readFile:(...args:Parameters<typeof mockRead>)=>mockRead(...args)}));
 
 test("X013: the comparison explains a fallback and keeping the old text writes nothing",async()=>{
@@ -336,4 +336,36 @@ test.each(["open","private note","private section"])("a repeated reading follows
     expect(applyRecognitionCandidate).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Применить новый текст")).toBeTruthy();
   } finally {Object.assign(mockNote,note);mockSection="sensitive";}
+});
+
+test("a file is deleted only after the confirmation, the card shows the note without it",async()=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  (removeNoteAttachment as jest.Mock).mockReset().mockResolvedValue({...mockNote,record_version:2,payload:{body:"Отпуск"}});
+  mockChange.mockReset();
+  const screen=render(<MemoryNoteScreen/>);
+  fireEvent.press(await screen.findByText("Удалить бронь"));
+  fireEvent.press(screen.getByLabelText("Отмена"));
+  expect(removeNoteAttachment).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByText("Удалить бронь"));
+  fireEvent.press(screen.getByLabelText("Удалить файл"));
+  await waitFor(()=>expect(removeNoteAttachment).toHaveBeenCalledWith("guest","n",1,"a"));
+  expect(await screen.findByText(/Отпуск/)).toBeTruthy();
+  expect(screen.queryByText("Не сохранено")).toBeNull();
+  expect(mockChange).not.toHaveBeenCalled();
+});
+
+test("deleting the only content of a note offers the trash for the whole note",async()=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  (removeNoteAttachment as jest.Mock).mockReset();
+  mockChange.mockReset().mockResolvedValue("notes:trash:one");
+  const {title,payload}=mockNote;
+  Object.assign(mockNote,{title:"бронь.txt",payload:{body:"",source_file:"бронь.txt"}});
+  try {
+    const screen=render(<MemoryNoteScreen/>);
+    fireEvent.press(await screen.findByText("Удалить бронь"));
+    fireEvent.press(screen.getByLabelText("Убрать в корзину"));
+    expect(await screen.findByLabelText("Восстановить запись из корзины")).toBeTruthy();
+    expect(mockChange).toHaveBeenCalledWith("trash",[{id:"n",record_version:1}]);
+    expect(removeNoteAttachment).not.toHaveBeenCalled();
+  } finally {Object.assign(mockNote,{title,payload});}
 });

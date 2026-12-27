@@ -837,6 +837,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText('Файлы · 1', { exact: true }).waitFor();
       await page.getByTestId('note-recognize').waitFor(); // Visible without opening the original.
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `note-card-${width}.png`) });
+      await page.getByLabel('Удалить recipe.pdf', {exact:true}).click();
+      await page.getByLabel('Удалить файл', {exact:true}).waitFor();
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ animations: "disabled", path: path.join(process.env.SCREENSHOT_DIR, `note-file-delete-${width}.png`) });
+      await page.getByLabel('Отмена', {exact:true}).click();
       await page.getByLabel('Открыть PDF recipe.pdf', {exact:true}).click();
       await page.getByTestId('note-recognize').scrollIntoViewIfNeeded();
       await captureAction('pdf-actions', 'Распознать');

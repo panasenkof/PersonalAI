@@ -383,3 +383,13 @@ test("X013: reading, gaps and retry follow the actual original even when names a
   fireEvent.press(await screen.findByLabelText("Распознать файл 1 билет.pdf"));
   expect(onRecognize).toHaveBeenCalledWith(unread);
 });
+
+test("each file has its own delete button that neither opens nor deletes by itself", async () => {
+  const remove = jest.fn();
+  const screen = render(<AttachmentView profile="guest" entityId="note" onRemove={remove} />);
+  fireEvent.press(await screen.findByLabelText("Удалить голос.mp3"));
+  expect(remove).toHaveBeenCalledWith(items[1], items);
+  expect(materializeAttachment).not.toHaveBeenCalled();
+  screen.rerender(<AttachmentView profile="guest" entityId="note" />);
+  expect(screen.queryByLabelText("Удалить голос.mp3")).toBeNull();
+});

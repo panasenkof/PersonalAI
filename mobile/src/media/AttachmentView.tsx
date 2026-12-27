@@ -269,7 +269,7 @@ function readingDetails(payload:Record<string,unknown>, file:Attachment) {
 }
 
 /** The files of one note, then the text read from them (`children`) with the way to read it again. */
-export function AttachmentView({ profile, entityId, payload, reading, photoAttachmentId, onRecognize, children }: { children?: React.ReactNode; payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; photoAttachmentId?: string }) {
+export function AttachmentView({ profile, entityId, payload, reading, photoAttachmentId, onRecognize, onRemove, children }: { children?: React.ReactNode; onRemove?: (attachment: Attachment, all: Attachment[]) => void; payload?:Record<string,unknown>; reading?:boolean; onRecognize?: (attachment: Attachment) => void; profile: string; entityId: string; photoAttachmentId?: string }) {
   const t = useTheme();
   const focused = useIsFocused();
   const appVisible = useApplicationVisible();
@@ -318,7 +318,7 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
     {missingPhoto ? <Text accessibilityRole="alert" style={{ color: t.err }}>Источник изменён или недоступен. Повторите поиск.</Text> : null}
     {listed.map(attachment => <OneAttachment key={attachment.id} profile={profile} attachment={attachment}
       detail={payload && !reading ? readingDetails(payload,attachment) : undefined}
-      position={position(attachment)}
+      position={position(attachment)} onRemove={onRemove && (() => onRemove(attachment, attachments))}
       expanded={visible && (openId === attachment.id || (openId === null && attachment.id === photoAttachmentId))} visible={visible}
       onToggle={() => setOpenId(id => id === attachment.id || (id === null && attachment.id === photoAttachmentId) ? "" : attachment.id)} />)}
     {hasMore ? <NebulaAction size="compact" testID="note-attachments-expand"
@@ -344,7 +344,7 @@ export function AttachmentView({ profile, entityId, payload, reading, photoAttac
   </View>;
 }
 
-function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle }: {
+function OneAttachment({ profile, attachment, detail, position, expanded, visible, onToggle, onRemove }: {
   profile: string;
   attachment: Attachment;
   detail?: string;
@@ -352,6 +352,7 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
   expanded: boolean;
   visible: boolean;
   onToggle: () => void;
+  onRemove?: () => void;
 }) {
   const t = useTheme();
   const kind: AttachmentPreviewKind = attachmentPreviewKind(attachment);
@@ -397,9 +398,10 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
 
   const action = kind === "image" ? "Открыть фото" : kind === "audio" ? "Прослушать аудио" : kind === "document" ? "Открыть PDF" : kind === "video" ? "Открыть видео" : "Открыть файл";
   return <View style={{ borderWidth: 1, borderColor: t.line, backgroundColor: t.panel, borderRadius: nebulaRadii.card }}>
+    <View style={{ flexDirection: "row", alignItems: "center" }}>
     <Pressable accessibilityRole="button" accessibilityLabel={action + " " + attachment.name}
       accessibilityState={{ expanded }} onPress={onToggle} style={({ pressed }) => ({
-        flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm, minHeight: nebulaTouch.minimum,
+        flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: nebulaSpacing.sm, minHeight: nebulaTouch.minimum,
         padding: nebulaSpacing.sm, opacity: pressed ? .8 : 1,
       })}>
       <Feather name={kind === "audio" ? "play-circle" : kind === "image" ? "image" : kind === "video" ? "video" : "file-text"}
@@ -410,6 +412,12 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
       </View>
       <Feather name={expanded ? "chevron-up" : "chevron-down"} color={t.secondary} size={20} />
     </Pressable>
+    {onRemove ? <Pressable accessibilityRole="button" accessibilityLabel={"Удалить " + (position > 0 ? "файл " + position + " " : "") + attachment.name}
+      onPress={onRemove} style={({ pressed }) => ({ width: nebulaTouch.minimum, minHeight: nebulaTouch.minimum,
+        alignItems: "center", justifyContent: "center", opacity: pressed ? .6 : 1 })}>
+      <Feather name="trash-2" color={t.muted} size={18} />
+    </Pressable> : null}
+    </View>
     {expanded ? <View style={{ paddingHorizontal: nebulaSpacing.sm, paddingBottom: nebulaSpacing.sm, gap: nebulaSpacing.sm }}>
       <Text style={{ color: t.muted, ...nebulaTypography.label }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}{reader ? " · Прочитано " + reader : ""}</Text>
       {!supported ? <Text style={{ color: t.muted }}>Оригинал сохранён в зашифрованной памяти. Встроенный просмотр этого формата пока не поддерживается.</Text> : null}

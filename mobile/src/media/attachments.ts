@@ -1,6 +1,6 @@
 import { scheduleAttachmentText } from "./saved-text";
 import { checkedRecognitions, pdfCoverageRows, unknownSegments, writeRecognition } from "./recognition-evidence";
-import { attachmentSourceIndex, replaceFileText } from "./batch-recognition";
+import { attachmentSourceIndex, noteWithoutFile, replaceFileText } from "./batch-recognition";
 import { producerKind } from "./producers";
 import * as Crypto from 'expo-crypto';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
@@ -473,6 +473,26 @@ export async function appendNoteAttachments(profile: string, entityId: string, e
     scheduleAttachmentText({profile,id:entityId,version:updated.record_version,targets,
       total:targets[0].index+targets.length},materializeAttachment);
   return updated;
+}
+
+/** Deletes one original for good, with the text read from it. Its bytes, readings
+ * and photo vector go by cascade in the same transaction as the new revision. */
+export async function removeNoteAttachment(profile: string, entityId: string, expectedVersion: number, attachmentId: string): Promise<EntityRecord> {
+  return withLocalMemoryDatabase(profile, async db => {
+    check();
+    const repo = new SqliteMemoryRepository(db), note = await repo.entity(entityId);
+    if (!note || note.domain !== 'notes') throw new Error('Запись не найдена.');
+    if (note.record_version !== expectedVersion) throw new MemoryConflictError('stale_memory_version');
+    if (!['active', 'archived'].includes(note.record_status)) throw new Error('Сначала восстановите запись из корзины.');
+    const files = await db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [entityId]);
+    const file = files.find(item => item.id === attachmentId);
+    if (!file) throw new Error('Файл не найден.');
+    return repo.reviseEntity(entityId, expectedVersion, noteWithoutFile(note, files, file).payload, 'Удалён файл',
+      undefined, undefined, async (tx, id) => {
+        check();
+        await tx.runAsync('DELETE FROM memory_attachments WHERE id=? AND entity_id=?', [attachmentId, id]);
+      });
+  });
 }
 
 /** Re-recognition reuses the existing entity writer and extraction evidence.
