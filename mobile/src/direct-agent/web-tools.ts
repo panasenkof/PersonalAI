@@ -11,7 +11,7 @@ export const SEARCH_WEB_TOOL = {
 };
 const photoSearchTool = (count: number) => ({
   name: SEARCH_WEB_TOOL.name, description: SEARCH_WEB_TOOL.description + " По словам: query, photo=null. " +
-    "По виду приложенного фото: photo — его номер, начиная с 1, query — короткое уточнение или null. Смотреть снимок для этого не нужно, разрешение на отправку приложение спросит само. " +
+    "По виду приложенного фото: photo — его номер, начиная с 1, query — короткое уточнение или null. Что это за вещь и где такая есть, ищи сначала так: смотреть снимок для этого не нужно, разрешение на отправку приложение спросит само. Просмотр и слова нужны, если важна надпись или по снимку не нашлось. " +
     "Если неясно, какое из нескольких фото искать, спроси пользователя.",
   parameters: { type: "object", properties: { query: { type: ["string", "null"] }, photo: { type: ["integer", "null"], minimum: 1, maximum: count } },
     required: ["query", "photo"], additionalProperties: false },
