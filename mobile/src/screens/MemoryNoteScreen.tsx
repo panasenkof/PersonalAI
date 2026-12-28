@@ -509,7 +509,6 @@ export function MemoryNoteScreen() {
             borderRadius:nebulaRadii.card,padding:nebulaSpacing.md,gap:nebulaSpacing.sm,backgroundColor:t.panel}}>
             <Text accessibilityRole="header" style={{color:t.text,fontWeight:"700"}}>Новый результат · {candidate.attachment.name}</Text>
             <Text style={{color:t.muted}}>Прочитано {readerLabel(candidate.producer)}</Text>
-            {candidate.speechNotice ? <Text style={{color:t.text}}>{candidate.speechNotice}</Text> : null}
             <Text style={{color:t.muted}}>Текст изменится только после применения. Ваш комментарий сохранится.</Text>
             <Text style={{color:t.secondary}}>Текущий текст</Text>
             <ScrollView nestedScrollEnabled style={{maxHeight:160}}><Text selectable style={{color:t.text}}>{extractedText}</Text></ScrollView>

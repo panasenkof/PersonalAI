@@ -52,26 +52,24 @@ jest.mock("../attachments",()=>({materializeAttachment:async()=>"file:///preview
   savedOriginalRevision:async()=>"fingerprint",applyRecognitionCandidate:jest.fn(),removeNoteAttachment:jest.fn()}));
 jest.mock("../extract",()=>({readFile:(...args:Parameters<typeof mockRead>)=>mockRead(...args)}));
 
-test("X013: the comparison explains a fallback and keeping the old text writes nothing",async()=>{
+test("X013: the comparison names the reader and keeping the old text writes nothing",async()=>{
   (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
-  const notice = "Сервис распознавания Google занят.";
   const original = {...mockFile};
   Object.assign(mockFile, {name:"recording.m4a", mime:"audio/mp4"});
   try {
-    const reading = { text:"Новый вариант", producer:"local-tinyasr", speechNotice:notice };
+    const reading = { text:"Новый вариант", producer:"local-tinyasr" };
     mockRead.mockResolvedValueOnce(reading);
     const screen=render(<MemoryNoteScreen/>);
     fireEvent.press(await screen.findByText("Повторить"));
-    expect(await screen.findByText(notice)).toBeTruthy();
-    expect(screen.getByText("Прочитано на телефоне, TinyASR")).toBeTruthy();
+    expect(await screen.findByText("Прочитано на телефоне, TinyASR")).toBeTruthy();
     fireEvent.press(screen.getByLabelText("Оставить текущий текст"));
-    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.queryByText("Прочитано на телефоне, TinyASR")).toBeNull();
     expect(applyRecognitionCandidate).not.toHaveBeenCalled();
     expect(mockRevise).not.toHaveBeenCalled();
     mockRead.mockResolvedValueOnce({ text:"Повтор удался", producer:"mlkit-genai-speech" });
     fireEvent.press(screen.getByText("Повторить"));
     expect(await screen.findByText("Прочитано на телефоне, Google")).toBeTruthy();
-    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.queryByText("Прочитано на телефоне, TinyASR")).toBeNull();
   } finally { Object.assign(mockFile, original); }
 });
 

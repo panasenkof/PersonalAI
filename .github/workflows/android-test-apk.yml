@@ -386,6 +386,9 @@ jobs:
           - Upgrade without uninstalling: keep the same signing certificate and package ID.
           - Test build only. Validate encrypted memory backup/restore on real devices.
 
+          License: GNU GPL v3 or later. Source code and build scripts of this APK:
+          https://github.com/${{ github.repository }}/tree/${TARGET_SHA}
+
           Setup: docs/RELEASE_APK.md · Device QA: docs/DEVICE_QA.md
           EOF
           if [ "${TDLIB_EXPLICIT_STAGE:-}" = "true" ]; then

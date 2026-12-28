@@ -347,7 +347,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText("Дополнительные слова для поиска",{exact:true}).waitFor();
       await page.getByLabel("Загрузки для работы офлайн",{exact:true}).click();
       await page.getByText("Поиск по фото",{exact:true}).waitFor();
-      assert.equal(await page.getByText("Речь, Google",{exact:true}).count(),1);
+      assert.equal(await page.getByText("Речь, TinyASR",{exact:true}).count(),1);
       if(process.env.SCREENSHOT_DIR)await page.screenshot({animations:"disabled",path:path.join(process.env.SCREENSHOT_DIR,`offline-models-${width}.png`)});
       await page.getByLabel(/, back/i).last().click();
       await captureAction("memory-access","Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com");

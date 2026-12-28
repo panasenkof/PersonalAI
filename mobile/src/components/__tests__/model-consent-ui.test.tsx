@@ -17,12 +17,12 @@ jest.mock("../../media/vector-runner", () => ({
 }));
 
 const model = (id: string, title: string, patch = {}) =>
-  ({ id, title, purpose: "Зачем", approxMb: 10, removable: true, state: "absent", percent: 0, error: "", ...patch });
+  ({ id, title, purpose: "Зачем", approxMb: 10, state: "absent", percent: 0, error: "", ...patch });
 beforeEach(() => {
   jest.clearAllMocks();
   (useOfflineQueue as jest.Mock).mockReturnValue([]);
   (useOfflineModels as jest.Mock).mockReturnValue([
-    model("text", "Текст на фото"), model("speech", "Речь, Google", { approxMb: undefined, removable: false }),
+    model("text", "Текст на фото"), model("tinyasr", "Речь, TinyASR"),
     model("photos", "Поиск по фото", { approxMb: 388 }),
   ]);
 });
@@ -30,7 +30,7 @@ beforeEach(() => {
 test("nothing is downloaded until the owner ticks models and presses the one button that names the size", () => {
   const ui = render(<OfflineModels />);
   expect(ui.queryByText(/^Скачать/)).toBeNull();
-  expect(ui.getByText("Зачем · загрузит система Android")).toBeTruthy();
+  expect(ui.getAllByText("Зачем · 10 МБ")).toHaveLength(2);
   fireEvent.press(ui.getByLabelText("Текст на фото"));
   fireEvent.press(ui.getByLabelText("Поиск по фото"));
   expect(downloadOffline).not.toHaveBeenCalled();
@@ -52,9 +52,9 @@ test("a running download can be stopped and blocks new choices", () => {
   expect(cancelOffline).toHaveBeenCalledTimes(1);
 });
 
-test("deleting is confirmed by name, a system model has no delete button", () => {
+test("deleting is confirmed by name", () => {
   (useOfflineModels as jest.Mock).mockReturnValue([
-    model("speech", "Речь, Google", { state: "ready", removable: false }), model("photos", "Поиск по фото", { state: "ready" })]);
+    model("tinyasr", "Речь, TinyASR"), model("photos", "Поиск по фото", { state: "ready" })]);
   const ui = render(<OfflineModels />);
   expect(ui.getByText("Скачано · готовлю фото, осталось 3")).toBeTruthy();
   expect(ui.getAllByText("Удалить")).toHaveLength(1);

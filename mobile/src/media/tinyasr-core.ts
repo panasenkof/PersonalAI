@@ -8,27 +8,6 @@ export const TINYASR_RATE = 16000;
 export const DICTATION_PAUSE_MS = 1000;
 export const TINYASR_FILE_CHUNK_SECONDS = 25;
 export const MAX_TINYASR_FILE_SECONDS = 20 * 60;
-/** Bound each native transfer. Return *exact*
- * nonoverlapping 16 kHz sample intervals: no missing tail and no invented
- * source timestamps. Very short trailing audio joins the preceding chunk.
- * Files beyond the bounded decoded-memory budget fail explicitly.
- */
-export function tinyasrFileChunks(sampleCount: number): Array<{ start: number; end: number }> {
-  if (!Number.isSafeInteger(sampleCount) || sampleCount < 0) throw new Error("invalid_tinyasr_sample_count");
-  if (sampleCount > MAX_TINYASR_FILE_SECONDS * TINYASR_RATE) {
-    throw new Error("Локальное распознавание поддерживает записи до 20 минут. Длинную запись разделите на файлы; ни одна часть не будет обрезана автоматически.");
-  }
-  const size = TINYASR_FILE_CHUNK_SECONDS * TINYASR_RATE;
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (let start = 0; start < sampleCount;) {
-    let end = Math.min(sampleCount, start + size);
-    if (sampleCount - end > 0 && sampleCount - end < TINYASR_RATE) end = sampleCount;
-    ranges.push({ start, end });
-    start = end;
-  }
-  return ranges;
-}
-
 
 export function tinyasrSupported(os: string, version: string | number): boolean {
   return os === "android" && Number(version) >= 26;

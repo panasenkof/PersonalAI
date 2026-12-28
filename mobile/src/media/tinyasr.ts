@@ -3,8 +3,9 @@ import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { useSyncExternalStore } from "react";
 import { nativeSpeech, createTinyASRSpeechToText } from "./tinyasr-native";
-import { TINYASR_RATE, MAX_TINYASR_FILE_SECONDS, isTinyASRId, joinTranscript, resampleTo16k, tinyasrFileChunks, tinyasrErrorMessage, tinyasrSupported } from "./tinyasr-core";
+import { TINYASR_RATE, TINYASR_FILE_CHUNK_SECONDS, MAX_TINYASR_FILE_SECONDS, isTinyASRId, joinTranscript, resampleTo16k, tinyasrErrorMessage, tinyasrSupported } from "./tinyasr-core";
 import type { TinyASRId } from "./tinyasr-core";
+import { speechParts } from "./speech-wav";
 
 /** On-device dictation: the model is downloaded once, only when the user asks,
  * and speech never leaves the phone. */
@@ -250,7 +251,7 @@ export async function transcribeAudioFile(uri: string, signal?: AbortSignal): Pr
       String((e as Error)?.message || e).slice(0, 180));
   }
   if (signal?.aborted) throw new Error("Разбор файла остановлен");
-  const windows = tinyasrFileChunks(samples.length);
+  const windows = speechParts(samples, TINYASR_FILE_CHUNK_SECONDS);
   const stop = () => model.transcribeStop();
   signal?.addEventListener("abort", stop, { once: true });
   try {
@@ -258,9 +259,8 @@ export async function transcribeAudioFile(uri: string, signal?: AbortSignal): Pr
     let chars = 0;
     for (let i = 0; i < windows.length; i++) {
       if (signal?.aborted) throw new Error("Разбор файла остановлен");
-      const { start, end } = windows[i];
       let text: string;
-      try { text = (await model.transcribe(samples.subarray(start, end), { language: "ru" })).trim(); }
+      try { text = (await model.transcribe(windows[i], { language: "ru" })).trim(); }
       catch (e) {
         if (signal?.aborted) throw new Error("Разбор файла остановлен");
         throw new Error("Не удалось распознать часть " + (i + 1) + " из " + windows.length +

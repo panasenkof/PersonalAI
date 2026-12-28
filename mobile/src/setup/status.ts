@@ -1,4 +1,3 @@
-import {getGoogleSpeechStatus} from "../media/google-speech";
 import {Platform} from "react-native";
 import {ExpoSpeechRecognitionModule as Speech} from "expo-speech-recognition";
 import {loadDirectConnections,searchKeyOf,anonymousLocalAllowed,type DirectConnection} from "../direct-agent/settings";
@@ -49,7 +48,7 @@ export function localSearch(){
   return v.total>0?status("verified","Поиск готов"):status("unknown","Модель установлена · Охват неизвестен");
 }
 function offlineState(){
-  const ready=[getRussianOcrStatus().ready,getGoogleSpeechStatus().state==="ready"||getTinyASRStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
+  const ready=[getRussianOcrStatus().ready,getTinyASRStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
     .filter(Boolean).length;
   return ready?status(ready===4?"verified":"partial","Скачано "+ready+" из 4"):status("needsPrerequisite","Ничего не скачано");
 }

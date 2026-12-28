@@ -4,7 +4,6 @@ import {useTinyASRStatus} from "../media/tinyasr";
 import {useVisionModelStatus} from "../media/vision-model-manager";
 import {useVoiceEngine} from "../media/voice-engine";
 import {useVectorState} from "../media/vector-runner";
-import {useGoogleSpeechStatus} from "../media/google-speech";
 import {useRussianOcrStatus} from "../media/russian-ocr";
 import {usePhotoIndexState} from "../media/photo-index-runner";
 import {readSetup} from "./status";
@@ -12,7 +11,7 @@ import {useLocalRead} from "./useLocalRead";
 
 export function useSetup(){
   const result=useLocalRead(readSetup);
-  const model=useEmbedderStatus(),voice=useVoiceEngine(),photos=useVisionModelStatus(),tinyasr=useTinyASRStatus(),vectors=useVectorState(),ocr=useRussianOcrStatus(),photoIndex=usePhotoIndexState(),google=useGoogleSpeechStatus();
-  useEffect(result.refresh,[model.state,voice.preference,voice.loaded,photos.loaded,photos.busy,tinyasr.state,vectors.running,ocr.ready,google.state,photoIndex.running]);
+  const model=useEmbedderStatus(),voice=useVoiceEngine(),photos=useVisionModelStatus(),tinyasr=useTinyASRStatus(),vectors=useVectorState(),ocr=useRussianOcrStatus(),photoIndex=usePhotoIndexState();
+  useEffect(result.refresh,[model.state,voice.preference,voice.loaded,photos.loaded,photos.busy,tinyasr.state,vectors.running,ocr.ready,photoIndex.running]);
   return result;
 }

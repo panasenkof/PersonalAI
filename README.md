@@ -54,7 +54,9 @@ npx expo start                       # только интерфейс; памя
 
 ## Лицензия
 
-MIT, см. [LICENSE](LICENSE).
+© 2026 Panasenkof. [GNU GPL версии 3 или новее](LICENSE), без каких-либо гарантий. Версии до перехода на TinyASR выпущены под MIT.
+
+В публикуемую APK нельзя включать закрытые библиотеки, например Google ML Kit и Play Services. Это проверяет [check-apk-jni.py](mobile/scripts/check-apk-jni.py). К каждому релизу прилагается ссылка на исходный код его сборки.
 
 ### TinyASR на Android
 
@@ -62,4 +64,4 @@ MIT, см. [LICENSE](LICENSE).
 
 Для нативной сборки нужны Bash, Git с поддержкой частичного клонирования, Rust stable через rustup и Android NDK с CMake. Первая сборка получает [исходники TinyASR](https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b) и стандартную библиотеку Rust для целевой архитектуры. К исходникам применяется [небольшая правка PersAI](mobile/modules/persai-voice/android/tinyasr-quiet.patch) от 28.12.2026: она сообщает длительность тишины. [Языковой пакет](https://huggingface.co/TelegramMessenger/TinyASR/tree/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models) не включается в APK.
 
-TinyASR и веса распространяются по GPL-3.0-or-later. При распространении сборки с этим компонентом учитывайте [условия авторов](https://github.com/dkaraush/tinyasr#license) и предоставляйте соответствующий исходный код. [Silero VAD](https://github.com/snakers4/silero-vad) использует лицензию MIT.
+TinyASR и веса распространяются по GPL-3.0-or-later. [Silero VAD](https://github.com/snakers4/silero-vad) использует лицензию MIT.

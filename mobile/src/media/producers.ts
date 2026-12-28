@@ -6,6 +6,7 @@ export const SOURCE_TEXT = "source-text";
 export const PDF_TEXT = "android-pdf-text";
 export const TESSERACT = "android-tesseract-5-rus";
 export const TINYASR = "local-tinyasr";
+/** Only in records of builds 904 to 909. */
 export const GOOGLE_SPEECH = "mlkit-genai-speech";
 export const serviceProducer = (baseUrl: string) => "service:" + new URL(baseUrl).host.toLowerCase();
 const SERVICE = /^service:[a-z0-9.:[\]-]{1,100}$/;

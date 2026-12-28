@@ -1,4 +1,4 @@
-import { joinTranscript, resampleTo16k, tinyasrErrorMessage, tinyasrSupported, TINYASR_CHOICES, tinyasrFileChunks, TINYASR_RATE, MAX_TINYASR_FILE_SECONDS } from "../tinyasr-core";
+import { joinTranscript, resampleTo16k, tinyasrErrorMessage, tinyasrSupported, TINYASR_CHOICES } from "../tinyasr-core";
 
 test("Russian pack only", () => {
   expect(TINYASR_CHOICES.map(c => c.id)).toEqual(["en-ru-uk"]);
@@ -27,23 +27,4 @@ test("errors name the stage, the reason and the code", () => {
   expect(tinyasrErrorMessage(new Error("ENOSPC: no space left"), "download")).toContain("не хватает места");
   expect(tinyasrErrorMessage(Object.assign(new Error("busy"), { code: "RESOURCE_BUSY" }), "recognize")).toContain("Код: «RESOURCE_BUSY: busy»");
   expect(tinyasrErrorMessage(new Error("failed to allocate memory"), "load")).toContain("не хватает памяти");
-});
-
-test("F2a: chunk boundaries cover all audio exactly once without a lost tail", () => {
-  const samples = 52 * TINYASR_RATE + 5;
-  expect(tinyasrFileChunks(samples)).toEqual([
-    { start: 0, end: 25 * TINYASR_RATE },
-    { start: 25 * TINYASR_RATE, end: 50 * TINYASR_RATE },
-    { start: 50 * TINYASR_RATE, end: samples },
-  ]);
-  const shortTail = 25 * TINYASR_RATE + 123;
-  expect(tinyasrFileChunks(shortTail)).toEqual([{ start: 0, end: shortTail }]);
-  expect(tinyasrFileChunks(0)).toEqual([]);
-  expect(tinyasrFileChunks(MAX_TINYASR_FILE_SECONDS * TINYASR_RATE).at(-1)?.end)
-    .toBe(MAX_TINYASR_FILE_SECONDS * TINYASR_RATE);
-});
-test("F2a: refuse oversized or invalid waveform lengths without truncating samples", () => {
-  expect(() => tinyasrFileChunks(MAX_TINYASR_FILE_SECONDS * TINYASR_RATE + 1)).toThrow("20 минут");
-  expect(() => tinyasrFileChunks(-1)).toThrow("invalid_tinyasr_sample_count");
-  expect(() => tinyasrFileChunks(NaN)).toThrow("invalid_tinyasr_sample_count");
 });

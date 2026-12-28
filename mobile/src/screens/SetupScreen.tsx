@@ -22,6 +22,9 @@ import type {SetupFacts} from "../setup/status";
 import type {RootStackParams} from "../navigation";
 import {useTheme} from "../theme";
 
+// The licence asks for the source of this very build.
+const buildSha=Constants.expoConfig?.extra?.buildSha;
+const SOURCE_URL="https://github.com/panasenkof/PersonalAI"+(buildSha?"/tree/"+buildSha:"");
 const examples=[
   "Запомни, что запасные ключи лежат в верхнем ящике.",
   "Что ты помнишь о моих планах на отпуск?",
@@ -200,6 +203,8 @@ export function SetupScreen(){
       <Copy>Версия {Constants.expoConfig?.version||"неизвестна"} · Сборка {Constants.expoConfig?.android?.versionCode??"неизвестна"}</Copy>
       <Copy>Личный помощник для работы с записями, файлами и диалогами.</Copy>
       <Link label="Помощь и примеры" onPress={()=>openSetup(n,"help")}/>
+      <Copy>© 2026 Panasenkof. Свободная программа по лицензии GNU GPL версии 3 или новее, без каких-либо гарантий. Её можно изменять и распространять на условиях этой лицензии.</Copy>
+      <Link label="Исходный код и лицензия" onPress={()=>void Linking.openURL(SOURCE_URL).catch(()=>undefined)}/>
     </Card>}
   </ScrollView>;
 }
