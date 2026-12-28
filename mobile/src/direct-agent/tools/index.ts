@@ -161,9 +161,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function withCitations(answer:string) {
     if(!answer.includes("[[N"))return answer;
     const bound=bindNoteCitations(answer,articleCoverage.report(memory.citations,"cited_note_reads"));
-    if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
-      return "Не удалось проверить ссылку на прочитанный фрагмент.";
     citedReport=bound.report;
+    // One wrong reference is not a reason to lose the whole answer.
     return bound.text;
   }
   function verifiedText(raw:string):string | undefined {

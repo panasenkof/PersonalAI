@@ -1892,7 +1892,7 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
   }finally{store.dispose();}
 });
 
-test.each(connections)("GAP-4 %s: report actual extraction coverage, never replay a false page claim or an unread range",async(provider,baseUrl,model)=>{
+test.each(connections)("GAP-4 %s: report actual extraction coverage, never replay a false page claim, mark an unread range",async(provider,baseUrl,model)=>{
   const ref={id:"doc-loc",version:2},content="Начало дневника";
   const bad="Я прочитал все восемнадцать страниц";
   const {store,transport,records}=fixture([
@@ -1922,12 +1922,13 @@ test.each(connections)("GAP-4 %s: report actual extraction coverage, never repla
     expect(first.text).toContain("9–18");
     expect(first.articleReadReport?.entries[0]).toMatchObject(ref);
     const second=await ask("Сколько в нём заявок?");
-    expect(second.text).toContain("проверить");
+    // The owner chose to keep the answer. The false reference is marked and opens nothing.
+    expect(second.text).toBe("Указано 974 заявки 〔источник не проверен〕");
     expect(second.articleReadReport).toBeUndefined();
     await ask("А этот ответ?");
     const all=JSON.stringify([updates,[...records.values()],transport.mock.calls]);
     expect(all).not.toContain(bad);
-    expect(all).not.toContain("974 заявки");
+    expect(all).not.toMatch(/974 заявки(?! (〔источник не проверен〕|\[\[N1))/);
     expect(transport).toHaveBeenCalledTimes(5);
   }finally{store.dispose();}
 });

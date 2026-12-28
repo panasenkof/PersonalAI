@@ -54,16 +54,18 @@ export function bindNoteCitations(answer:string,source?:ChatArticleReadReport):
   {text:string;report?:ChatArticleReadReport} {
   const entries:ChatArticleReadReport["entries"]=[];
   const mixed=answer.includes("[[S");
+  const unverified="〔источник не проверен〕";
   const text=answer.replace(/\[\[N(\d{1,4}):(\d{1,9})-(\d{1,9})\]\]/g,(_,n,a,b)=>{
     const pointer={index:Number(n),startChar:Number(a),endChar:Number(b)};
     const row=source?.entries[pointer.index-1];
     const ref=resolveArticleCitation(source,pointer);
     if(!row || mixed || !ref || pointer.endChar-pointer.startChar>6000)
-      return "〔источник не проверен〕";
+      return unverified;
     let selectedIndex=entries.findIndex(e=>e.id===row.id);
     if(selectedIndex<0)selectedIndex=entries.push({...row,selectedIndex:entries.length})-1;
     return "[[S"+(selectedIndex+1)+":"+pointer.startChar+"-"+pointer.endChar+"]]";
-  });
+  // A label without exact positions is not a reference either.
+  }).replace(/\[\[N\d[^\]\n]*\]\]/g,unverified);
   return entries.length ? {text,report:{kind:"cited_note_reads",selectedCount:entries.length,entries}} : {text};
 }
 

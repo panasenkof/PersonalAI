@@ -641,7 +641,10 @@ test("X009: transfer a forecast as written, recheck its citation and reject a fa
   const content=first.finalReply("1. За два месяца 7600 ₽ [[N1:0-6]]")!;
   const saved=first.finish();
   expect(content).toBe("1. За два месяца 7600 ₽ [[S1:0-6]]");
-  expect(first.finalReply("Цена [[N1:0-9]]")).toContain("Не удалось проверить ссылку");
+  // A wrong reference loses only itself, never the answer or the right one.
+  for(const wrong of ["[[N1:0-9]]","[[N1]]","[[N7:0-2]]"])
+    expect(first.finalReply("Цена "+wrong+". Тариф 3800 ₽ [[N1:0-6]]"))
+      .toBe("Цена 〔источник не проверен〕. Тариф 3800 ₽ [[S1:0-6]]");
   const read=jest.fn(async()=>({id:"0",revision:1,title:"Тариф",content:source,offset:0,
     totalChars:6,hasMore:false,evidence:{recordId:"0",recordVersion:1,startChar:0,endChar:6,
       coverage:"complete" as const,originalPage:null,originalTime:null}}));
