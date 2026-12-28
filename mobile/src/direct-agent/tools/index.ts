@@ -198,7 +198,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       repair="used";
     }
     const privateScope=!options.skipLocalMemory;
-    if(privateScope) correction+=turnStatus(budget,facts(),offered.includes(proposals.draft))+memory.readCoverage();
+    if(privateScope) correction+=turnStatus(budget,facts(),offered.includes(proposals.draft),offered.includes(edits.spec))+memory.readCoverage();
     // On the closing request, the last data may be an unsuccessful lookup
     // or an unrelated lead. Re-state the actual task at user priority, never
     // in the system prompt. No new turn, attachment, or public web payload.

@@ -1,5 +1,5 @@
 import type { NoteCorrection } from "../local-memory/repository/entities";
-import { MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../local-memory/note-limits";
+import { MAX_ADDITION_CHARS, MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_BODY_CHARS, MAX_NOTE_TITLE_CHARS } from "../local-memory/note-limits";
 import { noteReadOrigin } from "./article-read-coverage";
 import type { ChatRow } from "./conversations";
 import type { NoteSource } from "../local-memory/types";
@@ -8,9 +8,9 @@ import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-me
 import { standardCollectionIds } from "../local-memory/sections";
 
 type Passage=Extract<NoteCorrection,{original:string}>;
-type Change=Passage|Extract<NoteCorrection,{title:unknown}>|Extract<NoteCorrection,{alias:string}>;
-/** passage, newTitle and newName (one more name of a person) are independent. Coordinates come from the host. */
-export type CorrectionRequest={id:string;version:number;newTitle?:string;newName?:string;
+type Change=Passage|Extract<NoteCorrection,{addition:string}>|Extract<NoteCorrection,{title:unknown}>|Extract<NoteCorrection,{alias:string}>;
+/** passage or addition (new text for the end), newTitle and newName (one more name of a person) are independent. Coordinates come from the host. */
+export type CorrectionRequest={id:string;version:number;newTitle?:string;newName?:string;addition?:string;
   passage?:Pick<Passage,"startChar"|"endChar"|"original"|"replacement">};
 export type CorrectionProposal={transition?:true;title:string;change:Change;sources:readonly NoteSource[]};
 export type CorrectionRejection="quote_repeated"|"nothing_changed"|"no_title"|"not_a_person"|"name_taken"|"not_editable";
@@ -31,9 +31,10 @@ const clean=(value:unknown,limit:number)=>typeof value==="string" && !!value.tri
 export async function inspectCorrection(repo:SqliteMemoryRepository,request:CorrectionRequest,
   sources:readonly NoteSource[]):Promise<CorrectionProposal|{rejected:CorrectionRejection}>{
   const refuse=(rejected:CorrectionRejection)=>({rejected});
-  const {id,version,passage}=request;
+  const {id,version,passage,addition}=request;
   if(!sources.some(s=>s.id===id && s.version===version && !s.segment) ||
-     (!passage && request.newTitle===undefined && request.newName===undefined) ||
+     (passage && addition!==undefined) ||
+     (!passage && addition===undefined && request.newTitle===undefined && request.newName===undefined) ||
      !await repo.noteSourcesCurrent([{id,version}]))return refuse("not_editable");
   const note=await repo.entity(id);
   if(!note || note.record_version!==version || note.domain!=="notes" || note.record_status!=="active" ||
@@ -72,6 +73,11 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
     if(body.indexOf(original)!==body.lastIndexOf(original))return refuse("quote_repeated");
     change={...base,original,replacement,startChar,endChar,...title,...name,
       left:body.slice(Math.max(0,startChar-24),startChar),right:body.slice(endChar,endChar+24)};
+  }else if(addition!==undefined){
+    // Line breaks are allowed here. The other hidden characters are not.
+    if(!clean(addition.replace(/\n/g," "),MAX_ADDITION_CHARS) || addition!==addition.trim() ||
+       body.length+1+addition.length>MAX_NOTE_BODY_CHARS)return refuse("not_editable");
+    change={...base,addition,...title,...name};
   }else if(title.title)change={...base,title:title.title,...name};
   else if(name.alias)change={...base,alias:name.alias};
   else return refuse("nothing_changed");
