@@ -17,7 +17,7 @@ jobs:
     name: One-request HTTPS + key + model check (no npm or APK)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_llm == true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 3
     env:
       PERSAI_EVAL_MANUAL_TRIGGER: ${{ github.event_name }}
       PERSAI_EVAL_LIVE_LLM_APPROVED: ${{ inputs.live_llm }}
@@ -26,7 +26,5 @@ jobs:
       PERSAI_EVAL_LLM_MODEL: ${{ vars.PERSAI_EVAL_LLM_MODEL }}
     steps:
       - uses: actions/checkout@v4
-      - name: Image search check, 20 paid requests (approved by the owner)
-        run: |
-          python3 -m pip install -q pillow
-          python3 mobile/eval/photo-items/check.py
+      - name: Verify real provider access and one short answer
+        run: node mobile/scripts/check-llm-access.cjs
