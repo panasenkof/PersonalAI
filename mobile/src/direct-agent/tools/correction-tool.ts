@@ -2,8 +2,12 @@ import { noteReadOrigin, type NoteReadOrigin } from "../article-read-coverage";
 import type { DirectAgentOptions } from "../engine";
 import type { MemorySnippet } from "../memory";
 import { MAX_ADDITION_CHARS, MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../../local-memory/note-limits";
-import { MAX_CORRECTIONS, type CorrectionProposal, type CorrectionRejection, type CorrectionRequest } from "../note-correction";
+import type { CorrectionProposal, CorrectionRejection, CorrectionRequest } from "../note-correction";
 import type { ToolSpec, TurnState } from "./types";
+
+// Each card needs a separate review and recheck. Keep the tested five-card
+// workflow until device trials (openspec/changes/fix-memory-gaps/review-915.md).
+const MAX_CORRECTION_CARDS=5;
 
 export const CORRECT_NOTE = "propose_note_correction";
 type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found";
@@ -76,12 +80,12 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   const spec:ToolSpec={
     effect:"proposal",
     definition:{name:CORRECT_NOTE,
-      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTIONS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
+      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTION_CARDS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
-    availability:()=>delivered && proposals.length<MAX_CORRECTIONS
+    availability:()=>delivered && proposals.length<MAX_CORRECTION_CARDS
       ? "available" : "unavailable",
-    unavailable:()=>proposals.length<MAX_CORRECTIONS ? {error:"tool_not_allowed"} : {error:"correction_limit",
-      hint:"В одном ответе до "+MAX_CORRECTIONS+" карточек правки. Назови пользователю оставшиеся записи и предложи продолжить следующим сообщением."},
+    unavailable:()=>proposals.length<MAX_CORRECTION_CARDS ? {error:"tool_not_allowed"} : {error:"correction_limit",
+      hint:"В одном ответе до "+MAX_CORRECTION_CARDS+" карточек правки. Назови пользователю оставшиеся записи и предложи продолжить следующим сообщением."},
     async execute(args) {
       const fail=(reason:RejectReason)=>({error:"unverified_correction",reason,hint:HINTS[reason]});
       const {id,version,kind}=args;

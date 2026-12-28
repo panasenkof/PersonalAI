@@ -2216,6 +2216,30 @@ test("five cards in one answer, a sixth note waits for the next message",async()
   }finally{await f.close();}
 });
 
+test("SAVE-05: reopen a snapshot from a larger batch and undo the sixth edit independently",async()=>{
+  const items=Array.from({length:6},(_,i)=>({title:"Склад "+i,body:"Аренда 700."}));
+  const f=await severalNotes(connections[0][0],items,()=>[]);
+  const reopened=new DirectChatStore("guest",f.repo,f.runner);
+  try{
+    const receipts=[];
+    for(const ref of f.refs){
+      const {collection_id:collectionId}=await f.notes.entity(ref.id);
+      const saved=await f.notes.correctNote({...ref,collectionId,addition:"Оплачено."},()=>true);
+      receipts.push({id:ref.id,collectionId,version:saved.record_version,undoRevision:saved.revisionId});
+    }
+    const chat=f.store.getSnapshot().conversations[0];
+    const row={id:"reply",role:"assistant",text:"Правки",correctionReceipts:[...receipts,null]};
+    const restored=parseConversation(JSON.stringify({...chat,rows:[row]}))!;
+    expect(restored.rows[0].correctionReceipts).toEqual(receipts);
+    f.records.set(chat.id,restored);
+    await reopened.initialize();
+    const live=()=>reopened.getSnapshot().conversations[0].rows[0].correctionReceipts!;
+    await reopened.undoProposal(row.id,live()[5]);
+    expect(live().map(r=>!!r.undone)).toEqual([false,false,false,false,false,true]);
+    expect(await f.bodies()).toEqual(items.map((r,i)=>i===5?r.body:r.body+"\nОплачено."));
+  }finally{reopened.dispose();await f.close();}
+});
+
 test.each([
   {source_ref:"device-import",body:"Обед в кафе.",text:"ИТОГО 1 249 3",wrong:"1 249 3",add:"Верный итог 1 240 ₽."},
   {source_ref:"telegram-saved",body:"",text:"Счётчик 0451 кВт",wrong:"0451",add:"Верное показание 0457."},

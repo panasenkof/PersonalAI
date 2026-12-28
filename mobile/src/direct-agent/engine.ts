@@ -63,6 +63,8 @@ export type DirectAgentOptions = {
   /** Undefined result until a count or page (including an empty one) is used. */
   verifyCatalog?: ()=>Promise<void>|undefined;
   noteSources?: ChatNoteSource[];
+  /** Checked background references, separate from the model's H numbers. */
+  historyDependencies?: HistorySource[];
   attachments?: ChatAttachment[];
   /** Restricted imports and document synthesis skip personal-memory prefetch. */
   skipLocalMemory?: boolean;
@@ -161,7 +163,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   const attachments = checkedChatAttachments(options.attachments);
   if (!prompt && !attachments.length && !options.localPhotoCount) throw new Error("Введите вопрос");
   if (prompt.length > MAX_USER_PROMPT_CHARS) throw new Error("Сообщение слишком длинное. Разделите текст на части.");
-  options = { ...options, prompt, attachments, noteSources:undefined };
+  options = { ...options, prompt, attachments, noteSources:undefined, historyDependencies:undefined };
   // Only reintroduce a dependent answer after checking every underlying
   // record. Preserve independent messages even if an old source is gone.
   let removedByHistoryCheck=0;

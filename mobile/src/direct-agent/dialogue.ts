@@ -35,13 +35,13 @@ export function visibleMessageText(row:ChatRow) {
     ? visiblePhotoRequest(row.text) : row.text;
 }
 
-/** An unannotated utterance can be reused as is. An answer based on notes needs
- * their recorded versions: the caller rechecks them before every transfer.
- * Any other derived or unknown provenance stays local. */
-export function plainHistoryMessage(row:ChatRow,notes?:readonly ChatNoteSource[]) {
+/** Only text with known, verifiable sources may enter the local candidate set.
+ * The caller checks their versions and permissions before every transfer. */
+export function plainHistoryMessage(row:ChatRow,notes?:readonly ChatNoteSource[],fromHistory=false) {
   const fromNotes=row.role==="assistant" && !!notes?.length;
   return (row.role==="user" || row.role==="assistant") && Object.keys(row).every(key=>
     key==="id" || key==="role" || key==="text" ||
+    (fromHistory && (key==="historySources" || key==="historyCitations")) ||
     (fromNotes && (key==="noteSources" || key==="articleReadReport" || key==="listing" ||
       (key==="memory" && Array.isArray(row.memory) && row.memory.every(m=>m && !m.photo)))) ||
     (key==="sentAt" && isRecordedInstant(row.sentAt ?? "")) ||

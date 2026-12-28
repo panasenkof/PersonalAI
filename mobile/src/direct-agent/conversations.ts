@@ -6,7 +6,7 @@ import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
-import { MAX_CORRECTIONS, validCorrectionReceipt, type CorrectionProposal, type CorrectionReceipt } from "./note-correction";
+import { validCorrectionReceipt, type CorrectionProposal, type CorrectionReceipt } from "./note-correction";
 import type { NoteProposal } from "./memory";
 import { parseTaskState } from "./task-state";
 import type { TaskState } from "./task-state";
@@ -123,8 +123,8 @@ export type HistorySource = {
   originRowId?:string;
 };
 export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true; startChar?:number;
-  /** Notes behind an old answer. For the host's check only, never sent to a model. */
-  noteSources?:ChatNoteSource[]};
+  /** Local checks behind an old answer. Never sent to a model. */
+  noteSources?:ChatNoteSource[]; historySources?:HistorySource[]};
 /** An old answer that must not be sent. Its text only decides whether it matches a search. */
 export type WithheldReply = {conversationId:string; text:string};
 export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean; withheld?:WithheldReply[]};
@@ -286,7 +286,8 @@ export function parseConversation(json: string): SavedConversation | null {
     // Earlier versions kept the only receipt under correctionReceipt.
     const correctionReceipts:CorrectionReceipt[]=r.role==="assistant"
       ? (Array.isArray(r.correctionReceipts)?r.correctionReceipts:[r.correctionReceipt])
-        .filter(validCorrectionReceipt).slice(0,MAX_CORRECTIONS).map((x:CorrectionReceipt)=>({...x})) : [];
+        // A saved edit has its own undo right, independent of today's proposal limit.
+        .filter(validCorrectionReceipt).map((x:CorrectionReceipt)=>({...x})) : [];
     const listing=r.role==="assistant" ? parseListing(r.listing) : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       ...(listing ? {listing} : {}),
@@ -378,7 +379,15 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     // direct dependencies of the excerpt.
     const notes=row.role==="assistant" && "noteSources" in row
       ? parseNoteSources(row.noteSources).map(({originRowId:_origin,...note})=>note) : undefined;
-    if (!plainHistoryMessage(row,notes)) {
+    // Validate the entire saved list. A damaged reference must not turn a
+    // dependent answer into an ordinary one. Origins belong to the old chat.
+    const history=row.role==="assistant" && Array.isArray(row.historySources)
+      ? historyLinks(row.historySources).map(({originRowId:_origin,...link})=>link) : undefined;
+    const fromHistory=!!history?.length && history.length===row.historySources.length &&
+      history.every(link=>link.conversationId!==source.id) &&
+      (!("historyCitations" in row) || (Array.isArray(row.historyCitations) && row.historyCitations.every(
+        (i:number)=>Number.isSafeInteger(i) && i>=1 && i<=history.length)));
+    if (!plainHistoryMessage(row,notes,fromHistory)) {
       if (row.role==="assistant" && !row.inboxTriageResult && !opening)
         (page.withheld ??= []).push({conversationId:source.id,text:row.text});
       continue;
@@ -388,11 +397,13 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     // Keep the original digest for undated rows so old citations still open.
     const sentAt=isRecordedInstant(row.sentAt) ? row.sentAt : undefined;
     pending.push(digestStringAsync(CryptoDigestAlgorithm.SHA256,
-      JSON.stringify([profile,source.id,row.id,row.role,row.text,...(sentAt ? [sentAt] : [])])).then(version=>({
+      JSON.stringify([profile,source.id,row.id,row.role,row.text,...(sentAt ? [sentAt] : []),
+        ...(history ? [history,notes] : [])])).then(version=>({
         conversationId:source.id,rowId:row.id,role:row.role,version,
         ...(sentAt ? {sentAt} : {}),
         text:row.text,
         ...(notes ? {noteSources:notes} : {}),
+        ...(history ? {historySources:history} : {}),
       })));
     if (!opening && pending.length===DIGEST_BATCH_SIZE)
       page.excerpts.push(...await Promise.all(pending.splice(0)));

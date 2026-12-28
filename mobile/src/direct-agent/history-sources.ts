@@ -8,7 +8,7 @@ export const HISTORY_PARTIAL = "Проверена только часть пр�
 
 /** Only the fact. The hidden text and the note names stay on the phone. */
 const withheldNotice=(count:number)=>"Ещё подходящих по словам ответов помощника из прошлых бесед, которые скрыты от тебя: "+count+
-  ". Их записи с тех пор изменились или недоступны, либо ответ связан с другими беседами, интернетом, фото или карточкой. "+
+  ". Исходные записи или сообщения изменились или недоступны, либо ответ связан с интернетом, фото или карточкой. "+
   "Если речь о таком прежнем ответе, не утверждай, что его не было, и не выдавай новый текст за прежний. Скажи, что он остался в прежнем диалоге и его можно открыть там. В остальных случаях об этом не упоминай.";
 
 /** Keep one dependency per note version or extracted fragment. */
@@ -98,6 +98,7 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   let more=false;
   let withheld=0;
   let noteSources:ChatNoteSource[]=[];
+  const guarded:DirectAgentOptions={...options};
   const resolve=async(query?:string)=>{
     if (!current()) throw new HistoryAccessError();
     const result=await read(query,links.length?SEARCH_PAGE_CHARS:room).catch(()=>{throw new HistoryAccessError();});
@@ -107,6 +108,7 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
       more=!!result.more;
       withheld=result.withheld??0;
       noteSources=result.rows.flatMap(row=>row.noteSources??[]);
+      guarded.historyDependencies=historyLinks(result.rows.flatMap(row=>row.historySources??[]));
       options.diagnostic?.("history.search",{messages:result.rows.length,
         conversations:new Set(result.rows.map(r=>r.conversationId)).size,
         pageMessages:result.rows.length-links.length,more,incomplete,withheld});
@@ -118,7 +120,6 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     ...options.attachments?.filter(a=>a.kind==="text").map(a=>a.data.slice(0,512))||[]].filter(Boolean).join(" ");
   let previous=query;
   let evidence=prefetch ? historyEvidence(await resolve(query),links) : undefined;
-  const guarded:DirectAgentOptions={...options};
   const protect=()=>{
     if (!evidence) return;
     links.splice(0,links.length,...evidence.links);

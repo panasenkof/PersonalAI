@@ -7,6 +7,7 @@ import {SqliteMemoryRepository} from "../../local-memory/repository";
 import {authorizeLocalMemorySession,revokeLocalMemorySession,SCHEMA_SQL,withLocalMemoryDatabase} from "../../local-memory/storage";
 import {conversationRepository,type ChatNoteSource,type ChatRow,type SavedConversation} from "../conversations";
 import {historyForTurn} from "../history-search";
+import {historyLinks} from "../history-sources";
 import {runDirectAgent} from "../engine";
 import * as connectionSettings from "../settings";
 
@@ -49,6 +50,21 @@ async function fixture(topic:typeof topics[number],extra:Partial<ChatRow>={},ver
     {id:"a",role:"assistant",text:topic.answer+(versions ? " [[S1:0-6]]" : ""),memory:[{id,title:topic.title,via:"assistant",version:1}],
       ...(versions ? {noteSources:[{id,version:1,originRowId:"earlier"}]} : {}),...extra}]};
   await chats.save(old);
+  const conversations=[old];
+  const addOrigin=async()=>{
+    const origin:SavedConversation={...old,id:"background-chat",rows:[
+      {id:"background-row",role:"user",text:"Секретный чертёж."}]};
+    conversations.push(origin);
+    await chats.save(origin);
+    const page=await chats.readHistory({currentId:"new",signal:new AbortController().signal,
+      conversationIds:[origin.id],canRead:(_owner,id)=>id===origin.id}).next();
+    if (page.done) throw new Error("Missing test chat");
+    const [source]=historyLinks(page.value.excerpts);
+    old.rows[1].historySources=[{...source,originRowId:"only-in-old"}];
+    old.rows[1].historyCitations=[];
+    await chats.save(old);
+    return {origin,source};
+  };
   const verifyNotes=jest.fn((refs:ChatNoteSource[])=>verifyNoteSources("guest",refs,notes));
   const bodies:string[]=[];
   const ask=(onRequest?:()=>unknown,allowHistory=true)=>{
@@ -62,7 +78,7 @@ async function fixture(topic:typeof topics[number],extra:Partial<ChatRow>={},ver
     return runDirectAgent({settings:current,prompt:topic.prompt,history:[],lookup:async()=>[],propose:jest.fn(),
       transferAvailable:()=>true,verifyNotes,
       ...historyForTurn({profile:"guest",currentId:"new",settings:current as never,repository:chats,
-        signal:new AbortController().signal,active:()=>true,conversations:()=>[old] as never,verifyNotes}),
+        signal:new AbortController().signal,active:()=>true,conversations:()=>conversations as never,verifyNotes}),
       transport:(async(_url:string,init:RequestInit)=>{
         bodies.push(String(init.body));
         await onRequest?.();
@@ -74,7 +90,7 @@ async function fixture(topic:typeof topics[number],extra:Partial<ChatRow>={},ver
     deleted:()=>sql.prepare("UPDATE memory_entities SET record_status='deleted' WHERE id=?").run(id),
     private:()=>sql.prepare("UPDATE memory_entities SET sensitivity='sensitive' WHERE id=?").run(id),
   };
-  return {id,ask,bodies,change,verifyNotes,close:()=>sql.close()};
+  return {id,ask,bodies,change,verifyNotes,addOrigin,chats,old,close:()=>sql.close()};
 }
 beforeEach(()=>{authorizeLocalMemorySession();jest.spyOn(connectionSettings,"historyGrantActive").mockResolvedValue(true);});
 afterEach(()=>{revokeLocalMemorySession();jest.restoreAllMocks();});
@@ -120,10 +136,89 @@ test.each(topics.flatMap(topic=>(["edited","deleted","private"] as const).map(ki
   } finally {f.close();}
 });
 
+test.each(topics)("X012/X017: automatic history does not hide «$title» or give its background a citation",async topic=>{
+  const f=await fixture(topic);
+  try {
+    const {source}=await f.addOrigin();
+    const batch=jest.spyOn(f.chats,"readHistorySources");
+    const single=jest.spyOn(f.chats,"readHistorySource");
+    const result=await f.ask();
+    expect(f.bodies[0]).toContain(topic.answer);
+    expect(f.bodies.join()).not.toMatch(/Секретный|background-chat|background-row|only-in-old/);
+    expect(result.historySources).toEqual([expect.objectContaining({conversationId:"old",rowId:"a"}),source]);
+    expect(result.historyCitations).toEqual([1]);
+    expect(result.noteSources).toEqual([{id:f.id,version:1}]);
+    expect(batch).toHaveBeenCalled();
+    expect(single).not.toHaveBeenCalled();
+  } finally {f.close();}
+});
+
+test.each(["excluded","deleted","edited","note","broken","incomplete","web"] as const)(
+  "X012: %s evidence behind a match withholds only the affected answer",async kind=>{
+  const f=await fixture(topics[0]);
+  try {
+    const {origin}=await f.addOrigin();
+    if(kind==="excluded") origin.excludeFromHistory=true;
+    if(kind==="edited") origin.rows[0].text+="Изменение";
+    if(kind==="note") f.change.private();
+    if(kind==="broken") f.old.rows[1].historySources!.push({...f.old.rows[1].historySources![0],version:"bad"});
+    if(kind==="incomplete") f.old.rows[1].incompleteHistorySources=true;
+    if(kind==="web") f.old.rows[1].sources=["https://example.org"];
+    if(kind==="deleted") await f.chats.remove(origin.id);
+    else await f.chats.save(origin);
+    f.old.rows[0].text="Лодка из досок";
+    await f.chats.save(f.old);
+    await f.ask();
+    expect(f.bodies.join()).not.toContain("Лиса");
+    expect(f.bodies[0]).toContain("Лодка из досок");
+    expect(f.bodies[0]).toContain(HIDDEN);
+  } finally {f.close();}
+});
+
+test("X012: a background chat revoked during generation stops the next transfer, even without notes",async()=>{
+  const f=await fixture(topics[0],{},false);
+  try {
+    delete f.old.rows[1].memory;
+    const {origin}=await f.addOrigin();
+    await expect(f.ask(()=>{origin.excludeFromHistory=true;})).rejects.toThrow("Повторите вопрос");
+    expect(f.bodies).toHaveLength(1);
+    expect(f.bodies[0]).toContain("Лиса");
+  } finally {f.close();}
+});
+
+test("X017: changing only the saved dependencies of the same text invalidates the excerpt",async()=>{
+  const f=await fixture(topics[0]);
+  try {
+    await f.addOrigin();
+    await expect(f.ask(async()=>{
+      delete f.old.rows[1].historySources;
+      delete f.old.rows[1].historyCitations;
+      await f.chats.save(f.old);
+    })).rejects.toThrow("Повторите вопрос");
+    expect(f.bodies).toHaveLength(1);
+    expect(f.bodies[0]).toContain("Лиса");
+  } finally {f.close();}
+});
+
+test("X017: two matches share one background check and keep their own H numbers",async()=>{
+  const f=await fixture(topics[1]);
+  try {
+    const {source}=await f.addOrigin();
+    f.old.rows.push({...f.old.rows[1],id:"later",text:"Инструкция к котлу. Другой вентиль.",historyCitations:[1]});
+    await f.chats.save(f.old);
+    const batch=jest.spyOn(f.chats,"readHistorySources");
+    const result=await f.ask();
+    expect(result.historySources).toEqual([expect.objectContaining({rowId:"later"}),expect.objectContaining({rowId:"a"}),source]);
+    expect(result.historyCitations).toEqual([1]);
+    expect(batch).toHaveBeenCalled();
+    for (const [,refs] of batch.mock.calls) expect(refs).toHaveLength(3);
+  } finally {f.close();}
+});
+
 test.each([
   ["without note versions",{},false],
   ["with a broken version",{noteSources:[{id:"x",version:0}]},true],
-  ["also based on another chat",{historySources:[{conversationId:"c",rowId:"r",role:"user",version:"a".repeat(64)}]},true],
+  ["based on a missing chat",{historySources:[{conversationId:"c",rowId:"r",role:"user",version:"a".repeat(64)}]},true],
   ["also based on a web page",{sources:["https://example.org"]},true],
   ["with a photo",{memory:[{id:"p",title:"Фото",via:"search",photo:true}]},true],
 ] as Array<[string,Partial<ChatRow>,boolean]>)("X012: an old answer %s stays hidden and is counted",async(_name,extra,versions)=>{
