@@ -17,6 +17,10 @@ const withTesseractMaven = (expoConfig) => require('expo/config-plugins').withPr
   if (!source.includes("https://jitpack.io")) {
     mod.modResults.contents += "\nallprojects { repositories { maven { url 'https://jitpack.io' } } }\n";
   }
+  // Closed Google library that react-native-device-info loads by reflection
+  // and PersAI never uses. The published APK is GPL, so it cannot carry it.
+  const closed = "allprojects { configurations.configureEach { exclude group: 'com.android.installreferrer' } }";
+  if (!mod.modResults.contents.includes(closed)) mod.modResults.contents += closed + "\n";
   return mod;
 });
 const withLocalModelCleartext = (expoConfig) => require('expo/config-plugins').withAndroidManifest(expoConfig, mod => {

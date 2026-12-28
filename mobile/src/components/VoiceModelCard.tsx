@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { useWhisperStatus } from "../media/whisper";
+import { useTinyASRStatus } from "../media/tinyasr";
 import { grantOnlineSpeechConsent, hasOnlineSpeechConsent, resolveVoiceEngine, setVoiceEngine, useVoiceEngine } from "../media/voice-engine";
 import { useTheme } from "../theme";
 import { NebulaConfirmSheet } from "./NebulaConfirmSheet";
@@ -8,9 +8,9 @@ import { NebulaConfirmSheet } from "./NebulaConfirmSheet";
 /** Who listens to dictation. The model is downloaded with the other offline ones. */
 export function VoiceModelCard() {
   const t = useTheme();
-  const status = useWhisperStatus();
+  const status = useTinyASRStatus();
   const voice = useVoiceEngine();
-  // The choice being saved is shown immediately; Whisper settings appear only for Whisper.
+  // The choice being saved is shown immediately; TinyASR settings appear only for TinyASR.
   const selected = voice.pending ?? resolveVoiceEngine(voice.preference, status.state === "ready");
   const googleOnAndroid = Platform.OS === "android";
   const systemLabel = googleOnAndroid ? "Google — системное окно" : "Системное распознавание";
@@ -24,11 +24,11 @@ export function VoiceModelCard() {
     void hasOnlineSpeechConsent().then(allowed => { if (mounted.current) setGoogleConsent(allowed); });
     return () => { mounted.current = false; intent.current++; };
   }, []);
-  const selectEngine = async (engine: "system" | "whisper") => {
+  const selectEngine = async (engine: "system" | "tinyasr") => {
     const request = ++intent.current;
     ask(false); setNotice("");
-    if (engine === "whisper") {
-      void setVoiceEngine("whisper").catch(() => { if (mounted.current && request === intent.current) setNotice("Не удалось сохранить выбор. Повторите."); });
+    if (engine === "tinyasr") {
+      void setVoiceEngine("tinyasr").catch(() => { if (mounted.current && request === intent.current) setNotice("Не удалось сохранить выбор. Повторите."); });
       return;
     }
     try {
@@ -58,11 +58,11 @@ export function VoiceModelCard() {
     <View accessibilityRole="radiogroup" accessibilityLabel="Способ распознавания речи" style={{ gap: 8 }}>
       {([
         { id: "system", name: systemLabel, detail: googleOnAndroid ? "Google может обрабатывать речь через интернет." : "Речь может передаваться через интернет." },
-        { id: "whisper", name: "Whisper на телефоне", detail: status.state === "unsupported" ? "Недоступно на этом устройстве."
+        { id: "tinyasr", name: "TinyASR на телефоне", detail: status.state === "unsupported" ? "Недоступно на этом устройстве."
           : status.state === "ready" ? "Без интернета. Модель уже на телефоне." : "Без интернета. Нужно скачать модель." },
       ] as const).map(option => {
         const checked = voice.loaded && selected === option.id && (option.id !== "system" || googleConsent === true);
-        const unavailable = option.id === "whisper" && status.state === "unsupported";
+        const unavailable = option.id === "tinyasr" && status.state === "unsupported";
         const disabled = !voice.loaded || voice.saving || unavailable;
         return <Pressable key={option.id} accessibilityRole="radio" accessibilityLabel={option.name} accessibilityHint={option.detail} aria-checked={checked} accessibilityState={{ disabled }} disabled={disabled}
           onPress={() => { void selectEngine(option.id); }}
@@ -75,8 +75,8 @@ export function VoiceModelCard() {
     {!voice.loaded ? <Text style={{ color: t.muted }}>Загружаю настройки голоса…</Text> : null}
     {voice.error ? <Text accessibilityRole="alert" style={{ color: t.err }}>{voice.error}</Text> : null}
     {notice ? <Text accessibilityRole="alert" style={{ color: t.err }}>{notice}</Text> : null}
-    {voice.loaded && !voice.error && selected === "whisper" && status.state !== "ready" && status.state !== "unsupported" ?
-      <Text style={{ color: t.secondary }}>Скачайте «Речь, Whisper» в разделе «Для работы офлайн».</Text> : null}
+    {voice.loaded && !voice.error && selected === "tinyasr" && status.state !== "ready" && status.state !== "unsupported" ?
+      <Text style={{ color: t.secondary }}>Скачайте «Речь, TinyASR» в разделе «Для работы офлайн».</Text> : null}
     <NebulaConfirmSheet visible={asking}
       title={googleOnAndroid ? "Распознавание Google" : "Системное распознавание"}
       message={googleOnAndroid

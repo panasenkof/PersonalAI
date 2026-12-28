@@ -1,7 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import { useSyncExternalStore } from "react";
 
-export type VoiceEngine = "system" | "whisper";
+export type VoiceEngine = "system" | "tinyasr";
 type Preference = VoiceEngine | "auto";
 /** `pending` is the choice being saved: the screen shows it at once, so the
  * switch never flickers back to the old engine while the write completes. */
@@ -15,20 +15,20 @@ const listeners = new Set<() => void>();
 const publish = (patch: Partial<VoiceEngineState>) => { state = { ...state, ...patch }; listeners.forEach(fn => fn()); };
 export const getVoiceEngine = () => state;
 
-/** Auto uses system Google online by default. Whisper is used only when
+/** Auto uses system Google online by default. TinyASR is used only when
  * explicitly selected; downloading a model cannot silently change ASR. */
-export function resolveVoiceEngine(preference: Preference, _whisperReady: boolean): VoiceEngine {
-  return preference === "whisper" ? "whisper" : "system";
+export function resolveVoiceEngine(preference: Preference, _tinyasrReady: boolean): VoiceEngine {
+  return preference === "tinyasr" ? "tinyasr" : "system";
 }
-/** LLM cleanup is useful for rough offline Whisper transcripts, not Google dictation. */
+/** LLM cleanup is useful for rough offline TinyASR transcripts, not Google dictation. */
 export function showDraftImprove(preference: Preference): boolean {
-  return resolveVoiceEngine(preference, false) === "whisper";
+  return resolveVoiceEngine(preference, false) === "tinyasr";
 }
 export function initVoiceEngine(): Promise<void> {
   return initialized ??= (async () => {
     try {
       const saved = await SecureStore.getItemAsync(KEY);
-      publish({ loaded: true, preference: saved === "system" || saved === "whisper" ? saved : "auto", error: "" });
+      publish({ loaded: true, preference: saved === "whisper" ? "tinyasr" : saved === "system" || saved === "tinyasr" ? saved : "auto", error: "" });
     } catch {
       publish({ loaded: true, error: "Не удалось прочитать способ распознавания. Выберите его снова: Настройки → Голосовой ввод." });
     }

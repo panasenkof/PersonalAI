@@ -22,6 +22,9 @@ import type {SetupFacts} from "../setup/status";
 import type {RootStackParams} from "../navigation";
 import {useTheme} from "../theme";
 
+// The licence asks for the source of this very build.
+const buildSha=Constants.expoConfig?.extra?.buildSha;
+const SOURCE_URL="https://github.com/panasenkof/PersonalAI"+(buildSha?"/tree/"+buildSha:"");
 const examples=[
   "Запомни, что запасные ключи лежат в верхнем ящике.",
   "Что ты помнишь о моих планах на отпуск?",
@@ -82,7 +85,7 @@ function Privacy({facts}:{facts:SetupFacts}){
       {c.reads && <Copy>Читает фото, аудио и сканы обычных записей</Copy>}
     </Card>)}
     <Card icon="mic" title="Речь и файлы">
-      <Copy>{facts.system?"Системная диктовка может передать речь внешней службе.":"Whisper обрабатывает речь на телефоне."} Доступ к микрофону · {facts.mic===undefined?"Не удалось проверить":facts.mic?"разрешён":"не выдан"}.</Copy>
+      <Copy>{facts.system?"Системная диктовка может передать речь внешней службе.":"TinyASR обрабатывает речь на телефоне."} Доступ к микрофону · {facts.mic===undefined?"Не удалось проверить":facts.mic?"разрешён":"не выдан"}.</Copy>
       {action("voice")}
       <Copy>Поиск по фото работает на телефоне. Сохранённые файлы уходят в сервис ИИ, только если вы выбрали это в настройке чтения, личные записи не уходят никогда.</Copy>
       {action("files")}
@@ -200,6 +203,8 @@ export function SetupScreen(){
       <Copy>Версия {Constants.expoConfig?.version||"неизвестна"} · Сборка {Constants.expoConfig?.android?.versionCode??"неизвестна"}</Copy>
       <Copy>Личный помощник для работы с записями, файлами и диалогами.</Copy>
       <Link label="Помощь и примеры" onPress={()=>openSetup(n,"help")}/>
+      <Copy>© 2026 Panasenkof. Свободная программа по лицензии GNU GPL версии 3 или новее, без каких-либо гарантий. Её можно изменять и распространять на условиях этой лицензии.</Copy>
+      <Link label="Исходный код и лицензия" onPress={()=>void Linking.openURL(SOURCE_URL).catch(()=>undefined)}/>
     </Card>}
   </ScrollView>;
 }

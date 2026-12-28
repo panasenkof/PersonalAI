@@ -23,11 +23,11 @@ export function OfflineModels() {
   const searchReady = models.some(m => m.id === "search" && m.state === "ready");
   useEffect(() => { if (profile && searchReady) void refreshVectorStatus(profile); }, [profile, searchReady]);
   const picked = models.filter(m => m.state === "absent" && chosen.includes(m.id));
-  const total = Math.ceil(picked.reduce((sum, m) => sum + (m.approxMb ?? 0), 0));
+  const total = Math.ceil(picked.reduce((sum, m) => sum + m.approxMb, 0));
   const detail = (m: OfflineModel) => m.state === "checking" ? "Проверяем…"
     : m.state === "unsupported" ? "Недоступно на этом телефоне"
-    : m.state === "downloading" ? m.approxMb ? "Скачивается: " + m.percent + "%" : "Скачивается…"
-    : m.state === "absent" ? queue.includes(m.id) ? "Ждёт очереди" : m.purpose + (m.approxMb ? " · " + size(m.approxMb) : " · загрузит система Android")
+    : m.state === "downloading" ? "Скачивается: " + m.percent + "%"
+    : m.state === "absent" ? queue.includes(m.id) ? "Ждёт очереди" : m.purpose + " · " + size(m.approxMb)
     : m.id === "search" && vectors.total > vectors.done ? "Скачано · готово " + vectors.done + " из " + vectors.total
     : m.id === "photos" && photos.running ? "Скачано · готовлю фото, осталось " + photos.left
     : "Скачано";
@@ -48,7 +48,7 @@ export function OfflineModels() {
               <Text accessibilityLiveRegion="polite" style={{ color: t.muted }}>{detail(m)}</Text>
             </View>
           </Pressable>
-          {m.state === "ready" && m.removable && !queue.length ? <Link label="Удалить" onPress={() => remove(m)} /> : null}
+          {m.state === "ready" && !queue.length ? <Link label="Удалить" onPress={() => remove(m)} /> : null}
         </View>
         {m.error ? <Copy alert>{m.error}</Copy> : null}
       </View>;
@@ -56,7 +56,7 @@ export function OfflineModels() {
     {vectors.error ? <Copy alert>{vectors.error}</Copy> : null}
     {photos.failed ? <Copy>Не удалось подготовить фото для поиска: {photos.failed}. Попробую ещё раз при следующем запуске.</Copy> : null}
     {queue.length ? <NebulaAction icon="x" label="Остановить загрузку" onPress={cancelOffline} />
-      : picked.length ? <NebulaAction icon="download" variant="primary" label={total ? "Скачать · " + total + " МБ" : "Скачать"}
+      : picked.length ? <NebulaAction icon="download" variant="primary" label={"Скачать · " + total + " МБ"}
         onPress={() => { choose([]); void downloadOffline(profile, picked.map(m => m.id)); }} /> : null}
     {total > 50 && !queue.length ? <Copy>Лучше скачивать по Wi-Fi.</Copy> : null}
     <NebulaConfirmSheet visible={Boolean(removing)} title={"Удалить «" + (removing?.title || "") + "»?"}

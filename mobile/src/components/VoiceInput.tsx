@@ -4,9 +4,9 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { AppState, Platform } from "react-native";
 import { nativeInteractionActive, withNativeInteraction } from "../security/native-interaction";
 import { appendDictation, NO_SERVICE_MESSAGE, START_TIMEOUT_MS, startTimeoutMessage, voiceErrorMessage } from "../media/voice";
-import { startWhisperDictation, useWhisperStatus } from "../media/whisper";
+import { startTinyASRDictation, useTinyASRStatus } from "../media/tinyasr";
 import { launchAndroidVoiceActivity } from "../media/android-voice-activity";
-import type { DictationSession } from "../media/whisper";
+import type { DictationSession } from "../media/tinyasr";
 import { hasOnlineSpeechConsent, resolveVoiceEngine, useVoiceEngine } from "../media/voice-engine";
 import { MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
 import {NebulaAction} from "../design/nebula/components";
@@ -27,13 +27,13 @@ type DictationProps = {
  * A sheet calls this hook ABOVE its BottomSheet: the sheet's content is removed
  * while the system speech window covers the app, the dictation must outlive it. */
 export function useDictation({ value, onChange, disabled = false, onError, onSetupRequired, onBegin, onActiveChange, onPhaseChange, maxLength = MAX_USER_PROMPT_CHARS }: DictationProps) {
-  const whisper = useWhisperStatus();
+  const tinyasr = useTinyASRStatus();
   const voice = useVoiceEngine();
-  const selectedEngine = resolveVoiceEngine(voice.preference, whisper.state === "ready");
+  const selectedEngine = resolveVoiceEngine(voice.preference, tinyasr.state === "ready");
   const session = useRef<DictationSession | null>(null);
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  const viaWhisper = useRef(false);
+  const viaTinyASR = useRef(false);
   const owns = useRef(false);
   const starting = useRef(false);
   const started = useRef(false);
@@ -56,7 +56,7 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
     ? onSetupRequired()
     : onError(message + " Откройте «Настройки → Голосовой ввод».");
   const report = (message: string) => onError(message + (
-    message.includes(NO_SERVICE_MESSAGE) && (whisper.state === "absent" || whisper.state === "error")
+    message.includes(NO_SERVICE_MESSAGE) && (tinyasr.state === "absent" || tinyasr.state === "error")
       ? " Или скачайте распознавание на телефон: Настройки → Голосовой ввод → Голос без интернета."
       : ""
   ));
@@ -64,10 +64,10 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
     generation.current++;
     clearTimers();
     const wasOwner = owns.current;
-    const wasWhisper = viaWhisper.current;
-    owns.current = viaWhisper.current = starting.current = started.current = finishing.current = false;
+    const wasTinyASR = viaTinyASR.current;
+    owns.current = viaTinyASR.current = starting.current = started.current = finishing.current = false;
     controller.current?.abort(); controller.current = null;
-    if (wasWhisper) void session.current?.stop();
+    if (wasTinyASR) void session.current?.stop();
     else if (wasOwner) try { Speech.abort(); } catch { /* already stopped */ }
     session.current = null; setPhase("idle");
   }, []);
@@ -101,11 +101,11 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
   };
   const finish = () => {
     if (!markFinishing()) return;
-    try { if (viaWhisper.current) void session.current?.stop(); else Speech.stop(); }
+    try { if (viaTinyASR.current) void session.current?.stop(); else Speech.stop(); }
     catch (e) { report((e as Error).message || "Не удалось завершить диктовку."); stop(); }
   };
   useSpeechRecognitionEvent("start", () => {
-    if (!owns.current || viaWhisper.current) return;
+    if (!owns.current || viaTinyASR.current) return;
     started.current = true; setPhase("listening");
     if (watchdog.current) clearTimeout(watchdog.current);
     watchdog.current = null;
@@ -113,21 +113,21 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
   useSpeechRecognitionEvent("speechend", () => {
     // Non-continuous system recognition owns endpointing and finalization.
     // Calling stop again here can discard its pending final result.
-    if (owns.current && !viaWhisper.current) markFinishing();
+    if (owns.current && !viaTinyASR.current) markFinishing();
   });
   useSpeechRecognitionEvent("result", event => {
-    if (!owns.current || viaWhisper.current || AppState.currentState !== "active") return;
+    if (!owns.current || viaTinyASR.current || AppState.currentState !== "active") return;
     acceptTranscript(event.results[0]?.transcript || "");
     if (event.isFinal) markFinishing();
   });
   useSpeechRecognitionEvent("end", () => {
-    if (!owns.current || viaWhisper.current) return;
+    if (!owns.current || viaTinyASR.current) return;
     owns.current = starting.current = started.current = finishing.current = false;
     clearTimers(); setPhase("idle");
   });
   useSpeechRecognitionEvent("error", event => {
     // Android Google uses its own Activity, not these iOS SpeechRecognizer callbacks.
-    if (!owns.current || viaWhisper.current) return;
+    if (!owns.current || viaTinyASR.current) return;
     if (event.error !== "aborted") report(voiceErrorMessage(event.error, event.message));
     stop();
   });
@@ -139,19 +139,19 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
   useEffect(() => { if (disabled) stop(); }, [disabled, stop]);
   useEffect(() => stop, [voice.preference, stop]);
 
-  async function startWhisper(token: number) {
+  async function startTinyASR(token: number) {
     const aborter = new AbortController(); controller.current = aborter;
-    owns.current = viaWhisper.current = true;
+    owns.current = viaTinyASR.current = true;
     try {
-      const running = await withNativeInteraction(() => startWhisperDictation(
-        text => { if (generation.current === token && viaWhisper.current && AppState.currentState === "active") acceptTranscript(text); },
+      const running = await withNativeInteraction(() => startTinyASRDictation(
+        text => { if (generation.current === token && viaTinyASR.current && AppState.currentState === "active") acceptTranscript(text); },
         message => { if (generation.current === token && owns.current) onError(message); },
         () => {
-          if (generation.current !== token || !viaWhisper.current) return;
-          viaWhisper.current = owns.current = starting.current = finishing.current = false;
+          if (generation.current !== token || !viaTinyASR.current) return;
+          viaTinyASR.current = owns.current = starting.current = finishing.current = false;
           session.current = null; controller.current = null; clearTimers(); setPhase("idle");
         }, { signal: aborter.signal, onFinishing: () => { if (generation.current === token) markFinishing(); } }));
-      if (generation.current !== token || !viaWhisper.current) { void running.stop(); return; }
+      if (generation.current !== token || !viaTinyASR.current) { void running.stop(); return; }
       session.current = running;
       if (!finishing.current) setPhase("listening");
     } catch (e) {
@@ -162,17 +162,17 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
     if (disabled || !voice.loaded || voice.saving || owns.current || starting.current) return;
     if (value.length >= maxLength) { onError("Текст слишком длинный для диктовки. Освободите место или начните новый текст."); return; }
     if (voice.error) { onError(voice.error); return; }
-    if (selectedEngine === "whisper" && whisper.state !== "ready") {
-      if (whisper.state === "downloading") onError(`Модель Whisper ещё скачивается (${whisper.progress}%). Дождитесь завершения.`);
-      else suggestSetup(whisper.state === "unsupported" ? "Whisper недоступен на этом телефоне." : "Скачайте «Речь, Whisper» для диктовки на телефоне.");
+    if (selectedEngine === "tinyasr" && tinyasr.state !== "ready") {
+      if (tinyasr.state === "downloading") onError(`Модель TinyASR ещё скачивается (${tinyasr.progress}%). Дождитесь завершения.`);
+      else suggestSetup(tinyasr.state === "unsupported" ? "TinyASR недоступен на этом телефоне." : "Скачайте «Речь, TinyASR» для диктовки на телефоне.");
       return;
     }
     const token = ++generation.current;
     base.current = expected.current = value;
     starting.current = true; setPhase("starting");
-    if (selectedEngine === "whisper") {
+    if (selectedEngine === "tinyasr") {
       onBegin?.();
-      return startWhisper(token);
+      return startTinyASR(token);
     }
     try {
       const consent = await hasOnlineSpeechConsent();
@@ -228,7 +228,7 @@ export function useDictation({ value, onChange, disabled = false, onError, onSet
   const hint = phase === "starting" ? "Отменить запуск диктовки."
     : phase === "finishing" ? "Оставить уже распознанный текст."
     : active ? "Завершить диктовку до паузы в речи."
-    : selectedEngine === "whisper" ? "Распознать речь на телефоне. Текст останется в поле."
+    : selectedEngine === "tinyasr" ? "Распознать речь на телефоне. Текст останется в поле."
     : "Системная служба может передать речь через интернет. Текст останется в поле.";
   return { active, label: accessibilityLabel, hint, press, disabled: disabled || voice.saving, loaded: voice.loaded };
 }

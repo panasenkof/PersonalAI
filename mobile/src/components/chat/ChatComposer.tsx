@@ -17,7 +17,7 @@ import { NebulaAction } from "../../design/nebula/components";
 export function ChatComposer({
   t, pickingAttachment, audioPreparing, draftPhotos, photoPrompt = true, failedFiles,
   ready, busy, dictating, cameraBusy, attachments,
-  example,question, activeId, voiceReset, showWhisperImprove, normalizationBusy,
+  example,question, activeId, voiceReset, showTinyASRImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
   folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
@@ -38,7 +38,7 @@ export function ChatComposer({
   example?:boolean;question: string;
   activeId?: string;
   voiceReset: number;
-  showWhisperImprove: boolean;
+  showTinyASRImprove: boolean;
   normalizationBusy: boolean;
   normalizationNormalized: boolean;
   normalizationAlternate: boolean;
@@ -93,13 +93,13 @@ export function ChatComposer({
       </> : null}
       <PromptInput example={example} value={question} onChange={onQuestionChange} onClear={onClearQuestion} editable={ready} onFocusChange={onFocusChange} />
       <View testID="composer-actions" style={{ zIndex: 1, flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный Whisper. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || cameraBusy || pickingAttachment || dictating} onPress={onPickAttachment} />
+        <IconAction compact explainOnTap={false} icon="paperclip" label="Файл" accessibilityLabel="Прикрепить файл к сообщению" hint="JPEG/PNG/WebP, текст, PDF с текстовым слоем и аудио MP3/M4A/WAV/OGG/FLAC/AAC до 20 МБ через скачанный TinyASR. Аудио распознаётся только на телефоне; в чат попадёт текст без оригинала. До 3 файлов, PDF до 6 МБ, совокупный текст до 240 000 символов (защита памяти телефона, не предел ИИ). Большие документы анализируются по частям после подтверждения расходов. Файлы не сохраняются как заметки." hintAbove hintAlign="start" disabled={!ready || busy || cameraBusy || pickingAttachment || dictating} onPress={onPickAttachment} />
 <IconAction compact icon="camera" label={cameraBusy?"Съёмка…":"Камера"} accessibilityLabel="Сделать снимок"
           hint="Снимок добавится к сообщению. Нажмите на него для просмотра. Отправьте с подписью или без неё."
           hintAbove disabled={!ready || cameraBusy || busy || pickingAttachment || dictating}
           onPress={onCaptureCamera} />
         <VoiceInput key={`${activeId}:${voiceReset}`} value={question} onChange={onVoiceChange} disabled={!ready || busy || pickingAttachment || cameraBusy} onError={onVoiceError} onSetupRequired={onVoiceSetup} onBegin={onVoiceBegin} onPhaseChange={onVoicePhaseChange} />
-        {showWhisperImprove ? <IconAction compact icon={normalizationBusy ? "x" : normalizationNormalized ? "rotate-ccw" : "edit-3"}
+        {showTinyASRImprove ? <IconAction compact icon={normalizationBusy ? "x" : normalizationNormalized ? "rotate-ccw" : "edit-3"}
           label={normalizationBusy ? "Отмена" : normalizationNormalized ? "Исходный" : "Улучшить"}
           accessibilityLabel={normalizationBusy ? "Отменить улучшение текста" : normalizationNormalized ? "Вернуть исходный текст" : "Улучшить текст"}
           hint={normalizationBusy ? "Отменить улучшение: исходный текст останется." : normalizationNormalized ? "Вернуть текст до улучшения. Повторное нажатие снова покажет исправленный вариант без запроса к LLM." : normalizationAlternate ? "Показать исправленный вариант без нового запроса к LLM." : "Исправить ошибки и пунктуацию всего черновика через выбранное подключение LLM. Один дополнительный запрос; сообщение не отправляется."}

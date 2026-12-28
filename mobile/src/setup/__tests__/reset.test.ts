@@ -23,7 +23,7 @@ let mockId = 0;
 jest.mock("expo-crypto", () => ({ ...jest.requireActual("expo-crypto"), randomUUID: () => "generation-" + (++mockId) }));
 const vault = new Map<string, string>();
 // Keys that no reset may touch: the database key, the profile and downloaded models.
-const kept = { "pia.local-memory.sqlcipher.app-session.v3.guest": "db", "pia.profile.v1": "guest", "pia.whisper.model.v1": "{}" };
+const kept = { "pia.local-memory.sqlcipher.app-session.v3.guest": "db", "pia.profile.v1": "guest", "pia.tinyasr.model.v1": "{}" };
 beforeEach(async () => {
   jest.clearAllMocks(); vault.clear();
   for (const [key, value] of Object.entries(kept)) vault.set(key, value);
@@ -35,7 +35,7 @@ beforeEach(async () => {
   await saveModelCallLimit("guest", DEFAULT_MODEL_CALL_LIMIT + 1);
   await saveTransferPrompts("guest", "none");
   await setDiagnosticSettings("guest", { enabled: true, includeContent: true });
-  await setVoiceEngine("whisper"); await grantOnlineSpeechConsent();
+  await setVoiceEngine("tinyasr"); await grantOnlineSpeechConsent();
   await updateFlags("guest", () => ({ intro: "done", seen: ["photo"] }));
   await saveVerifiedBot("guest", "12345678:" + "a".repeat(35), { id: 12345678, username: "test_bot" });
   await saveTelegramSyncMode("guest", "on_open");

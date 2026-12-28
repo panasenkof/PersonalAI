@@ -32,7 +32,7 @@ export type PortableBackupSettings = {
   modelCallLimit: number;
   media: MediaPreferences;
   photoResultCount: number;
-  voiceEngine: "system" | "whisper";
+  voiceEngine: "system" | "tinyasr";
   indexTermsEnabled: boolean;
   /** Optional extension: archives created before model recovery omit this. */
   localModels?: RecoveryModelsManifest;
@@ -68,7 +68,7 @@ export function parsePortableBackupSettings(raw: string): PortableBackupSettings
       new Set(v.connections.connections.map(c => c.id)).size !== v.connections.connections.length ||
       !Number.isSafeInteger(v.modelCallLimit) || !validPhotoResultCount(v.photoResultCount) ||
       !v.media || typeof v.media !== "object" ||
-      !["system", "whisper"].includes(v.voiceEngine as string) ||
+      !["system", "tinyasr", "whisper"].includes(v.voiceEngine as string) ||
       typeof v.indexTermsEnabled !== "boolean") throw new Error("backup_settings_invalid");
   if (v.telegram!==undefined) {
     const tg=v.telegram;
@@ -110,7 +110,7 @@ export function parsePortableBackupSettings(raw: string): PortableBackupSettings
     }
   } catch { throw new Error("backup_settings_invalid"); }
   // Copies of earlier releases hold narrower choices: they never widen here.
-  return { ...v, media: checkedMediaPreferences(v.media) } as PortableBackupSettings;
+  return { ...v, voiceEngine: String(v.voiceEngine) === "whisper" ? "tinyasr" : v.voiceEngine, media: checkedMediaPreferences(v.media) } as PortableBackupSettings;
 }
 
 /** Fails closed if a saved connection/key is unreadable; never omit it silently. */
@@ -123,7 +123,7 @@ export async function capturePortableBackupSettings(profile: string): Promise<st
   const voice = getVoiceEngine();
   const payload: PortableBackupSettings = {
     version: 1, connections, modelCallLimit, media, photoResultCount,
-    voiceEngine: voice.preference === "whisper" ? "whisper" : "system",
+    voiceEngine: voice.preference === "tinyasr" ? "tinyasr" : "system",
     indexTermsEnabled: getEnrichState().enabled,
     localModels: await captureInstalledModels(),
   };

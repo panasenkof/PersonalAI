@@ -51,10 +51,13 @@ ALWAYS = {
 # Unlike a generic heuristic, these are known java counterparts of packaged
 # JNI libraries and must be present even when R8 removes their entire package.
 CONDITIONAL = {
+    "libpersaispeech.so": {"expo/modules/persaivoice/TinyDecoder", "expo/modules/persaivoice/PersaiTinyASRModule"},
     "libexecutorch.so": {"org/pytorch/executorch/EValue"},
     "libonnxruntime4j_jni.so": {"ai/onnxruntime/TensorInfo"},
     "libtdjsonjava.so": {"org/drinkless/tdlib/JsonClient"},
 }
+# The published APK is GPL-3.0-or-later and cannot carry closed libraries.
+CLOSED = ("com/google/mlkit/", "com/google/android/gms/", "com/android/installreferrer/")
 PLATFORM = ("android/", "java/", "javax/", "dalvik/", "kotlin/")
 
 
@@ -89,6 +92,9 @@ def inspect_apk(apk):
                 if cls not in classes and not cls.startswith(PLATFORM) and cls.rsplit("/", 1)[0] in packages:
                     candidates.add(cls)
         print(f"Advisory: {len(candidates)} unresolved native-looking name(s); manual review needed")
+        closed = sorted(c for c in classes if c.startswith(CLOSED))
+        if closed:
+            raise ValueError(f"Closed libraries in a GPL APK, {len(closed)} classes: " + ", ".join(closed[:5]))
         if missing:
             raise ValueError("JNI critical classes missing: " + ", ".join(missing))
         return classes

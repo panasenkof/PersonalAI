@@ -40,7 +40,7 @@ jest.mock('../../security/native-interaction', () => ({ withNativeInteraction: (
 jest.mock('../../direct-agent/settings', () => ({ loadDirectConnections: async () => ({ connections: [{ id: 'vision', name: 'Vision', apiKey: 'key', provider: 'openai-compatible', baseUrl: 'https://model.example/v1', model: 'vision' }], activeId: 'vision' }), anonymousLocalAllowed: () => false }));
 jest.mock('../../direct-agent/enrich-runner', () => ({ scheduleIndexTerms: jest.fn() }));
 jest.mock('../vector-runner', () => ({ scheduleVectors: jest.fn() }));
-jest.mock('../whisper', () => ({ useWhisperStatus: () => ({ state: 'absent' }) }));
+jest.mock('../tinyasr', () => ({ useTinyASRStatus: () => ({ state: 'absent' }) }));
 jest.mock('../attachments', () => ({ MAX_ORIGINALS_PER_NOTE: 10, MAX_TOTAL_ORIGINAL_BYTES: 80 * 1024 * 1024, saveMediaNote: jest.fn(async () => 'note') }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn(async () => ({ canceled: false, assets: [{ uri: 'file:///cache/photo.png', name: 'photo.png', mimeType: 'image/png' }] })) }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn(), requestCameraPermissionsAsync: jest.fn(), launchCameraAsync: jest.fn() }));

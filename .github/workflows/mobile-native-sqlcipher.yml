@@ -32,7 +32,7 @@ permissions:
 jobs:
   native-sqlcipher:
     runs-on: ubuntu-latest
-    # The Whisper runtime (react-native-executorch) compiles a large C++ library.
+    # The embedding runtime (react-native-executorch) compiles a large C++ library.
     timeout-minutes: 90
     env:
       # One emulator ABI; signed phone release still builds ARM64.
@@ -319,8 +319,8 @@ jobs:
           APK=android/app/build/outputs/apk/release/app-release.apk
           test -s "$APK"
           unzip -t "$APK" >/dev/null
-          # On-device Whisper: the ExecuTorch runtime and its CPU backend are packaged.
-          for lib in libRnExecutorch.so libexecutorch.so libxnnpack_executorch_backend.so; do
+          # On-device embeddings: the ExecuTorch runtime and its CPU backend are packaged.
+          for lib in libpersaispeech.so libRnExecutorch.so libexecutorch.so libxnnpack_executorch_backend.so; do
             unzip -Z1 "$APK" | grep -Fx "lib/x86_64/$lib"
           done
           if [ "${TDLIB_EXPLICIT_STAGE:-}" = "true" ]; then

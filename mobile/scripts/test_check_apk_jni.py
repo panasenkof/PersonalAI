@@ -63,6 +63,10 @@ class JniAuditTests(unittest.TestCase):
     def test_removed_voice_bridge_class_fails(self):
         self.check(CHECK.ALWAYS - {"expo/modules/persaivoice/PersaiVoiceActivityModule"}, missing="PersaiVoiceActivityModule")
 
+    def test_closed_library_cannot_enter_a_gpl_apk(self):
+        for name in ("com/google/mlkit/A", "com/google/android/gms/tasks/Task", "com/android/installreferrer/api/B"):
+            self.check(CHECK.ALWAYS | {name}, missing="Closed libraries")
+
     def test_removed_tesseract_class_fails(self):
         self.check(CHECK.ALWAYS - {"com/googlecode/tesseract/android/TessBaseAPI"}, missing="TessBaseAPI")
 

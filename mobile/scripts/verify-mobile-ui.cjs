@@ -347,7 +347,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByText("Дополнительные слова для поиска",{exact:true}).waitFor();
       await page.getByLabel("Загрузки для работы офлайн",{exact:true}).click();
       await page.getByText("Поиск по фото",{exact:true}).waitFor();
-      assert.equal(await page.getByText("Речь, Google",{exact:true}).count(),1);
+      assert.equal(await page.getByText("Речь, TinyASR",{exact:true}).count(),1);
       if(process.env.SCREENSHOT_DIR)await page.screenshot({animations:"disabled",path:path.join(process.env.SCREENSHOT_DIR,`offline-models-${width}.png`)});
       await page.getByLabel(/, back/i).last().click();
       await captureAction("memory-access","Учитывать прошлые беседы · OpenAI · gpt-4.1 · api.openai.com");
@@ -465,10 +465,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.clock.runFor(120);
       assert.equal(await prompt.evaluate(el => document.activeElement === el), true, 'Clear keeps keyboard focus in the composer after layout settles');
       assert.equal(await page.getByLabel('Очистить сообщение', { exact: true }).count(), 0);
-      // The default/system engine must not expose the Whisper-only cleanup
+      // The default/system engine must not expose the TinyASR-only cleanup
       // control, even after typing. Its normalization request budget stays zero.
       assert.equal(await page.getByLabel('Улучшить текст', { exact: true }).count(), 0,
-        'Google/system dictation hides Whisper-only improvement');
+        'Google/system dictation hides TinyASR-only improvement');
       const originalDraft = 'нужно купить молоко и хлеб';
       await prompt.fill(originalDraft);
       assert.equal(await page.getByLabel('Улучшить текст', { exact: true }).count(), 0);
@@ -648,8 +648,8 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       await page.getByRole('radio', { name: 'Системное распознавание', exact: true }).click();
       await page.waitForFunction(() => localStorage.getItem('pia.voice.engine.v1') === 'system' &&
         document.querySelector('[role="radio"][aria-label="Системное распознавание"]')?.getAttribute('aria-checked') === 'true');
-      assert.equal(await page.getByRole('radio', { name: 'Whisper на телефоне', exact: true }).isDisabled(), true);
-      assert.equal(await page.getByText('Голос без интернета', { exact: true }).count(), 0, 'Whisper settings are hidden for system mode');
+      assert.equal(await page.getByRole('radio', { name: 'TinyASR на телефоне', exact: true }).isDisabled(), true);
+      assert.equal(await page.getByText('Голос без интернета', { exact: true }).count(), 0, 'TinyASR settings are hidden for system mode');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `voice-settings-${width}.png`) });
       await page.getByLabel(/Настройки, back/i).click();
       await page.getByTestId('settings-overview').waitFor();

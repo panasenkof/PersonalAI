@@ -136,13 +136,8 @@ describe("on the phone", () => {
     await expect(readOnDevice(scan, stopped.signal)).rejects.toThrow("остановлен");
   });
   test("speech keeps the name of the reader that really worked", async () => {
-    (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Купить молоко ", producer: "mlkit-genai-speech" });
-    expect(await readOnDevice(voice)).toEqual({ text: "Купить молоко", producer: "mlkit-genai-speech" });
-  });
-  test("a local fallback notice stays separate from the searchable transcript", async () => {
-    const speechNotice = "Сервис распознавания Google занят.";
-    (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Девятьсот ", producer: "local-whisper", speechNotice });
-    expect(await readOnDevice(voice)).toEqual({ text: "Девятьсот", producer: "local-whisper", speechNotice });
+    (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Купить молоко ", producer: "local-tinyasr" });
+    expect(await readOnDevice(voice)).toEqual({ text: "Купить молоко", producer: "local-tinyasr" });
   });
 });
 

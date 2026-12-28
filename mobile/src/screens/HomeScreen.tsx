@@ -102,7 +102,7 @@ function NebulaHomeContent() {
   const newChatEnabled=ready && !!active && !active.deleting && hasConversationContent(active);
   const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; rowId: string } | null>(null);
   const voicePreference = useVoiceEngine();
-  const showWhisperImprove = showDraftImprove(voicePreference.pending ?? voicePreference.preference);
+  const showTinyASRImprove = showDraftImprove(voicePreference.pending ?? voicePreference.preference);
   const [voiceReset, setVoiceReset] = useState(0);
   const [voicePhase, setVoicePhase] = useState<NebulaVoicePhase>("idle");
   const dictating = voicePhase !== "idle";
@@ -526,7 +526,7 @@ function NebulaHomeContent() {
       ready={ready} busy={busy} dictating={dictating} cameraBusy={cameraBusy}
       attachments={active?.attachments}
       question={question} example={isFocused && !!example} activeId={active?.id} voiceReset={voiceReset}
-      showWhisperImprove={showWhisperImprove} normalizationBusy={normalization.busy}
+      showTinyASRImprove={showTinyASRImprove} normalizationBusy={normalization.busy}
       normalizationNormalized={Boolean(normalization.normalized)}
       normalizationAlternate={Boolean(normalization.alternate)}
       canSend={canSend} settings={settings}

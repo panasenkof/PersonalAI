@@ -23,8 +23,6 @@ const readText = "Перепиши только реально видимый т
 
 /** `producer` says who read the file and is stored as evidence. */
 export type FileReading = { text: string; producer: string; segments?: ExtractionSegmentInput[]; pdfCoverage?: PdfPageCoverage;
-  /** Comparison only. Never part of the transcript, search index or model input. */
-  speechNotice?: string;
 };
 
 function check(signal?: AbortSignal) { if (signal?.aborted) throw new Error("Разбор файла остановлен"); }

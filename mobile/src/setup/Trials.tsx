@@ -7,7 +7,7 @@ import {File,Paths} from "expo-file-system";
 import {withNativeInteraction} from "../security/native-interaction";
 import {localMemorySessionUnlocked} from "../local-memory/storage";
 import {useProfile} from "../profile/ProfileContext";
-import {useWhisperStatus} from "../media/whisper";
+import {useTinyASRStatus} from "../media/tinyasr";
 import {useVoiceEngine,resolveVoiceEngine,hasOnlineSpeechConsent} from "../media/voice-engine";
 import {VoiceInput} from "../components/VoiceInput";
 import {NebulaAction} from "../design/nebula/components";
@@ -21,8 +21,8 @@ import {useLocalRead} from "./useLocalRead";
 import {readMic} from "./status";
 
 export function VoiceTrial(){
-  const n=useNavigation<SetupNav>(),choice=useVoiceEngine(),model=useWhisperStatus();
-  const local=resolveVoiceEngine(choice.preference,model.state==="ready")==="whisper";
+  const n=useNavigation<SetupNav>(),choice=useVoiceEngine(),model=useTinyASRStatus();
+  const local=resolveVoiceEngine(choice.preference,model.state==="ready")==="tinyasr";
   const mic=useLocalRead(readMic);
   const [checked,check]=useState(false),[error,fail]=useState(""),[text,set]=useState("");
   const pending=useRef(false);
@@ -45,7 +45,7 @@ export function VoiceTrial(){
   const blocked=mic.data && !mic.data.granted && !mic.data.canAskAgain;
   return <Card hero icon="mic" title="Проверка микрофона">
     <Copy>Надиктуйте короткую фразу. После проверки вы увидите, как помощник её распознал. В чат она не попадёт.</Copy>
-    <Copy prominent>{local?model.state==="ready"?"Whisper · Модель установлена":"Сначала скачайте «Речь, Whisper» в разделе «Для работы офлайн»":
+    <Copy prominent>{local?model.state==="ready"?"TinyASR · Модель установлена":"Сначала скачайте «Речь, TinyASR» в разделе «Для работы офлайн»":
       consent?"Системная служба может передать речь через интернет.":"Сначала подтвердите выбор системной диктовки."}</Copy>
     {error && <Copy alert>{error}</Copy>}
     {blocked?<>
