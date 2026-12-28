@@ -1,19 +1,19 @@
 import { noteReadOrigin, type NoteReadOrigin } from "../article-read-coverage";
 import type { DirectAgentOptions } from "../engine";
 import type { MemorySnippet } from "../memory";
-import { MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../../local-memory/note-limits";
+import { MAX_ADDITION_CHARS, MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../../local-memory/note-limits";
 import type { CorrectionProposal, CorrectionRejection, CorrectionRequest } from "../note-correction";
 import type { ToolSpec, TurnState } from "./types";
 
 export const CORRECT_NOTE = "propose_note_correction";
 type RejectReason=CorrectionRejection|"invalid_arguments"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found";
 const HINTS:Record<RejectReason,string>={
-  invalid_arguments:"Передай id, version и kind. original и replacement — вместе текстом или вместе null, newTitle и newName — текст или null.",
+  invalid_arguments:"Передай id, version и kind. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. newTitle и newName — текст или null.",
   source_not_read:"Эта версия записи не прочитана в текущем ответе. Прочитай её через read_local_note и возьми id и version оттуда.",
   quote_not_found:"Цитаты original нет в прочитанном тексте записи. Скопируй её оттуда дословно. Заголовок меняй через newTitle.",
   quote_repeated:"Цитата original встречается несколько раз. Расширь её соседними словами. При неоднозначности уточни у владельца.",
-  too_long:"Цитата и замена до 400 символов, для transition вместе со словами пользователя. Заголовок до 160, имя до 80. Возьми фрагмент короче.",
-  owner_sentence_not_found:"Для transition повтори в replacement ровно одно целое предложение из текущего сообщения пользователя, без добавлений. Если это исправление ошибки, используй kind=error.",
+  too_long:"Цитата и замена до 400 символов, для transition вместе со словами пользователя. Дополнение до 2000. Заголовок до 160, имя до 80. Возьми фрагмент короче.",
+  owner_sentence_not_found:"Для transition повтори в replacement ровно одно целое предложение из текущего сообщения пользователя, без добавлений. Если это исправление ошибки, используй kind=error. Если добавляешь новые сведения, используй kind=addition.",
   nothing_changed:"Запись уже содержит это значение. Правка не нужна.",
   not_a_person:"Другое имя можно добавить только записи о человеке. Найди запись о самом человеке или передай newName=null.",
   name_taken:"Это имя уже относится к другой записи о человеке. Уточни у владельца, о ком речь.",
@@ -24,10 +24,11 @@ const HINTS:Record<RejectReason,string>={
 const sentence=(text:string)=>text.trim().replace(/[.!…]+$/u,"").trimEnd();
 
 function matchesRequest(change:CorrectionProposal["change"],request:CorrectionRequest) {
-  const {passage}=request;
+  const {passage,addition}=request;
   return change.id===request.id && change.version===request.version &&
     (passage?"original" in change && change.startChar===passage.startChar && change.endChar===passage.endChar &&
       change.original===passage.original && change.replacement===passage.replacement:!("original" in change)) &&
+    (addition!==undefined?"addition" in change && change.addition===addition:!("addition" in change)) &&
     ("title" in change && change.title ? change.title.after===request.newTitle?.trim() : true) &&
     ("alias" in change && change.alias!==undefined ? change.alias===request.newName?.replace(/\s+/g," ").trim() : true);
 }
@@ -61,14 +62,14 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   }
 
   const nullable={type:["string","null"]};
-  const fields={id:{type:"string"},version:{type:"integer"},kind:{type:"string",enum:["error","transition"]},
+  const fields={id:{type:"string"},version:{type:"integer"},kind:{type:"string",enum:["error","transition","addition"]},
     original:nullable,replacement:nullable,
     newTitle:{...nullable,description:"Новый заголовок целиком, только если прежний содержит устаревшее значение. Иначе null."},
     newName:{...nullable,description:"Ещё одно имя человека, как его назвал пользователь, для записи о человеке. Иначе null."}};
   const spec:ToolSpec={
     effect:"proposal",
     definition:{name:CORRECT_NOTE,
-      description:"Предложи правку найденной заметки по id и version. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
+      description:"Предложи правку найденной заметки по id и version. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
     availability:()=>delivered && !proposal
       ? "available" : "unavailable",
@@ -80,14 +81,20 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
       if(!sources?.length || !options.previewCorrection || Object.keys(args).some(k=>!Object.hasOwn(fields,k)) ||
          typeof id!=="string" || typeof version!=="number" || !Number.isSafeInteger(version) ||
          [original,replacement,newTitle,newName].some(v=>v!==null && (typeof v!=="string" || !v.trim())) ||
-         (original===null)!==(replacement===null) || (original===null && newTitle===null && newName===null) ||
-         (kind!=="error" && kind!=="transition"))return fail("invalid_arguments");
+         (kind==="addition" ? original!==null || replacement===null
+           : (original===null)!==(replacement===null) || (original===null && newTitle===null && newName===null)) ||
+         (kind!=="error" && kind!=="transition" && kind!=="addition"))return fail("invalid_arguments");
       const shown=passages.slice(0,delivered).filter(p=>p.id===id && p.version===version);
       if(!shown.length)return fail("source_not_read");
       const request:CorrectionRequest={id,version,...(newTitle!==null?{newTitle:newTitle as string}:{}),
         ...(newName!==null?{newName:newName as string}:{})};
       if((newName as string|null)!==null && (newName as string).trim().length>MAX_ALIAS_CHARS)return fail("too_long");
       if((newTitle as string|null)!==null && (newTitle as string).trim().length>MAX_NOTE_TITLE_CHARS)return fail("too_long");
+      if(kind==="addition"){
+        const addition=(replacement as string).trim();
+        if(addition.length>MAX_ADDITION_CHARS)return fail("too_long");
+        request.addition=addition;
+      }
       if(typeof original==="string" && typeof replacement==="string"){
         if(original.length>MAX_CORRECTION_CHARS || replacement.length>MAX_CORRECTION_CHARS)return fail("too_long");
         const starts=new Set<number>();

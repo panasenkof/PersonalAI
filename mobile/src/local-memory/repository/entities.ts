@@ -3,7 +3,7 @@
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
-import { MAX_ALIAS_CHARS, MAX_NOTE_TITLE_CHARS } from "../note-limits";
+import { MAX_ALIAS_CHARS, MAX_ADDITION_CHARS, MAX_NOTE_BODY_CHARS, MAX_NOTE_TITLE_CHARS } from "../note-limits";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
 import type { MemoryKind } from "../search-index";
@@ -113,6 +113,7 @@ export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (
 
 export type NoteCorrection={id:string;version:number;collectionId:string} & (
   {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string;title?:TitleChange;alias?:string} |
+  {addition:string;title?:TitleChange;alias?:string} |
   {title:TitleChange;alias?:string} |
   {alias:string} |
   {undoRevision:string}
@@ -162,6 +163,15 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
       throw new MemoryConflictError("invalid_note_passage");
     title=after;
   }
+  if("addition" in request){
+    const {addition}=request;
+    if(typeof addition!=="string" || !addition || addition!==addition.trim() || addition.length>MAX_ADDITION_CHARS ||
+       /[\ud800-\udfff]/u.test(addition))throw new MemoryConflictError("invalid_note_passage");
+    const next=body.trim()?body.trimEnd()+"\n"+addition:addition;
+    if(next.length>MAX_NOTE_BODY_CHARS)throw new MemoryConflictError("invalid_note_passage");
+    const payload={...before.payload,body:next};
+    return {payload:request.title?withTitle(payload,title):payload,title,...named};
+  }
   if(!("original" in request)){
     if(!("title" in request && request.title) && named.addAlias===undefined)throw new MemoryConflictError("invalid_note_passage");
     return {payload:withTitle(before.payload,title),title,...named};
@@ -184,7 +194,7 @@ export const aliasOwners=(db:SQL,name:string)=>entitiesByAlias(db,name,"person")
 export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
   const change={...request};
   const fields="undoRevision" in change?["undoRevision"]:
-    [...("original" in change?passageFields:[]),...("title" in change?["title"]:[]),...("alias" in change?["alias"]:[])];
+    [...("original" in change?passageFields:"addition" in change?["addition"]:[]),...("title" in change?["title"]:[]),...("alias" in change?["alias"]:[])];
   const allowed=["id","version","collectionId",...fields];
   if(!fields.length || !change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
      Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)))

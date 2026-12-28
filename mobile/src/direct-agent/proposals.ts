@@ -234,22 +234,24 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   fromRow:row=>row.role==="assistant"?row.correctionProposal:undefined,
   receiptFromRow:row=>row.role==="assistant"?row.correctionReceipt:undefined,
   present:({title,change:c,transition})=>{
-    const nameOnly=!("original" in c) && !("title" in c && c.title);
+    const added="addition" in c;
+    const nameOnly=!added && !("original" in c) && !("title" in c && c.title);
     return {
-    heading:nameOnly?"Запомнить имя?":transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
+    heading:nameOnly?"Запомнить имя?":added?"Дополнить запись?":transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
     lines:[...(nameOnly?[]:[title]),...("original" in c?["Было — "+c.left+"«"+c.original+"»"+c.right,
       "Станет — "+c.left+"«"+c.replacement+"»"+c.right]:[]),
+      ...(added?["Добавится — «"+c.addition+"»"]:[]),
       ...("title" in c && c.title?["Название было — «"+c.title.before+"»","Название станет — «"+c.title.after+"»"]:[]),
       ...("alias" in c && c.alias?[c.alias+" — это "+title]:[])],
-    note:nameOnly?"Новая запись не создаётся. По этому имени буду находить того же человека.":transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
+    note:nameOnly?"Новая запись не создаётся. По этому имени буду находить того же человека.":added?"Текст добавится в конец этой записи, прежний останется как есть. Новая запись не создаётся.":transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
       "Изменится только показанное, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
-    confirmLabel:nameOnly?"Запомнить":transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
+    confirmLabel:nameOnly?"Запомнить":added?"Дополнить":transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
   };},
-  presentReceipt:r=>({text:r.undone?"Правка отменена":"Запись исправлена",
+  presentReceipt:r=>({text:r.undone?"Правка отменена":"Запись обновлена",
     undoable:!r.undone,undone:Boolean(r.undone)}),
   confirm:(profile,p,_selected,active)=>applyCorrection(profile,p,active),
   undo:applyCorrection,
-  confirmNotice:()=>"Запись исправлена. Доступна отмена.",
+  confirmNotice:()=>"Запись обновлена. Доступна отмена.",
   dismissNotice:"Правка отклонена. Заметка не изменена.",
   undoNotice:()=>"Правка отменена. Прежний вид записи восстановлен.",
   confirmErrorSuffix:" Проверьте запись и её историю перед новой правкой.",
