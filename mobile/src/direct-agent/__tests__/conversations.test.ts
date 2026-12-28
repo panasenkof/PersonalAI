@@ -243,7 +243,10 @@ test("X017: bounded read skips unapproved material, keeps an equal-date cursor t
   const first=(await pages.next()).value;
   expect(first.excerpts).toHaveLength(4);
   expect(first.excerpts.every((x:any)=>/^[a-f0-9]{64}$/.test(x.version))).toBe(true);
-  expect({...first,excerpts:first.excerpts.map(({version,...row}:any)=>row)}).toEqual({incomplete:true,excerpts:[
+  const {withheld,...page}=first as any;
+  // The answer about a note without its versions only leaves a trace for the count.
+  expect(withheld).toEqual([{conversationId:"a",text:"Из записи"}]);
+  expect({...page,excerpts:first.excerpts.map(({version,...row}:any)=>row)}).toEqual({incomplete:true,excerpts:[
     {conversationId:"a",rowId:"a1",role:"assistant",text:"Предлагаю 3 × 6"},
     ...["a","c","d"].map(id=>({conversationId:id,rowId:"u",role:"user",text:"Теплица "+id})),
   ]});

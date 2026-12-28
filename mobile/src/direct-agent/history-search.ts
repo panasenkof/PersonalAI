@@ -1,5 +1,5 @@
 import { foldText, STOP_WORDS, fleetingStem, wordStem } from "../local-memory/query";
-import type { ConversationRepository, HistoryExcerpt, HistoryReadScope, HistorySource } from "./conversations";
+import type { ConversationRepository, HistoryExcerpt, HistoryReadScope, HistorySource, WithheldReply } from "./conversations";
 import type { DirectAgentOptions } from "./engine";
 import type { LiveConversation } from "./chat-store";
 import { HistoryAccessError } from "./history-sources";
@@ -73,6 +73,7 @@ export function historyForTurn(input:{
   attachmentCaption?:string;
   profile:string; currentId:string; settings:DirectAgentSettings; repository:ConversationRepository;
   signal:AbortSignal; active:()=>boolean; conversations:()=>readonly LiveConversation[];
+  verifyNotes?:DirectAgentOptions["verifyNotes"];
 }) {
   const {profile,currentId,settings,repository,signal,active,conversations}=input;
   if (!settings.allowHistory || !repository.readHistory || !repository.readHistorySource) return;
@@ -85,6 +86,8 @@ export function historyForTurn(input:{
       (!rowId || c.rows.some(r=>r.id===rowId));
   };
   let candidates:HistoryExcerpt[]|undefined;
+  const withheldReplies:WithheldReply[]=[];
+  let withheld=0;
   const picked=new Map<HistoryExcerpt,HistoryExcerpt>();
   let selected:HistoryExcerpt[]=[];
   let previous:string|undefined;
@@ -104,6 +107,20 @@ export function historyForTurn(input:{
       scope={currentId,signal,canRead,conversationIds:[...versions.keys()],versions};
     }
     return scope;
+  };
+  /** The same rule as inside one chat: an answer is reused only while every
+   * note behind it is available in the version it was written from. */
+  const notesCurrent=async(rows:readonly HistoryExcerpt[])=>{
+    const refs=rows.flatMap(row=>row.noteSources??[]);
+    if (!refs.length) return true;
+    if (!input.verifyNotes) return false;
+    try { await input.verifyNotes(refs); return true; } catch { return false; }
+  };
+  const withCurrentNotes=async(rows:HistoryExcerpt[])=>{
+    if (await notesCurrent(rows)) return rows;
+    const current:HistoryExcerpt[]=[];
+    for (const row of rows) if (await notesCurrent([row])) current.push(row);
+    return current;
   };
   const verifyOriginals=async(access:HistoryReadScope,rows:readonly (HistorySource|HistoryExcerpt)[])=>{
     const batch=rows.length>1 && repository.readHistorySources
@@ -141,13 +158,24 @@ export function historyForTurn(input:{
         for await (const page of readHistory(access)) {
           if (!active() || signal.aborted) throw new HistoryAccessError();
           candidates.push(...page.excerpts);
+          withheldReplies.push(...page.withheld??[]);
           incomplete ||= page.incomplete;
         }
       }
       if (selected.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
       const available=(candidates||[]).filter(r=>canRead(profile,r.conversationId,r.rowId));
       // Continue the same ranking and attachment rule on later pages.
-      if (query!==previous) hits=rank(available,words,matches);
+      if (query!==previous) {
+        const ranked=rank(available,words,matches);
+        hits=await withCurrentNotes(ranked);
+        // A lock or a stop also fails the note check. It is not a changed note.
+        await check();
+        withheld=ranked.length-hits.length+withheldReplies.filter(reply=>{
+          if (!canRead(profile,reply.conversationId)) return false;
+          const found=terms(reply.text);
+          return [...words].some(word=>found.has(word)) && (!matches || matches(found));
+        }).length;
+      }
       previous=query;
       hits=hits.filter(r=>!picked.has(r) && canRead(profile,r.conversationId,r.rowId));
       const result=select(hits,words,picked,Math.min(room,SEARCH_PAGE_CHARS));
@@ -156,7 +184,7 @@ export function historyForTurn(input:{
       selected=available.flatMap(row=>picked.get(row) ?? []);
     }
     await verifyOriginals(access,selected);
-    return {rows:selected,more,incomplete:incomplete || selected.some(r=>r.truncated)};
+    return {rows:selected,more,incomplete:incomplete || selected.some(r=>r.truncated),withheld};
   };
   return {approvedHistory,verifyPreviousReplies};
 }

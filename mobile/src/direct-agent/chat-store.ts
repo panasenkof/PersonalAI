@@ -601,6 +601,7 @@ export class DirectChatStore {
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
           attachmentCaption:localPhotos.length || textFiles.length ? prompt : undefined,
           active:turnActive,conversations:()=>this.snapshot.conversations,
+          verifyNotes:agentOptions.verifyNotes,
         }));
       const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
       if (reply) agentOptions.previousPhotos=true;

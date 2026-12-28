@@ -1,10 +1,30 @@
 import type { DirectAgentOptions } from "./engine";
-import type { HistoryExcerpt, HistorySource } from "./conversations";
+import type { ChatNoteSource, HistoryExcerpt, HistorySource } from "./conversations";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { FULL_RESULT_CHARS, SEARCH_PAGE_CHARS } from "./search-window";
 
 const sourceKey=(row:HistorySource)=>JSON.stringify([row.conversationId,row.rowId]);
 export const HISTORY_PARTIAL = "Проверена только часть прошлых бесед. Важные сведения могли остаться за пределами поиска.";
+
+/** Only the fact. The hidden text and the note names stay on the phone. */
+const withheldNotice=(count:number)=>"Ещё подходящих по словам ответов помощника из прошлых бесед, которые скрыты от тебя: "+count+
+  ". Их записи с тех пор изменились или недоступны, либо ответ связан с другими беседами, интернетом, фото или карточкой. "+
+  "Если речь о таком прежнем ответе, не утверждай, что его не было, и не выдавай новый текст за прежний. Скажи, что он остался в прежнем диалоге и его можно открыть там. В остальных случаях об этом не упоминай.";
+
+/** Keep one dependency per note version or extracted fragment. */
+export function addNoteSource(refs:ChatNoteSource[],n:ChatNoteSource) {
+  const prior=refs.find(r=>r.id===n.id && r.version===n.version &&
+    r.segment?.segmentId===n.segment?.segmentId && r.segment?.extractionId===n.segment?.extractionId &&
+    r.segment?.attachmentId===n.segment?.attachmentId && r.segment?.sourceVersion===n.segment?.sourceVersion);
+  if(prior) {
+    // A fresh read in this turn renews the reference. Repeating an
+    // earlier answer alone must not extend the history window.
+    if(!n.originRowId) delete prior.originRowId;
+    return;
+  }
+  refs.push({id:n.id,version:n.version,...(n.segment?{segment:n.segment}:{}),
+    ...(n.originRowId?{originRowId:n.originRowId}:{})});
+}
 
 /** Never restore cached text or trust source objects supplied by a model. */
 export function historyLinks(rows:readonly HistorySource[]):HistorySource[] {
@@ -48,7 +68,8 @@ function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly Histor
     return {источник:index+1,беседа:groups.get(conversationId),
       автор:role==="user" ? "пользователь" : "помощник",
       ...(isRecordedInstant(excerpt.sentAt ?? "") ? {sentAt:excerpt.sentAt} : {}),
-      текст:excerpt.text,...(excerpt.truncated ? {неполный:true} : {})};
+      // Exact-passage marks belong to the old answer's own source list.
+      текст:excerpt.noteSources ? excerpt.text.replace(/\[\[[SN]\d+:\d+-\d+\]\]/g,"") : excerpt.text,...(excerpt.truncated ? {неполный:true} : {})};
   });
   const timing=entries.some(row=>row.sentAt)
     ? "sentAt — время сообщения в UTC. Между беседами сравнивай только известные разные метки. Порядок выдачи и номера источников время не задают."
@@ -75,6 +96,8 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   if (room<1) return;
   const links:HistorySource[]=[];
   let more=false;
+  let withheld=0;
+  let noteSources:ChatNoteSource[]=[];
   const resolve=async(query?:string)=>{
     if (!current()) throw new HistoryAccessError();
     const result=await read(query,links.length?SEARCH_PAGE_CHARS:room).catch(()=>{throw new HistoryAccessError();});
@@ -82,9 +105,11 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
     if (query!==undefined) {
       incomplete ||= Boolean(result.incomplete);
       more=!!result.more;
+      withheld=result.withheld??0;
+      noteSources=result.rows.flatMap(row=>row.noteSources??[]);
       options.diagnostic?.("history.search",{messages:result.rows.length,
         conversations:new Set(result.rows.map(r=>r.conversationId)).size,
-        pageMessages:result.rows.length-links.length,more,incomplete});
+        pageMessages:result.rows.length-links.length,more,incomplete,withheld});
     }
     return result.rows;
   };
@@ -97,6 +122,12 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   const protect=()=>{
     if (!evidence) return;
     links.splice(0,links.length,...evidence.links);
+    // The new answer inherits the notes behind the quoted ones. The usual
+    // check before each transfer, display and save then covers them.
+    if (noteSources.length) {
+      const refs=guarded.noteSources ??= [];
+      noteSources.forEach(note=>addNoteSource(refs,note));
+    }
     guarded.verifyHistory=async()=>{
       await options.verifyHistory?.();
       if (JSON.stringify(historyEvidence(await resolve(),links))!==JSON.stringify(evidence)) throw new HistoryAccessError();
@@ -116,14 +147,15 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
       attempted.add(key(term));
       const rows=await resolve(term);
       const next=historyEvidence(rows,links);
+      const hidden=withheld ? {withheld:withheldNotice(withheld)} : {};
       if (next && next.links.length>links.length) {
         const page=historyEvidence(rows,links,links.length);
         evidence=next;
         protect();
-        return {evidence:page?.text,incomplete:incomplete||more,more};
+        return {evidence:page?.text,incomplete:incomplete||more,more,...hidden};
       }
       // Other words may still match. Only a repeated search closes the tool.
-      return {incomplete:true};
+      return {incomplete:true,...hidden};
     }
     guarded.refineHistory=undefined;
     return {incomplete:true};
@@ -131,7 +163,8 @@ export async function readApprovedHistory(options:DirectAgentOptions,room:number
   protect();
   // Coverage belongs to the evidence, never to an unrelated chat message.
   const limit=(more ? "\nmore=true. Для полного списка продолжи search_conversation_history с nextPage=true и пустым query." : "")+
-    (incomplete ? "\nПрошлые беседы проверены частично. Учти это, если от полноты зависит вывод." : "");
+    (incomplete ? "\nПрошлые беседы проверены частично. Учти это, если от полноты зависит вывод." : "")+
+    (withheld ? "\n"+withheldNotice(withheld) : "");
   return {text:(evidence?.text ?? "")+limit,links,protect:()=>guarded};
 }
 
