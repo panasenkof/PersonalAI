@@ -40,7 +40,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   correctionProposal?: import("./note-correction").CorrectionProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
-export type WebRequest = { provider:import("./settings").SearchProvider; kind:"search"|"read"; value:string };
+export type WebRequest = { provider:import("./settings").SearchProvider; kind:"search"|"read"|"photo"; value:string };
 export type DirectAgentOptions = {
   readSetup?:(feature:import("./tools/setup").SetupDestination)=>Promise<readonly {feature:string;state:string}[]>;
   /** Recheck a pending transfer against the same active, unlocked turn. */
@@ -95,12 +95,15 @@ export type DirectAgentOptions = {
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
   requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
+  /** One attached photo (numbered from 1) for one picture search. Asks about
+   * this photo and this recipient, then returns a copy without shooting data. */
+  openPhotoForSearch?: (photo:number,request:WebRequest) => Promise<string | undefined>;
   /** The same one-request capability for photos of a note found in this turn.
    * Undefined when the note is closed, changed or has no such photo. */
   requestSavedPhotos?: (noteId:string,photoAttachmentId?:string) => Promise<{
     ids:string[]; otherIds:string[]; photos?:()=>ChatAttachment[];
   } | undefined>;
-  searchPhotos?: (query: {mode:"text"|"image";description:string}) => Promise<{
+  searchPhotos?: (query: {mode:"text"|"image";description:string;photo?:number}) => Promise<{
     text: string; memory: ChatMemoryRef[];
     photoAction?: "model" | "import" | "prepare";
   }>;

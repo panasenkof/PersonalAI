@@ -4,17 +4,21 @@ import type { DirectAgentOptions } from "../engine";
 import type { ToolSpec, TurnState } from "./types";
 
 const REQUEST_PHOTOS = "request_photo_access";
+/** Attached photos are numbered from 1, as in note drafts. */
+export const attachedPhoto = (value:unknown, count=0): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= count;
 
 /** A local match and a remote reading are separate uses. Only a host decision
  * can supply a one-shot attachment to the transport. Never serialize it here. */
 export function photoTools(options:DirectAgentOptions, turn:TurnState) {
-  let usage: "available" | "local" | "declined" | "reading" = "available";
+  let usage: "available" | "declined" | "reading" = "available";
   let approved: (() => ChatAttachment[]) | undefined;
   let opened: (() => ChatAttachment[]) | undefined;
-  let openings = 0, refused = false;
+  let openings = 0, refused = false, matched = false, sent = false;
   const attached = Boolean(options.requestPhotoAccess && options.localPhotoCount);
+  const several = (options.localPhotoCount ?? 0) > 1;
   const canOpenSaved = () => Boolean(options.requestSavedPhotos) && turn.photoNotes.size>0 && !refused && openings<2;
-  const canViewAttached = () => attached && usage==="available";
+  const canViewAttached = () => attached && usage==="available" && !matched;
   const readPhotos: ToolSpec = {
     get definition() { return {
       name: REQUEST_PHOTOS,
@@ -48,7 +52,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
       if (!attached || noteId!=null || photoAttachmentId!=null) return {error:"tool_not_allowed"};
       args = rest;
       if (opened) return {error:"photos_already_requested"};
-      if (usage !== "available" || Object.keys(args).length) return {error:"tool_not_allowed"};
+      if (!canViewAttached() || Object.keys(args).length) return {error:"tool_not_allowed"};
       usage = "declined";
       approved = await options.requestPhotoAccess!();
       if (approved) usage = "reading";
@@ -60,30 +64,33 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
     ...((attached || options.requestSavedPhotos) && !options.skipLocalMemory ? [readPhotos] : []),
     ...(options.searchPhotos && !options.skipLocalMemory ? [{
       get definition() { return {name: "search_local_photos",
-        description: "Единый локальный поиск фотографий в памяти телефона. mode=text: description — описание из 3–160 символов. mode=image: используй выбранное в интерфейсе фото (только когда mode=image доступен в schema), description — пустая строка. LLM не получает пиксели или эмбеддинги. Результат — реальные фото-вложения и состояние модели/индекса; максимум 2 поиска за ход.",
+        description: "Единый локальный поиск фотографий в памяти телефона. mode=text: description — описание из 3–160 символов. mode=image: используй выбранное в интерфейсе фото (только когда mode=image доступен в schema), description — пустая строка. " +
+          (several ? "photo — номер приложенного фото, начиная с 1, для mode=text null. " : "") + "LLM не получает пиксели или эмбеддинги. Результат — реальные фото-вложения и состояние модели/индекса; максимум 2 поиска за ход.",
         parameters:{type:"object",properties:{
-          mode:{type:"string",enum:options.localPhotoCount===1 && usage!=="reading"?["text","image"]:["text"]},
+          mode:{type:"string",enum:options.localPhotoCount?["text","image"]:["text"]},
           description:{type:"string",maxLength:160},
-        },required:["mode","description"],additionalProperties:false},
+          ...(several ? {photo:{type:["integer","null"],minimum:1,maximum:options.localPhotoCount}} : {}),
+        },required:["mode","description",...(several ? ["photo"] : [])],additionalProperties:false},
       }; }, effect: "read" as const,
       ...limited(()=>turn.photoLookups>=2,"local_photo_turn_budget_exhausted"),
       execute: async (args: Record<string, unknown>) => {
-        if(Object.keys(args).length!==2 || typeof args.description!=="string" ||
+        const {photo,...query} = args;
+        if (several && args.mode==="image" && !attachedPhoto(photo,options.localPhotoCount))
+          return {error:"invalid_photo_number",hint:"Укажи номер одного приложенного фото. Если неясно, какое нужно, спроси пользователя."};
+        if(Object.keys(query).length!==2 || (!several && photo!==undefined) || typeof args.description!=="string" ||
           (args.mode!=="text" && args.mode!=="image") ||
-          (args.mode==="image" && (options.localPhotoCount !== 1 || args.description!=="")) ||
+          (args.mode==="image" && (!options.localPhotoCount || args.description!=="")) ||
           (args.mode==="text" && (args.description.trim().length<3 ||
             args.description.trim().length>160 ||
             args.description.includes("://"))))
           return {error: "invalid_local_photo_search_args"};
-        if (args.mode === "image") {
-          if (usage === "reading") return {error:"tool_not_allowed"};
-          usage = "local";
-        }
+        if (args.mode === "image") matched = true;
         turn.photoLookups++;
         options.status?.("Ищу фотографии в памяти");
         const found=await options.searchPhotos!({
           mode:args.mode as "text"|"image",
           description:args.mode==="image"?"":args.description.trim(),
+          ...(several && args.mode==="image" ? {photo:photo as number} : {}),
         });
         if(options.signal?.aborted)throw new Error("aborted");
         if(!found || typeof found.text!=="string" || !Array.isArray(found.memory) ||
@@ -128,12 +135,13 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
   ];
   return {
     specs,
-    // A grant, a refusal or a local comparison ends the original photo task.
+    // A grant, a refusal or a search by the photo ends the original photo task.
     state(): "absent" | "available" | "local" | "declined" | "viewed" {
       if (!options.localPhotoCount) return "absent";
       if (usage==="reading") return approved ? "available" : "viewed";
-      return usage;
+      return usage==="available" && (matched || sent) ? "local" : usage;
     },
+    markSent() { sent = true; },
     // The model must receive the approved material before it can propose
     // a separate public query. A simultaneous tool call cannot skip this step.
     // A photo kept from the previous message may be unrelated to this one.

@@ -178,5 +178,10 @@ export function protectHistoryTurn(guarded:DirectAgentOptions,options:DirectAgen
     if (approved) await guarded.verifyHistory!();
     return approved;
   });
+  guarded.openPhotoForSearch=options.openPhotoForSearch && (async (photo,request)=>{
+    const data=await options.openPhotoForSearch!(photo,request);
+    if (data) await guarded.verifyHistory!();
+    return data;
+  });
   guarded.diagnostic=(event,fields)=>options.diagnostic?.(event,fields);
 }

@@ -5,6 +5,7 @@ import { readApprovedHistory } from "./history-sources";
 import type { DirectAgentOptions } from "./engine";
 import type { MemorySnippet } from "./memory";
 import { missingSearchKey } from "./web-tools";
+import { searchesByPhoto, searchProviderOf } from "./web-search";
 import { taskContext } from "./task-state";
 import { dialogueHistory, webAllowed } from "./dialogue";
 
@@ -92,6 +93,8 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     options.attachments?.some(f=>f.kind==="text")
       ? "В чат передан текст файла. При сохранении заметки владелец может приложить и сам файл." : "",
     options.localPhotoCount && !options.requestPhotoAccess ? "Для этого сообщения просмотр снимка моделью недоступен." : "",
+    options.localPhotoCount && allowed && !setup && !searchesByPhoto(searchProviderOf(options.settings))
+      ? "Выбранный поисковик ищет только по словам. По самому снимку ищет DeepSeek, пользователь может выбрать его в настройках поиска." : "",
     setup ? "Внешний поиск не настроен. "+setup :
       !allowed ? "Интернет-поиск сейчас недоступен по настройкам. Не вызывай веб-инструменты." : "",
     options.skipLocalMemory ? "Для этой операции личная память не проверялась." :

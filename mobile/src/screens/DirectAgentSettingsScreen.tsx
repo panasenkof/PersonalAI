@@ -33,7 +33,7 @@ const API_TYPES: Array<{ id: DirectProvider; name: string; hint: string }> = [
 ];
 const SEARCH_OPTIONS: Array<{ id: SearchProvider; name: string; hint: string }> = [
   { id: "yandex", name: "Яндекс", hint: "Нужны API-ключ сервисного аккаунта (роль «search-api.webSearch.user», область «yc.search-api.execute») и идентификатор каталога." },
-  { id: "deepseek", name: "DeepSeek", hint: "Если подключение — DeepSeek, отдельный ключ не нужен. Модель может прочитать страницу из результатов целиком (DeepSeek Fetch, возможна плата)." },
+  { id: "deepseek", name: "DeepSeek", hint: "Если подключение — DeepSeek, отдельный ключ не нужен. Ищет и по приложенному фото. Модель может прочитать страницу из результатов целиком (DeepSeek Fetch, возможна плата)." },
   { id: "tavily", name: "Tavily", hint: "Ключ доступен на tavily.com. Условия и доступность уточните у сервиса." },
 ];
 

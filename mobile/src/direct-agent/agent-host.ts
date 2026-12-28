@@ -51,6 +51,7 @@ export type AgentHostInput = {
   bindPhotos: (draftId:string, photos:ChatAttachment[]) => ChatDraft["photos"];
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   requestSavedPhotos?: AgentOptions["requestSavedPhotos"];
+  openPhotoForSearch?: AgentOptions["openPhotoForSearch"];
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
   trace: NonNullable<AgentOptions["diagnostic"]>;
@@ -95,14 +96,13 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     checkSession();
     return result;
   }
-  const privatePhoto = localPhotos.length === 1 ? localPhotos[0] : undefined;
   let stage = "";
   return { settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
     history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
       d.historyAnswerId===undefined && (localPhotos.length ? d.id===input.pendingPhotoDraft : !d.photos)),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
-    requestSavedPhotos: input.requestSavedPhotos,
+    requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch,
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
@@ -140,10 +140,12 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     searchPhotos: async query => {
       if (signal.aborted || !localMemorySessionUnlocked() || disposed())
         throw new Error("application_locked");
-      if(query.mode==="image" && !privatePhoto)
+      const {photo=1,...search}=query;
+      const sample=query.mode==="image" ? localPhotos[photo-1] : undefined;
+      if(query.mode==="image" && !sample)
         throw new Error("vision_query_one_image");
       const found=await searchLocalPhotosFromChat83(profile,
-        query,query.mode==="image" ? [privatePhoto!] : [],signal);
+        search,sample ? [sample] : [],signal);
       if (signal.aborted || !localMemorySessionUnlocked() || disposed())
         throw new Error("application_locked");
       return found;

@@ -19,7 +19,7 @@ import { useFocusEffect, useIsFocused, useNavigation, useRoute } from "@react-na
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
-import { ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useProfile } from "../profile/ProfileContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useDirectChat } from "../direct-agent/ChatContext";
@@ -443,7 +443,8 @@ function NebulaHomeContent() {
       ListFooterComponent={<>
         {active?.webSent?.map((sent,i) => <Text key={i} selectable accessibilityLiveRegion="polite"
           style={{color:t.muted,fontSize:13,lineHeight:19}}>
-          {(sent.kind === "read" ? "Страница открыта через " : "Запрос отправлен в ") + SEARCH_SERVICE[sent.provider] + ": " + sent.value}
+          {(sent.kind === "read" ? "Страница открыта через " : sent.kind === "photo" ? "Снимок для поиска отправлен в " : "Запрос отправлен в ") +
+            SEARCH_SERVICE[sent.provider] + (sent.value ? ": " + sent.value : "")}
         </Text>)}
         {compactDraft || editing.length ? null :
           <ChatDraftFooter drafts={drafts} {...draftActions} onEdit={id => setEditingIds([id])} />}
@@ -467,7 +468,7 @@ function NebulaHomeContent() {
       </Text>
       <Text selectable style={{color:t.text,fontSize:16,lineHeight:23}}>{sourcePreview.text ?? "Проверяю источник…"}</Text>
     </BottomSheet> : null}
-    {transferApproval ? <BottomSheet visible={isFocused} title={transferApproval.kind === "photos" ? "Показать фото модели?" : "Поиск в интернете"} onClose={() => transferApproval.decide(false)}>
+    {transferApproval ? <BottomSheet visible={isFocused} title={transferApproval.kind === "photos" ? "Показать фото модели?" : transferApproval.kind === "photo" ? "Поиск по снимку" : "Поиск в интернете"} onClose={() => transferApproval.decide(false)}>
       {(transferApproval.searchNumber ?? 0)>1 ? <Text style={{color:t.secondary}}>
         Поисковый запрос №{transferApproval.searchNumber} по этому сообщению. Для новой формулировки нужно отдельное разрешение.
       </Text> : null}
@@ -476,12 +477,17 @@ function NebulaHomeContent() {
           ? "Модель получит сохранённые снимки из этой записи для одного запроса."
           : transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
+          : transferApproval.kind === "photo"
+          ? "Отправить этот снимок в " + SEARCH_SERVICE[transferApproval.provider] + " для поиска похожих изображений? Поиск может быть платным. Место и время съёмки из копии удаляются."
           : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
             " в " + SEARCH_SERVICE[transferApproval.provider] + "?"}
       </Text>
-      <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
+      {transferApproval.kind === "photo" && transferApproval.photo ? <Image accessibilityLabel="Снимок для поиска" resizeMode="contain"
+        source={{uri:"data:" + transferApproval.photo.mime + ";base64," + transferApproval.photo.data}}
+        style={{width:"100%", height:220, borderRadius:12, backgroundColor:t.soft}} /> : null}
+      {transferApproval.value ? <Text selectable style={{color:t.text, fontSize:16, lineHeight:22, backgroundColor:t.soft, padding:12, borderRadius:12}}>
         {transferApproval.value}
-      </Text>
+      </Text> : null}
       <NebulaAction label="Отправить один раз"
         onPress={() => transferApproval.decide(true)} />
       <NebulaAction label={transferApproval.kind === "photos" ? "Продолжить без фото" : "Продолжить без интернета"} onPress={() => transferApproval.decide(false)} />

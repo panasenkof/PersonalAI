@@ -1,6 +1,8 @@
-import { File } from "expo-file-system";
+import { toByteArray } from "base64-js";
+import * as Crypto from "expo-crypto";
+import { Directory, File, Paths } from "expo-file-system";
 import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
-import { MAX_CHAT_FILE_BYTES, MAX_CHAT_IMAGE_SOURCE_BYTES } from "../direct-agent/chat-attachments";
+import { checkedChatAttachments, MAX_CHAT_FILE_BYTES, MAX_CHAT_IMAGE_SOURCE_BYTES, type ChatAttachment } from "../direct-agent/chat-attachments";
 import { localMemorySessionUnlocked } from "../local-memory/storage";
 
 /** One copy rule for every photo a model reads, in the chat or from a note.
@@ -37,5 +39,37 @@ export async function photoForModel(uri:string, size:number, signal:AbortSignal)
     throw new Error("Не удалось уменьшить фотографию для чата. Оригинал не изменён.");
   }finally{
     if(previous) {try {const f=new File(previous);if(f.exists)f.delete();}catch {}}
+  }
+}
+
+/** The copy that leaves for a picture search: upright, at most 1280 px and
+ * re-encoded, so the place and time of shooting stay on the phone. */
+export async function photoForWebSearch(photo:ChatAttachment, signal:AbortSignal):Promise<string>{
+  const check=()=>{if(signal.aborted || !localMemorySessionUnlocked())throw new Error("Поиск по снимку прерван.");};
+  const item=checkedChatAttachments([photo])[0];
+  if(item.kind!=="image")throw new Error("Для поиска нужен снимок.");
+  check();
+  const files:string[]=[];
+  try{
+    const directory=new Directory(Paths.cache,"persai-web-photo");
+    directory.create({idempotent:true,intermediates:true});
+    const source=new File(directory,Crypto.randomUUID()+(item.mime==="image/png" ? ".png" : item.mime==="image/webp" ? ".webp" : ".jpg"));
+    files.push(source.uri);
+    source.write(toByteArray(item.data));
+    const save={compress:0.8,format:SaveFormat.JPEG};
+    let copy=await manipulateAsync(source.uri,[],save);
+    files.push(copy.uri);
+    check();
+    if(Math.max(copy.width,copy.height)>1280){
+      copy=await manipulateAsync(source.uri,[{resize:copy.width>=copy.height ? {width:1280} : {height:1280}}],save);
+      files.push(copy.uri);
+      check();
+    }
+    const data=await new File(copy.uri).base64();
+    check();
+    if(!data)throw new Error("Не удалось подготовить снимок для поиска.");
+    return data;
+  }finally{
+    for(const uri of files)try{const file=new File(uri);if(file.exists)file.delete();}catch{/* disposable cache */}
   }
 }
