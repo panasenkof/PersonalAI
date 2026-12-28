@@ -2,12 +2,20 @@ import type { DirectAgentOptions } from "./engine";
 import type { MemorySnippet } from "./memory";
 import { webAllowed } from "./dialogue";
 import { searchKeyOf } from "./settings";
-import { fetchWebContext, fetchWebPage, searchProviderOf } from "./web-search";
+import { fetchWebContext, fetchWebPage, searchProviderOf, searchesByPhoto } from "./web-search";
+import { attachedPhoto } from "./tools/photo-tools";
 
 export const SEARCH_WEB_TOOL = {
   name: "search_web", description: "Поиск в интернете, в том числе после поиска в памяти. Передай самостоятельный запрос с учётом диалога, без лишних личных данных.",
   parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
 };
+const photoSearchTool = (count: number) => ({
+  name: SEARCH_WEB_TOOL.name, description: SEARCH_WEB_TOOL.description + " По словам: query, photo=null. " +
+    "По виду приложенного фото: photo — его номер, начиная с 1, query — короткое уточнение или null. Что это за вещь и где такая есть, ищи сначала так: смотреть снимок для этого не нужно, разрешение на отправку приложение спросит само. Просмотр и слова нужны, если важна надпись или по снимку не нашлось. " +
+    "Если неясно, какое из нескольких фото искать, спроси пользователя.",
+  parameters: { type: "object", properties: { query: { type: ["string", "null"] }, photo: { type: ["integer", "null"], minimum: 1, maximum: count } },
+    required: ["query", "photo"], additionalProperties: false },
+});
 export const READ_PAGE_TOOL = {
   name: "read_web_page", description: "Прочитать страницу по ссылке из результатов поиска, найденной заметки или сообщения пользователя",
   parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false },
@@ -47,6 +55,8 @@ export function createWebTools(options: DirectAgentOptions, sources: string[]) {
   const searchKey=enabled ? searchKeyOf(options.settings,provider) : "";
   const key=provider==="deepseek" ? searchKey : "";
   const missingKey=enabled ? missingSearchKey(options) : undefined;
+  const photoCount = options.localPhotoCount ?? 0;
+  const byPhoto = enabled && !missingKey && photoCount > 0 && searchesByPhoto(provider) && Boolean(options.openPhotoForSearch);
   const allowed = new Set<string>();
   const add = (raw: string) => { const url = normalizedUrl(raw); if (url) allowed.add(url); };
   const addText = (text: string) => {
@@ -79,12 +89,18 @@ export function createWebTools(options: DirectAgentOptions, sources: string[]) {
   let searchError: string | undefined;
   const readUrls = new Set<string>();
   const remember = (url: string) => { if (!sources.includes(url)) sources.push(url); };
-  const definitions = [...(enabled ? [SEARCH_WEB_TOOL] : []), ...(key ? [READ_PAGE_TOOL] : [])];
+  const sentPhotos = new Set<number>();
+  const definitions = [...(enabled ? [byPhoto ? photoSearchTool(photoCount) : SEARCH_WEB_TOOL] : []), ...(key ? [READ_PAGE_TOOL] : [])];
   async function run(name: string, args: Record<string, unknown>): Promise<object> {
     if (!enabled) return { error: "web_disabled" };
     if (missingKey) return unavailable(name);
     if (options.signal?.aborted) throw new Error("Запрос остановлен");
     if (name === SEARCH_WEB_TOOL.name) {
+      if (byPhoto) {
+        const { photo, ...words } = args;
+        if (photo != null) return searchPhoto(photo, words);
+        args = words;
+      }
       const query = checkedQuery(args);
       if (!query) return { error: "invalid_search_query" };
       if (queries.has(query.toLowerCase())) return { error: "duplicate_search", hint: "Измени запрос или используй уже полученные результаты." };
@@ -131,6 +147,33 @@ export function createWebTools(options: DirectAgentOptions, sources: string[]) {
     }
     return { error: "tool_not_allowed" };
   }
+  /** The picture goes out once per turn: an empty or failed search is reported, not repeated. */
+  async function searchPhoto(photo: unknown, words: Record<string, unknown>): Promise<object> {
+    if (!attachedPhoto(photo, photoCount)) return { error: "invalid_photo_number" };
+    const query = words.query == null ? "" : checkedQuery(words);
+    if (Object.keys(words).some(k => k !== "query") || (words.query && !query)) return { error: "invalid_search_query" };
+    if (sentPhotos.has(photo)) return { error: "duplicate_search", hint: "Этот снимок уже отправлен на поиск. Используй полученный результат." };
+    if (searches >= 3) return { error: "search_budget_exhausted" };
+    if (declined || !current()) return denied;
+    const data = await options.openPhotoForSearch!(photo, { provider, kind: "photo", value: query });
+    if (!data) declined = true;
+    if (!data || !current()) return denied;
+    searches++; sentPhotos.add(photo);
+    options.status?.("Ищу по снимку в интернете");
+    options.diagnostic?.("web.tool_search_started", { provider, search: searches, photo: true }, { query });
+    try {
+      const result = await fetchWebContext(query, options.settings, options.transport || fetch, options.signal, data);
+      searchError = undefined;
+      result.sources.forEach(url => { add(url); remember(url); });
+      options.diagnostic?.("web.tool_search_completed", { sources: result.sources.length });
+      return result;
+    } catch (e) {
+      if (options.signal?.aborted) throw e;
+      options.diagnostic?.("web.tool_search_failed", { provider });
+      searchError = String((e as Error)?.message || e);
+      return { error: "web_search_failed", message: searchError, hint: "Поиск по снимку не выполнен. Не называй это отсутствием совпадений." };
+    }
+  }
   function unavailable(name:string) {
     if (missingKey) {
       searchError=missingKey;
@@ -139,5 +182,5 @@ export function createWebTools(options: DirectAgentOptions, sources: string[]) {
     if(availability(name)==="exhausted")return {error:name===SEARCH_WEB_TOOL.name?"search_budget_exhausted":"too_many_pages"};
     return declined ? denied : {error:"tool_not_allowed"};
   }
-  return { definitions, addNotes, run, availability, unavailable, get searchError() { return searchError; } };
+  return { definitions, addNotes, run, availability, unavailable, searchesByPhoto: byPhoto, get sentPhoto() { return sentPhotos.size > 0; }, get searchError() { return searchError; } };
 }
