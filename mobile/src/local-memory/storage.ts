@@ -4,6 +4,7 @@ import * as SQLite from "expo-sqlite";
 import * as FileSystem from "expo-file-system/legacy";
 
 import { waitForUnlockedTransaction, withUnlockedTransaction } from "./transaction";
+import { LOCAL_MEMORY_OPEN_OPTIONS, closeAfterQueries } from "./connection";
 import { foldEvents } from "./fold-events";
 import { OWN_MEMORY_COUNT_SQL } from "./sections";
 import { withBiometricPrompt } from "./authentication";
@@ -514,7 +515,7 @@ async function initialize(profileId: string): Promise<SQLite.SQLiteDatabase> {
   }
   requireApplicationSession();
   // Always use a fresh native handle; Expo otherwise caches connections.
-  const db = await SQLite.openDatabaseAsync(identity.databaseName, { useNewConnection: true });
+  const db = closeAfterQueries(await SQLite.openDatabaseAsync(identity.databaseName, LOCAL_MEMORY_OPEN_OPTIONS));
   try {
     const cipher = await db.getFirstAsync<{ cipher_version: string }>("PRAGMA cipher_version");
     if (!cipher?.cipher_version) throw new Error("sqlcipher_required_native_build");

@@ -778,3 +778,28 @@ test("a person's record without text can still get another name",async()=>{
   expect(result).not.toHaveProperty("error");
   expect(previewCorrection.mock.calls[0][0]).toEqual({id:"p",version:1,newName:"Санёк"});
 });
+
+test("new details go to the end of the found note instead of a second note",async()=>{
+  const ref={id:"n",version:2,title:"Полив",body:"10 июня — полив."};
+  const previewCorrection=jest.fn(async ({addition}:{addition?:string})=>({title:"Полив",sources:[{id:"n",version:2}],
+    change:{id:"n",version:2,collectionId:"c",addition}}));
+  const propose=jest.fn();
+  const catalog=createToolCatalog({settings,prompt:"Сегодня опять полил",history:[],lookup:jest.fn(async()=>[ref]),propose,stageHistoryDraft:propose,
+    verifyNotes:jest.fn(),previewCorrection:previewCorrection as never},[]);
+  expect(catalog.forRequest(9).correction).not.toContain("propose_note_correction");
+  await catalog.run("search_local_notes",{query:"полив"});
+  // Before any card exists, the model hears about both ways to save.
+  expect(catalog.forRequest(8).correction).toMatch(/propose_note_correction.*draft_memory_fact/);
+  const base={id:"n",version:2,kind:"addition",original:null,replacement:"12 июня — полив.",newTitle:null,newName:null};
+  for(const [delta,reason] of [
+    [{version:1},"source_not_read"],
+    [{original:"10 июня"},"invalid_arguments"],
+    [{replacement:null},"invalid_arguments"],
+    [{replacement:null,newTitle:"Поливы"},"invalid_arguments"],
+    [{replacement:"я".repeat(2001)},"too_long"],
+  ] as const)expect(await catalog.run("propose_note_correction",{...base,...delta})).toMatchObject({reason});
+  expect(await catalog.run("propose_note_correction",base)).toMatchObject({outcome:"pending_confirmation",saved:false});
+  expect(previewCorrection.mock.calls).toEqual([[{id:"n",version:2,addition:"12 июня — полив."},expect.anything()]]);
+  expect(catalog.finish().correctionProposal?.change).toMatchObject({addition:"12 июня — полив."});
+  expect(propose).not.toHaveBeenCalled();
+});

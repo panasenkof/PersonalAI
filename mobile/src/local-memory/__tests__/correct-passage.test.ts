@@ -231,3 +231,34 @@ test("another name of a person is kept without a new note, finds the same person
     expect(await repo.aliases(other.id)).toEqual([]);
   }finally{db.close();}
 });
+
+test.each([
+  ["Полив","10 июня — полив.","12 июня — полив.\n14 июня — полив."],
+  ["Пробег","1 мая — 40 200 км\n","3 июня — 41 100 км"],
+])("an addition extends the same note, keeps its text and can be undone (%s)",async(title,body,addition)=>{
+  const {inspectCorrection}=require("../../direct-agent/note-correction");
+  const db=new NodeSqlite(SCHEMA_SQL),repo=new SqliteMemoryRepository(db as never);
+  try{
+    const c=await repo.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+    const payload={body,extracted_text:"из файла",source_files:["a.pdf"]};
+    const note=await repo.createEntity({collection_id:c.id,domain:"notes",title,payload,source_kind:"user",source_ref:"device-approved-agent"});
+    const source={id:note.id,version:1};
+    const ask=(extra:object)=>inspectCorrection(repo,{...source,addition,...extra},[source]);
+    for(const extra of [{addition:""},{addition:" "+addition},{addition:"а\u202eб"},{addition:"я".repeat(2001)},{version:2},
+      {passage:{startChar:0,endChar:2,original:body.slice(0,2),replacement:"нет"}}])
+      expect(await ask(extra)).toEqual({rejected:"not_editable"});
+    const {change,sources}=await ask({});
+    expect(change).toEqual({...source,collectionId:c.id,addition});
+    const [{handler,proposal}]=require("../../direct-agent/proposals").rowProposals({role:"assistant",correctionProposal:{title,change,sources}});
+    expect(handler.present(proposal)).toMatchObject({heading:"Дополнить запись?",confirmLabel:"Дополнить",
+      lines:[title,"Добавится — «"+addition+"»"]});
+    for(const extra of [{addition:""},{addition:addition+" "},{addition:"я".repeat(2001)},{original:"x"},{collectionId:"other"}])
+      await expect(repo.correctNote({...change,...extra} as never,()=>true,sources)).rejects.toThrow();
+    const {revisionId}=await repo.correctNote(change,()=>true,sources);
+    expect(await repo.entity(note.id)).toMatchObject({title,record_version:2,payload:{...payload,body:body.trimEnd()+"\n"+addition}});
+    expect((await repo.searchNotes(addition.split(" ")[1])).map(n=>n.id)).toEqual([note.id]);
+    await expect(repo.correctNote(change,()=>true)).rejects.toThrow(); // a second tap adds nothing
+    await repo.correctNote({id:note.id,version:2,collectionId:c.id,undoRevision:revisionId},()=>true);
+    expect(await repo.entity(note.id)).toMatchObject({title,record_version:3,payload});
+  }finally{db.close();}
+});
