@@ -17,7 +17,7 @@ jobs:
     name: One-request HTTPS + key + model check (no npm or APK)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_llm == true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 3
     env:
       PERSAI_EVAL_MANUAL_TRIGGER: ${{ github.event_name }}
       PERSAI_EVAL_LIVE_LLM_APPROVED: ${{ inputs.live_llm }}
@@ -26,17 +26,5 @@ jobs:
       PERSAI_EVAL_LLM_MODEL: ${{ vars.PERSAI_EVAL_LLM_MODEL }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: mobile/package-lock.json
-      - name: Open photos (free)
-        run: python3 mobile/eval/photo-choice-files.py
-      - name: Photo search choice, one paid run (approved by the owner)
-        working-directory: mobile
-        env:
-          RNET_SKIP_DOWNLOAD: "1"
-        run: |
-          npm ci --no-audit --no-fund
-          npx jest --ci --runInBand eval/__tests__/live-photo-choice.test.ts
+      - name: Verify real provider access and one short answer
+        run: node mobile/scripts/check-llm-access.cjs
