@@ -12,6 +12,10 @@ import { EXCERPT_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-wi
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
 
+// One source for the check, the tool description and the refusal.
+const READ_CHARS=6000, GROUP_NOTES=5, GROUP_MIN=100, GROUP_MAX=2200;
+const GROUP_LIMITS="offset=0, budget "+GROUP_MIN+"–"+GROUP_MAX+" на запись и до "+READ_CHARS+" суммарно";
+const GROUP_READ_HINT="Группа — до "+GROUP_NOTES+" записей в additional, "+GROUP_LIMITS+".";
 const optionalText={type:["string","null"]};
 const filterFields={
   query:optionalText,collectionId:optionalText,
@@ -389,11 +393,11 @@ export function memoryTools(
             required:["exclude","format"],additionalProperties:false}}:{}),
           ...(readVersions?{versions:{type:["boolean","null"],description:
             "true — прежние тексты одной записи с version больше 1, от новых к старым. Один id/version, остальные поля null. recordedAt и replacedAt — время записи и замены текста, не дата события. Замена не говорит, была ли это поправка или смена состояния. При partial=true укажи пропуски. Для чтения самой записи null."}}:{}),
-          additional:{type:["array","null"],maxItems:5,description:"До 5 других записей из текущего поиска или списка. Только с offset=0, budget 100–2200 на запись и до 6000 суммарно. Для одиночного чтения null.",
+          additional:{type:["array","null"],maxItems:GROUP_NOTES,description:"До "+GROUP_NOTES+" других записей из текущего поиска или списка. Только с "+GROUP_LIMITS+". Для одиночного чтения null.",
             items:{type:"object",properties:{id:{type:"string"},version:{type:"integer"}},required:["id","version"],additionalProperties:false}},
           periodFrom:{...optionalText,description:"Начало периода событий YYYY-MM-DD. Даты в тексте — подсказки, проверь их смысл, план, отрицание, пересечение и поправки."},
           periodBefore:{...optionalText,description:"День после конца периода YYYY-MM-DD. Для чтения без периода оба поля null."},
-          offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: 6000 } },
+          offset: { type: ["integer", "null"] }, budget: { type: ["integer", "null"], maximum: READ_CHARS } },
         required: ["id", "version", "additional", "periodFrom", "periodBefore", "offset", "budget",...(readVersions?["versions"]:[]),...(report?["shown"]:[]),...(offerTotal?["totals"]:[])], additionalProperties: false,
         } };
       },
@@ -410,8 +414,9 @@ export function memoryTools(
         const budget = args.budget ?? 4000;
         if (!id || !Number.isSafeInteger(version) || Number(version) < 1 ||
             !Number.isSafeInteger(offset) || Number(offset) < 0 ||
-            !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
-          return { error: "invalid_memory_read_request" };
+            !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > READ_CHARS)
+          return { error: "invalid_memory_read_request",
+            ...(Number(budget)>READ_CHARS ? {hint:"budget не больше "+READ_CHARS+". Длинную запись дочитывай по частям через offset."} : {}) };
         const {periodFrom,periodBefore}=args;
         if(args.versions===true){
           if(!readVersions || args.id!==id || turn.noteHandles.get(id)!==version || offset!==0 ||
@@ -430,11 +435,14 @@ export function memoryTools(
           return {error:"invalid_memory_read_request"};
         if(args.additional!=null){
           const extra=args.additional;
-          if(!Array.isArray(extra)||!extra.length||extra.length>5||offset!==0||args.id!==id)
+          if(!Array.isArray(extra)||!extra.length||args.id!==id)
             return {error:"invalid_memory_read_request"};
-          const perNote=Number(args.budget??Math.min(1800,Math.floor(6000/(1+extra.length))));
-          if(perNote<100||perNote>2200||perNote*(1+extra.length)>6000)
-            return {error:"invalid_memory_read_request"};
+          if(extra.length>GROUP_NOTES||offset!==0)
+            return {error:"invalid_memory_read_request",hint:GROUP_READ_HINT};
+          const perNote=Number(args.budget??Math.min(1800,Math.floor(READ_CHARS/(1+extra.length))));
+          if(perNote<GROUP_MIN||perNote>GROUP_MAX||perNote*(1+extra.length)>READ_CHARS)
+            return {error:"invalid_memory_read_request",hint:GROUP_READ_HINT+" Для "+(1+extra.length)+
+              " записей budget до "+Math.min(GROUP_MAX,Math.floor(READ_CHARS/(1+extra.length)))+"."};
           const chosen=[{id,version},...extra];
           if(chosen.some(n=>!n || typeof n.id!=="string" || !Number.isSafeInteger(n.version) ||
              Object.keys(n).length!==2 || turn.noteHandles.get(n.id)!==n.version) ||

@@ -37,7 +37,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   photosUnused?: boolean; listing?: ChatListing;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
-  correctionProposal?: import("./note-correction").CorrectionProposal;
+  correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 export type WebRequest = { provider:import("./settings").SearchProvider; kind:"search"|"read"|"photo"; value:string };

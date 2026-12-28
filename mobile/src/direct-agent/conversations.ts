@@ -6,7 +6,7 @@ import { plainHistoryMessage } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
-import { validCorrectionReceipt, type CorrectionProposal, type CorrectionReceipt } from "./note-correction";
+import { MAX_CORRECTIONS, validCorrectionReceipt, type CorrectionProposal, type CorrectionReceipt } from "./note-correction";
 import type { NoteProposal } from "./memory";
 import { parseTaskState } from "./task-state";
 import type { TaskState } from "./task-state";
@@ -83,7 +83,7 @@ export type ChatRow = { listing?: ChatListing; id: string; role: "user" | "assis
   /** A proposal answer has its own save action, including after reload. */
   memoryProposal?: boolean;
   /** Independent cards may coexist. Recheck the selected object and current rights at the click. */
-  correctionProposal?: CorrectionProposal; correctionReceipt?: CorrectionReceipt;
+  correctionProposals?: readonly CorrectionProposal[]; correctionReceipts?: readonly CorrectionReceipt[];
   moveProposal?: ChatMoveProposal; moveReceipt?: ChatMoveReceipt;
   sectionProposal?: ChatSectionProposal; sectionReceipt?: ChatSectionReceipt; inboxApproval?: InboxTriageApproval;
   /** Permission and suggestion cards are in-memory; only the undo receipt survives reload. */
@@ -283,6 +283,10 @@ export function parseConversation(json: string): SavedConversation | null {
       ? history.length && history.length===r.historySources.length && Array.isArray(r.historyCitations)
         ? history.map((_,i)=>i+1).filter(index=>r.historyCitations.includes(index)) : []
       : undefined;
+    // Earlier versions kept the only receipt under correctionReceipt.
+    const correctionReceipts:CorrectionReceipt[]=r.role==="assistant"
+      ? (Array.isArray(r.correctionReceipts)?r.correctionReceipts:[r.correctionReceipt])
+        .filter(validCorrectionReceipt).slice(0,MAX_CORRECTIONS).map((x:CorrectionReceipt)=>({...x})) : [];
     const listing=r.role==="assistant" ? parseListing(r.listing) : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       ...(listing ? {listing} : {}),
@@ -296,7 +300,7 @@ export function parseConversation(json: string): SavedConversation | null {
       ...(r.role === "user" && Number.isInteger(r.photoCount) && r.photoCount > 0 &&
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
       ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
-      ...(r.role==="assistant" && validCorrectionReceipt(r.correctionReceipt)?{correctionReceipt:{...r.correctionReceipt}}:{}),
+      ...(correctionReceipts.length?{correctionReceipts}:{}),
       ...(moveProposal?{moveProposal}:{}),...(moveReceipt?{moveReceipt}:{}),
       ...(sectionProposal?{sectionProposal}:{}),...(sectionReceipt?{sectionReceipt}:{}),
       ...(inboxTriageReceipt?{inboxTriageReceipt}:{}),

@@ -113,7 +113,8 @@ test("saved articles use the ordinary list and reader across «покажи ещ
   expect(digest.finish().articleReadReport).toMatchObject({kind:"cited_note_reads",
     entries:[{id:"article-0",status:"complete_saved_note_text"},{id:"article-1",status:"complete_saved_note_text"}]});
   // An address without text cannot support a statement.
-  expect(digest.finalReply("Вывод [[N3:0-10]].")).toBe("Не удалось проверить ссылку на прочитанный фрагмент.");
+  expect(digest.finalReply("Вывод [[N3:0-10]].")).toBe("Вывод 〔источник не проверен〕.");
+  expect(digest.finish().articleReadReport).toBeUndefined();
 });
 
 test("a links filter combines with dates, reads text only within bounds and rejects a knowledge window",async()=>{

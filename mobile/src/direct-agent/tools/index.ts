@@ -30,8 +30,13 @@ export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions 
     contextClassificationEnabled:false};
 }
 
-export function checkToolBatch(count:number,attempt:number,maxRequests:number) {
-  if(count>5) throw new Error("Модель запросила слишком много инструментов");
+const MAX_BATCH_CALLS=5;
+/** Every call needs a result. Those beyond the limit of one step are returned to the model unexecuted. */
+export async function batchResult(index:number,run:()=>Promise<Record<string,unknown>>):Promise<Record<string,unknown>> {
+  return index<MAX_BATCH_CALLS ? run() : {error:"not_executed",hint:"За один шаг выполняется не больше "+MAX_BATCH_CALLS+
+    " вызовов. Этот не выполнен, данных по нему нет. Если он нужен, повтори его следующим шагом."};
+}
+export function checkToolBatch(attempt:number,maxRequests:number) {
   if(attempt>=maxRequests) throw new Error("Достигнут лимит обращений к LLM за один вопрос: " + maxRequests + ". Изменить его можно в настройках.");
 }
 
@@ -146,7 +151,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function facts(): TurnFacts {
     return {
       draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
-      otherPreview: Boolean(edits.proposal || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
+      corrections: edits.proposals.length,
+      otherPreview: Boolean(edits.proposals.length || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
         inbox.approval() || inbox.proposal()),
       photo: photos.state(),
     };
@@ -163,9 +169,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   function withCitations(answer:string) {
     if(!answer.includes("[[N"))return answer;
     const bound=bindNoteCitations(answer,articleCoverage.report(memory.citations,"cited_note_reads"));
-    if(bound.text.includes("〔источник не проверен〕") || /\[\[N\d/.test(bound.text))
-      return "Не удалось проверить ссылку на прочитанный фрагмент.";
     citedReport=bound.report;
+    // One wrong reference is not a reason to lose the whole answer.
     return bound.text;
   }
   function verifiedText(raw:string):string | undefined {
@@ -263,7 +268,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       subject: text(result.proposalId || args?.url || args?.query || args?.title || name),
       excerpt: outcome === "read" ? text(result.content) : outcome === "found" && canonical === "search_web" ? text((result.sources as string[]).join("\n")) : text(JSON.stringify(result)) });
     if (canonical===FACT_TOOL_NAME) draftAttempted=true;
-    if(canonical==="read_local_note" && result.error==="invalid_memory_read_request")
+    if(canonical==="read_local_note" && result.error==="invalid_memory_read_request" && !result.hint)
       result.hint="Возьми точные id и version из выдачи. Для одной записи additional=null. Для группы передай только другие уникальные пары id/version, offset=0, budget=null.";
     if (outcome==="failed" || result.approved===false) operationFailed=true;
     options.diagnostic?.("tool.outcome_verified", { name: canonical, effect: spec?.effect || "unknown", outcome,
@@ -272,9 +277,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   }
   function memoryLinks() {
     if(memory.answerOverride)return [];
-    return [...photoMatches,...chosen.notes(citedReport,edits.proposal)];
+    return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "photosUnused" | "listing" | "photoAction" | "correctionProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "photosUnused" | "listing" | "photoAction" | "correctionProposals" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(photos.state()==="available" && !proposalIds.size && !facts().otherPreview
         ? {photosUnused:true} : {}),
@@ -298,7 +303,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(protectedTurn)options.diagnostic?.("agent.answer_sources",{
       noteDependencies:options.noteSources?.length??0, memoryLinks:links.length,
       historyDependencies:historySources?.length??0, historyLinks:historyCitations.length,
-      citedNotes:citedReport?.entries.length??0, correction:Boolean(edits.proposal),
+      citedNotes:citedReport?.entries.length??0, corrections:edits.proposals.length,
     });
     return { memory:links, ...(historySources?.length ? {historySources,historyCitations} : {}),
       ...(options.noteSources?.length ? {noteSources:options.noteSources} : {}),
@@ -307,7 +312,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(citedReport ? {articleReadReport:citedReport} : {}),
       ...(memory.lastListing ? {listing:memory.lastListing} : {}),
       ...attachmentState,
-      ...(edits.proposal ? {correctionProposal:edits.proposal} : {}),
+      ...(edits.proposals.length ? {correctionProposals:edits.proposals} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),

@@ -13,7 +13,11 @@ type Change=Passage|Extract<NoteCorrection,{addition:string}>|Extract<NoteCorrec
 export type CorrectionRequest={id:string;version:number;newTitle?:string;newName?:string;addition?:string;
   passage?:Pick<Passage,"startChar"|"endChar"|"original"|"replacement">};
 export type CorrectionProposal={transition?:true;title:string;change:Change;sources:readonly NoteSource[]};
-export type CorrectionRejection="quote_repeated"|"nothing_changed"|"no_title"|"not_a_person"|"name_taken"|"not_editable";
+/** One answer may correct several notes, one card per note. */
+export const MAX_CORRECTIONS=5;
+/** Notes of the owner. Imported ones keep the recognized text of their files apart from the body. */
+const EDITABLE_SOURCES=["device","device-approved-agent","device-import","android-share","telegram-saved","telegram-bot"];
+export type CorrectionRejection="file_text"|"quote_repeated"|"nothing_changed"|"no_title"|"not_a_person"|"name_taken"|"not_editable";
 export type CorrectionReceipt=Extract<NoteCorrection,{undoRevision:string}> & {undone?:boolean};
 
 export function validCorrectionReceipt(raw:unknown):raw is CorrectionReceipt{
@@ -38,7 +42,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
      !await repo.noteSourcesCurrent([{id,version}]))return refuse("not_editable");
   const note=await repo.entity(id);
   if(!note || note.record_version!==version || note.domain!=="notes" || note.record_status!=="active" ||
-     note.payload.chat_origin!=null || note.source_kind!=="user" || !["device","device-approved-agent"].includes(note.source_ref??"") ||
+     note.payload.chat_origin!=null || note.source_kind!=="user" || !EDITABLE_SOURCES.includes(note.source_ref??"") ||
      !["standard","inherit"].includes(note.sensitivity) ||
      !standardCollectionIds(await repo.listCollections()).has(note.collection_id))return refuse("not_editable");
   const body=note.payload.body;
@@ -64,6 +68,8 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
   if(passage){
     const {original,replacement,startChar,endChar}=passage;
     if(original===replacement)return refuse("nothing_changed");
+    // The body comes first in the text the model reads, the files follow it.
+    if(endChar>body.length && typeof note.payload.extracted_text==="string")return refuse("file_text");
     if(!Number.isSafeInteger(startChar) || startChar<0 || !Number.isSafeInteger(endChar) ||
        endChar-startChar!==original.length || !clean(original,MAX_CORRECTION_CHARS) || !clean(replacement,MAX_CORRECTION_CHARS) ||
        endChar>body.length || body.slice(startChar,endChar)!==original)return refuse("not_editable");
@@ -84,10 +90,23 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
   return Object.freeze({title:(note.title?.trim()||"Заметка").slice(0,160),sources:sources.slice(),change:Object.freeze(change)});
 }
 
-export function expireCorrection(row:ChatRow):ChatRow{
-  if(!row.correctionProposal)return row;
-  const {correctionProposal:_private,...rest}=row;
-  return {...rest,text:row.text+"\n\nПредпросмотр правки истёк. Чтобы продолжить, запросите его заново."};
+const EXPIRED="\n\nПредпросмотр правки истёк. Чтобы продолжить, запросите его заново.";
+
+/** Removes one preview, or all of them when none is named. */
+export function withoutCorrection(row:ChatRow,proposal?:CorrectionProposal):ChatRow{
+  const {correctionProposals,...rest}=row;
+  const left=proposal?correctionProposals?.filter(p=>p!==proposal):[];
+  return left?.length?{...rest,correctionProposals:left}:rest;
+}
+export function expireCorrection(row:ChatRow,proposal?:CorrectionProposal):ChatRow{
+  if(!row.correctionProposals?.length || (proposal && !row.correctionProposals.includes(proposal)))return row;
+  const rest=withoutCorrection(row,proposal);
+  return rest.text.endsWith(EXPIRED)?rest:{...rest,text:rest.text+EXPIRED};
+}
+/** The owner has just changed these notes through the other cards of the same
+ * answer. That alone does not make the remaining cards obsolete. */
+export function uncorrectedSources<T extends NoteSource>(row:ChatRow,sources:readonly T[]):T[]{
+  return sources.filter(s=>!row.correctionReceipts?.some(r=>r.id===s.id));
 }
 
 export async function applyCorrection(profile:string,action:CorrectionProposal|CorrectionReceipt,

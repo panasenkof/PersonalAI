@@ -28,18 +28,26 @@ test.each(protocols)("%s stops at the chosen limit and displays that limit in pr
     expect(JSON.stringify(payload)).not.toContain("draft_memory_fact");
   }
 });
-test.each(protocols)("%s rejects six calls before executing even the first lookup",async provider=>{
+test.each(protocols)("%s runs five calls of a step and hands the others back to the model",async provider=>{
   const lookup=jest.fn(async()=>[]);
-  const transport=jest.fn(async()=>{
+  const transport:jest.Mock=jest.fn(async()=>{
+    if(transport.mock.calls.length>1)return response(provider,true);
     const packet:any=await response(provider).json();
     const calls=packet.output ?? packet.content ?? packet.choices[0].message.tool_calls;
-    for(let i=1;i<6;i++)calls.push({...calls[0],id:"call"+i,call_id:"call"+i});
+    for(let i=1;i<7;i++)calls.push(JSON.parse(JSON.stringify({...calls[0],id:"call"+i})
+      .replace("заметки","заметки "+i)));
     return {ok:true,status:200,json:async()=>packet};
   });
   await expect(runDirectAgent({settings:{...testModel,provider,apiKey:"test",webSearchKey:""},
     prompt:"Проверь график",history:[],lookup,propose:jest.fn(),transport:transport as any}))
-    .rejects.toThrow("слишком много инструментов");
-  expect(lookup).not.toHaveBeenCalled();
+    .resolves.toMatchObject({text:"Готово",requests:2});
+  expect(lookup).toHaveBeenCalledTimes(5);
+  // Every call has a result, otherwise the provider rejects the next request.
+  const sent=JSON.parse(transport.mock.calls[1][1].body).messages;
+  const results=sent.flatMap((m:any)=>m.role==="tool" ? [m.content] : Array.isArray(m.content)
+    ? m.content.filter((b:any)=>b.type==="tool_result").map((b:any)=>b.content) : []);
+  expect(results).toHaveLength(7);
+  expect(results.map((r:string)=>r.includes("not_executed"))).toEqual([false,false,false,false,false,true,true]);
 });
 test.each(protocols)("%s can finish beyond the old four-call limit when the user raises it", async provider => {
   let count = 0;

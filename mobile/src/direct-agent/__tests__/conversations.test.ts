@@ -383,3 +383,11 @@ test("GAP-2: ordinary inline links survive reload only with current-turn note de
     [{...entry,status:"link_only"}],[{...entry,ranges:undefined}],[]])
     expect(read([source],entries).articleReadReport).toBeUndefined();
 });
+
+test("a receipt saved by an earlier version keeps its undo", () => {
+  const receipt = { id: "n", collectionId: "c", version: 2, undoRevision: "r" };
+  const chat = (row: object) => parseConversation(JSON.stringify({ id: "x", title: "Чат", createdAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-01T10:00:00.000Z", question: "", drafts: [], rows: [{ id: "a", role: "assistant", text: "Готово", ...row }] }))!.rows[0];
+  expect(chat({ correctionReceipt: receipt }).correctionReceipts).toEqual([receipt]);
+  expect(chat({ correctionReceipts: [receipt, { ...receipt, version: 0 }] }).correctionReceipts).toEqual([receipt]);
+});
