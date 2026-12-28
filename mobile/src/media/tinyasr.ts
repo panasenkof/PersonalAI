@@ -146,7 +146,7 @@ export async function startTinyASRDictation(onText: (text: string) => void, onEr
   }
   catch (e) { stopping(); release(); throw e; }
 }
-/** Silero and the end-of-turn head run inside the native streaming session. */
+/** Silero runs inside the native streaming session and measures the closing pause. */
 async function beginTinyASRDictation(onText: (text: string) => void, onError: (message: string) => void,
   onEnd: () => void, { signal, onFinishing, onStopping }: DictationOptions = {}): Promise<DictationSession> {
   const checkCancelled = () => { if (signal?.aborted) throw new Error("Диктовка отменена."); };

@@ -1,0 +1,47 @@
+diff --git a/include/tinyasr.h b/include/tinyasr.h
+index 2e97db7..9667e34 100644
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -144,6 +144,8 @@ tinyasr_session *tinyasr_session_new(const tinyasr_models *m, const char *lang,
+                                      int low_cpu, char *err, size_t err_len);
+ const char *tinyasr_session_push(tinyasr_session *s, const float *pcm, size_t n);
+ const char *tinyasr_session_finish(tinyasr_session *s);
++/* PersAI: milliseconds since Silero VAD last heard speech, in audio time; -1 for NULL. */
++int64_t tinyasr_session_quiet_ms(const tinyasr_session *s);
+ const char *tinyasr_session_lang(const tinyasr_session *s); /* the model's code for the session's language (valid while the models are loaded) */
+ /* Context biasing from raw text (any may be NULL/empty): chat/contact title (highest priority), chat description/bio,
+  * media caption. Common 1-piece words are filtered out automatically using the model's BPE vocabulary.
+diff --git a/src/ffi.rs b/src/ffi.rs
+index 4d4f8cc..a109c0b 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -458,6 +458,13 @@ pub unsafe extern "C" fn tinyasr_session_finish(s: *mut CSession) -> *const c_ch
+     put(&mut s.out, &e)
+ }
+ 
++/// PersAI: milliseconds since Silero VAD last heard speech, in audio time; -1 for NULL.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_session_quiet_ms(s: *const CSession) -> i64 {
++    // SAFETY: s is null or came from tinyasr_session_new.
++    unsafe { s.as_ref() }.map_or(-1, |s| s.s.quiet_ms())
++}
++
+ /// The session's language code (valid while the models are loaded).
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_session_lang(s: *const CSession) -> *const c_char {
+diff --git a/src/session.rs b/src/session.rs
+index 21ba657..23a1732 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -167,6 +167,11 @@ impl<'m> Session<'m> {
+         self.m.code(self.lang)
+     }
+ 
++    /// PersAI: milliseconds since Silero VAD last heard speech, in audio time.
++    pub fn quiet_ms(&self) -> i64 {
++        self.quiet as i64 * FR * 1000 / SR
++    }
++
+     /// Feed 16 kHz audio (any length); returns what changed.
+     pub fn push(&mut self, x: &[f32]) -> Vec<Event> {
+         let m = self.m;

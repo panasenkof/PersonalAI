@@ -10,6 +10,8 @@ if ! git cat-file -e "$2^{commit}" 2>/dev/null; then
 fi
 git sparse-checkout init --cone
 git sparse-checkout set src include
-git checkout --detach "$2"
+git checkout --force --detach "$2"
+# Exposes how long the built-in voice detector has heard no speech.
+git apply "$4"
 rustup target add "$3"
 cargo build --offline --release --features c-api --target "$3"

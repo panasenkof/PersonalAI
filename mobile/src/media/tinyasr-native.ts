@@ -1,4 +1,5 @@
 import { requireNativeModule } from "expo-modules-core";
+import { DICTATION_PAUSE_MS } from "./tinyasr-core";
 
 type Native = {
   addListener(name: "progress", fn: (event: {percent: number}) => void): {remove(): void};
@@ -16,7 +17,8 @@ export const nativeSpeech = () => requireNativeModule<Native>("PersaiTinyASR");
 
 type Word = { text: string; join?: boolean };
 type Event = { type: "partial"; open: Word[]; tail: Word[] } |
-  { type: "commit" | "replace"; words: Word[] } | { type: "eou"; p: number };
+  { type: "commit" | "replace"; words: Word[] } | { type: "eou"; p: number } |
+  { type: "quiet"; ms: number };
 const sentence = (words: Word[]) => words.map(w => (w.join ? "" : " ") + w.text).join("").trim();
 const bytes = (pcm: Float32Array) => new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
 
@@ -36,17 +38,20 @@ export function createTinyASRSpeechToText() {
           if (cancelled) break;
           const pcm = pending.shift();
           const events: Event[] = JSON.parse(pcm ? await api.push(bytes(pcm)) : await api.finish());
-          let end = false;
+          let end = false, changed = false;
           for (const event of events) {
+            // The library ends a sentence after 0.24 s; dictation goes on until a real pause.
+            if (event.type === "eou") continue;
+            if (event.type === "quiet") { end = event.ms >= DICTATION_PAUSE_MS; continue; }
+            changed = true;
             if (event.type === "partial") partial = [...event.open, ...event.tail];
-            else if (event.type === "eou") end = event.p > 0.5;
             else {
               if (event.type === "replace") committed.length = 0;
               committed.push(...event.words);
               partial = [];
             }
           }
-          if (events.length || !pcm) yield {
+          if (changed || end || !pcm) yield {
             committed: sentence(committed), nonCommitted: pcm ? sentence(partial) : "", end,
           };
           if (!pcm) break;

@@ -16,7 +16,8 @@ endif()
 set(archive "${source}/target/${triple}/release/libtinyasr.a")
 add_custom_command(OUTPUT "${archive}"
   COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/build-tinyasr.sh" "${source}" "${revision}" "${triple}"
-  DEPENDS build-tinyasr.sh VERBATIM)
+    "${CMAKE_CURRENT_SOURCE_DIR}/tinyasr-quiet.patch"
+  DEPENDS build-tinyasr.sh tinyasr-quiet.patch VERBATIM)
 add_custom_target(tinyasr_build DEPENDS "${archive}")
 add_library(persaispeech SHARED speech.cpp)
 add_dependencies(persaispeech tinyasr_build)

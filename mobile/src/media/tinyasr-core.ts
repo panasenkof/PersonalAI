@@ -4,6 +4,8 @@ export type TinyASRId = "en-ru-uk";
 export const TINYASR_CHOICES = [{ id: "en-ru-uk", name: "TinyASR", approxMb: 34, hint: "Русская речь" }] as const;
 export const isTinyASRId = (value: unknown): value is TinyASRId => value === "en-ru-uk";
 export const TINYASR_RATE = 16000;
+/** Silence after speech that ends a dictation. The owner chose one second. */
+export const DICTATION_PAUSE_MS = 1000;
 export const TINYASR_FILE_CHUNK_SECONDS = 25;
 export const MAX_TINYASR_FILE_SECONDS = 20 * 60;
 /** Bound each native transfer. Return *exact*

@@ -8,6 +8,7 @@ namespace {
 std::mutex gate;
 tinyasr_models *model = nullptr;
 tinyasr_session *live = nullptr;
+bool heard = false;  // the voice detector has heard speech in this session
 
 void release() {
   if (live) tinyasr_session_free(live);
@@ -57,6 +58,7 @@ Java_expo_modules_persaivoice_TinyDecoder_run(JNIEnv *env, jobject, jint op, jst
   }
   if (op == 1) {
     if (live) return error(env);
+    heard = false;
     live = tinyasr_session_new(model, "ru", nullptr, 4, 0, nullptr, 0);
     return live ? nullptr : error(env);
   }
@@ -68,5 +70,17 @@ Java_expo_modules_persaivoice_TinyDecoder_run(JNIEnv *env, jobject, jint op, jst
   if (!live) return error(env);
   const char *events = op == 3 ? tinyasr_session_finish(live)
                                : tinyasr_session_push(live, pcm.data(), pcm.size());
-  return events ? env->NewStringUTF(events) : error(env);
+  if (!events) return error(env);
+  std::string json(events);
+  if (op == 2) {
+    const int64_t quiet = tinyasr_session_quiet_ms(live);
+    // Zero before the first full 40 ms frame says nothing about speech.
+    if (quiet == 0 && pcm.size() >= 640) heard = true;
+    if (heard) {
+      json.pop_back();
+      if (json.size() > 1) json += ',';
+      json += "{\"type\":\"quiet\",\"ms\":" + std::to_string(quiet) + "}]";
+    }
+  }
+  return env->NewStringUTF(json.c_str());
 }
