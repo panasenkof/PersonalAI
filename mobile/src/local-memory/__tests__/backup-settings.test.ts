@@ -78,12 +78,12 @@ const connections = {
   activeId: "deepseek",
   connections: [
     {id:"deepseek",name:"DeepSeek",provider:"openai-compatible",baseUrl:"https://api.deepseek.com",
-      model:"deepseek-flash",transcriptionModel:"whisper-1",
-      searchProvider:"deepseek",apiKey:"sk-deepseek-test-private",
-      webSearchKey:"sk-deepseek-web-private",searchKeys:{deepseek:"sk-deepseek-web-private"}},
+      model:"deepseek-flash",transcriptionModel:"legacy-asr-1",
+      searchProvider:"deepseek",apiKey:"TEST_ONLY_DEEPSEEK",
+      webSearchKey:"TEST_ONLY_SEARCH",searchKeys:{deepseek:"TEST_ONLY_SEARCH"}},
     {id:"anthropic",name:"Claude",provider:"anthropic",baseUrl:"https://api.anthropic.com/v1",
       model:"claude-sonnet-4-5",searchProvider:"tavily",
-      apiKey:"sk-anthropic-test-private",webSearchKey:"",searchKeys:{tavily:"tvly-private-search"}},
+      apiKey:"TEST_ONLY_ANTHROPIC",webSearchKey:"",searchKeys:{tavily:"TEST_ONLY_TAVILY"}},
   ],
 } as const;
 beforeEach(() => {
@@ -96,7 +96,7 @@ beforeEach(() => {
   (loadTelegramSyncMode as jest.Mock).mockResolvedValue("manual");
   (loadTelegramBotConfig as jest.Mock).mockResolvedValue(null);
   (loadTelegramTargetId as jest.Mock).mockResolvedValue("");
-  (getVoiceEngine as jest.Mock).mockReturnValue({preference:"whisper"});
+  (getVoiceEngine as jest.Mock).mockReturnValue({preference:"tinyasr"});
   (getEnrichState as jest.Mock).mockReturnValue({enabled:false});
   for (const fn of [saveTelegramApiCredentials,saveTelegramSyncMode,saveTelegramTargetId,restoreTelegramBotConfig,
     initVoiceEngine,loadIndexTermsPreference,saveDirectConnections,saveModelCallLimit,
@@ -106,13 +106,13 @@ beforeEach(() => {
 
 test("captures every connection, provider, API/search key and selected portable setting", async () => {
   const raw = await capturePortableBackupSettings("guest");
-  expect(raw).toContain("sk-deepseek-test-private");
+  expect(raw).toContain("TEST_ONLY_DEEPSEEK");
   const parsed = parsePortableBackupSettings(raw);
   expect(parsed.connections.connections).toHaveLength(2);
   expect(parsed.connections.activeId).toBe("deepseek");
-  expect(parsed.connections.connections[1].searchKeys?.tavily).toBe("tvly-private-search");
+  expect(parsed.connections.connections[1].searchKeys?.tavily).toBe("TEST_ONLY_TAVILY");
   expect(parsed.modelCallLimit).toBe(9);
-  expect(parsed.voiceEngine).toBe("whisper");
+  expect(parsed.voiceEngine).toBe("tinyasr");
   expect(parsed.indexTermsEnabled).toBe(false);
   expect(parsed.media).toEqual({mode:"online",connectionId:"anthropic"});
   await applyPortableBackupSettings("guest", parsed);
@@ -121,7 +121,7 @@ test("captures every connection, provider, API/search key and selected portable 
   expect(raw).not.toContain("transfer");
   expect(saveTransferPrompts).toHaveBeenCalledWith("guest", "all");
   expect(saveMediaPreferences).toHaveBeenCalledWith("guest", parsed.media);
-  expect(setVoiceEngine).toHaveBeenCalledWith("whisper");
+  expect(setVoiceEngine).toHaveBeenCalledWith("tinyasr");
   expect(setIndexTermsEnabled).toHaveBeenCalledWith(false);
 });
 

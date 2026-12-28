@@ -1,12 +1,11 @@
 import * as SecureStore from "expo-secure-store";
-import { DRAIN_TIMEOUT_MS, VAD_WINDOW_SAMPLES, startWhisperDictation } from "../whisper";
+import { DRAIN_TIMEOUT_MS, startTinyASRDictation } from "../tinyasr";
 
-const mockVad = { detectVoiceOnStream: jest.fn(), dispose: jest.fn() };
 let mockAudio: ((event: any) => void) | undefined;
 let mockClosed = false;
 let mockWake: (() => void) | undefined;
 let mockFinish: Promise<void> | null = null;
-let mockParts: { committed: string; nonCommitted: string }[] = [];
+let mockParts: { committed: string; nonCommitted: string; end?: boolean }[] = [];
 const mockModel = {
   stream: jest.fn(async function* () {
     while (!mockClosed) {
@@ -24,9 +23,9 @@ const mockRecorder = {
   onAudioReady: jest.fn((_options: any, fn: any) => { mockAudio = fn; }),
   clearOnAudioReady: jest.fn(), start: jest.fn(async () => ({ status: "success" })), stop: jest.fn(async () => ({})),
 };
-jest.mock("react-native-executorch", () => ({
-  createWhisperSpeechToText: jest.fn(async () => mockModel),
-  createFsmnVoiceActivityDetector: jest.fn(async () => mockVad),
+jest.mock("../tinyasr-native", () => ({
+  nativeSpeech: () => ({ installed: async () => true }),
+  createTinyASRSpeechToText: jest.fn(async () => mockModel),
 }));
 jest.mock("react-native-audio-api", () => ({
   AudioManager: { checkRecordingPermissions: jest.fn(async () => "Granted"), requestRecordingPermissions: jest.fn(async () => "Granted"), setAudioSessionOptions: jest.fn() },
@@ -35,34 +34,32 @@ jest.mock("react-native-audio-api", () => ({
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn() }));
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 // One full detector window per event; the batching test below sends 0.1 s buffers.
-const audio = (samples = VAD_WINDOW_SAMPLES) => mockAudio!({ buffer: { sampleRate: 16_000, getChannelData: () => new Float32Array(samples) } });
+const audio = (samples = 4800) => mockAudio!({ buffer: { sampleRate: 16_000, getChannelData: () => new Float32Array(samples) } });
 beforeEach(() => {
   jest.useFakeTimers(); jest.clearAllMocks(); mockClosed = false; mockWake = undefined; mockParts = []; mockFinish = null;
-  mockVad.detectVoiceOnStream.mockReturnValue(undefined);
-  (SecureStore.getItemAsync as jest.Mock).mockResolvedValue(JSON.stringify({ id: "base", resolved: { modelPath: "/model", vadModel: { modelPath: "/vad", defaultOptions: {} } } }));
+  (SecureStore.getItemAsync as jest.Mock).mockResolvedValue(JSON.stringify({ id: "en-ru-uk", resolved: { modelPath: "/model", vadModel: { modelPath: "/vad", defaultOptions: {} } } }));
 });
 afterEach(() => { jest.useRealTimers(); });
 
 test("a neural speech end stops the microphone once and flushes the last phrase before ending", async () => {
   const text = jest.fn(), error = jest.fn(), end = jest.fn(), finishing = jest.fn();
-  await startWhisperDictation(text, error, end, { onFinishing: finishing });
-  mockVad.detectVoiceOnStream.mockReturnValueOnce("speechStart"); audio();
+  await startTinyASRDictation(text, error, end, { onFinishing: finishing });
+  mockParts.push({ committed: "", nonCommitted: "Речь" }); mockWake?.(); audio(); await tick();
   // Brief pauses are left to the VAD margin; no result timeout cuts off speech.
   jest.advanceTimersByTime(9000); audio();
   expect(mockRecorder.stop).not.toHaveBeenCalled();
-  mockVad.detectVoiceOnStream.mockReturnValueOnce("speechEnd"); audio();
+  mockParts.push({ committed: "Речь", nonCommitted: "", end: true }); mockWake?.(); audio();
   await tick();
   expect(finishing).toHaveBeenCalledTimes(1);
   expect(mockRecorder.stop).toHaveBeenCalledTimes(1);
   expect(text).toHaveBeenLastCalledWith("Последняя фраза");
   expect(end).toHaveBeenCalledTimes(1); expect(error).not.toHaveBeenCalled();
-  expect(mockVad.dispose).toHaveBeenCalledTimes(1);
   jest.advanceTimersByTime(60_000); expect(mockRecorder.stop).toHaveBeenCalledTimes(1);
 });
 
 test("silence before the first word times out without inventing a transcript", async () => {
   const text = jest.fn(), error = jest.fn(), end = jest.fn();
-  await startWhisperDictation(text, error, end);
+  await startTinyASRDictation(text, error, end);
   jest.advanceTimersByTime(7999); expect(mockRecorder.stop).not.toHaveBeenCalled();
   jest.advanceTimersByTime(1); await tick();
   expect(error).toHaveBeenCalledWith(expect.stringContaining("речь не обнаружена"));
@@ -71,8 +68,8 @@ test("silence before the first word times out without inventing a transcript", a
 
 test("a repeated manual stop and abort release recording once; cancelled results never refill the draft", async () => {
   const text = jest.fn(), error = jest.fn(), end = jest.fn(); const aborter = new AbortController();
-  const session = await startWhisperDictation(text, error, end, { signal: aborter.signal });
-  mockVad.detectVoiceOnStream.mockReturnValueOnce("speechStart"); audio();
+  const session = await startTinyASRDictation(text, error, end, { signal: aborter.signal });
+  audio();
   aborter.abort(); await Promise.all([session.stop(), session.stop()]); await tick();
   expect(mockRecorder.stop).toHaveBeenCalledTimes(1); expect(mockModel.transcribeStop).toHaveBeenCalledTimes(1);
   expect(text).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled(); expect(end).toHaveBeenCalledTimes(1);
@@ -80,26 +77,26 @@ test("a repeated manual stop and abort release recording once; cancelled results
 
 test("clearing during model loading cancels before the microphone starts", async () => {
   const aborter = new AbortController(); aborter.abort();
-  await expect(startWhisperDictation(jest.fn(), jest.fn(), jest.fn(), { signal: aborter.signal })).rejects.toThrow("отменена");
+  await expect(startTinyASRDictation(jest.fn(), jest.fn(), jest.fn(), { signal: aborter.signal })).rejects.toThrow("отменена");
   expect(mockRecorder.start).not.toHaveBeenCalled();
 });
 
 test("a decoder error also releases the microphone and detector", async () => {
   const error = jest.fn(), end = jest.fn();
   mockModel.stream.mockImplementationOnce(async function* () { throw new Error("decoder failed"); });
-  await startWhisperDictation(jest.fn(), error, end); await tick();
+  await startTinyASRDictation(jest.fn(), error, end); await tick();
   expect(error).toHaveBeenCalledWith(expect.stringContaining("decoder failed"));
-  expect(mockRecorder.stop).toHaveBeenCalledTimes(1); expect(mockVad.dispose).toHaveBeenCalledTimes(1);
+  expect(mockRecorder.stop).toHaveBeenCalledTimes(1);
   expect(end).toHaveBeenCalledTimes(1);
 });
 
 test("a new dictation waits for the cancelled decoder to release its stream state", async () => {
   const aborter = new AbortController(); const firstEnd = jest.fn();
-  await startWhisperDictation(jest.fn(), jest.fn(), firstEnd, { signal: aborter.signal });
+  await startTinyASRDictation(jest.fn(), jest.fn(), firstEnd, { signal: aborter.signal });
   let finishDecoder!: () => void;
   mockFinish = new Promise<void>(resolve => { finishDecoder = resolve; });
   aborter.abort(); await tick();
-  const next = startWhisperDictation(jest.fn(), jest.fn(), jest.fn());
+  const next = startTinyASRDictation(jest.fn(), jest.fn(), jest.fn());
   await tick();
   expect(mockRecorder.start).toHaveBeenCalledTimes(1);
   mockClosed = false; mockFinish = null; finishDecoder();
@@ -109,25 +106,23 @@ test("a new dictation waits for the cancelled decoder to release its stream stat
   await nextSession.stop(); await tick();
 });
 
-test("the detector runs once per 0.3 s window, while every buffer still reaches Whisper", async () => {
-  const session = await startWhisperDictation(jest.fn(), jest.fn(), jest.fn());
+test("every microphone buffer reaches the integrated detector", async () => {
+  const session = await startTinyASRDictation(jest.fn(), jest.fn(), jest.fn());
   for (let i = 0; i < 6; i++) audio(1600);
   expect(mockModel.streamInsert).toHaveBeenCalledTimes(6);
-  expect(mockVad.detectVoiceOnStream).toHaveBeenCalledTimes(2);
-  expect(mockVad.detectVoiceOnStream.mock.calls[0][0]).toHaveLength(VAD_WINDOW_SAMPLES);
   await session.stop(); await tick();
 });
 
 
 test("a live dictation is never released by the drain timeout", async () => {
-  const session = await startWhisperDictation(jest.fn(), jest.fn(), jest.fn());
+  const session = await startTinyASRDictation(jest.fn(), jest.fn(), jest.fn());
   jest.advanceTimersByTime(DRAIN_TIMEOUT_MS * 3);
   expect(mockModel.dispose).not.toHaveBeenCalled();
   await session.stop(); await tick();
 });
 
-test("Whisper reuses the granted recording permission without reopening a native dialog", async () => {
- const session = await startWhisperDictation(jest.fn(), jest.fn(), jest.fn());
+test("TinyASR reuses the granted recording permission without reopening a native dialog", async () => {
+ const session = await startTinyASRDictation(jest.fn(), jest.fn(), jest.fn());
  const { AudioManager } = require("react-native-audio-api");
  expect(AudioManager.checkRecordingPermissions).toHaveBeenCalled();
  expect(AudioManager.requestRecordingPermissions).not.toHaveBeenCalled();
@@ -135,14 +130,14 @@ test("Whisper reuses the granted recording permission without reopening a native
 });
 
 test("a hung native decoder is never disposed while stream() is still running", async () => {
-  const { createWhisperSpeechToText } = require("react-native-executorch");
+  const { createTinyASRSpeechToText } = require("../tinyasr-native");
   const aborter = new AbortController();
-  await startWhisperDictation(jest.fn(), jest.fn(), jest.fn(), { signal: aborter.signal });
-  const loads = createWhisperSpeechToText.mock.calls.length;
+  await startTinyASRDictation(jest.fn(), jest.fn(), jest.fn(), { signal: aborter.signal });
+  const loads = createTinyASRSpeechToText.mock.calls.length;
   let finishDecoder!: () => void;
   mockFinish = new Promise<void>(resolve => { finishDecoder = resolve; });
   aborter.abort(); await tick();
-  const next = startWhisperDictation(jest.fn(), jest.fn(), jest.fn());
+  const next = startTinyASRDictation(jest.fn(), jest.fn(), jest.fn());
   await tick();
   expect(mockRecorder.start).toHaveBeenCalledTimes(1);
   const nextRejection = expect(next).rejects.toThrow("Предыдущая локальная диктовка");
@@ -151,10 +146,10 @@ test("a hung native decoder is never disposed while stream() is still running", 
   await jest.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS + 1);
   await nextRejection;
   expect(mockModel.dispose).not.toHaveBeenCalled();
-  expect(createWhisperSpeechToText.mock.calls.length).toBe(loads);
+  expect(createTinyASRSpeechToText.mock.calls.length).toBe(loads);
   expect(mockRecorder.start).toHaveBeenCalledTimes(1);
   // Repeated attempts must fail safely instead of racing a still-running JSI stream.
-  await expect(startWhisperDictation(jest.fn(), jest.fn(), jest.fn())).rejects.toThrow("Предыдущая локальная диктовка");
+  await expect(startTinyASRDictation(jest.fn(), jest.fn(), jest.fn())).rejects.toThrow("Предыдущая локальная диктовка");
   expect(mockModel.dispose).not.toHaveBeenCalled();
   // Resolve the fake native generator for clean teardown. Do not create a
   // second model while the first one may still be awaiting an async frame.

@@ -11,7 +11,7 @@ export type FileRecognition = {
   text?: string;
   /** Who read the file, see producers.ts. */
   producer?: string;
-  /** Source-provided audio intervals only; absent for local Whisper. */
+  /** Source-provided audio intervals only; absent for local TinyASR. */
   segments?: ExtractionSegmentInput[];
   /** Native-reported page count, never inferred from flattened text. */
   pdfCoverage?: PdfPageCoverage;

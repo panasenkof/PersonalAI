@@ -141,8 +141,8 @@ describe("on the phone", () => {
   });
   test("a local fallback notice stays separate from the searchable transcript", async () => {
     const speechNotice = "Сервис распознавания Google занят.";
-    (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Девятьсот ", producer: "local-whisper", speechNotice });
-    expect(await readOnDevice(voice)).toEqual({ text: "Девятьсот", producer: "local-whisper", speechNotice });
+    (transcribeOnDevice as jest.Mock).mockResolvedValue({ text: " Девятьсот ", producer: "local-tinyasr", speechNotice });
+    expect(await readOnDevice(voice)).toEqual({ text: "Девятьсот", producer: "local-tinyasr", speechNotice });
   });
 });
 

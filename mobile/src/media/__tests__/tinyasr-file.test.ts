@@ -1,30 +1,31 @@
 import * as SecureStore from "expo-secure-store";
 import { decodeAudioData } from "react-native-audio-api";
-import { transcribeAudioFile } from "../whisper";
-import { MAX_WHISPER_FILE_SECONDS, WHISPER_RATE } from "../whisper-core";
+import { transcribeAudioFile } from "../tinyasr";
+import { MAX_TINYASR_FILE_SECONDS, TINYASR_RATE } from "../tinyasr-core";
 
 const mockTranscribe = jest.fn<Promise<string>, [Float32Array, { language: string }]>();
 const mockStop = jest.fn();
 const mockModel = { transcribe: mockTranscribe, transcribeStop: mockStop, dispose: jest.fn() };
 
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn() }));
-jest.mock("react-native-executorch", () => ({
-  createWhisperSpeechToText: jest.fn(async () => mockModel),
+jest.mock("../tinyasr-native", () => ({
+  nativeSpeech: () => ({ installed: async () => true }),
+  createTinyASRSpeechToText: jest.fn(async () => mockModel),
   setTelemetryEnabled: jest.fn(),
 }));
 jest.mock("react-native-audio-api", () => ({ decodeAudioData: jest.fn() }));
 
 const audio = (seconds: number) => {
-  const samples = new Float32Array(seconds * WHISPER_RATE);
+  const samples = new Float32Array(seconds * TINYASR_RATE);
   (decodeAudioData as jest.Mock).mockResolvedValue({
-    sampleRate: WHISPER_RATE, length: samples.length, numberOfChannels: 1,
+    sampleRate: TINYASR_RATE, length: samples.length, numberOfChannels: 1,
     getChannelData: (_channel: number) => samples,
   });
 };
 beforeEach(() => {
   jest.clearAllMocks();
   (SecureStore.getItemAsync as jest.Mock).mockResolvedValue(JSON.stringify({
-    id: "base", resolved: { modelPath: "/existing-model", tokenizerPath: "/tokenizer" },
+    id: "en-ru-uk", resolved: { modelPath: "/existing-model", tokenizerPath: "/tokenizer" },
   }));
   audio(52);
   mockTranscribe.mockResolvedValue("Речь");
@@ -36,7 +37,7 @@ test("F2a: a 52-second local recording reaches the model as 25+25+2 seconds, in 
   expect(text).toBe("Начало\n\nСередина\n\nКонец");
   expect(mockTranscribe).toHaveBeenCalledTimes(3);
   expect(mockTranscribe.mock.calls.map(call => call[0].length)).toEqual([
-    25 * WHISPER_RATE, 25 * WHISPER_RATE, 2 * WHISPER_RATE,
+    25 * TINYASR_RATE, 25 * TINYASR_RATE, 2 * TINYASR_RATE,
   ]);
   expect(mockTranscribe.mock.calls.every(call => call[1].language === "ru")).toBe(true);
 });
@@ -63,8 +64,8 @@ test("F2a: cancellation between windows stops native work and does not return a 
 test("F2a: unsupported duration is rejected before allocating or transcribing a full buffer", async () => {
   const getChannelData = jest.fn();
   (decodeAudioData as jest.Mock).mockResolvedValue({
-    sampleRate: WHISPER_RATE,
-    length: (MAX_WHISPER_FILE_SECONDS + 1) * WHISPER_RATE,
+    sampleRate: TINYASR_RATE,
+    length: (MAX_TINYASR_FILE_SECONDS + 1) * TINYASR_RATE,
     numberOfChannels: 1, getChannelData,
   });
   await expect(transcribeAudioFile("file:///private/too-long.mp3")).rejects.toThrow("20 минут");

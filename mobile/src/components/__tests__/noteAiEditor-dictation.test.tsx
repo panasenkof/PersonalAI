@@ -25,7 +25,7 @@ jest.mock("../../direct-agent/edit-note", () => ({ editNote: jest.fn() }));
 jest.mock("../../direct-agent/settings", () => ({ loadDirectSettings: jest.fn(async () => ({})) }));
 jest.mock("../../media/voice-engine", () => ({ useVoiceEngine: () => ({ loaded: true, preference: "system", saving: false, error: "" }),
   resolveVoiceEngine: () => "system", hasOnlineSpeechConsent: async () => true }));
-jest.mock("../../media/whisper", () => ({ useWhisperStatus: () => ({ state: "absent" }), startWhisperDictation: jest.fn() }));
+jest.mock("../../media/tinyasr", () => ({ useTinyASRStatus: () => ({ state: "absent" }), startTinyASRDictation: jest.fn() }));
 jest.mock("../../media/android-voice-activity", () => ({ launchAndroidVoiceActivity: jest.fn() }));
 jest.mock("expo-speech-recognition", () => ({ useSpeechRecognitionEvent: () => {}, ExpoSpeechRecognitionModule: { abort: jest.fn() } }));
 

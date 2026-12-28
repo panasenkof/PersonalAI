@@ -8,7 +8,7 @@ import {getEmbedderStatus} from "../media/embedder";
 import {getVectorState} from "../media/vector-runner";
 import {getVisionModelStatus} from "../media/vision-model-manager";
 import {getVoiceEngine,resolveVoiceEngine,hasOnlineSpeechConsent} from "../media/voice-engine";
-import {getWhisperStatus} from "../media/whisper";
+import {getTinyASRStatus} from "../media/tinyasr";
 import {getRussianOcrStatus} from "../media/russian-ocr";
 import {getPhotoIndexState} from "../media/photo-index-runner";
 import {loadMediaPreferences} from "../media/preferences";
@@ -49,7 +49,7 @@ export function localSearch(){
   return v.total>0?status("verified","Поиск готов"):status("unknown","Модель установлена · Охват неизвестен");
 }
 function offlineState(){
-  const ready=[getRussianOcrStatus().ready,getGoogleSpeechStatus().state==="ready"||getWhisperStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
+  const ready=[getRussianOcrStatus().ready,getGoogleSpeechStatus().state==="ready"||getTinyASRStatus().state==="ready",getEmbedderStatus().state==="ready",!!getVisionModelStatus().activeId]
     .filter(Boolean).length;
   return ready?status(ready===4?"verified":"partial","Скачано "+ready+" из 4"):status("needsPrerequisite","Ничего не скачано");
 }
@@ -87,8 +87,8 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
     label:[c.name,new URL(c.baseUrl).host,c.model].join(" · "),active:c===active,history:!!c.allowHistory,
     web:webState(c).text,local:anonymousLocalAllowed(c),reads:media?.mode==="online" && c.id===(media.connectionId||saved.activeId)
   }));
-  const voice=getVoiceEngine(),whisper=getWhisperStatus();
-  const system=resolveVoiceEngine(voice.preference,whisper.state==="ready")==="system";
+  const voice=getVoiceEngine(),tinyasr=getTinyASRStatus();
+  const system=resolveVoiceEngine(voice.preference,tinyasr.state==="ready")==="system";
   const account=!tdlibAvailable()?"Аккаунт недоступен в этой сборке":
     tdlibAccountState()==="authorizationStateReady"?"Аккаунт подключён":"Вход не подтверждён";
   const channel=bot===undefined?"Бот · Не удалось проверить":bot.paired?"Бот привязан":bot.configured?"Нужна привязка бота":"Бот не подключён";
@@ -97,11 +97,11 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
     model:!saved?unreadable:!active?missing:status("savedUnverified",active.name+" · Не проверено"),
     web:!saved?unreadable:!active?missing:webState(active),
     voice:!voice.loaded?checking:voice.error || mic===undefined?unreadable:
-      !system && whisper.state!=="ready"?status(whisper.state==="downloading"?"inProgress":whisper.state==="unsupported"?"unavailable":"needsPrerequisite",
-        whisper.state==="downloading"?"Загружаем «Речь, Whisper»":whisper.state==="unsupported"?"Недоступно на телефоне":"Скачайте «Речь»"):
+      !system && tinyasr.state!=="ready"?status(tinyasr.state==="downloading"?"inProgress":tinyasr.state==="unsupported"?"unavailable":"needsPrerequisite",
+        tinyasr.state==="downloading"?"Загружаем «Речь, TinyASR»":tinyasr.state==="unsupported"?"Недоступно на телефоне":"Скачайте «Речь»"):
       mic && !mic.granted?status("needsPrerequisite","Нужен доступ к микрофону"):
       system && !consent?status("needsPrerequisite","Системный ввод · Нужно согласие"):
-      status("savedUnverified",(system?"Системный ввод":"Whisper на телефоне")+" · Проверьте микрофон"),
+      status("savedUnverified",(system?"Системный ввод":"TinyASR на телефоне")+" · Проверьте микрофон"),
     photos:photoState(),
     memory:!saved?unreadable:status(semantic.kind,[active?.allowHistory?"Беседы разрешены":"Беседы выключены",semantic.text,
       terms?"Подбор слов включён":terms===undefined?"Проверьте подбор слов":""].filter(Boolean).join(" · ")),

@@ -1,6 +1,6 @@
 import {useEffect} from "react";
 import {useEmbedderStatus} from "../media/embedder";
-import {useWhisperStatus} from "../media/whisper";
+import {useTinyASRStatus} from "../media/tinyasr";
 import {useVisionModelStatus} from "../media/vision-model-manager";
 import {useVoiceEngine} from "../media/voice-engine";
 import {useVectorState} from "../media/vector-runner";
@@ -12,7 +12,7 @@ import {useLocalRead} from "./useLocalRead";
 
 export function useSetup(){
   const result=useLocalRead(readSetup);
-  const model=useEmbedderStatus(),voice=useVoiceEngine(),photos=useVisionModelStatus(),whisper=useWhisperStatus(),vectors=useVectorState(),ocr=useRussianOcrStatus(),photoIndex=usePhotoIndexState(),google=useGoogleSpeechStatus();
-  useEffect(result.refresh,[model.state,voice.preference,voice.loaded,photos.loaded,photos.busy,whisper.state,vectors.running,ocr.ready,google.state,photoIndex.running]);
+  const model=useEmbedderStatus(),voice=useVoiceEngine(),photos=useVisionModelStatus(),tinyasr=useTinyASRStatus(),vectors=useVectorState(),ocr=useRussianOcrStatus(),photoIndex=usePhotoIndexState(),google=useGoogleSpeechStatus();
+  useEffect(result.refresh,[model.state,voice.preference,voice.loaded,photos.loaded,photos.busy,tinyasr.state,vectors.running,ocr.ready,google.state,photoIndex.running]);
   return result;
 }

@@ -58,12 +58,12 @@ test("X013: the comparison explains a fallback and keeping the old text writes n
   const original = {...mockFile};
   Object.assign(mockFile, {name:"recording.m4a", mime:"audio/mp4"});
   try {
-    const reading = { text:"Новый вариант", producer:"local-whisper", speechNotice:notice };
+    const reading = { text:"Новый вариант", producer:"local-tinyasr", speechNotice:notice };
     mockRead.mockResolvedValueOnce(reading);
     const screen=render(<MemoryNoteScreen/>);
     fireEvent.press(await screen.findByText("Повторить"));
     expect(await screen.findByText(notice)).toBeTruthy();
-    expect(screen.getByText("Прочитано на телефоне, Whisper")).toBeTruthy();
+    expect(screen.getByText("Прочитано на телефоне, TinyASR")).toBeTruthy();
     fireEvent.press(screen.getByLabelText("Оставить текущий текст"));
     expect(screen.queryByText(notice)).toBeNull();
     expect(applyRecognitionCandidate).not.toHaveBeenCalled();

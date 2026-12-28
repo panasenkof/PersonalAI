@@ -2,7 +2,7 @@
  * Portable inventory / one-tap recovery INTENT for existing on-device models.
  *
  * No model bytes or device filesystem paths enter the SQLCipher backup. The
- * canonical installed-model owners stay Whisper, MiniLM, vision and OCR.
+ * canonical installed-model owners stay TinyASR, MiniLM, vision and OCR.
  * The small SecureStore key below remembers only the post-restore request.
  * Network downloads happen ONLY after the user explicitly taps the button.
  */
@@ -10,10 +10,10 @@ import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { VECTOR_MODEL } from "../local-memory/vectors";
 import { getVisionModel, RETIRED_VISION_MODELS, REVISION_HEX, SHA256_HEX, type VisionModelId } from "./vision-model-catalog";
-import { isWhisperId, type WhisperId } from "./whisper-core";
+import { isTinyASRId, type TinyASRId } from "./tinyasr-core";
 
 export type RecoveryModel =
-  | { kind: "whisper"; id: WhisperId; hashes: { model: string; tokenizer?: string; vad?: string } }
+  | { kind: "tinyasr"; id: TinyASRId; hashes: { model: string; vad: string } }
   | { kind: "minilm"; id: string; hashes: { model: string; tokenizer: string } }
   | { kind: "vision"; id: VisionModelId; revision: string; sha256: string; bytes: number; active: boolean }
   | { kind: "russian-ocr"; id: "rus"; sha256: string; bytes: number };
@@ -54,12 +54,12 @@ export function parseRecoveryModels(raw: unknown): RecoveryModelsManifest {
       throw new Error("backup_models_invalid");
     const m = item as Record<string, unknown>;
     if (m.kind === "vision" && RETIRED_VISION_MODELS.includes(String(m.id))) continue;
+    if (m.kind === "whisper" && (m.id === "tiny" || m.id === "base")) continue;
     let valid = false;
-    if (m.kind === "whisper" && isWhisperId(m.id)) {
+    if (m.kind === "tinyasr" && isTinyASRId(m.id)) {
       const hashes = m.hashes as Record<string, unknown> | null;
       valid = Boolean(hashes && SHA.test(String(hashes.model || "")) &&
-        (hashes.tokenizer === undefined || SHA.test(String(hashes.tokenizer))) &&
-        (hashes.vad === undefined || SHA.test(String(hashes.vad))));
+        SHA.test(String(hashes.vad || "")));
     } else if (m.kind === "minilm" && m.id === VECTOR_MODEL) {
       const hashes = m.hashes as Record<string, unknown> | null;
       valid = Boolean(hashes && SHA.test(String(hashes.model || "")) &&
@@ -78,7 +78,7 @@ export function parseRecoveryModels(raw: unknown): RecoveryModelsManifest {
     models.push(m as RecoveryModel);
   }
   if (models.filter(m => m.kind === "vision" && m.active).length > 1 ||
-      models.filter(m => m.kind === "whisper").length > 1 ||
+      models.filter(m => m.kind === "tinyasr").length > 1 ||
       models.filter(m => m.kind === "minilm").length > 1 ||
       models.filter(m => m.kind === "russian-ocr").length > 1)
     throw new Error("backup_models_invalid");
@@ -86,26 +86,21 @@ export function parseRecoveryModels(raw: unknown): RecoveryModelsManifest {
 }
 
 /** Reads *existing* SecureStore manifests and physically present local files.
- * Native hashing is streamed, so even large Whisper binaries stay out of JS.
+ * Native hashing is streamed, so even large TinyASR binaries stay out of JS.
  */
 export async function captureInstalledModels(): Promise<RecoveryModelsManifest> {
   if (Platform.OS !== "android") return { version: 1, models: [] };
-  const [whisperRaw, miniRaw, visionRaw] = await Promise.all([
-    SecureStore.getItemAsync("pia.voice.whisper.v1"),
+  const [tinyasrRaw, miniRaw, visionRaw] = await Promise.all([
+    SecureStore.getItemAsync("pia.voice.tinyasr.v1"),
     SecureStore.getItemAsync("pia.memory.embedder.v1"),
     SecureStore.getItemAsync("persai.vision.models.v1"),
   ]);
   const models: RecoveryModel[] = [];
-  const whisper = json(whisperRaw) as { id?: unknown; resolved?: { modelPath?: string; tokenizerPath?: string; vadModel?: { modelPath?: string } } } | null;
-  if (whisper && isWhisperId(whisper.id) && whisper.resolved) {
-    const weights = await hash(whisper.resolved.modelPath);
-    const tokenizer = whisper.resolved.tokenizerPath ? await hash(whisper.resolved.tokenizerPath) : null;
-    const vad = whisper.resolved.vadModel?.modelPath ? await hash(whisper.resolved.vadModel.modelPath) : null;
-    if (weights && (!whisper.resolved.tokenizerPath || tokenizer) &&
-        (!whisper.resolved.vadModel?.modelPath || vad)) {
-      models.push({ kind: "whisper", id: whisper.id,
-        hashes: { model: weights, ...(tokenizer ? { tokenizer } : {}), ...(vad ? { vad } : {}) } });
-    }
+  const tinyasr = json(tinyasrRaw) as { id?: unknown; resolved?: { modelPath?: string; vadModel?: { modelPath?: string } } } | null;
+  if (tinyasr && isTinyASRId(tinyasr.id) && tinyasr.resolved) {
+    const weights = await hash(tinyasr.resolved.modelPath);
+    const vad = await hash(tinyasr.resolved.vadModel?.modelPath);
+    if (weights && vad) models.push({ kind: "tinyasr", id: tinyasr.id, hashes: { model: weights, vad } });
   }
   const mini = json(miniRaw) as { model?: unknown; resolved?: { modelPath?: string; tokenizerPath?: string };
     sha256?: { model?: string; tokenizer?: string } } | null;
@@ -175,13 +170,12 @@ async function installedMatches(model: RecoveryModel): Promise<boolean> {
     return await exists(path) && Number((await fs().stat(path)).size) === model.bytes &&
       await hash(path) === model.sha256;
   }
-  if (model.kind === "whisper") {
-    const raw = await SecureStore.getItemAsync("pia.voice.whisper.v1");
-    const value = json(raw) as { id?: string; resolved?: { modelPath?: string; tokenizerPath?: string; vadModel?: {modelPath?:string} } } | null;
+  if (model.kind === "tinyasr") {
+    const raw = await SecureStore.getItemAsync("pia.voice.tinyasr.v1");
+    const value = json(raw) as { id?: string; resolved?: { modelPath?: string; vadModel?: {modelPath?:string} } } | null;
     if (value?.id !== model.id || !value.resolved) return false;
     return await hash(value.resolved.modelPath) === model.hashes.model &&
-      (!model.hashes.tokenizer || await hash(value.resolved.tokenizerPath) === model.hashes.tokenizer) &&
-      (!model.hashes.vad || await hash(value.resolved.vadModel?.modelPath) === model.hashes.vad);
+      await hash(value.resolved.vadModel?.modelPath) === model.hashes.vad;
   }
   const raw = await SecureStore.getItemAsync("pia.memory.embedder.v1");
   const value = json(raw) as { model?: string; resolved?: {modelPath?:string;tokenizerPath?:string} } | null;
@@ -198,12 +192,12 @@ export async function missingRecoveryModels(profile: string): Promise<RecoveryMo
   return missing;
 }
 export const recoveryModelTitle = (model: RecoveryModel): string =>
-  model.kind === "whisper" ? "Whisper " + model.id :
+  model.kind === "tinyasr" ? "TinyASR " + model.id :
   model.kind === "minilm" ? "MiniLM · поиск по смыслу" :
   model.kind === "russian-ocr" ? "Русский OCR" :
   getVisionModel(model.id)?.title || model.id;
 export const recoveryModelApproxMb = (model: RecoveryModel): number =>
-  model.kind === "whisper" ? (model.id === "tiny" ? 150 : 400) :
+  model.kind === "tinyasr" ? 34 :
   model.kind === "minilm" ? 380 :
   model.kind === "russian-ocr" ? 4 : Math.ceil(model.bytes / 1_000_000);
 
@@ -225,8 +219,8 @@ export async function downloadMissingRecoveryModels(
     const model = pending[i];
     onProgress({ index: i + 1, total: pending.length, title: recoveryModelTitle(model), model });
     try {
-      if (model.kind === "whisper") {
-        await (require("./whisper") as typeof import("./whisper")).downloadWhisper(model.id);
+      if (model.kind === "tinyasr") {
+        await (require("./tinyasr") as typeof import("./tinyasr")).downloadTinyASR(model.id);
       } else if (model.kind === "minilm") {
         await (require("./embedder") as typeof import("./embedder")).downloadEmbedder();
       } else if (model.kind === "vision") {
@@ -250,7 +244,7 @@ export async function downloadMissingRecoveryModels(
 }
 export function cancelRecoveryModelDownload(model: RecoveryModel | null) {
   if (!model) return;
-  if (model.kind === "whisper") (require("./whisper") as typeof import("./whisper")).cancelWhisperDownload();
+  if (model.kind === "tinyasr") (require("./tinyasr") as typeof import("./tinyasr")).cancelTinyASRDownload();
   else if (model.kind === "minilm") (require("./embedder") as typeof import("./embedder")).cancelEmbedderDownload();
   else if (model.kind === "vision")
     (require("./vision-model-manager") as typeof import("./vision-model-manager")).cancelVisionModelDownload();

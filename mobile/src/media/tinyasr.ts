@@ -2,126 +2,109 @@ import { withNativeInteraction } from "../security/native-interaction";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { useSyncExternalStore } from "react";
-import type { FsmnVoiceActivityDetector, WhisperSpeechToText, WhisperSttModel } from "react-native-executorch";
-import { WHISPER_RATE, MAX_WHISPER_FILE_SECONDS, isWhisperId, joinTranscript, resampleTo16k, whisperFileChunks, whisperErrorMessage, whisperSupported } from "./whisper-core";
-import type { WhisperId } from "./whisper-core";
+import { nativeSpeech, createTinyASRSpeechToText } from "./tinyasr-native";
+import { TINYASR_RATE, MAX_TINYASR_FILE_SECONDS, isTinyASRId, joinTranscript, resampleTo16k, tinyasrFileChunks, tinyasrErrorMessage, tinyasrSupported } from "./tinyasr-core";
+import type { TinyASRId } from "./tinyasr-core";
 
 /** On-device dictation: the model is downloaded once, only when the user asks,
  * and speech never leaves the phone. */
-export type WhisperStatus =
+export type TinyASRStatus =
   | { state: "unsupported" }
   | { state: "absent" }
-  | { state: "downloading"; id: WhisperId; progress: number }
-  | { state: "ready"; id: WhisperId }
-  | { state: "error"; id?: WhisperId; message: string };
+  | { state: "downloading"; id: TinyASRId; progress: number }
+  | { state: "ready"; id: TinyASRId }
+  | { state: "error"; id?: TinyASRId; message: string };
 
-const KEY = "pia.voice.whisper.v1";
-type Saved = { id: WhisperId; resolved: WhisperSttModel };
-
-let status: WhisperStatus = { state: whisperSupported(Platform.OS, Platform.Version) ? "absent" : "unsupported" };
+const KEY = "pia.voice.tinyasr.v1";
+let status: TinyASRStatus = { state: tinyasrSupported(Platform.OS, Platform.Version) ? "absent" : "unsupported" };
 let initialized: Promise<void> | null = null;
-let engine: { id: WhisperId; model: WhisperSpeechToText } | null = null;
-let aborter: AbortController | null = null;
+let installing: Promise<void> | null = null;
+let cancelled = false;
 const listeners = new Set<() => void>();
-const set = (next: WhisperStatus) => { status = next; listeners.forEach(l => l()); };
+const set = (next: TinyASRStatus) => { status = next; listeners.forEach(l => l()); };
 
-const executorch = () => require("react-native-executorch") as typeof import("react-native-executorch");
-const configFor = (id: WhisperId): WhisperSttModel => {
-  const family = executorch().models.speechToText.WHISPER;
-  const group = id === "tiny" ? family.TINY : family.BASE;
-  // CPU (XNNPACK) on Android works on every phone; Core ML on iOS.
-  return Platform.OS === "ios" ? group.COREML_FP16 : group.XNNPACK_FP32;
-};
-const pathsOf = (m?: WhisperSttModel) => m ? [m.modelPath, m.tokenizerPath, m.vadModel?.modelPath].filter((p): p is string => Boolean(p) && !/^https?:/.test(p!)) : [];
-async function unlink(paths: string[]) {
-  if (!paths.length) return;
-  const BlobUtil = (require("react-native-blob-util") as typeof import("react-native-blob-util")).default;
-  for (const path of paths) await BlobUtil.fs.unlink(path.replace(/^file:\/\//, "")).catch(() => undefined);
-}
-async function readSaved(): Promise<Saved | null> {
-  try {
-    const raw = await SecureStore.getItemAsync(KEY);
-    const saved = raw ? JSON.parse(raw) as Saved : null;
-    return saved && isWhisperId(saved.id) && saved.resolved?.modelPath ? saved : null;
-  } catch { return null; }
-}
-
-export function initWhisper(): Promise<void> {
-  if (status.state === "unsupported") return Promise.resolve();
-  return initialized ??= readSaved().then(saved => { if (saved && status.state === "absent") set({ state: "ready", id: saved.id }); });
-}
-export const getWhisperStatus = () => status;
-export function useWhisperStatus(): WhisperStatus {
-  return useSyncExternalStore(l => { listeners.add(l); void initWhisper(); return () => { listeners.delete(l); }; }, getWhisperStatus, getWhisperStatus);
-}
-
-export async function downloadWhisper(id: WhisperId): Promise<void> {
-  if (status.state === "unsupported" || status.state === "downloading") return;
-  aborter?.abort(); aborter = new AbortController();
-  const signal = aborter.signal;
-  set({ state: "downloading", id, progress: 0 });
-  try {
-    const rne = executorch();
-    // The library sends anonymous download statistics unless told not to.
-    rne.setTelemetryEnabled(false);
-    const resolved = await rne.download(configFor(id), { signal, onProgress: progress => {
-      if (!signal.aborted) set({ state: "downloading", id, progress: Math.round(progress * 100) });
-    } });
-    const previous = await readSaved();
-    await SecureStore.setItemAsync(KEY, JSON.stringify({ id, resolved } satisfies Saved));
-    engine?.model.dispose(); engine = null;
-    // Replacing a model frees the old files (the shared voice detector stays).
-    const keep = new Set(pathsOf(resolved));
-    await unlink(pathsOf(previous?.resolved).filter(p => !keep.has(p)));
-    set({ state: "ready", id });
-  } catch (e) {
-    if (signal.aborted) { const saved = await readSaved(); set(saved ? { state: "ready", id: saved.id } : { state: "absent" }); return; }
-    set({ state: "error", id, message: whisperErrorMessage(e, "download") });
+async function retireOldPack() {
+  const key = "pia.voice.whisper.v1";
+  const raw = await SecureStore.getItemAsync(key);
+  if (!raw) return;
+  const old = JSON.parse(raw)?.resolved;
+  const { fs } = (require("react-native-blob-util") as typeof import("react-native-blob-util")).default;
+  for (const uri of [old?.modelPath, old?.tokenizerPath, old?.vadModel?.modelPath]) {
+    if (typeof uri !== "string") continue;
+    const path = uri.replace(/^file:\/\//, "");
+    if (path.includes("..") || ![fs.dirs.DocumentDir, fs.dirs.SDCardDir].some(dir =>
+      dir && path.startsWith(dir + "/react-native-executorch/"))) continue;
+    if (await fs.exists(path)) await fs.unlink(path);
   }
+  await SecureStore.deleteItemAsync(key);
 }
-export function cancelWhisperDownload() { aborter?.abort(); }
 
-export async function deleteWhisper(): Promise<void> {
-  aborter?.abort();
-  engine?.model.dispose(); engine = null;
-  const saved = await readSaved();
+export function initTinyASR(): Promise<void> {
+  if (status.state === "unsupported") return Promise.resolve();
+  return initialized ??= (async () => {
+    await retireOldPack().catch(() => undefined);
+    try {
+      if (await nativeSpeech().installed() && status.state === "absent") set({ state: "ready", id: "en-ru-uk" });
+    } catch (e) { set({ state: "error", message: tinyasrErrorMessage(e, "load") }); }
+  })();
+}
+export const getTinyASRStatus = () => status;
+export function useTinyASRStatus(): TinyASRStatus {
+  return useSyncExternalStore(l => { listeners.add(l); void initTinyASR(); return () => { listeners.delete(l); }; }, getTinyASRStatus, getTinyASRStatus);
+}
+
+export async function downloadTinyASR(id: TinyASRId): Promise<void> {
+  await initTinyASR();
+  if (status.state === "unsupported" || installing || !isTinyASRId(id)) return;
+  cancelled = false;
+  set({ state: "downloading", id, progress: 0 });
+  installing = (async () => {
+    const api = nativeSpeech();
+    const subscription = api.addListener("progress", ({ percent }) => {
+      if (!cancelled) set({ state: "downloading", id, progress: percent });
+    });
+    try {
+      const paths = await api.install();
+      if (cancelled) throw new Error("cancelled");
+      const resolved = { modelPath: paths.modelPath, vadModel: { modelPath: paths.vadPath } };
+      await SecureStore.setItemAsync(KEY, JSON.stringify({ id, resolved }));
+      set({ state: "ready", id });
+    } finally { subscription.remove(); }
+  })();
+  try { await installing; }
+  catch (e) {
+    if (cancelled) set(await nativeSpeech().installed() ? { state: "ready", id } : { state: "absent" });
+    else set({ state: "error", id, message: tinyasrErrorMessage(e, "download") });
+  } finally { installing = null; }
+}
+export function cancelTinyASRDownload() {
+  if (installing) { cancelled = true; nativeSpeech().cancel(); }
+}
+export async function deleteTinyASR(): Promise<void> {
+  if (status.state === "unsupported") return;
+  await initTinyASR();
+  cancelTinyASRDownload();
+  await installing?.catch(() => undefined);
+  await nativeSpeech().remove();
   await SecureStore.deleteItemAsync(KEY);
-  await unlink(pathsOf(saved?.resolved));
-  if (status.state !== "unsupported") set({ state: "absent" });
+  set({ state: "absent" });
 }
-
-let engineLoad: Promise<WhisperSpeechToText> | null = null;
-async function loadEngine(): Promise<WhisperSpeechToText> {
-  if (engineLoad) return engineLoad;
-  const loading = loadEngineOnce();
-  engineLoad = loading;
-  try { return await loading; }
-  finally { if (engineLoad === loading) engineLoad = null; }
-}
-async function loadEngineOnce(): Promise<WhisperSpeechToText> {
-  const saved = await readSaved();
-  if (!saved) throw new Error("Модель распознавания не скачана. Скачайте её: Настройки → Голосовой ввод → Голос без интернета.");
-  if (engine?.id === saved.id) return engine.model;
-  engine?.model.dispose(); engine = null;
-  try { engine = { id: saved.id, model: await executorch().createWhisperSpeechToText(saved.resolved) }; }
-  catch (e) { throw new Error(whisperErrorMessage(e, "load")); }
-  return engine.model;
+async function loadEngine() {
+  if (!await nativeSpeech().installed()) throw new Error("Скачайте «Речь, TinyASR» для распознавания на телефоне.");
+  return createTinyASRSpeechToText();
 }
 
 export type DictationSession = { stop: () => Promise<void> };
-export const DICTATION_PAUSE_MS = 1800;
+
 export const NO_SPEECH_TIMEOUT_MS = 8000;
 const MAX_DICTATION_MS = 60_000;
 /** How long a new dictation waits for the previous decoder to finish. */
 export const DRAIN_TIMEOUT_MS = 5000;
-/** The neural detector sees 0.3 s of audio per call instead of every 0.1 s
- * buffer: a third of the work on the JS thread, well inside the pause margin. */
-export const VAD_WINDOW_SAMPLES = 4800;
 type DictationOptions = { signal?: AbortSignal; onFinishing?: () => void; onStopping?: () => void };
 let dictationDrain: Promise<void> = Promise.resolve();
 /** Resolves once the current dictation has been asked to stop. */
 let dictationStopping: Promise<void> = Promise.resolve();
-/** A new dictation may reuse the Whisper model only after the previous
+/** A new dictation may reuse the TinyASR model only after the previous
  * native generator has finished. Disposing a model while stream() is still
  * running can free JSI/native resources in use and terminate Android itself.
  * A stuck decoder must fail the next attempt safely, not be force-disposed. */
@@ -151,20 +134,20 @@ async function drainPrevious(previous: Promise<void>, stopping: Promise<void>): 
     throw new Error(nativeStreamBusyMessage);
   }
 }
-export async function startWhisperDictation(onText: (text: string) => void, onError: (message: string) => void,
+export async function startTinyASRDictation(onText: (text: string) => void, onError: (message: string) => void,
   onEnd: () => void, options: DictationOptions = {}): Promise<DictationSession> {
   const previous = dictationDrain, previousStopping = dictationStopping;
   let release!: () => void, stopping!: () => void;
   dictationDrain = new Promise<void>(resolve => { release = resolve; });
   dictationStopping = new Promise<void>(resolve => { stopping = resolve; });
-  await drainPrevious(previous, previousStopping);
-  try { return await beginWhisperDictation(onText, onError, () => { stopping(); release(); onEnd(); }, { ...options, onStopping: stopping }); }
+  try {
+    await drainPrevious(previous, previousStopping);
+    return await beginTinyASRDictation(onText, onError, () => { stopping(); release(); onEnd(); }, { ...options, onStopping: stopping });
+  }
   catch (e) { stopping(); release(); throw e; }
 }
-/** A neural VAD observes microphone audio independently of the slower Whisper
- * decoder. Finishing releases the microphone, then flushes the last phrase.
- * The detector reuses the already downloaded VAD model; nothing is fetched. */
-async function beginWhisperDictation(onText: (text: string) => void, onError: (message: string) => void,
+/** Silero and the end-of-turn head run inside the native streaming session. */
+async function beginTinyASRDictation(onText: (text: string) => void, onError: (message: string) => void,
   onEnd: () => void, { signal, onFinishing, onStopping }: DictationOptions = {}): Promise<DictationSession> {
   const checkCancelled = () => { if (signal?.aborted) throw new Error("Диктовка отменена."); };
   checkCancelled();
@@ -177,24 +160,15 @@ async function beginWhisperDictation(onText: (text: string) => void, onError: (m
     await withNativeInteraction(() => AudioManager.requestRecordingPermissions(), { permissionPrompt: true });
   checkCancelled();
   if (permission !== "Granted") throw new Error("Голос на телефоне: нет разрешения на микрофон. Разрешите микрофон для PersAI в настройках телефона.");
-  const saved = await readSaved();
-  checkCancelled();
-  if (!saved) throw new Error("Модель распознавания не скачана.");
-  let vad: FsmnVoiceActivityDetector;
-  try { vad = await executorch().createFsmnVoiceActivityDetector(saved.resolved.vadModel); }
-  catch (e) { throw new Error(whisperErrorMessage(e, "load")); }
-  if (signal?.aborted) { vad.dispose(); checkCancelled(); }
   let recorder: InstanceType<typeof AudioRecorder>;
   try { recorder = new AudioRecorder(); }
-  catch (e) { vad.dispose(); throw new Error(whisperErrorMessage(e, "record")); }
+  catch (e) { throw new Error(tinyasrErrorMessage(e, "record")); }
   let ended = false;
   let speechDetected = false;
   let stopping: Promise<void> | null = null;
   let recordingStart: ReturnType<typeof recorder.start> | undefined;
   let noSpeechTimer: ReturnType<typeof setTimeout> | undefined;
   let limitTimer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Float32Array[] = [];
-  let pendingLength = 0;
   const heardSpeech = () => { clearTimeout(noSpeechTimer); noSpeechTimer = undefined; };
   const stop = (): Promise<void> => stopping ??= (async () => {
     onStopping?.();
@@ -204,9 +178,7 @@ async function beginWhisperDictation(onText: (text: string) => void, onError: (m
     await recordingStart?.catch(() => undefined);
     try { await recorder.stop(); } catch { /* already stopped */ }
     finally {
-      // The model may already have been released after a stuck decoder.
-      try { model.streamStop(); } catch { /* released */ }
-      try { vad.dispose(); } catch { /* released */ }
+      model.streamStop();
     }
   })();
   const finish = () => { if (!stopping && !ended) { onFinishing?.(); void stop(); } };
@@ -214,38 +186,25 @@ async function beginWhisperDictation(onText: (text: string) => void, onError: (m
   signal?.addEventListener("abort", cancel, { once: true });
   const stream = (async () => {
     try {
-      for await (const part of model.stream({ language: "ru" })) {
+      for await (const part of model.stream()) {
         const text = joinTranscript(part.committed, part.nonCommitted);
-        if (!signal?.aborted && text) onText(text);
+        if (!signal?.aborted && text) { speechDetected = true; heardSpeech(); onText(text); }
+        if (part.end && speechDetected) finish();
       }
-    } catch (e) { if (!signal?.aborted) onError(whisperErrorMessage(e, "recognize")); }
+    } catch (e) { if (!signal?.aborted) onError(tinyasrErrorMessage(e, "recognize")); }
     finally { await stop(); signal?.removeEventListener("abort", cancel); ended = true; onEnd(); }
   })();
   try {
     AudioManager.setAudioSessionOptions({ iosCategory: "playAndRecord", iosMode: "spokenAudio", iosOptions: ["allowBluetoothHFP", "defaultToSpeaker"] });
-    recorder.onAudioReady({ sampleRate: WHISPER_RATE, bufferLength: 1600, channelCount: 1 }, event => {
+    recorder.onAudioReady({ sampleRate: TINYASR_RATE, bufferLength: 1600, channelCount: 1 }, event => {
       if (stopping || ended) return;
       try {
         const samples = resampleTo16k(new Float32Array(event.buffer.getChannelData(0)), event.buffer.sampleRate);
         model.streamInsert(samples);
-        pending.push(samples); pendingLength += samples.length;
-        if (pendingLength < VAD_WINDOW_SAMPLES) return;
-        const window = new Float32Array(pendingLength);
-        let offset = 0;
-        for (const part of pending) { window.set(part, offset); offset += part.length; }
-        pending = []; pendingLength = 0;
-        // A 2.5-second rolling neural window distinguishes speech from noise.
-        // The margin tolerates breaths and thinking pauses before ending input.
-        const activity = vad.detectVoiceOnStream(window, {
-          detectionMargin: DICTATION_PAUSE_MS, minSpeechDurationMs: 150,
-          minSilenceDurationMs: 300, speechPadMs: 100, mergeGapMs: 300,
-        });
-        if (activity === "speechStart") { speechDetected = true; heardSpeech(); }
-        if (activity === "speechEnd") finish();
-      } catch (e) { onError(whisperErrorMessage(e, "recognize")); void stop(); }
+      } catch (e) { onError(tinyasrErrorMessage(e, "recognize")); void stop(); }
     });
     const started = await (recordingStart = recorder.start());
-    if (started.status === "error") throw new Error(whisperErrorMessage(new Error(started.message), "record"));
+    if (started.status === "error") throw new Error(tinyasrErrorMessage(new Error(started.message), "record"));
     if (!stopping && !ended) {
       if (!speechDetected) noSpeechTimer = setTimeout(() => {
         onError("Голосовой ввод: речь не обнаружена за 8 секунд. Нажмите микрофон и повторите.");
@@ -261,8 +220,7 @@ async function beginWhisperDictation(onText: (text: string) => void, onError: (m
 }
 
 /** Pre-recorded file transcription uses the already downloaded local model.
- * Each consecutive window is <=26 seconds (Whisper's single-pass ceiling is
- * 30 seconds); no overlaps to de-duplicate heuristically and no synthesized
+ * Transfers are bounded for cancellation. No synthesized
  * word/segment timestamps. A failure aborts the entire result instead of
  * silently saving an incomplete transcript as if it were finished.
  */
@@ -275,9 +233,9 @@ export async function transcribeAudioFile(uri: string, signal?: AbortSignal): Pr
   const { decodeAudioData } = require("react-native-audio-api") as typeof import("react-native-audio-api");
   let samples: Float32Array;
   try {
-    const audio = await decodeAudioData(uri, WHISPER_RATE);
+    const audio = await decodeAudioData(uri, TINYASR_RATE);
     if (!Number.isFinite(audio.sampleRate) || audio.sampleRate <= 0 ||
-        audio.length > audio.sampleRate * MAX_WHISPER_FILE_SECONDS) {
+        audio.length > audio.sampleRate * MAX_TINYASR_FILE_SECONDS) {
       throw new Error("Длительность записи превышает 20 минут или не определена.");
     }
     if (audio.numberOfChannels < 1 || audio.length < 1) throw new Error("Пустая аудиодорожка.");
@@ -292,7 +250,7 @@ export async function transcribeAudioFile(uri: string, signal?: AbortSignal): Pr
       String((e as Error)?.message || e).slice(0, 180));
   }
   if (signal?.aborted) throw new Error("Разбор файла остановлен");
-  const windows = whisperFileChunks(samples.length);
+  const windows = tinyasrFileChunks(samples.length);
   const stop = () => model.transcribeStop();
   signal?.addEventListener("abort", stop, { once: true });
   try {
@@ -306,7 +264,7 @@ export async function transcribeAudioFile(uri: string, signal?: AbortSignal): Pr
       catch (e) {
         if (signal?.aborted) throw new Error("Разбор файла остановлен");
         throw new Error("Не удалось распознать часть " + (i + 1) + " из " + windows.length +
-          ". Исходный файл не изменён. " + whisperErrorMessage(e, "recognize"));
+          ". Исходный файл не изменён. " + tinyasrErrorMessage(e, "recognize"));
       }
       if (signal?.aborted) throw new Error("Разбор файла остановлен");
       if (text) {

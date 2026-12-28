@@ -341,7 +341,7 @@ test("real installed v9 extraction evidence upgrades to v10 FTS without changing
       VALUES ('a',0,X'010203','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     INSERT INTO memory_extractions(id,attachment_id,source_version,producer_kind,producer_id,
       producer_revision,coverage,status,created_at)
-      VALUES ('r','a','v1','asr','whisper','rev1','partial','partial','now');
+      VALUES ('r','a','v1','asr','tinyasr','rev1','partial','partial','now');
     INSERT INTO memory_extraction_segments(id,extraction_id,ord,text,location_kind)
       VALUES ('s','r',0,'Осенний фестиваль','unknown');`);
   legacy.close();

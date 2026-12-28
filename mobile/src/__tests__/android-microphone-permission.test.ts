@@ -1,6 +1,6 @@
 /**
  * Regression: camera imports must not remove the permission required by
- * Whisper and system speech recognition in the resulting Android APK.
+ * TinyASR and system speech recognition in the resulting Android APK.
  *
  * Expo image-picker with microphonePermission: false adds a manifest
  * permission block; this silently removes the Android microphone settings UI.

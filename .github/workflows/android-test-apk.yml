@@ -39,7 +39,7 @@ jobs:
       group: android-test-publish
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    # The Whisper runtime (react-native-executorch) compiles a large C++ library.
+    # The embedding runtime (react-native-executorch) compiles a large C++ library.
     timeout-minutes: 90
     env:
       # Phones are arm64; skipping emulator ABIs halves native compile time.
@@ -312,8 +312,8 @@ jobs:
           if unzip -Z1 "$apk" | grep -Eq '[.]litertlm$'; then
             echo "::error::Model weights bundled without consent"; exit 1
           fi
-          # On-device Whisper: the ExecuTorch runtime and its CPU backend are packaged.
-          for lib in libRnExecutorch.so libexecutorch.so libxnnpack_executorch_backend.so; do
+          # On-device embeddings: the ExecuTorch runtime and its CPU backend are packaged.
+          for lib in libpersaispeech.so libRnExecutorch.so libexecutorch.so libxnnpack_executorch_backend.so; do
             unzip -Z1 "$apk" | grep -Fx "lib/arm64-v8a/$lib"
           done
           if [ "${TDLIB_EXPLICIT_STAGE:-}" = "true" ]; then

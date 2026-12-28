@@ -92,7 +92,7 @@ language support; microphone denial is handled explicitly.
 
 **One setting, «Как читать фото, аудио и сканы»,** decides who reads files:
 - **На телефоне, офлайн** (default): Tesseract for photos and PDF scans, Google ML Kit
-  speech recognition (Whisper is the fallback) for audio. Nothing leaves the phone.
+  speech recognition (TinyASR is the fallback) for audio. Nothing leaves the phone.
 - **Через ИИ в интернете:** the active connection or one chosen connection. This choice is
   itself the permission for ordinary saved files. If the service cannot read a file or
   refuses, the phone reads it. The note card shows who read the file. Speech is sent

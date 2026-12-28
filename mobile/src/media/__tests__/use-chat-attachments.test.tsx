@@ -67,7 +67,7 @@ test("H2: no new files after picker cancellation never modifies an existing draf
   expect(setAttachments).not.toHaveBeenCalled();
 });
 
-test("H3b: cancel while local Whisper is preparing prevents committing a late transcript",async()=>{
+test("H3b: cancel while local TinyASR is preparing prevents committing a late transcript",async()=>{
   const setAttachments=jest.fn(),onError=jest.fn();
   const state={activeId:"chat1",conversations:[{id:"chat1",attachments:[]}]};
   const store={getSnapshot:()=>state,setAttachments};

@@ -1,5 +1,5 @@
 /** Only synthetic bytes and paths: no real user profiles/models in CI. */
-jest.mock("../whisper-core", () => ({ whisperSupported: () => true }));
+jest.mock("react-native", () => ({ Platform: { OS: "android", Version: 33 } }));
 jest.mock("expo-secure-store", () => ({
   getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(),
 }));

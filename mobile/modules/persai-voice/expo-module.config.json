@@ -5,6 +5,7 @@
   "android": {
     "modules": [
       "expo.modules.persaivoice.PersaiVoiceActivityModule",
+      "expo.modules.persaivoice.PersaiTinyASRModule",
       "expo.modules.persaivoice.PersaiSpeechFileModule"
     ]
   }

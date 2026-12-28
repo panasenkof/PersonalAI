@@ -6,7 +6,7 @@ import { grantOnlineSpeechConsent, setVoiceEngine } from "../media/voice-engine"
 
 const mockConsent = { allowed: false };
 jest.mock("../media/voice-engine", () => ({
-  resolveVoiceEngine: (preference: string) => preference === "whisper" ? "whisper" : "system",
+  resolveVoiceEngine: (preference: string) => preference === "tinyasr" ? "tinyasr" : "system",
   useVoiceEngine: () => ({ loaded: true, preference: "system", saving: false, error: "" }),
   hasOnlineSpeechConsent: jest.fn(async () => mockConsent.allowed),
   grantOnlineSpeechConsent: jest.fn(async () => { mockConsent.allowed = true; }),
@@ -14,9 +14,9 @@ jest.mock("../media/voice-engine", () => ({
 }));
 // React Native Modal is native-owned; render the app sheet inline for button assertions.
 jest.mock("../components/BottomSheet", () => ({ BottomSheet: ({ visible, children }: any) => visible ? children : null }));
-jest.mock("../media/whisper", () => ({
-  useWhisperStatus: () => ({ state: "ready", id: "base" }),
-  downloadWhisper: jest.fn(), deleteWhisper: jest.fn(), cancelWhisperDownload: jest.fn(),
+jest.mock("../media/tinyasr", () => ({
+  useTinyASRStatus: () => ({ state: "ready", id: "en-ru-uk" }),
+  downloadTinyASR: jest.fn(), deleteTinyASR: jest.fn(), cancelTinyASRDownload: jest.fn(),
 }));
 beforeEach(() => {
   Object.defineProperty(Platform, "OS", { value: "android", configurable: true });

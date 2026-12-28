@@ -25,7 +25,7 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
   const props:React.ComponentProps<typeof ChatComposer>={
     t,ready:true,canSend:true,busy:false,failedFiles:[],question:"",attachments,
     pickingAttachment:false,audioPreparing:false,draftPhotos:false,
-    dictating:false,cameraBusy:false,voiceReset:0,showWhisperImprove:false,
+    dictating:false,cameraBusy:false,voiceReset:0,showTinyASRImprove:false,
     normalizationBusy:false,normalizationNormalized:false,normalizationAlternate:false,
     onCancelAttachmentPreparation:noop,onPickAttachment:noop,onDismissFailure:noop,
     onPreview:preview,onRemoveAttachment:remove,onQuestionChange:noop,onClearQuestion:noop,

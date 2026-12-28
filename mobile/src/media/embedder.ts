@@ -2,7 +2,7 @@ import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { useSyncExternalStore } from "react";
 import type { TextEmbedder, TextEmbedderModel } from "react-native-executorch";
-import { whisperSupported } from "./whisper-core";
+
 import { VECTOR_MODEL, vectorSpaceKey, type VectorArtifacts } from "../local-memory/vectors";
 
 /** On-device sentence vectors (п. 13): paraphrase-multilingual-MiniLM-L12-v2,
@@ -24,8 +24,16 @@ type Saved = { model: string; resolved: TextEmbedderModel; sha256?: VectorArtifa
 let verifiedSpace: string | null = null;
 let verifying: Promise<string> | null = null;
 const SHA256 = /^[a-f0-9]{64}$/;
-// The same requirement as Whisper: react-native-executorch needs Android 13+ / iOS 17+.
-let status: EmbedderStatus = { state: whisperSupported(Platform.OS, Platform.Version) ? "absent" : "unsupported" };
+/** react-native-executorch needs Android 13+ (API 33) or iOS 17+. */
+export function embeddingSupported(os: string, version: string | number): boolean {
+  const v = typeof version === "number" ? version : parseFloat(version);
+  if (os === "android") return Number.isFinite(v) && v >= 33;
+  if (os === "ios") return Number.isFinite(v) && v >= 17;
+  return false;
+}
+
+
+let status: EmbedderStatus = { state: embeddingSupported(Platform.OS, Platform.Version) ? "absent" : "unsupported" };
 let initialized: Promise<void> | null = null;
 let engine: TextEmbedder | null = null;
 let loading: Promise<TextEmbedder> | null = null;

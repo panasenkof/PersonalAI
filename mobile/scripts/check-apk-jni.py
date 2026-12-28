@@ -51,6 +51,7 @@ ALWAYS = {
 # Unlike a generic heuristic, these are known java counterparts of packaged
 # JNI libraries and must be present even when R8 removes their entire package.
 CONDITIONAL = {
+    "libpersaispeech.so": {"expo/modules/persaivoice/TinyDecoder", "expo/modules/persaivoice/PersaiTinyASRModule"},
     "libexecutorch.so": {"org/pytorch/executorch/EValue"},
     "libonnxruntime4j_jni.so": {"ai/onnxruntime/TensorInfo"},
     "libtdjsonjava.so": {"org/drinkless/tdlib/JsonClient"},

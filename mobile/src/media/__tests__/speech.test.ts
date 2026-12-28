@@ -2,13 +2,13 @@ import { requireOptionalNativeModule } from "expo-modules-core";
 import { transcribeOnDevice } from "../device-speech";
 import { cancelGoogleSpeechDownload, downloadGoogleSpeech, getGoogleSpeechStatus, refreshGoogleSpeech } from "../google-speech";
 import { decodeSpeech, speechParts, wavBytes, withWavFile } from "../speech-wav";
-import { getWhisperStatus, transcribeAudioFile } from "../whisper";
+import { getTinyASRStatus, transcribeAudioFile } from "../tinyasr";
 
 jest.mock("expo-modules-core", () => ({ ...jest.requireActual("expo-modules-core"), requireOptionalNativeModule: jest.fn() }));
 jest.mock("expo-file-system", () => ({}));
 jest.mock("expo-crypto", () => ({}));
 jest.mock("../speech-wav", () => ({ ...jest.requireActual("../speech-wav"), decodeSpeech: jest.fn(), withWavFile: jest.fn() }));
-jest.mock("../whisper", () => ({ initWhisper: jest.fn(), getWhisperStatus: jest.fn(), transcribeAudioFile: jest.fn() }));
+jest.mock("../tinyasr", () => ({ initTinyASR: jest.fn(), getTinyASRStatus: jest.fn(), transcribeAudioFile: jest.fn() }));
 const google = { status: jest.fn(), download: jest.fn(), transcribe: jest.fn(), cancel: jest.fn() };
 
 beforeEach(() => {
@@ -17,11 +17,11 @@ beforeEach(() => {
   google.status.mockResolvedValue("available");
   (decodeSpeech as jest.Mock).mockResolvedValue(new Float32Array(1600));
   (withWavFile as jest.Mock).mockImplementation((_samples, use) => use("file:///cache/temporary.wav"));
-  (getWhisperStatus as jest.Mock).mockReturnValue({ state: "ready" });
-  (transcribeAudioFile as jest.Mock).mockResolvedValue("От Whisper");
+  (getTinyASRStatus as jest.Mock).mockReturnValue({ state: "ready" });
+  (transcribeAudioFile as jest.Mock).mockResolvedValue("От TinyASR");
 });
 
-test("Google reads first and Whisper is not started", async () => {
+test("Google reads first and TinyASR is not started", async () => {
   google.transcribe.mockResolvedValue(" Купить молоко ");
   expect(await transcribeOnDevice("file:///a.m4a")).toEqual({ text: "Купить молоко", producer: "mlkit-genai-speech" });
   expect(transcribeAudioFile).not.toHaveBeenCalled();
@@ -34,13 +34,13 @@ test("basic Russian recognition is used while the advanced download is offered",
   expect(google.download).not.toHaveBeenCalled();
   expect(transcribeAudioFile).not.toHaveBeenCalled();
 });
-test.each(["absent", "unsupported"])("with Google %s Whisper reads", async state => {
+test.each(["absent", "unsupported"])("with Google %s TinyASR reads", async state => {
   google.status.mockResolvedValue(state);
-  expect(await transcribeOnDevice("file:///a.m4a")).toEqual({ text: "От Whisper", producer: "local-whisper",
+  expect(await transcribeOnDevice("file:///a.m4a")).toEqual({ text: "От TinyASR", producer: "local-tinyasr",
     speechNotice: expect.stringContaining(state === "absent" ? "не скачана" : "недоступно") });
   expect(google.transcribe).not.toHaveBeenCalled();
 });
-test.each(["empty","input"])("an %s result gets one local WAV attempt, with no Whisper or upload", async reason => {
+test.each(["empty","input"])("an %s result gets one local WAV attempt, with no TinyASR or upload", async reason => {
   if (reason === "empty") google.transcribe.mockResolvedValueOnce("  ");
   else google.transcribe.mockRejectedValueOnce({ code: "E_SPEECH_INPUT" });
   google.transcribe.mockResolvedValueOnce("Ровно девятьсот");
@@ -53,7 +53,7 @@ test.each(["empty","input"])("an %s result gets one local WAV attempt, with no W
 test("empty responses never overwrite the fallback text or change its input", async () => {
   google.transcribe.mockResolvedValue("");
   const result = await transcribeOnDevice("file:///voice.m4a");
-  expect(result).toMatchObject({ producer: "local-whisper", text: "От Whisper", speechNotice: expect.stringContaining("не вернул текст") });
+  expect(result).toMatchObject({ producer: "local-tinyasr", text: "От TinyASR", speechNotice: expect.stringContaining("не вернул текст") });
   expect(google.transcribe).toHaveBeenCalledTimes(2);
   expect(transcribeAudioFile).toHaveBeenCalledWith("file:///voice.m4a", undefined);
 });
@@ -61,11 +61,11 @@ test.each([["E_SPEECH_MLKIT_30","фонов"],["E_SPEECH_MLKIT_9","занят"],
   "Google failure %s is explained without retrying or disclosing native messages", async (code, expected) => {
     google.transcribe.mockRejectedValue({ code, message: "private file:///personal.m4a" });
     const result = await transcribeOnDevice("file:///personal.m4a");
-    expect(result).toMatchObject({ text:"От Whisper", producer:"local-whisper", speechNotice:expect.stringContaining(expected) });
+    expect(result).toMatchObject({ text:"От TinyASR", producer:"local-tinyasr", speechNotice:expect.stringContaining(expected) });
     expect(JSON.stringify(result)).not.toContain("personal");
     expect(decodeSpeech).not.toHaveBeenCalled();
   });
-test("cancelling while decoding stops before creating a WAV or starting Whisper", async () => {
+test("cancelling while decoding stops before creating a WAV or starting TinyASR", async () => {
   const controller = new AbortController();
   google.transcribe.mockResolvedValue("");
   (decodeSpeech as jest.Mock).mockImplementationOnce(async () => { controller.abort(); return new Float32Array(4); });
@@ -82,20 +82,20 @@ test("if a local copy cannot be made, the original is used and no path reaches t
   expect(google.transcribe).toHaveBeenCalledTimes(1);
   expect(transcribeAudioFile).toHaveBeenCalledWith("file:///private.m4a", undefined);
 });
-test("a native cancellation during the second attempt never starts Whisper", async () => {
+test("a native cancellation during the second attempt never starts TinyASR", async () => {
   google.transcribe.mockResolvedValueOnce("").mockRejectedValueOnce({ code:"E_SPEECH_MLKIT_7" });
   await expect(transcribeOnDevice("file:///a.m4a")).rejects.toThrow("остановлен");
   expect(transcribeAudioFile).not.toHaveBeenCalled();
 });
-test("a recording Google could not read goes to Whisper; without Whisper the reason is named", async () => {
+test("a recording Google could not read goes to TinyASR; without TinyASR the reason is named", async () => {
   google.transcribe.mockRejectedValue(new Error("E_SPEECH_FILE"));
-  expect((await transcribeOnDevice("file:///a.m4a")).producer).toBe("local-whisper");
-  (getWhisperStatus as jest.Mock).mockReturnValue({ state: "absent" });
+  expect((await transcribeOnDevice("file:///a.m4a")).producer).toBe("local-tinyasr");
+  (getTinyASRStatus as jest.Mock).mockReturnValue({ state: "absent" });
   await expect(transcribeOnDevice("file:///a.m4a")).rejects.toThrow("Google на телефоне не смог");
   (requireOptionalNativeModule as jest.Mock).mockReturnValue(null);
   await expect(transcribeOnDevice("file:///a.m4a")).rejects.toThrow("Для работы офлайн");
 });
-test("a stop reaches the native reader and never falls through to Whisper", async () => {
+test("a stop reaches the native reader and never falls through to TinyASR", async () => {
   const stopped = new AbortController();
   google.transcribe.mockImplementation(async () => { stopped.abort(); throw new Error("cancelled"); });
   await expect(transcribeOnDevice("file:///a.m4a", stopped.signal)).rejects.toThrow();

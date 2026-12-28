@@ -9,7 +9,7 @@ jest.mock("../../theme",()=>({useTheme:()=>({
 
 const issues=[
   {name:"scan.pdf",reason:"В PDF нет читаемого текстового слоя."},
-  {name:"meeting.mp3",reason:"Сначала скачайте локальный Whisper."},
+  {name:"meeting.mp3",reason:"Сначала скачайте локальный TinyASR."},
 ];
 
 test("H4: rejected items are independently actionable and no original data is rendered",()=>{

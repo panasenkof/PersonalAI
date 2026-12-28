@@ -2,7 +2,7 @@ import {inspectSharedMaterial,prepareSharedMaterial} from '../share-destination'
 import {readAsStringAsync} from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import {readFile} from '../extract';
-import {WHISPER} from '../producers';
+import {TINYASR} from '../producers';
 let mockUnlocked=true, mockSize=100;const mockDelete=jest.fn(), mockCopy=jest.fn();let mockId=0;
 jest.mock('expo-crypto',()=>({randomUUID:()=>String(++mockId)}));
 jest.mock('expo-sharing',()=>({getResolvedSharedPayloadsAsync:jest.fn()}));
@@ -111,7 +111,7 @@ test('H3a: session lock during second file aborts entire Share and cleans all co
 
 test('H3a: shared audio is read into text like audio chosen in the chat',async()=>{
   const audio={shareType:'audio' as const,value:'content://provider/voice.mp3',mimeType:'audio/mpeg'};
-  (readFile as jest.Mock).mockResolvedValue({text:'Купить краску',producer:WHISPER});
+  (readFile as jest.Mock).mockResolvedValue({text:'Купить краску',producer:TINYASR});
   const result=await prepareSharedMaterial([audio],new AbortController().signal,"guest");
   expect(result.chatError).toBe('');expect(result.memoryError).toBe('');
   expect(result.attachments[0]).toMatchObject({kind:'text',name:'Транскрипт аудио: voice.mp3'});

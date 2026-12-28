@@ -6,12 +6,12 @@ import { cancelRussianOcrDownload, getRussianOcrStatus, installRussianOcr, refre
 import { scheduleVectors, stopVectors } from "./vector-runner";
 import { VISION_MODELS } from "./vision-model-catalog";
 import { cancelVisionModelDownload, deleteVisionModel, downloadVisionModel, getVisionModelStatus, useVisionModelStatus } from "./vision-model-manager";
-import { cancelWhisperDownload, deleteWhisper, downloadWhisper, getWhisperStatus, useWhisperStatus } from "./whisper";
-import { WHISPER_CHOICES } from "./whisper-core";
+import { cancelTinyASRDownload, deleteTinyASR, downloadTinyASR, getTinyASRStatus, useTinyASRStatus } from "./tinyasr";
+import { TINYASR_CHOICES } from "./tinyasr-core";
 
 /** Everything the phone needs to work without the internet, in one list for
  * the settings and the setup wizard. Each model keeps its own loader. */
-export type OfflineId = "text" | "speech" | "whisper" | "search" | "photos";
+export type OfflineId = "text" | "speech" | "tinyasr" | "search" | "photos";
 export type OfflineModel = {
   id: OfflineId; title: string; purpose: string;
   /** Absent when the system does not tell the size. */
@@ -20,11 +20,11 @@ export type OfflineModel = {
   removable: boolean;
   state: "checking" | "absent" | "downloading" | "ready" | "unsupported"; percent: number; error: string;
 };
-const [vision] = VISION_MODELS, [whisper] = WHISPER_CHOICES;
+const [vision] = VISION_MODELS, [tinyasr] = TINYASR_CHOICES;
 const loaders: Record<OfflineId, { ready: () => boolean; download: () => Promise<void>; cancel: () => void; remove?: () => Promise<void> }> = {
   text: { ready: () => getRussianOcrStatus().ready, download: installRussianOcr, cancel: cancelRussianOcrDownload, remove: removeRussianOcrModel },
   speech: { ready: () => getGoogleSpeechStatus().state === "ready", download: downloadGoogleSpeech, cancel: cancelGoogleSpeechDownload },
-  whisper: { ready: () => getWhisperStatus().state === "ready", download: () => downloadWhisper(whisper.id), cancel: cancelWhisperDownload, remove: deleteWhisper },
+  tinyasr: { ready: () => getTinyASRStatus().state === "ready", download: () => downloadTinyASR(tinyasr.id), cancel: cancelTinyASRDownload, remove: deleteTinyASR },
   search: { ready: () => getEmbedderStatus().state === "ready", download: downloadEmbedder, cancel: cancelEmbedderDownload,
     remove: async () => { stopVectors(); await deleteEmbedder(); } },
   photos: { ready: () => Boolean(getVisionModelStatus().activeId), download: () => downloadVisionModel(vision.id), cancel: cancelVisionModelDownload,
@@ -60,7 +60,7 @@ export function cancelOffline(): void {
 export const removeOffline = async (id: OfflineId) => loaders[id].remove?.();
 
 export function useOfflineModels(): OfflineModel[] {
-  const ocr = useRussianOcrStatus(), google = useGoogleSpeechStatus(), speech = useWhisperStatus(), search = useEmbedderStatus(), photos = useVisionModelStatus();
+  const ocr = useRussianOcrStatus(), google = useGoogleSpeechStatus(), speech = useTinyASRStatus(), search = useEmbedderStatus(), photos = useVisionModelStatus();
   useEffect(() => { void refreshRussianOcrStatus(); }, []);
   const common = (s: typeof speech | typeof search) => ({
     state: s.state === "error" ? "absent" as const : s.state,
@@ -71,7 +71,7 @@ export function useOfflineModels(): OfflineModel[] {
     { id: "speech", title: "Речь, Google", percent: 0, error: google.error,
       state: google.upgradeAvailable ? "absent" : google.state,
       purpose: google.upgradeAvailable ? "Базовая модель установлена. Доступна улучшенная" : "Чтение аудиофайлов" },
-    { id: "whisper", title: "Речь, Whisper", purpose: "Диктовка без интернета и запасное чтение аудио", approxMb: whisper.approxMb, ...common(speech) },
+    { id: "tinyasr", title: "Речь, TinyASR", purpose: "Русская диктовка без интернета и запасное чтение аудио", approxMb: tinyasr.approxMb, ...common(speech) },
     { id: "search", title: "Поиск по смыслу", purpose: "Находит записи без точных слов", approxMb: EMBEDDER_APPROX_MB, ...common(search) },
     { id: "photos", title: "Поиск по фото", purpose: "Находит снимки по описанию и похожие", approxMb: vision.approxMB,
       state: photos.busy ? "downloading" : !photos.loaded ? "checking" : photos.activeId ? "ready" : "absent",

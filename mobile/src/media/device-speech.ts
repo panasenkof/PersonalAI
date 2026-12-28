@@ -1,7 +1,7 @@
 import { refreshGoogleSpeech, transcribeWithGoogle } from "./google-speech";
-import { GOOGLE_SPEECH, WHISPER } from "./producers";
+import { GOOGLE_SPEECH, TINYASR } from "./producers";
 import { decodeSpeech, withWavFile } from "./speech-wav";
-import { getWhisperStatus, initWhisper, transcribeAudioFile } from "./whisper";
+import { getTinyASRStatus, initTinyASR, transcribeAudioFile } from "./tinyasr";
 
 type SpeechReading = { text: string; producer: string; speechNotice?: string };
 
@@ -31,7 +31,7 @@ function googleFailure(error: unknown): { notice: string; retryWav?: boolean } {
   return { notice: sdk ? `Ошибка распознавания Google (код ${sdk[1]}).` : "Сбой распознавания Google." };
 }
 
-/** Speech readers installed on this phone. Nothing leaves it. Whisper reads
+/** Speech readers installed on this phone. Nothing leaves it. TinyASR reads
  * only where Google is not installed or could not read this recording. */
 export async function transcribeOnDevice(uri: string, signal?: AbortSignal): Promise<SpeechReading> {
   const check = () => { if (signal?.aborted) throw new Error("Разбор файла остановлен"); };
@@ -45,7 +45,7 @@ export async function transcribeOnDevice(uri: string, signal?: AbortSignal): Pro
       check();
       const failure = googleFailure(error);
       speechNotice = failure.notice;
-      // One local retry with known PCM framing. Keep the original for Whisper.
+      // One local retry with known PCM framing. Keep the original for TinyASR.
       if (failure.retryWav) {
         let attempted = false;
         try {
@@ -73,10 +73,10 @@ export async function transcribeOnDevice(uri: string, signal?: AbortSignal): Pro
       : "Распознавание Google сейчас недоступно.";
   }
   check();
-  await initWhisper();
+  await initTinyASR();
   check();
-  if (getWhisperStatus().state === "ready")
-    return { text: await transcribeAudioFile(uri, signal), producer: WHISPER, speechNotice };
+  if (getTinyASRStatus().state === "ready")
+    return { text: await transcribeAudioFile(uri, signal), producer: TINYASR, speechNotice };
   if (state === "ready") throw new Error("Google на телефоне не смог прочитать эту запись. " + speechNotice);
   throw new Error("Для чтения речи на телефоне скачайте распознавание речи в настройках «Для работы офлайн».");
 }

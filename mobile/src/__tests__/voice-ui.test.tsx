@@ -7,19 +7,19 @@ import { MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
 import { hasOnlineSpeechConsent } from "../media/voice-engine";
 import { launchAndroidVoiceActivity } from "../media/android-voice-activity";
 
-const mockChoice: { current: "system" | "whisper" } = { current: "system" };
+const mockChoice: { current: "system" | "tinyasr" } = { current: "system" };
 jest.mock("@react-navigation/native", () => ({ useFocusEffect: (cb: any) => require("react").useEffect(cb, [cb]) }));
 jest.mock("../security/native-interaction", () => ({ withNativeInteraction: (fn: any) => fn(), nativeInteractionActive: () => false }));
 jest.mock("@expo/vector-icons/Feather", () => () => null);
 jest.mock("../media/voice-engine", () => ({
   useVoiceEngine: () => ({ loaded: true, preference: mockChoice.current, saving: false, error: "" }),
-  resolveVoiceEngine: (preference: string) => preference === "whisper" ? "whisper" : "system",
+  resolveVoiceEngine: (preference: string) => preference === "tinyasr" ? "tinyasr" : "system",
   hasOnlineSpeechConsent: jest.fn(async () => true),
   grantOnlineSpeechConsent: jest.fn(async () => {}),
 }));
-jest.mock("../media/whisper", () => ({
-  useWhisperStatus: () => ({ state: "absent" }),
-  startWhisperDictation: jest.fn(),
+jest.mock("../media/tinyasr", () => ({
+  useTinyASRStatus: () => ({ state: "absent" }),
+  startTinyASRDictation: jest.fn(),
 }));
 jest.mock("../media/android-voice-activity", () => ({
   launchAndroidVoiceActivity: jest.fn(),
@@ -127,7 +127,7 @@ test("changing the engine while OS dictation is open discards its late result", 
   const v = render(<VoiceInput {...props} />);
   fireEvent.press(v.getByLabelText("Голосовой ввод"));
   await waitFor(() => expect(launchAndroidVoiceActivity).toHaveBeenCalledTimes(1));
-  mockChoice.current = "whisper";
+  mockChoice.current = "tinyasr";
   v.rerender(<VoiceInput {...props} />);
   await act(async () => { complete({ status: "recognized", transcript: "старый результат" }); });
   expect(changed).not.toHaveBeenCalled();

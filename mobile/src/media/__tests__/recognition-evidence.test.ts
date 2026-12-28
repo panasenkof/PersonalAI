@@ -1,5 +1,5 @@
 import { checkedRecognitions } from "../recognition-evidence";
-import { GOOGLE_SPEECH, PDF_TEXT, producerKind, readerLabel, serviceProducer, TESSERACT, validProducer, WHISPER } from "../producers";
+import { GOOGLE_SPEECH, PDF_TEXT, producerKind, readerLabel, serviceProducer, TESSERACT, validProducer, TINYASR } from "../producers";
 import type { FileRecognition } from "../batch-recognition";
 
 jest.mock("../../local-memory/extractions", () => ({ appendExtractionInTransaction: jest.fn() }));
@@ -15,25 +15,25 @@ const on = (page: number, text = "Текст") => ({ text, location: { kind: "pa
 test("a reading is bound to one original by its index and name", () => {
   const files = [photo, voice];
   for (const items of [
-    [read(voice, WHISPER, { index: 2 })], [read(voice, WHISPER)],
+    [read(voice, TINYASR, { index: 2 })], [read(voice, TINYASR)],
     [read(photo, TESSERACT), read(photo, TESSERACT)], [read(photo, TESSERACT, { text: "  " })],
-    [read(voice, WHISPER, { index: 1, status: "error" })],
+    [read(voice, TINYASR, { index: 1, status: "error" })],
   ]) expect(() => checkedRecognitions(files, items)).toThrow("invalid_recognition_sources");
-  expect(checkedRecognitions(files, [read(voice, WHISPER, { index: 1 })])).toMatchObject([{ index: 1, producer: WHISPER }]);
+  expect(checkedRecognitions(files, [read(voice, TINYASR, { index: 1 })])).toMatchObject([{ index: 1, producer: TINYASR }]);
 });
 
 test("a file can only be read by a reader of its kind", () => {
   expect(checkedRecognitions([photo], [read(photo, service)])).toMatchObject([{ producer: "service:api.deepseek.com" }]);
-  for (const producer of [WHISPER, GOOGLE_SPEECH, PDF_TEXT, "evil", "service:", "service:evil host"])
+  for (const producer of [TINYASR, GOOGLE_SPEECH, PDF_TEXT, "evil", "service:", "service:evil host"])
     expect(() => checkedRecognitions([photo], [read(photo, producer)])).toThrow("invalid_recognition_producer");
   expect(() => checkedRecognitions([photo], [read(photo, "", { producer: undefined })])).toThrow("invalid_recognition_producer");
   expect(validProducer("text", service)).toBe(false);
 });
 
 test("Google diagnostics are not stored in the extraction or in the searchable text", () => {
-  const result = { ...read(voice, WHISPER), speechNotice: "Сервис распознавания Google занят." };
+  const result = { ...read(voice, TINYASR), speechNotice: "Сервис распознавания Google занят." };
   expect(checkedRecognitions([voice], [result])).toEqual([
-    { index: 0, status: "success", text: "Текст", producer: WHISPER },
+    { index: 0, status: "success", text: "Текст", producer: TINYASR },
   ]);
 });
 
@@ -41,8 +41,8 @@ test("times belong to audio and pages to documents, both in order", () => {
   const bad = (file: typeof photo, producer: string, segments: FileRecognition["segments"]) =>
     expect(() => checkedRecognitions([file], [read(file, producer, { segments })])).toThrow("invalid_recognition_segments");
   bad(photo, TESSERACT, [at(0, 1000)]);
-  bad(voice, WHISPER, [at(0, 1500), at(1200, 2500)]);
-  bad(voice, WHISPER, [on(1)]);
+  bad(voice, TINYASR, [at(0, 1500), at(1200, 2500)]);
+  bad(voice, TINYASR, [on(1)]);
   bad(pdf, PDF_TEXT, [on(3), on(2)]);
   bad(pdf, PDF_TEXT, []);
   expect(checkedRecognitions([voice], [read(voice, service, { segments: [at(0, 1200), at(1200, 2500)] })])).toHaveLength(1);
@@ -59,8 +59,8 @@ test("page coverage must agree with the pages that were really read", () => {
 });
 
 test("the card names who read the file in plain words", () => {
-  expect([TESSERACT, GOOGLE_SPEECH, WHISPER, service, PDF_TEXT, "unknown"].map(readerLabel)).toEqual(
-    ["на телефоне", "на телефоне, Google", "на телефоне, Whisper", "через ИИ, api.deepseek.com", "готовый текст файла", ""]);
+  expect([TESSERACT, GOOGLE_SPEECH, TINYASR, service, PDF_TEXT, "unknown"].map(readerLabel)).toEqual(
+    ["на телефоне", "на телефоне, Google", "на телефоне, TinyASR", "через ИИ, api.deepseek.com", "готовый текст файла", ""]);
   expect([producerKind("image", TESSERACT), producerKind("image", service), producerKind("document", service), producerKind("audio", service)])
     .toEqual(["ocr", "vision", "pdf", "asr"]);
 });
