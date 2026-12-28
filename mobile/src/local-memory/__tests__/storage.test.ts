@@ -96,44 +96,45 @@ test("separates guest and owner databases, never reuses the same unlocked connec
   expect(await openLocalMemory("guest")).toBe(guestDb);
   const ownerDb = await openLocalMemory("a0b0c0d0-1111-2222-3333-444455556666");
   expect(ownerDb).not.toBe(guestDb);
-  expect(guestDb.closeAsync).toHaveBeenCalledTimes(1);
+  const [nativeGuest, nativeOwner] = databases;
+  expect(nativeGuest.closeAsync).toHaveBeenCalledTimes(1);
   // The initialized SQLCipher key must be visible to schema creation.
-  expect(guestDb.withExclusiveTransactionAsync).not.toHaveBeenCalled();
-  expect(guestDb.execAsync).toHaveBeenCalledWith("BEGIN IMMEDIATE");
-  expect(guestDb.execAsync).toHaveBeenCalledWith("COMMIT");
+  expect(nativeGuest.withExclusiveTransactionAsync).not.toHaveBeenCalled();
+  expect(nativeGuest.execAsync).toHaveBeenCalledWith("BEGIN IMMEDIATE");
+  expect(nativeGuest.execAsync).toHaveBeenCalledWith("COMMIT");
   const names = (SQLite.openDatabaseAsync as jest.Mock).mock.calls.map(c => c[0]);
   expect(names).toEqual([guest.databaseName, bob.databaseName]);
   expect((SecureStore.setItemAsync as jest.Mock).mock.calls.filter(x => x[2]?.requireAuthentication)).toHaveLength(0);
   await closeLocalMemory();
-  expect(ownerDb.closeAsync).toHaveBeenCalledTimes(1);
+  expect(nativeOwner.closeAsync).toHaveBeenCalledTimes(1);
 });
 
 test("persists a device-bound 256-bit key without a separate memory prompt", async () => {
   const owner = "a0b0c0d0-1111-2222-3333-444455556666";
   const profile = await localMemoryIdentity(owner);
-  const first = await openLocalMemory(owner);
+  await openLocalMemory(owner);
   const key = vault.get(profile.keyName);
   expect(key).toMatch(/^[a-f0-9]{64}$/);
   expect(vault.get(profile.keyName + ".initialized")).toBe("yes");
   expect((SecureStore.getItemAsync as jest.Mock).mock.calls.some(x => x[1]?.requireAuthentication)).toBe(false);
-  expect((first.execAsync as jest.Mock).mock.calls[0][0]).toBe(`PRAGMA key = '${key}';`);
+  expect(databases[0].execAsync.mock.calls[0][0]).toBe(`PRAGMA key = '${key}';`);
   await closeLocalMemory();
-  const second = await openLocalMemory(owner);
-  expect((second.execAsync as jest.Mock).mock.calls[0][0]).toBe(`PRAGMA key = '${key}';`);
+  await openLocalMemory(owner);
+  expect(databases[1].execAsync.mock.calls[0][0]).toBe(`PRAGMA key = '${key}';`);
   expect((SecureStore.setItemAsync as jest.Mock).mock.calls.filter(x => x[0] === profile.keyName)).toHaveLength(1);
 });
 
 test("migrates legacy guest key in place without wiping notes", async () => {
   const legacy = "d".repeat(64);
   vault.set("pia.local-memory.sqlcipher.key.v1", legacy);
-  const db = await openLocalMemory("guest");
+  await openLocalMemory("guest");
   const guest = await localMemoryIdentity("guest");
-  expect((db.execAsync as jest.Mock).mock.calls[0][0]).toBe(`PRAGMA key = '${legacy}';`);
+  expect(databases[0].execAsync.mock.calls[0][0]).toBe(`PRAGMA key = '${legacy}';`);
   expect(vault.get(guest.keyName)).toBe(legacy);
   expect(vault.has("pia.local-memory.sqlcipher.key.v1")).toBe(false);
   await closeLocalMemory();
-  const next = await openLocalMemory("guest");
-  expect((next.execAsync as jest.Mock).mock.calls[0][0]).toBe(`PRAGMA key = '${legacy}';`);
+  await openLocalMemory("guest");
+  expect(databases[1].execAsync.mock.calls[0][0]).toBe(`PRAGMA key = '${legacy}';`);
 });
 
 test("lost existing keys never rotate encryption; legacy migration cancellation is retryable", async () => {
@@ -151,8 +152,8 @@ test("lost existing keys never rotate encryption; legacy migration cancellation 
   cancelled = false;
   expect(await authenticateExistingMemory(owner)).toBe(true);
   const readsBefore = (SecureStore.getItemAsync as jest.Mock).mock.calls.filter(c => c[1]?.requireAuthentication).length;
-  const db = await openLocalMemory(owner);
-  expect(db.execAsync).toHaveBeenCalledWith("PRAGMA key = '" + "f".repeat(64) + "';");
+  await openLocalMemory(owner);
+  expect(databases[databases.length - 1].execAsync).toHaveBeenCalledWith("PRAGMA key = '" + "f".repeat(64) + "';");
   expect((SecureStore.getItemAsync as jest.Mock).mock.calls.filter(c => c[1]?.requireAuthentication)).toHaveLength(readsBefore);
   expect(vault.has(profile.legacyKeyName)).toBe(false);
 });
@@ -205,7 +206,11 @@ test("closing a connection does not reuse it on a repeat visit", async () => {
   await closeLocalMemory();
   const second = await openLocalMemory("guest");
   expect(second).not.toBe(first);
-  expect(SQLite.openDatabaseAsync).toHaveBeenLastCalledWith("pia-personal-memory-v1.db", { useNewConnection: true });
+  expect(SQLite.openDatabaseAsync).toHaveBeenLastCalledWith("pia-personal-memory-v1.db", {
+    useNewConnection: true,
+    // expo-sqlite 57 crashes the process on close with FTS5 when this is on.
+    finalizeUnusedStatementsBeforeClosing: false,
+  });
 });
 
 
@@ -240,4 +245,33 @@ test("closing memory waits for the complete repository operation", async () => {
   finish([]);
   await operation; await closing;
   expect(first.closeAsync).toHaveBeenCalledTimes(1);
+});
+
+test("closing waits for a query already running on a retained handle and refuses new ones", async () => {
+  const db = await openLocalMemory("guest");
+  const native = databases[0];
+  let finish: (value: any[]) => void = () => {};
+  native.getAllAsync.mockReturnValueOnce(new Promise<any[]>(resolve => { finish = resolve; }));
+  const reading = db.getAllAsync("SELECT 1");
+  const closing = closeLocalMemory();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(native.closeAsync).not.toHaveBeenCalled();
+  const before = native.getFirstAsync.mock.calls.length;
+  await expect(db.getFirstAsync("SELECT 2")).rejects.toThrow("application_locked");
+  expect(native.getFirstAsync).toHaveBeenCalledTimes(before);
+  finish([{ value: 1 }]);
+  await expect(reading).resolves.toEqual([{ value: 1 }]);
+  await closing;
+  expect(native.closeAsync).toHaveBeenCalledTimes(1);
+});
+
+test("a failed query does not prevent closing", async () => {
+  const db = await openLocalMemory("guest");
+  let fail: (error: Error) => void = () => {};
+  databases[0].getAllAsync.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  const reading = expect(db.getAllAsync("SELECT 1")).rejects.toThrow("disk");
+  const closing = closeLocalMemory();
+  fail(new Error("disk"));
+  await reading; await closing;
+  expect(databases[0].closeAsync).toHaveBeenCalledTimes(1);
 });
