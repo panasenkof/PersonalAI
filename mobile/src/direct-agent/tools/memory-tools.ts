@@ -12,6 +12,7 @@ import { EXCERPT_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-wi
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
 
+const GROUP_READ_HINT="Группа читается с offset=0, до 5 записей в additional, budget 100–2200 на каждую запись и до 6000 вместе.";
 const optionalText={type:["string","null"]};
 const filterFields={
   query:optionalText,collectionId:optionalText,
@@ -411,7 +412,8 @@ export function memoryTools(
         if (!id || !Number.isSafeInteger(version) || Number(version) < 1 ||
             !Number.isSafeInteger(offset) || Number(offset) < 0 ||
             !Number.isSafeInteger(budget) || Number(budget) < 1 || Number(budget) > 6000)
-          return { error: "invalid_memory_read_request" };
+          return { error: "invalid_memory_read_request",
+            ...(Number(budget)>6000 ? {hint:"budget не больше 6000. Длинную запись дочитывай по частям через offset."} : {}) };
         const {periodFrom,periodBefore}=args;
         if(args.versions===true){
           if(!readVersions || args.id!==id || turn.noteHandles.get(id)!==version || offset!==0 ||
@@ -430,11 +432,14 @@ export function memoryTools(
           return {error:"invalid_memory_read_request"};
         if(args.additional!=null){
           const extra=args.additional;
-          if(!Array.isArray(extra)||!extra.length||extra.length>5||offset!==0||args.id!==id)
+          if(!Array.isArray(extra)||!extra.length||args.id!==id)
             return {error:"invalid_memory_read_request"};
+          if(extra.length>5||offset!==0)
+            return {error:"invalid_memory_read_request",hint:GROUP_READ_HINT};
           const perNote=Number(args.budget??Math.min(1800,Math.floor(6000/(1+extra.length))));
           if(perNote<100||perNote>2200||perNote*(1+extra.length)>6000)
-            return {error:"invalid_memory_read_request"};
+            return {error:"invalid_memory_read_request",hint:GROUP_READ_HINT+" Для "+(1+extra.length)+
+              " записей budget до "+Math.min(2200,Math.floor(6000/(1+extra.length)))+"."};
           const chosen=[{id,version},...extra];
           if(chosen.some(n=>!n || typeof n.id!=="string" || !Number.isSafeInteger(n.version) ||
              Object.keys(n).length!==2 || turn.noteHandles.get(n.id)!==n.version) ||

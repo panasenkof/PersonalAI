@@ -10,7 +10,7 @@ import { validateBaseUrl, validateModel } from "./settings";
 const SPENT_REPLY = "Модель израсходовала лимит ответа, не успев ответить. Уточните или сократите вопрос.";
 
 export { fetchWebContext } from "./web-search";
-import { createToolCatalog, checkToolBatch, toolArguments } from "./tool-catalog";
+import { createToolCatalog, checkToolBatch, batchResult, toolArguments } from "./tool-catalog";
 import { buildAgentSystemPrompt } from "./prompt";
 
 import { dialogueHistory } from "./dialogue";
@@ -107,15 +107,15 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (answer===undefined) continue;
         return { text: answer + (data.stop_reason === "max_tokens" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
       }
-      checkToolBatch(calls.length,attempt,maxRequests);
+      checkToolBatch(attempt,maxRequests);
       messages.push({ role: "assistant", content: blocks });
       const results: Array<Record<string, unknown>> = [];
-      for (const call of calls) {
+      for (const [index, call] of calls.entries()) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
         if (!call.id || typeof call.id !== "string") throw new Error("Некорректный вызов инструмента");
         // Only the last block can be unfinished. Its partial input must never run.
         const cut = data.stop_reason === "max_tokens" && call === blocks.at(-1);
-        const toolResult = await catalog.run(call.name, cut ? null : call.input, cut);
+        const toolResult = await batchResult(index, () => catalog.run(call.name, cut ? null : call.input, cut));
         options.diagnostic?.("llm.tool_result", { name: call.name, failed: "error" in toolResult,
           chars: JSON.stringify(toolResult).length }, diagnosticToolResultContent(call.name, toolResult));
         results.push({ type: "tool_result", tool_use_id: call.id,
@@ -136,9 +136,9 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (answer===undefined) continue;
         return { text: answer + (data.choices?.[0]?.finish_reason === "length" ? TRUNCATED_NOTE : ""), sources, requests: attempt, ...catalog.finish(search.historySources) };
       }
-      checkToolBatch(calls.length,attempt,maxRequests);
+      checkToolBatch(attempt,maxRequests);
       messages.push({ role: "assistant", content: message.content ?? null, tool_calls: calls });
-      for (const call of calls) {
+      for (const [index, call] of calls.entries()) {
         if (signal?.aborted) throw new Error("Запрос остановлен");
         if (!call.id || typeof call.function?.name !== "string") throw new Error("Некорректный вызов инструмента");
         // A server can close partial JSON syntactically at the output limit.
@@ -148,7 +148,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
         if (!cut) {
           try { args = toolArguments(call.function.arguments); } catch { /* returned to the model */ }
         }
-        const toolResult = await catalog.run(call.function.name, args, cut);
+        const toolResult = await batchResult(index, () => catalog.run(call.function.name, args, cut));
         options.diagnostic?.("llm.tool_result", { name: call.function.name, failed: "error" in toolResult,
           chars: JSON.stringify(toolResult).length }, diagnosticToolResultContent(call.function.name, toolResult));
         messages.push({ role: "tool", tool_call_id: call.id,

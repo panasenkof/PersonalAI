@@ -2,14 +2,16 @@ import { noteReadOrigin, type NoteReadOrigin } from "../article-read-coverage";
 import type { DirectAgentOptions } from "../engine";
 import type { MemorySnippet } from "../memory";
 import { MAX_ADDITION_CHARS, MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../../local-memory/note-limits";
-import type { CorrectionProposal, CorrectionRejection, CorrectionRequest } from "../note-correction";
+import { MAX_CORRECTIONS, type CorrectionProposal, type CorrectionRejection, type CorrectionRequest } from "../note-correction";
 import type { ToolSpec, TurnState } from "./types";
 
 export const CORRECT_NOTE = "propose_note_correction";
-type RejectReason=CorrectionRejection|"invalid_arguments"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found";
+type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found";
 const HINTS:Record<RejectReason,string>={
   invalid_arguments:"Передай id, version и kind. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. newTitle и newName — текст или null.",
   source_not_read:"Эта версия записи не прочитана в текущем ответе. Прочитай её через read_local_note и возьми id и version оттуда.",
+  already_proposed:"Карточка правки этой записи уже показана в текущем ответе, вторая не создаётся. Остальное об этой записи предложи после подтверждения. Другие записи править можно.",
+  file_text:"Эта цитата из текста, распознанного в файле. Файл и его текст не меняются. Если нужно верное значение, допиши его в эту же запись с kind=addition, original=null.",
   quote_not_found:"Цитаты original нет в прочитанном тексте записи. Скопируй её оттуда дословно. Заголовок меняй через newTitle.",
   quote_repeated:"Цитата original встречается несколько раз. Расширь её соседними словами. При неоднозначности уточни у владельца.",
   too_long:"Цитата и замена до 400 символов, для transition вместе со словами пользователя. Дополнение до 2000. Заголовок до 160, имя до 80. Возьми фрагмент короче.",
@@ -39,10 +41,15 @@ type Passage = { id:string; version:number; offset:number; content:string };
 export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   const passages:Passage[]=[];
   let delivered=0;
-  let proposal:CorrectionProposal|undefined;
+  const proposals:CorrectionProposal[]=[];
   function remember(id:string,version:number,offset:number,content:string,origin?:NoteReadOrigin) {
     if(!options.previewCorrection || !options.verifyNotes || !content.trim() ||
-        !Number.isSafeInteger(offset) || offset<0 || origin?.kind==="link_only")return;
+        !Number.isSafeInteger(offset) || offset<0)return;
+    if(origin?.kind==="link_only"){
+      // An address is not a text to correct, but the owner may add words to it.
+      passages.push({id,version,offset,content:""});
+      return;
+    }
     if(!origin?.textRanges) {
       passages.push({id,version,offset,content});
       return;
@@ -69,9 +76,9 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   const spec:ToolSpec={
     effect:"proposal",
     definition:{name:CORRECT_NOTE,
-      description:"Предложи правку найденной заметки по id и version. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
+      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTIONS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
-    availability:()=>delivered && !proposal
+    availability:()=>delivered && proposals.length<MAX_CORRECTIONS
       ? "available" : "unavailable",
     async execute(args) {
       const fail=(reason:RejectReason)=>({error:"unverified_correction",reason,hint:HINTS[reason]});
@@ -84,6 +91,8 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
          (kind==="addition" ? original!==null || replacement===null
            : (original===null)!==(replacement===null) || (original===null && newTitle===null && newName===null)) ||
          (kind!=="error" && kind!=="transition" && kind!=="addition"))return fail("invalid_arguments");
+      if(proposals.some(p=>p.change.id===id))return fail("already_proposed");
+      if(proposals.length>=MAX_CORRECTIONS)return {error:"correction_limit",hint:"В одном ответе до "+MAX_CORRECTIONS+" карточек правки. Назови пользователю оставшиеся записи и предложи продолжить следующим сообщением."};
       const shown=passages.slice(0,delivered).filter(p=>p.id===id && p.version===version);
       if(!shown.length)return fail("source_not_read");
       const request:CorrectionRequest={id,version,...(newTitle!==null?{newTitle:newTitle as string}:{}),
@@ -121,11 +130,11 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
       const preview=await options.previewCorrection(request,sources);
       if("rejected" in preview)return fail(preview.rejected);
       if(!matchesRequest(preview.change,request))return fail("not_editable");
-      proposal=kind==="transition" && request.passage?Object.freeze({...preview,transition:true}):preview;
+      proposals.push(kind==="transition" && request.passage?Object.freeze({...preview,transition:true as const}):preview);
       return {scope:"correction_preview",saved:false,requiresUserTap:true};
     },
     verify:r=>r.scope==="correction_preview" && r.saved===false && r.requiresUserTap===true
       ? "pending_confirmation" : "failed",
   };
-  return {spec,searched,remember,beginRequest(){delivered=passages.length;},get proposal(){return proposal;}};
+  return {spec,searched,remember,beginRequest(){delivered=passages.length;},proposals:proposals as readonly CorrectionProposal[]};
 }

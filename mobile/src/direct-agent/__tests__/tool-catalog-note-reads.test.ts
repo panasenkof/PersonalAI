@@ -26,7 +26,7 @@ test.each([
       .toMatchObject({outcome:"pending_confirmation",saved:false});
   }
   expect(propose).toHaveBeenCalledTimes(1);
-  expect(catalog.finish().correctionProposal).toBeUndefined();
+  expect(catalog.finish().correctionProposals?.[0]).toBeUndefined();
 });
 
 test.each(["Исправь, пожалуйста, опечатки и создай новую заметку", "Сохрани цитату «Я ошибся. Исправь.»"])(
@@ -191,6 +191,9 @@ test("GAP-1: bounded note batches accept only current handles and preserve each 
     {additional:keys.slice(1,6),budget:1001},{id:" ref0 "},{additional:[]},{additional:[null]}]){
     expect(await catalog.run("read_local_note",{...args,...patch})).toHaveProperty("error");
   }
+  // Too much text at once: the refusal names the allowed volume.
+  for(const [patch,allowed] of [[{budget:4000},"budget до 2000"],[{additional:keys.slice(1,6),budget:1500},"budget до 1000"]] as const)
+    expect((await catalog.run("read_local_note",{...args,...patch})).hint).toContain(allowed);
   expect(read).not.toHaveBeenCalled();
   expect(await catalog.run("read_local_note",args)).toMatchObject({
     outcome:"read",checked:3,readTextCount:2,unavailableCount:1,
@@ -402,7 +405,7 @@ test.each(["same batch","unread","mixed","out of range","forged","version","othe
     .toMatchObject({error:["same batch","unread"].includes(variant)?"tool_not_allowed":"unverified_correction"});
   expect(await catalog.run("read_local_note",{correction})).toHaveProperty("error");
   expect(previewCorrection).toHaveBeenCalledTimes(variant==="forged"?1:0);
-  expect(catalog.finish().correctionProposal).toBeUndefined();
+  expect(catalog.finish().correctionProposals?.[0]).toBeUndefined();
   expect(await catalog.checkedResult(2,undefined)).toBeUndefined();
   expect(catalog.finalReply("Я изменил запись. Цена 700 ₽.")).toBe("Я изменил запись. Цена 700 ₽.");
 });
@@ -499,7 +502,7 @@ test("X005: a correction and a separately cited price should both open, with unc
   const answer=catalog.finish();
   expect(answer.memory?.map(m=>m.id)).toEqual(["n0","n1"]);
   expect(answer.noteSources?.map(m=>m.id)).toEqual(["n0","n1","n2"]);
-  expect(answer.correctionProposal?.sources).toEqual(answer.noteSources);
+  expect(answer.correctionProposals?.[0]?.sources).toEqual(answer.noteSources);
 });
 
 async function readExamples(examples:string[],onText?: (text:string)=>void){
@@ -800,6 +803,6 @@ test("new details go to the end of the found note instead of a second note",asyn
   ] as const)expect(await catalog.run("propose_note_correction",{...base,...delta})).toMatchObject({reason});
   expect(await catalog.run("propose_note_correction",base)).toMatchObject({outcome:"pending_confirmation",saved:false});
   expect(previewCorrection.mock.calls).toEqual([[{id:"n",version:2,addition:"12 июня — полив."},expect.anything()]]);
-  expect(catalog.finish().correctionProposal?.change).toMatchObject({addition:"12 июня — полив."});
+  expect(catalog.finish().correctionProposals?.[0]?.change).toMatchObject({addition:"12 июня — полив."});
   expect(propose).not.toHaveBeenCalled();
 });

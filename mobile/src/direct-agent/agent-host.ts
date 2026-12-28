@@ -409,7 +409,7 @@ export const newConversation = (): LiveConversation => {
 };
 export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, setup, webSent, ...conversation }: LiveConversation): SavedConversation =>
   ({ ...conversation, interrupted: busy && !accepting,
-    rows:conversation.rows.map(expireCorrection) });
+    rows:conversation.rows.map(row=>expireCorrection(row)) });
 
 
 /** Preserve the 60ms streaming throttle and Stop's final partial text.

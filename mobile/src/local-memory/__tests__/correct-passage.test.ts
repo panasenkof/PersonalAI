@@ -81,14 +81,20 @@ test("R1: only authored text can be proposed, all supporting versions must still
     const ask=(passage:object,extra:object={},from=sources)=>inspectCorrection(repo,{...from[0],passage,...extra},from);
     expect(await ask(req,{version:2})).toEqual({rejected:"not_editable"});
     expect(await ask({...req,replacement:"юг"})).toEqual({rejected:"nothing_changed"});
-    for(const delta of [{startChar:4,endChar:6},{original:"Юг"},
+    expect(await ask({...req,startChar:4,endChar:6})).toEqual({rejected:"file_text"});
+    for(const delta of [{original:"Юг"},
       {replacement:"  "},{replacement:"юг\u202eзапад"},{replacement:"a".repeat(401)}])
       expect(await ask({...req,...delta})).toEqual({rejected:"not_editable"});
-    const imported=await create("юг","telegram-saved");
+    for(const source_ref of ["device-import","android-share","telegram-saved","telegram-bot"]){
+      const record=await create("юг",source_ref);
+      expect((await ask(req,{},[{id:record.id,version:1}])).change).toMatchObject(req);
+    }
+    const foreign=await create("юг","unknown-source");
+    expect(await ask(req,{},[{id:foreign.id,version:1}])).toEqual({rejected:"not_editable"});
     const repeated=await create("ф".repeat(90));
     const url=await create("https://example.org/юг");
     const ambiguous=await create("А — юг. Б — юг.");
-    for(const [record,original,startChar,rejected] of [[imported,"юг",0,"not_editable"],[repeated,"фф",34,"quote_repeated"],
+    for(const [record,original,startChar,rejected] of [[repeated,"фф",34,"quote_repeated"],
       [url,"юг",20,"not_editable"],[ambiguous,"юг",4,"quote_repeated"]] as const)
       expect(await ask({...req,original,startChar,endChar:startChar+2},{},[{id:record.id,version:1}])).toEqual({rejected});
     expect(await inspectCorrection(repo,{...sources[0],newTitle:"Север"},sources)).toEqual({rejected:"no_title"});
@@ -249,7 +255,7 @@ test.each([
       expect(await ask(extra)).toEqual({rejected:"not_editable"});
     const {change,sources}=await ask({});
     expect(change).toEqual({...source,collectionId:c.id,addition});
-    const [{handler,proposal}]=require("../../direct-agent/proposals").rowProposals({role:"assistant",correctionProposal:{title,change,sources}});
+    const [{handler,proposal}]=require("../../direct-agent/proposals").rowProposals({role:"assistant",correctionProposals:[{title,change,sources}]});
     expect(handler.present(proposal)).toMatchObject({heading:"Дополнить запись?",confirmLabel:"Дополнить",
       lines:[title,"Добавится — «"+addition+"»"]});
     for(const extra of [{addition:""},{addition:addition+" "},{addition:"я".repeat(2001)},{original:"x"},{collectionId:"other"}])

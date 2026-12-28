@@ -140,16 +140,16 @@ export function ChatProposalCards({ row, busy, working, onConfirm, onDismiss, on
         confirmLabel:"Разрешить разбор",confirmIcon:"check",danger:false}}
       busy={busy} working={working} onConfirm={()=>onConfirm(approval)} onDismiss={()=>onDismiss(approval)}
       onOpenNote={onOpenNote} /> : null}
-    {rowProposals(row).map(({handler,proposal}) =>
+    {rowProposals(row).map(({handler,proposal},index) =>
       handler.kind==="inbox_triage" ?
         <InboxTriageProposalCard key={row.id+handler.kind} proposal={proposal}
           busy={busy} working={working} onConfirm={ids=>onConfirm(proposal,ids)}
           onDismiss={()=>onDismiss(proposal)}/> :
-        <ProposalCard key={handler.kind} view={handler.present(proposal)}
+        <ProposalCard key={handler.kind+(proposal.change?.id??index)} view={handler.present(proposal)}
           busy={busy} working={working} onConfirm={()=>onConfirm(proposal)}
           onDismiss={()=>onDismiss(proposal)} onOpenNote={onOpenNote} />)}
-    {rowReceipts(row).map(({handler,receipt}) =>
-      <ReceiptLine key={handler.kind} view={handler.presentReceipt(receipt)}
+    {rowReceipts(row).map(({handler,receipt},index) =>
+      <ReceiptLine key={handler.kind+(receipt.undoRevision??index)} view={handler.presentReceipt(receipt,row)}
         kind={handler.kind} busy={busy} working={working} onUndo={()=>onUndo(receipt)} />)}
   </>;
 }
