@@ -1,4 +1,4 @@
-import type { ChatRow } from "./conversations";
+import type { ChatNoteSource, ChatRow } from "./conversations";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
 import type { AgentTurn, DirectAgentOptions } from "./engine";
 
@@ -35,11 +35,15 @@ export function visibleMessageText(row:ChatRow) {
     ? visiblePhotoRequest(row.text) : row.text;
 }
 
-/** In the absence of an authorized source re-read, only an unannotated
- * utterance can be reused. Unknown and derived provenance stays local. */
-export function plainHistoryMessage(row:ChatRow) {
+/** An unannotated utterance can be reused as is. An answer based on notes needs
+ * their recorded versions: the caller rechecks them before every transfer.
+ * Any other derived or unknown provenance stays local. */
+export function plainHistoryMessage(row:ChatRow,notes?:readonly ChatNoteSource[]) {
+  const fromNotes=row.role==="assistant" && !!notes?.length;
   return (row.role==="user" || row.role==="assistant") && Object.keys(row).every(key=>
     key==="id" || key==="role" || key==="text" ||
+    (fromNotes && (key==="noteSources" || key==="articleReadReport" || key==="listing" ||
+      (key==="memory" && Array.isArray(row.memory) && row.memory.every(m=>m && !m.photo)))) ||
     (key==="sentAt" && isRecordedInstant(row.sentAt ?? "")) ||
     (key==="sources" && Array.isArray(row.sources) && row.sources.length===0));
 }

@@ -122,8 +122,12 @@ export type HistorySource = {
   /** Local to the replay window, just like ChatNoteSource.originRowId. */
   originRowId?:string;
 };
-export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true; startChar?:number};
-export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean};
+export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true; startChar?:number;
+  /** Notes behind an old answer. For the host's check only, never sent to a model. */
+  noteSources?:ChatNoteSource[]};
+/** An old answer that must not be sent. Its text only decides whether it matches a search. */
+export type WithheldReply = {conversationId:string; text:string};
+export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean; withheld?:WithheldReply[]};
 
 export interface ConversationRepository {
   readHistory?(scope:HistoryReadScope):AsyncGenerator<HistoryPage>;
@@ -365,7 +369,16 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     if (opening && row?.id!==opening.rowId) continue;
     if (!row || typeof row.id!=="string" || !row.id || row.id.length>128 || repeated.has(row.id) ||
         typeof row.text!=="string" || !row.text.trim() ||
-        !plainHistoryMessage(row) || !scope.canRead(profile,source.id,row.id)) continue;
+        !scope.canRead(profile,source.id,row.id)) continue;
+    // The answer may cite notes with its own row as their origin. Here they are
+    // direct dependencies of the excerpt.
+    const notes=row.role==="assistant" && "noteSources" in row
+      ? parseNoteSources(row.noteSources).map(({originRowId:_origin,...note})=>note) : undefined;
+    if (!plainHistoryMessage(row,notes)) {
+      if (row.role==="assistant" && !row.inboxTriageResult && !opening)
+        (page.withheld ??= []).push({conversationId:source.id,text:row.text});
+      continue;
+    }
     // Hash the entire original, including any text beyond the excerpt. A
     // change to unrelated drafts or the chat's sort timestamp does not matter.
     // Keep the original digest for undated rows so old citations still open.
@@ -375,6 +388,7 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
         conversationId:source.id,rowId:row.id,role:row.role,version,
         ...(sentAt ? {sentAt} : {}),
         text:row.text,
+        ...(notes ? {noteSources:notes} : {}),
       })));
     if (!opening && pending.length===DIGEST_BATCH_SIZE)
       page.excerpts.push(...await Promise.all(pending.splice(0)));
@@ -422,7 +436,8 @@ async function* readHistory(profile:string,scope:HistoryReadScope,opening?:Histo
     if (!active()) return;
     page.excerpts=page.excerpts.filter(item=>canRead(profile,item.conversationId) &&
       canRead(profile,item.conversationId,item.rowId));
-    if (active() && (page.excerpts.length || page.incomplete)) yield page;
+    if (page.withheld) page.withheld=page.withheld.filter(item=>canRead(profile,item.conversationId));
+    if (active() && (page.excerpts.length || page.incomplete || page.withheld?.length)) yield page;
     if (batch.length<HISTORY_PAGE_SIZE) return;
   }
 }
