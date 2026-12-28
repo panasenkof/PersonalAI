@@ -2201,12 +2201,13 @@ test("five cards in one answer, a sixth note waits for the next message",async()
       }));
       return {choices:[{message:{role:"assistant",content:null,tool_calls:calls}}]};
     };
-    return [{ok:true,status:200,json:batch},step(provider,undefined,{},"Пять правок готовы, шестая следующим сообщением.")];
+    return [{ok:true,status:200,json:batch},fix(provider,refs[5],"8:00","9:00"),step(provider,undefined,{},"Пять правок готовы, шестая следующим сообщением.")];
   });
   try{
     f.store.setQuestion("Все смены теперь с 9:00");
     await f.store.send({...settings,baseUrl,provider,model});
     expect(f.transport.mock.calls[1][1].body).toContain("not_executed");
+    expect(f.transport.mock.calls[2][1].body).toContain("correction_limit");
     expect(f.row().correctionProposals).toHaveLength(5);
     for(const ref of f.refs.slice(0,5))await f.confirm(ref.id);
     expect(await f.bodies()).toEqual(items.map((n,i)=>i<5?n.body.replace("8:00","9:00"):n.body));

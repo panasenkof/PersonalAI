@@ -8,7 +8,7 @@ import type { ToolSpec, TurnState } from "./types";
 export const CORRECT_NOTE = "propose_note_correction";
 type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found";
 const HINTS:Record<RejectReason,string>={
-  invalid_arguments:"Передай id, version и kind. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. newTitle и newName — текст или null.",
+  invalid_arguments:"Передай id, version и kind. kind — ровно одно из error, transition, addition. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. newTitle и newName — текст или null.",
   source_not_read:"Эта версия записи не прочитана в текущем ответе. Прочитай её через read_local_note и возьми id и version оттуда.",
   already_proposed:"Карточка правки этой записи уже показана в текущем ответе, вторая не создаётся. Остальное об этой записи предложи после подтверждения. Другие записи править можно.",
   file_text:"Эта цитата из текста, распознанного в файле. Файл и его текст не меняются. Если нужно верное значение, допиши его в эту же запись с kind=addition, original=null.",
@@ -80,6 +80,8 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
     availability:()=>delivered && proposals.length<MAX_CORRECTIONS
       ? "available" : "unavailable",
+    unavailable:()=>proposals.length<MAX_CORRECTIONS ? {error:"tool_not_allowed"} : {error:"correction_limit",
+      hint:"В одном ответе до "+MAX_CORRECTIONS+" карточек правки. Назови пользователю оставшиеся записи и предложи продолжить следующим сообщением."},
     async execute(args) {
       const fail=(reason:RejectReason)=>({error:"unverified_correction",reason,hint:HINTS[reason]});
       const {id,version,kind}=args;
@@ -92,7 +94,6 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
            : (original===null)!==(replacement===null) || (original===null && newTitle===null && newName===null)) ||
          (kind!=="error" && kind!=="transition" && kind!=="addition"))return fail("invalid_arguments");
       if(proposals.some(p=>p.change.id===id))return fail("already_proposed");
-      if(proposals.length>=MAX_CORRECTIONS)return {error:"correction_limit",hint:"В одном ответе до "+MAX_CORRECTIONS+" карточек правки. Назови пользователю оставшиеся записи и предложи продолжить следующим сообщением."};
       const shown=passages.slice(0,delivered).filter(p=>p.id===id && p.version===version);
       if(!shown.length)return fail("source_not_read");
       const request:CorrectionRequest={id,version,...(newTitle!==null?{newTitle:newTitle as string}:{}),
