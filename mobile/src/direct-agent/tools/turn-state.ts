@@ -1,6 +1,7 @@
 import { calendarMentions } from "../../local-memory/temporal-claims";
 import type { DirectAgentOptions } from "../engine";
 import { sourceLabel, type UsedNote } from "../context";
+import { addNoteSource } from "../history-sources";
 import type { MemorySnippet } from "../memory";
 import type { ChatNoteSource, ChatMemoryRef } from "../conversations";
 import type { ChatMoveProposal } from "../move-proposal";
@@ -26,17 +27,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
       options.diagnostic=(event,fields)=>diagnostic?.(event,fields);
     }
     const refs=options.noteSources ??= [];
-    const prior=refs.find(r=>r.id===n.id && r.version===n.version &&
-      r.segment?.segmentId===n.segment?.segmentId && r.segment?.extractionId===n.segment?.extractionId &&
-      r.segment?.attachmentId===n.segment?.attachmentId && r.segment?.sourceVersion===n.segment?.sourceVersion);
-    if(prior) {
-      // A fresh read in this turn renews the reference. Repeating an
-      // earlier answer alone must not extend the history window.
-      if(!n.originRowId) delete prior.originRowId;
-      return;
-    }
-    refs.push({id:n.id,version:n.version,...(n.segment?{segment:n.segment}:{}),
-      ...(n.originRowId?{originRowId:n.originRowId}:{})});
+    addNoteSource(refs,{...n,version:n.version});
   }
   for(const row of options.history) row.noteSources?.forEach(trackNote);
   const web = createWebTools(options, sources);
