@@ -11,6 +11,11 @@ android {
   externalNativeBuild { cmake { path file('CMakeLists.txt') } }
   defaultConfig {
     minSdkVersion 26
+    // Match the ABI selection of the React Native application, including CI.
+    def requestedAbis = project.findProperty("reactNativeArchitectures")
+    if (requestedAbis) {
+      ndk { abiFilters.addAll(requestedAbis.toString().split(",").collect { it.trim() }) }
+    }
     consumerProguardFiles "consumer-rules.pro"
     versionCode 1
     versionName '1.0.0'
