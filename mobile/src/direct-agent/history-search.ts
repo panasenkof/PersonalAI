@@ -7,6 +7,7 @@ import { historyGrantActive, type DirectAgentSettings } from "./settings";
 import { EXCERPT_CHARS, SEARCH_PAGE_CHARS, SEARCH_PAGE_SIZE, searchWindow } from "./search-window";
 
 const stem = (word:string) => fleetingStem(wordStem(word));
+const versionKey=({conversationId,rowId,role,version}:HistorySource)=>JSON.stringify([conversationId,rowId,role,version]);
 const terms = (input:string) => new Set((foldText(input.toLowerCase()).match(/[\p{L}\p{N}]{3,}/gu) || [])
   .filter(word=>!STOP_WORDS.has(word)).map(stem));
 
@@ -123,11 +124,20 @@ export function historyForTurn(input:{
     return current;
   };
   const verifyOriginals=async(access:HistoryReadScope,rows:readonly (HistorySource|HistoryExcerpt)[])=>{
-    const batch=rows.length>1 && repository.readHistorySources
-      ? await repository.readHistorySources(access,rows) : undefined;
+    // One flat batch. Never follow links on the originals returned by this read.
+    const required=new Map<string,HistorySource|HistoryExcerpt>();
     for (const row of rows) {
+      if ("historySources" in row) for (const link of row.historySources??[]) {
+        if (!required.has(versionKey(link))) required.set(versionKey(link),link);
+      }
+      required.set(versionKey(row),row);
+    }
+    const refs=[...required.values()];
+    const batch=refs.length>1 && repository.readHistorySources
+      ? new Map((await repository.readHistorySources(access,refs)).map(r=>[versionKey(r),r])) : undefined;
+    for (const row of refs) {
       if (!canRead(profile,row.conversationId,row.rowId)) throw new HistoryAccessError();
-      const original=batch ? batch.find(r=>r.conversationId===row.conversationId && r.rowId===row.rowId)
+      const original=batch ? batch.get(versionKey(row))
         : await readHistorySource(access,row);
       if (!original || original.conversationId!==row.conversationId || original.rowId!==row.rowId ||
           original.version!==row.version || original.role!==row.role) throw new HistoryAccessError();
@@ -135,7 +145,7 @@ export function historyForTurn(input:{
           original.text.slice(row.startChar??0,(row.startChar??0)+row.text.length)!==row.text)) throw new HistoryAccessError();
     }
     await check();
-    if (rows.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
+    if (refs.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
   };
   const verifyPreviousReplies:NonNullable<DirectAgentOptions["verifyPreviousReplies"]>=async replies=>{
     const present=()=>{
@@ -167,7 +177,11 @@ export function historyForTurn(input:{
       // Continue the same ranking and attachment rule on later pages.
       if (query!==previous) {
         const ranked=rank(available,words,matches);
-        hits=await withCurrentNotes(ranked);
+        // A missing background message withholds this answer only. It need
+        // not match the query and must not consume a result slot.
+        const readable=new Set(available.map(versionKey));
+        hits=await withCurrentNotes(ranked.filter(r=>!r.historySources ||
+          r.historySources.every(link=>readable.has(versionKey(link)))));
         // A lock or a stop also fails the note check. It is not a changed note.
         await check();
         withheld=ranked.length-hits.length+withheldReplies.filter(reply=>{

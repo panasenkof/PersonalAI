@@ -13,8 +13,6 @@ type Change=Passage|Extract<NoteCorrection,{addition:string}>|Extract<NoteCorrec
 export type CorrectionRequest={id:string;version:number;newTitle?:string;newName?:string;addition?:string;
   passage?:Pick<Passage,"startChar"|"endChar"|"original"|"replacement">};
 export type CorrectionProposal={transition?:true;title:string;change:Change;sources:readonly NoteSource[]};
-/** One answer may correct several notes, one card per note. */
-export const MAX_CORRECTIONS=5;
 /** Notes of the owner. Imported ones keep the recognized text of their files apart from the body. */
 const EDITABLE_SOURCES=["device","device-approved-agent","device-import","android-share","telegram-saved","telegram-bot"];
 export type CorrectionRejection="file_text"|"quote_repeated"|"nothing_changed"|"no_title"|"not_a_person"|"name_taken"|"not_editable";

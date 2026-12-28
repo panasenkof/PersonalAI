@@ -30,6 +30,8 @@ export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions 
     contextClassificationEnabled:false};
 }
 
+// Bound sequential work and the next request while allowing five actions
+// in one step. See openspec/changes/fix-memory-gaps/review-915.md for measurements.
 const MAX_BATCH_CALLS=5;
 /** Every call needs a result. Those beyond the limit of one step are returned to the model unexecuted. */
 export async function batchResult(index:number,run:()=>Promise<Record<string,unknown>>):Promise<Record<string,unknown>> {
@@ -297,7 +299,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // answer is not itself a selectable citation or a new search result.
     const inherited=options.history.flatMap(({historyReply:reply})=>reply
       ? reply.sources.map(r=>({...r,originRowId:r.originRowId??reply.rowId})) : []);
-    const historySources=historyLinks([...(history ?? []),...inherited]);
+    const historySources=historyLinks([...(history ?? []),...(options.historyDependencies??[]),...inherited]);
     const historyCitations=(history??[]).map((_,i)=>i+1).filter(i=>chosen.history.has(i));
     const links=memoryLinks();
     if(protectedTurn)options.diagnostic?.("agent.answer_sources",{
