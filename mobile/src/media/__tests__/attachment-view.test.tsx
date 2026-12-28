@@ -352,7 +352,7 @@ test("reading again stands under the text it produced, without opening the origi
 test("text without files stays visible and offers nothing to read; a video is never offered", async () => {
   (attachmentsForEntity as jest.Mock).mockResolvedValue([]);
   const screen = render(<AttachmentView profile="guest" entityId="note" onRecognize={jest.fn()}><Text>Текст ссылки</Text></AttachmentView>);
-  await waitFor(() => expect(screen.queryByText("Файлы")).toBeNull());
+  await waitFor(() => expect(Boolean(screen.queryByText("Файлы"))).toBe(false));
   expect(screen.getByText("Текст ссылки")).toBeTruthy();
   expect(screen.queryByTestId("note-recognize")).toBeNull();
   screen.unmount();

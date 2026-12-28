@@ -23,7 +23,7 @@ import { MemoryConflictError } from "../local-memory/types";
 import type { NoteSelection } from "../local-memory/note-actions";
 import type { CollectionRecord, EntityRecord } from "../local-memory/types";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange } from "../local-memory/storage";
-import { noteSourcePassage } from "./noteSourcePassage";
+import { noteSourcePassage, type OpenedSource } from "./noteSourcePassage";
 import { memoryErrorMessage } from "../local-memory/errors";
 import { enrichable } from "../local-memory/enrichment-policy";
 import { noteText, splitNoteText, type NoteText } from "../local-memory/note-text";
@@ -128,7 +128,7 @@ export function MemoryNoteScreen() {
   const [retry, setRetry] = useState(0); const [leaving, setLeaving] = useState(false);
   const [fileContentOpen, setFileContentOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [linkedSource,setLinkedSource]=useState<string>();
+  const [linkedSource,setLinkedSource]=useState<OpenedSource>();
   const baseline = useRef({ title: "", collectionId: route.params?.collectionId });
   useEffect(() => {
     const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
@@ -185,11 +185,11 @@ export function MemoryNoteScreen() {
       // Publish neither the parent nor its actions while a source is being
       // resolved. Check both versions and the folder path after all awaits.
       if (link) {
-        const excerpt=await noteSourcePassage(profile,db,note,link);
+        const opened=await noteSourcePassage(profile,db,note,link);
         if (!stillCurrent()) return;
         if (sourceLock.current!==openedAtLock || !localMemorySessionUnlocked())
           throw new Error(link.range ? "Фрагмент изменился или больше недоступен." : "Запись изменилась или больше недоступна.");
-        setLinkedSource(excerpt);
+        setLinkedSource(opened);
       }
       sourceAtOpen.current = fromChat ? {profile,body:fromChat.body,kind:fromChat.provenance.kind} : null;
       setReadingTask(note && task?.version===note.record_version ? task : undefined);
@@ -416,7 +416,7 @@ export function MemoryNoteScreen() {
     {extractedText.trim() && !trashed ? <NebulaAction icon="zap" label="Улучшить текст файла с ИИ" size="compact"
       disabled={busy || voiceActive} onPress={() => setAiField("extracted")} /> : null}
   </NoteEditorSection> : null;
-  const sourceValid = selected?.record_version === route.params?.eventSource?.version && linkedSource;
+  const sourceValid = linkedSource?.excerpt && selected?.record_version === linkedSource.version;
   return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: t.bg }} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? headerHeight : 0}>
     <ScrollView testID="note-editor-scroll" keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ padding: nebulaSpacing.md, paddingBottom: Math.max(insets.bottom, 24) + nebulaSpacing.xl, gap: nebulaSpacing.sm }}>
       {!loading && repository.current && trashed ? restoreAction : null}
@@ -430,8 +430,10 @@ export function MemoryNoteScreen() {
 
       {!loading && repository.current ? <>
         {selected && route.params?.fromChat && <Hint id="source"/>}
-        {selected && range ? <Text selectable style={{color:t.text}}>
-          {sourceValid ? "Фрагмент из ответа · "+linkedSource : "Фрагмент изменился или больше недоступен."}
+        {selected && linkedSource?.changed ? <Text style={{color:t.muted}}>
+          Запись изменилась после этого ответа. Показан её текущий текст.
+        </Text> : selected && range ? <Text selectable style={{color:t.text}}>
+          {sourceValid ? "Фрагмент из ответа · "+linkedSource.excerpt : "Фрагмент изменился или больше недоступен."}
         </Text> : null}
         {profile && selected ? route.params?.photoAttachmentId ? <AttachmentView payload={selected.payload} reading={reading}
           key={selected.record_version + ":" + route.params.photoAttachmentId} profile={profile} entityId={selected.id}

@@ -34,7 +34,7 @@ test("R1: show the exact change and source, dismiss, check and undo without move
     original:"юг",replacement:"запад",left:"Склад Б — ",right:".",startChar:10,endChar:12}};
   const receipt={id:"n",version:2,collectionId:"c",undoRevision:"r"};
   const callbacks={onConfirm:jest.fn(),onDismiss:jest.fn(),onOpenNote:jest.fn(),onUndo:jest.fn()};
-  const row={id:"a",role:"assistant" as const,text:"",correctionProposal:proposal};
+  const row={id:"a",role:"assistant" as const,text:"",correctionProposals:[proposal]};
   const ui=render(<ChatProposalCards row={row} {...callbacks} busy={false} working={false}/>);
   expect(ui.getByText("Было — Склад Б — «юг».")).toBeTruthy();
   expect(ui.getByText("Станет — Склад Б — «запад».")).toBeTruthy();
@@ -46,7 +46,7 @@ test("R1: show the exact change and source, dismiss, check and undo without move
   expect(callbacks.onConfirm.mock.calls[0][0]).toBe(proposal);
   ui.rerender(<ChatProposalCards row={row} {...callbacks} busy working/>);
   expect(ui.getByText("Проверяю…")).toBeTruthy();
-  ui.rerender(<ChatProposalCards row={{...row,correctionProposal:undefined,correctionReceipt:receipt}}
+  ui.rerender(<ChatProposalCards row={{...row,correctionProposals:undefined,correctionReceipts:[receipt]}}
     {...callbacks} busy={false} working={false}/>);
   fireEvent.press(ui.getByText("Отменить правку"));
   expect(callbacks.onUndo.mock.calls[0][0]).toBe(receipt);
@@ -57,7 +57,7 @@ test("a correction card shows the old and the new title separately, also when on
   const ref={id:"n",version:1,collectionId:"c"};
   const callbacks={onConfirm:jest.fn(),onDismiss:jest.fn(),onOpenNote:jest.fn(),onUndo:jest.fn()};
   const row=(change:object)=>({id:"a",role:"assistant" as const,text:"",
-    correctionProposal:{title:title.before,sources:[{id:"n",version:1}],change:{...ref,title,...change}}});
+    correctionProposals:[{title:title.before,sources:[{id:"n",version:1}],change:{...ref,title,...change}}]});
   const ui=render(<ChatProposalCards row={row({original:"12 400",replacement:"14 200",left:"",right:" ₽",startChar:0,endChar:6}) as never}
     {...callbacks} busy={false} working={false}/>);
   for(const line of ["Было — «12 400» ₽","Станет — «14 200» ₽","Название было — «ТО — 12 400 ₽»","Название станет — «ТО — 14 200 ₽»"])
@@ -69,12 +69,25 @@ test("a correction card shows the old and the new title separately, also when on
 
 test("another name of a person needs one confirmation and shows both names",()=>{
   const onConfirm=jest.fn();
-  const row={id:"a",role:"assistant" as const,text:"",correctionProposal:{title:"Александр",sources:[{id:"p",version:1}],
-    change:{id:"p",version:1,collectionId:"c",alias:"Санёк"}}};
+  const row={id:"a",role:"assistant" as const,text:"",correctionProposals:[{title:"Александр",sources:[{id:"p",version:1}],
+    change:{id:"p",version:1,collectionId:"c",alias:"Санёк"}}]};
   const ui=render(<ChatProposalCards row={row as never} onConfirm={onConfirm} onDismiss={jest.fn()} onOpenNote={jest.fn()}
     onUndo={jest.fn()} busy={false} working={false}/>);
   expect(ui.getByText("Запомнить имя?")).toBeTruthy();
   expect(ui.getByText("Санёк — это Александр")).toBeTruthy();
   fireEvent.press(ui.getByText("Запомнить"));
   expect(onConfirm).toHaveBeenCalledTimes(1);
+});
+
+test("cards of two notes in one answer are confirmed separately",()=>{
+  const onConfirm=jest.fn();
+  const card=(id:string,title:string)=>({title,sources:[{id,version:1}],change:{id,version:1,collectionId:"c",
+    startChar:0,endChar:3,original:"700",replacement:"900",left:"",right:""}});
+  const proposals=[card("a","Склад"),card("b","Расходы")];
+  const row={id:"r",role:"assistant" as const,text:"",correctionProposals:proposals};
+  const ui=render(<ChatProposalCards row={row} onConfirm={onConfirm} onDismiss={jest.fn()} onOpenNote={jest.fn()}
+    onUndo={jest.fn()} busy={false} working={false}/>);
+  expect(ui.getByText("Склад")).toBeTruthy();
+  fireEvent.press(ui.getAllByText("Исправить")[1]);
+  expect(onConfirm).toHaveBeenCalledWith(proposals[1]);
 });

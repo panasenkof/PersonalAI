@@ -1058,18 +1058,18 @@ test("X005: approving a correction expires its competitor in another live chat",
     await store.initialize();
     for(const choice of [first,second]){
       if(choice===second)store.create();
-      runner.mockResolvedValueOnce({text:"Проверить",sources:[],requests:1,correctionProposal:choice});
+      runner.mockResolvedValueOnce({text:"Проверить",sources:[],requests:1,correctionProposals:[choice]});
       store.setQuestion("Исправь время на "+choice.change.replacement);
       await store.send(settings);
     }
     const rows=()=>store.getSnapshot().conversations.flatMap(c=>c.rows);
-    const old=rows().find(r=>r.correctionProposal===first)!;
-    const winner=rows().find(r=>r.correctionProposal===second)!;
+    const old=rows().find(r=>r.correctionProposals?.[0]===first)!;
+    const winner=rows().find(r=>r.correctionProposals?.[0]===second)!;
     await store.confirmProposal(winner.id,undefined,undefined,second);
     expect(write).toHaveBeenCalledTimes(1);
     expect(rows().find(r=>r.id===old.id)?.text).toContain("истёк");
-    expect(rows().some(r=>r.correctionProposal)).toBe(false);
-    expect(rows().find(r=>r.id===winner.id)?.correctionReceipt?.version).toBe(2);
+    expect(rows().some(r=>r.correctionProposals?.[0])).toBe(false);
+    expect(rows().find(r=>r.id===winner.id)?.correctionReceipts?.[0]?.version).toBe(2);
   }finally{write.mockRestore();store.dispose();}
 });
 

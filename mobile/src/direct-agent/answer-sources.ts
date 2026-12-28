@@ -34,7 +34,7 @@ export function answerSources(available:ReadonlyMap<string,UsedNote>) {
     cited=markedSources(answer,available,history);
     return prose;
   }
-  function notes(report?:ChatArticleReadReport, edit?:CorrectionProposal) {
+  function notes(report?:ChatArticleReadReport, edits:readonly CorrectionProposal[]=[]) {
     const links=new Map<string,UsedNote>();
     function add(note?:UsedNote) {
       if(!note)return;
@@ -42,7 +42,7 @@ export function answerSources(available:ReadonlyMap<string,UsedNote>) {
       const key=JSON.stringify([note.id,note.version,note.segment,note.segment && note.range]);
       if(!links.has(key))links.set(key,note);
     }
-    if(edit)add({id:edit.change.id,version:edit.change.version,title:edit.title,via:"assistant"});
+    for(const edit of edits)add({id:edit.change.id,version:edit.change.version,title:edit.title,via:"assistant"});
     for(const label of cited)add(available.get(label));
     // A precise N citation already has its own checked renderer. Preserve
     // the record locator for consumers that navigate from the answer.

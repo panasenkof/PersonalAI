@@ -11,6 +11,7 @@ const mockRevise=jest.fn();
 const mockChange=jest.fn(),mockUndo=jest.fn(),mockBack=jest.fn();
 const mockParams:{entityId:string;eventSource?:import("../../local-memory/types").NoteSource}={entityId:"n"};
 const mockCurrent=jest.fn();
+let mockRevisions:unknown[]=[];
 const mockSegment=jest.fn();
 jest.mock("../../local-memory/source-retrieval",()=>({
   ...jest.requireActual("../../local-memory/source-retrieval"),
@@ -30,7 +31,7 @@ jest.mock("../../profile/ProfileContext",()=>({useProfile:()=>"guest"}));
 jest.mock("../../direct-agent/ChatContext",()=>{const store={}; return {useDirectChat:()=>({store})};});
 jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
   changeNotes:mockChange,undoNotes:mockUndo,
-  reviseEntity:mockRevise,noteSourcesCurrent:mockCurrent,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:mockSection}],aliases:async()=>[],indexTerms:async()=>[]})}));
+  reviseEntity:mockRevise,noteSourcesCurrent:mockCurrent,revisions:async()=>mockRevisions,entity:async()=>mockNote,listCollections:async()=>[{id:"c",sensitivity:mockSection}],aliases:async()=>[],indexTerms:async()=>[]})}));
 jest.mock("../../local-memory/storage",()=>({onLocalMemorySessionChange:(fn:(unlocked:boolean)=>void)=>{mockSession=fn;return ()=>{};},localMemorySessionUnlocked:()=>mockUnlocked()}));
 jest.mock("../../local-memory/sections",()=>({...jest.requireActual("../../local-memory/sections"),ensureSections:async()=>[{id:"c",slug:"notes",name:"Заметки",sensitivity:mockSection}]}));
 jest.mock("../../components/BottomSheet",()=>({BottomSheet:({visible,children}:any)=>visible?children:null}));
@@ -116,9 +117,9 @@ test("a range from a chat opens at the checked version and never substitutes ano
   } finally {delete mockParams.eventSource;}
 });
 
-test.each(["version","permission","range","lock"])("D04: %s invalidates the source before rendering note actions",async failure=>{
+test.each(["permission","range","lock"])("D04: %s invalidates the source before rendering note actions",async failure=>{
   (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
-  mockParams.eventSource={id:"n",version:failure==="version"?2:1,range:{startChar:1,endChar:failure==="range"?99:4}};
+  mockParams.eventSource={id:"n",version:1,range:{startChar:1,endChar:failure==="range"?99:4}};
   mockCurrent.mockResolvedValue(failure!=="permission");
   mockUnlocked.mockReturnValue(failure!=="lock");
   try {
@@ -168,6 +169,48 @@ test.each([true,false])("opening the complete note also requires its exact versi
       expect(ui.queryByText(/Отпуск|Бронь/)).toBeNull();
     }
   } finally {delete mockParams.eventSource;}
+});
+
+const CHANGED="Запись изменилась после этого ответа. Показан её текущий текст.";
+test.each([
+  {name:"whole note",range:undefined,before:"Поездка",notice:true},
+  {name:"passage",range:{startChar:1,endChar:4},before:"Поездка",notice:true},
+  {name:"passage, only the search hints changed",range:{startChar:1,endChar:4},before:"Отпуск",notice:false},
+])("a link to a note edited after the answer opens the current note: $name",async({range,before,notice})=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockParams.eventSource={id:"n",version:1,...(range?{range}:{})};
+  mockNote.record_version=3;
+  mockRevisions=[{version:2,before_state:{...mockNote,record_version:1,payload:{...mockNote.payload,body:before}}},{version:3}];
+  mockCurrent.mockReset().mockResolvedValue(true);
+  try {
+    const ui=render(<MemoryNoteScreen/>);
+    expect(await ui.findByTestId("note-text")).toBeTruthy();
+    expect(Boolean(ui.queryByText(CHANGED))).toBe(notice);
+    // The old coordinates never point into another text.
+    expect(Boolean(ui.queryByText("Фрагмент из ответа · тпу"))).toBe(!notice);
+    expect(ui.queryByText(/изменил.. или больше недоступ/)).toBeNull();
+    ui.unmount();
+    // Access is still checked, now at the version being opened.
+    mockCurrent.mockReset().mockResolvedValue(false);
+    const denied=render(<MemoryNoteScreen/>);
+    expect(await denied.findByText(/больше недоступ/)).toBeTruthy();
+    expect(denied.queryByTestId("note-text")).toBeNull();
+    expect(mockCurrent).toHaveBeenLastCalledWith([expect.objectContaining({id:"n",version:3})]);
+  } finally {delete mockParams.eventSource;mockNote.record_version=1;mockRevisions=[];}
+});
+
+test("a link into a file read again opens the note without the old passage",async()=>{
+  (pendingAttachmentText as jest.Mock).mockReturnValue(undefined);
+  mockParams.eventSource={id:"n",version:1,range:{startChar:1,endChar:4},
+    segment:{attachmentId:"a",extractionId:"r",segmentId:"s",sourceVersion:"d".repeat(64)}};
+  mockNote.record_version=2;
+  mockCurrent.mockReset().mockResolvedValue(true);
+  mockSegment.mockReset().mockRejectedValue(new Error("gone"));
+  try {
+    const ui=render(<MemoryNoteScreen/>);
+    expect(await ui.findByText(CHANGED)).toBeTruthy();
+    expect(mockSegment).toHaveBeenCalledWith("guest","n",2,"a","r","s",1,3);
+  } finally {delete mockParams.eventSource;mockNote.record_version=1;}
 });
 
 test.each(["page","time","unknown","revision","different","short","failure"])(

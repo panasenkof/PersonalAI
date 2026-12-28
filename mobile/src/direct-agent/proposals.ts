@@ -4,7 +4,7 @@
  *
  * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
-import {applyCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
+import {applyCorrection,withoutCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
 import type { ChatRow } from "./conversations";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
 import { confirmInboxTriage, undoInboxTriage, type InboxTriageReceipt } from "./inbox-triage-actions";
@@ -28,14 +28,16 @@ export type ReceiptView = { text: string; undoable: boolean; undone: boolean };
 
 export interface ProposalHandler<P, R> {
   kind: ProposalKind;
-  fromRow(row: ChatRow): P | undefined;
-  receiptFromRow(row: ChatRow): R | undefined;
+  /** Several of one kind may stand in one answer. */
+  fromRow(row: ChatRow): P | readonly P[] | undefined;
+  receiptFromRow(row: ChatRow): R | readonly R[] | undefined;
   present(proposal: P): ProposalCardView;
-  presentReceipt(receipt: R): ReceiptView;
+  presentReceipt(receipt: R, row?: ChatRow): ReceiptView;
   confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean): Promise<R>;
   undo?(profile: string, receipt: R, active?:()=>boolean): Promise<R>;
-  withReceipt(row: ChatRow, receipt: R): ChatRow;
-  withoutProposal(row: ChatRow): ChatRow;
+  /** `replaced` is the confirmed proposal or the receipt that was undone. */
+  withReceipt(row: ChatRow, receipt: R, replaced?: P | R): ChatRow;
+  withoutProposal(row: ChatRow, proposal?: P): ChatRow;
   /** The existing exact chat notice/error messages are owned by the handler. */
   confirmNotice(receipt: R): string;
   dismissNotice: string;
@@ -231,8 +233,8 @@ export const duplicateMergeHandler:ProposalHandler<VerifiedDuplicateMergeRequest
 
 const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   kind:"correct_note",
-  fromRow:row=>row.role==="assistant"?row.correctionProposal:undefined,
-  receiptFromRow:row=>row.role==="assistant"?row.correctionReceipt:undefined,
+  fromRow:row=>row.role==="assistant"?row.correctionProposals:undefined,
+  receiptFromRow:row=>row.role==="assistant"?row.correctionReceipts:undefined,
   present:({title,change:c,transition})=>{
     const added="addition" in c;
     const nameOnly=!added && !("original" in c) && !("title" in c && c.title);
@@ -247,7 +249,10 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
       "Изменится только показанное, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
     confirmLabel:nameOnly?"Запомнить":added?"Дополнить":transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
   };},
-  presentReceipt:r=>({text:r.undone?"Правка отменена":"Запись обновлена",
+  presentReceipt:(r,row)=>({text:[r.undone?"Правка отменена":"Запись обновлена",
+    // Several receipts are told apart by the note they belong to.
+    ...((row?.correctionReceipts?.length??0)+(row?.correctionProposals?.length??0)>1
+      ?row!.memory?.filter(n=>n.id===r.id && n.title).slice(0,1).map(n=>n.title)??[]:[])].join("\n"),
     undoable:!r.undone,undone:Boolean(r.undone)}),
   confirm:(profile,p,_selected,active)=>applyCorrection(profile,p,active),
   undo:applyCorrection,
@@ -256,8 +261,13 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   undoNotice:()=>"Правка отменена. Прежний вид записи восстановлен.",
   confirmErrorSuffix:" Проверьте запись и её историю перед новой правкой.",
   undoErrorSuffix:" Проверьте доступ и последнюю версию записи.",
-  withReceipt:({correctionProposal:_private,...row},receipt)=>({...row,correctionReceipt:receipt}),
-  withoutProposal:({correctionProposal:_private,...row})=>row,
+  withReceipt:(row,receipt,replaced)=>{
+    const receipts=row.correctionReceipts??[];
+    return replaced && "change" in replaced
+      ? {...withoutCorrection(row,replaced),correctionReceipts:[...receipts,receipt]}
+      : {...row,correctionReceipts:receipts.map(r=>r===replaced?receipt:r)};
+  },
+  withoutProposal:withoutCorrection,
 };
 
 // Registry order is presentation order only. A live proposal/receipt object
@@ -266,17 +276,17 @@ export const proposalHandlers: ProposalHandler<any, any>[] = [
   sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler,
 ];
 
+const listed=(value:any):any[]=>Array.isArray(value)?value:value?[value]:[];
+
 export function rowProposals(row:ChatRow) {
   return proposalHandlers.flatMap(handler=>{
-    const proposal=handler.fromRow(row);
-    return proposal ? [{handler,proposal}] : [];
+    return listed(handler.fromRow(row)).map(proposal=>({handler,proposal}));
   });
 }
 
 export function rowReceipts(row:ChatRow) {
   return proposalHandlers.flatMap(handler=>{
-    const receipt=handler.receiptFromRow(row);
-    return receipt ? [{handler,receipt}] : [];
+    return listed(handler.receiptFromRow(row)).map(receipt=>({handler,receipt}));
   });
 }
 
@@ -284,13 +294,13 @@ export function rowReceipts(row:ChatRow) {
 export function rowProposal(row:ChatRow, target?:object) {
   const actions=rowProposals(row);
   return target ? actions.find(a=>a.proposal===target)
-    : !row.inboxApproval && !row.correctionProposal && actions.length===1 ? actions[0] : undefined;
+    : !row.inboxApproval && !row.correctionProposals?.length && actions.length===1 ? actions[0] : undefined;
 }
 
 export function rowReceipt(row:ChatRow, target?:object) {
   const receipts=rowReceipts(row);
   return target ? receipts.find(a=>a.receipt===target)
-    : !row.correctionReceipt && receipts.length===1 ? receipts[0] : undefined;
+    : !row.correctionReceipts?.length && receipts.length===1 ? receipts[0] : undefined;
 }
 
 export function targetsInbox(row:ChatRow, target?:object) {

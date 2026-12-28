@@ -30,10 +30,10 @@ import type { DirectAgentSettings } from "./settings";
 import { waitForApplicationSession, onLocalMemorySessionChange, localMemorySessionUnlocked } from "../local-memory/storage";
 import { InboxTriageChatAccess } from "./inbox-triage-chat";
 
-import { rowProposal, rowReceipt, targetsInbox } from "./proposals";
+import { rowProposal, rowProposals, rowReceipt, rowReceipts, targetsInbox } from "./proposals";
 import { splitNoteText } from "../local-memory/note-text";
 import { draftNamesShown, draftNote, draftText } from "./draft-text";
-import { expireCorrection } from "./note-correction";
+import { expireCorrection, uncorrectedSources, type CorrectionProposal } from "./note-correction";
 import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
@@ -107,7 +107,7 @@ export class DirectChatStore {
     } else this.publish({sourcePreview:undefined,notice:"Исходное сообщение недоступно или изменилось."});
   }
   /** Revalidate the same source links for the reply editor and note cards. */
-  private async checkReplySources(locator:ChatReplyLocator, required=false) {
+  private async checkReplySources(locator:ChatReplyLocator, required=false, correcting=false) {
     const {conversationId,rowId}=locator;
     const find=()=>this.snapshot.conversations.find(c=>c.id===conversationId && !c.deleting)
       ?.rows.find(row=>row.id===rowId && row.role==="assistant");
@@ -115,8 +115,9 @@ export class DirectChatStore {
     if (required && !answer?.historySources?.length && !answer?.noteSources?.length) throw new Error("Исходное сообщение недоступно.");
     if (answer?.noteSources) {
       const epoch=this.transferEpoch;
-      if(!answer.noteSources.length) throw new Error("Исходная запись недоступна.");
-      await verifyNoteSources(this.profile,answer.noteSources);
+      const refs=correcting ? uncorrectedSources(answer,answer.noteSources) : answer.noteSources;
+      if(!refs.length) throw new Error("Исходная запись недоступна.");
+      await verifyNoteSources(this.profile,refs);
       if(epoch!==this.transferEpoch || find()!==answer || this.disposed || !localMemorySessionUnlocked())
         throw new Error("Доступ к беседе изменился.");
     }
@@ -182,8 +183,8 @@ export class DirectChatStore {
           this.notePhotos.release();
           this.documents.clear();
           for (const chat of this.snapshot.conversations) {
-            if(chat.rows.some(row=>row.correctionProposal))
-              this.update(chat.id,{rows:chat.rows.map(expireCorrection)});
+            if(chat.rows.some(row=>row.correctionProposals?.length))
+              this.update(chat.id,{rows:chat.rows.map(row=>expireCorrection(row))});
             if (chat.turnPhotos || chat.drafts.some(d=>d.photos)) this.update(chat.id, {turnPhotos:undefined});
           }
           this.inboxTriage.revokeAll();
@@ -636,7 +637,7 @@ export class DirectChatStore {
       const c = this.snapshot.conversations.find(c => c.id === id);
       if (!c || this.disposed) return;
       if (aborter.signal.aborted) throw new Error("aborted");
-      if(result.correctionProposal)trace("memory.correction_preview",{transition:!!result.correctionProposal.transition});
+      for(const {transition} of result.correctionProposals??[])trace("memory.correction_preview",{transition:!!transition});
       if(result.inboxApproval && !this.inboxTriage.markRow(id,answerRowId,result.inboxApproval))
         throw new Error("Разрешение на чтение «Входящих» недоступно.");
       const updatedAt=new Date().toISOString();
@@ -841,31 +842,32 @@ export class DirectChatStore {
     this.update(c.id, { movingRowId: rowId });
     try {
       if (row?.historySources || row?.noteSources) {
-        await this.checkReplySources({conversationId:c.id,rowId},true);
+        await this.checkReplySources({conversationId:c.id,rowId},true,handler.kind==="correct_note");
         if(this.snapshot.activeId!==c.id || this.snapshot.conversations.find(x=>x.id===c.id)?.movingRowId!==rowId)
           throw new Error("Предложение изменилось.");
       }
       const receipt = handler.kind==="inbox_triage"
         ? await handler.confirm(this.profile, proposal, selectedInboxIds)
         : handler.kind==="correct_note"
-          ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
+          ? await handler.confirm(this.profile,
+            {...proposal,sources:uncorrectedSources(row!,(proposal as CorrectionProposal).sources)},undefined,this.currentAction(c.id,row!))
           : await handler.confirm(this.profile, proposal);
       committed=true;
       if(handler.kind==="correct_note"){
         this.traceDecision(c.id,rowId,"correct_note","applied");
-        const changed=row?.correctionProposal?.change;
+        const changed=(proposal as CorrectionProposal).change;
         // Previews are transient. CAS in correctNote remains authoritative
         // for concurrent reads and edits outside the chat.
         for(const chat of this.snapshot.conversations){
-          if(this.disposed || !changed)break;
-          if(!chat.rows.some(r=>r!==row && r.correctionProposal?.change.id===changed.id))continue;
+          if(this.disposed)break;
           let expired=false;
           const rows=chat.rows.map(other=>{
-            const target=other.correctionProposal?.change;
-            if(other===row || target?.id!==changed.id || target.version>changed.version)return other;
+            const old=other===row?undefined:other.correctionProposals?.find(p=>
+              p.change.id===changed.id && p.change.version<=changed.version);
+            if(!old)return other;
             expired=true;
             this.traceDecision(chat.id,other.id,"correct_note","expired");
-            return expireCorrection(other);
+            return expireCorrection(other,old);
           });
           if(expired)this.update(chat.id,{rows});
         }
@@ -873,13 +875,13 @@ export class DirectChatStore {
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);
-      if (!current || handler.fromRow(current) !== proposal) {
+      if (!current || !rowProposals(current).some(a=>a.proposal===proposal)) {
         // The canonical write may have succeeded. Do not fabricate a receipt
         // for an unrelated/removed row or claim that memory was untouched.
         this.publish({ error: "Предложение изменилось во время подтверждения. Проверьте состояние памяти." });
         return;
       }
-      const rows = latest.rows.map(r => r.id === rowId ? handler.withReceipt(r, receipt) : r);
+      const rows = latest.rows.map(r => r.id === rowId ? handler.withReceipt(r, receipt, proposal) : r);
       const affectedSlug = handler.clearedContextSection?.(receipt);
       const patch = this.update(c.id, {
         rows: [...rows, {
@@ -895,7 +897,7 @@ export class DirectChatStore {
         this.traceDecision(c.id,rowId,"correct_note",
           error instanceof Error && error.message==="stale_memory_version"?"conflict":"rejected");
         const latest=this.snapshot.conversations.find(chat=>chat.id===c.id);
-        if(latest && !this.disposed)this.update(c.id,{rows:latest.rows.map(r=>r===row?expireCorrection(r):r)});
+        if(latest && !this.disposed)this.update(c.id,{rows:latest.rows.map(r=>r===row?expireCorrection(r,proposal):r)});
       }
       this.publish({ error: memoryErrorMessage(error) + handler.confirmErrorSuffix });
     } finally {
@@ -927,7 +929,7 @@ export class DirectChatStore {
     const selected = row ? rowProposal(row,target) : undefined;
     if (!selected) return;
     if(selected.handler.kind==="correct_note")this.traceDecision(c.id,rowId,"correct_note","dismissed");
-    const rows = c.rows.map(r => r.id === rowId ? selected.handler.withoutProposal(r) : r);
+    const rows = c.rows.map(r => r.id === rowId ? selected.handler.withoutProposal(r,selected.proposal) : r);
     this.update(c.id, { rows: [...rows, {
       id: Crypto.randomUUID(), role: "info" as const,
       text: selected.handler.dismissNotice,
@@ -952,11 +954,11 @@ export class DirectChatStore {
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);
-      if (!current || handler.receiptFromRow(current) !== receipt) {
+      if (!current || !rowReceipts(current).some(a=>a.receipt===receipt)) {
         this.publish({ error: "Квитанция изменилась во время отмены. Проверьте актуальное состояние записи." });
         return;
       }
-      const rows = latest.rows.map(r => r.id === rowId ? handler.withReceipt(r, reversed) : r);
+      const rows = latest.rows.map(r => r.id === rowId ? handler.withReceipt(r, reversed, receipt) : r);
       const patch = this.update(c.id, { rows: [...rows, {
         id: Crypto.randomUUID(), role: "info" as const,
         text: handler.undoNotice ? handler.undoNotice(receipt) : "Операция отменена.",

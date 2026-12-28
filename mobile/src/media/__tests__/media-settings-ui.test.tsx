@@ -57,6 +57,6 @@ test("a removed connection is flagged and can be replaced", async () => {
   const screen = await open();
   expect(screen.getByText("Подключение не найдено. Пока читает телефон.")).toBeTruthy();
   fireEvent.press(screen.getByLabelText("Текущее подключение · DeepSeek"));
-  await waitFor(() => expect(screen.queryByText(/Подключение не найдено/)).toBeNull());
+  await waitFor(() => expect(Boolean(screen.queryByText(/Подключение не найдено/))).toBe(false));
   expect(saveMediaPreferences).toHaveBeenCalledWith("guest", { mode: "online", connectionId: "" });
 });

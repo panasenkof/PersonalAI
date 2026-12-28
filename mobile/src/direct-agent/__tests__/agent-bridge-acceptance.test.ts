@@ -1470,7 +1470,7 @@ test("X016: the model decides that a kept photo is unrelated to a new subject. a
   expect(transport.mock.calls[3][1].body).toContain('"name":"draft_memory_fact"');
   expect(chat().drafts).toHaveLength(2);
   expect(chat().drafts[1].body).toBe("зелёный ящик");
-  expect(chat().rows.at(-1)?.correctionProposal).toBeUndefined();
+  expect(chat().rows.at(-1)?.correctionProposals).toBeUndefined();
   expect(chat().rows.at(-1)?.text).not.toContain("Автоматически изменить");
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();
@@ -1892,7 +1892,7 @@ test.each(connections)("X007 %s: never publish, store or replay a rewritten tota
   }finally{store.dispose();}
 });
 
-test.each(connections)("GAP-4 %s: report actual extraction coverage, never replay a false page claim or an unread range",async(provider,baseUrl,model)=>{
+test.each(connections)("GAP-4 %s: report actual extraction coverage, never replay a false page claim, mark an unread range",async(provider,baseUrl,model)=>{
   const ref={id:"doc-loc",version:2},content="Начало дневника";
   const bad="Я прочитал все восемнадцать страниц";
   const {store,transport,records}=fixture([
@@ -1922,12 +1922,13 @@ test.each(connections)("GAP-4 %s: report actual extraction coverage, never repla
     expect(first.text).toContain("9–18");
     expect(first.articleReadReport?.entries[0]).toMatchObject(ref);
     const second=await ask("Сколько в нём заявок?");
-    expect(second.text).toContain("проверить");
+    // The owner chose to keep the answer. The false reference is marked and opens nothing.
+    expect(second.text).toBe("Указано 974 заявки 〔источник не проверен〕");
     expect(second.articleReadReport).toBeUndefined();
     await ask("А этот ответ?");
     const all=JSON.stringify([updates,[...records.values()],transport.mock.calls]);
     expect(all).not.toContain(bad);
-    expect(all).not.toContain("974 заявки");
+    expect(all).not.toMatch(/974 заявки(?! (〔источник не проверен〕|\[\[N1))/);
     expect(transport).toHaveBeenCalledTimes(5);
   }finally{store.dispose();}
 });
@@ -1986,18 +1987,18 @@ test.each(connections)("X005 %s: search, retry a bad quote, propose and answer w
     store.setQuestion("Курс керамики начался в 2026 году. Исправь, но не создавай новую заметку. Сколько стоит курс?");
     await store.send({...settings,baseUrl,provider,model});
     const shown=diagnostic.mock.calls.filter(([event])=>event==="agent.tools_available").map(([,d])=>d.canProposeCorrection);
-    expect(shown).toEqual([false,true,true,false]);
+    expect(shown).toEqual([false,true,true,true]); // another note may still need the same change
     expect(transport.mock.calls[2][1].body).toContain("quote_not_found");
     expect(diagnostic).toHaveBeenCalledWith("tool.outcome_verified",expect.objectContaining({outcome:"failed",reason:"quote_not_found"}));
     expect(transport.mock.calls[3][1].body).toContain("correction_preview");
     const chat=()=>store.getSnapshot().conversations[0];
     const row=chat().rows.at(-1)!;
-    expect(row.correctionProposal?.change).toMatchObject({...ref,original:"2025",replacement:"2026",startChar:body.indexOf("2025")});
+    expect(row.correctionProposals?.[0]?.change).toMatchObject({...ref,original:"2025",replacement:"2026",startChar:body.indexOf("2025")});
     expect(row.text).toBe("Курс стоит 700 ₽.");
     expect(row.memory?.map(m=>m.id)).toEqual([ref.id]); // the checked action itself is an anchor
     expect(readApprovedNote).not.toHaveBeenCalled();
     expect(chat().drafts).toEqual([]);
-    store.dismissProposal(row.id,row.correctionProposal);
+    store.dismissProposal(row.id,row.correctionProposals?.[0]);
     expect(chat().rows.find(r=>r.id===row.id)?.text).toBe(row.text);
     expect((await notes.entity(ref.id)).payload.body).toBe(body);
     expect(await notes.revisions("entity",ref.id)).toHaveLength(0);
@@ -2033,7 +2034,7 @@ test.each(connections)("R1 %s: preview only the second passage, approve once, un
     expect(transport.mock.calls[1][1].body).toContain("correction_preview");
     expect(diagnostic).toHaveBeenCalledWith("agent.tools_available",expect.objectContaining({canProposeCorrection:true}));
     expect(JSON.stringify(diagnostic.mock.calls)).not.toContain(correction.replacement);
-    expect(row.correctionProposal?.change).toMatchObject({...ref,original:correction.original,replacement:correction.replacement});
+    expect(row.correctionProposals?.[0]?.change).toMatchObject({...ref,original:correction.original,replacement:correction.replacement});
     expect(row.text).toBe(price);
     expect(store.getSnapshot().conversations[0].drafts).toHaveLength(0);
     expect(readApprovedNote).not.toHaveBeenCalled();
@@ -2041,20 +2042,20 @@ test.each(connections)("R1 %s: preview only the second passage, approve once, un
     expect(JSON.stringify(records.get(id))).not.toContain("correctionProposal");
     expect((await notes.entity(ref.id)).record_version).toBe(1);
     await store.confirmProposal(row.id);
-    await store.confirmProposal(row.id,undefined,undefined,{...row.correctionProposal});
+    await store.confirmProposal(row.id,undefined,undefined,{...row.correctionProposals![0]});
     expect((await notes.entity(ref.id)).record_version).toBe(1);
-    const confirm=()=>store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
+    const confirm=()=>store.confirmProposal(row.id,undefined,undefined,row.correctionProposals?.[0]);
     await Promise.all([confirm(),confirm()]);
     expect(await notes.entity(ref.id)).toMatchObject({record_version:2,payload:{body:"Склад А — юг. Склад Б — запад. Аренда 700 ₽ в месяц."}});
     const saved=parseConversation(JSON.stringify(records.get(id)))!;
     expect(saved.rows.find(r=>r.id===row.id)?.text).toBe(price);
-    const receipt=saved.rows.find(r=>r.id===row.id)?.correctionReceipt;
+    const receipt=saved.rows.find(r=>r.id===row.id)?.correctionReceipts?.[0];
     expect(receipt).toMatchObject({...ref,version:2});
     expect(JSON.stringify(receipt)).not.toContain("запад");
     store.dispose();
     records.set(id,saved);
     await reopen.initialize();
-    const button=reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)!.correctionReceipt!;
+    const button=reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)!.correctionReceipts![0];
     await reopen.undoProposal(row.id,button);
     expect(reopen.getSnapshot().conversations[0].rows.find(r=>r.id===row.id)?.text).toBe(price);
     expect(await notes.entity(ref.id)).toMatchObject({record_version:3,payload:{body:raw}});
@@ -2072,26 +2073,169 @@ test.each(["dismiss","revoked","lock","lock in flight"])("R1: invalidate a priva
   const {store,runner,records}=fixture([]);
   const storage=require("../../local-memory/storage");
   const lock=()=>storage.onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
-  runner.mockResolvedValueOnce({text:"Проверьте фрагмент.",requests:1,sources:[],noteSources:sources,correctionProposal});
+  runner.mockResolvedValueOnce({text:"Проверьте фрагмент.",requests:1,sources:[],noteSources:sources,correctionProposals:[correctionProposal]});
   try{
     await store.initialize();
     store.setQuestion("Исправь в заметке опечатку");
     await store.send(settings);
     const current=()=>store.getSnapshot().conversations[0];
     const row=current().rows.at(-1)!;
-    expect(row.correctionProposal).toBe(correctionProposal);
+    expect(row.correctionProposals?.[0]).toBe(correctionProposal);
     expect(JSON.stringify([...records.values()])).not.toContain("PRIVATE-CONTEXT");
     if(mode==="dismiss")store.dismissProposal(row.id,correctionProposal);
     if(mode==="lock")lock();
     if(mode==="revoked")(verifyNoteSources as jest.Mock).mockRejectedValueOnce(new Error("revoked"));
     if(mode==="lock in flight")(verifyNoteSources as jest.Mock).mockImplementationOnce(async()=>lock());
     await store.confirmProposal(row.id,undefined,undefined,correctionProposal);
-    expect(current().rows.find(r=>r.id===row.id)?.correctionProposal).toBeUndefined();
+    expect(current().rows.find(r=>r.id===row.id)?.correctionProposals).toBeUndefined();
     expect(current().rows.find(r=>r.id===row.id)?.text).toContain("Проверьте фрагмент.");
     expect(JSON.stringify(current())).not.toContain("PRIVATE-CONTEXT");
     expect(storage.withLocalMemoryDatabase).not.toHaveBeenCalled();
     expect(runner).toHaveBeenCalledTimes(1);
   }finally{store.dispose();}
+});
+
+/** Several notes over real SQLite, including the check of every source at each tap. */
+async function severalNotes(provider:string,items:Array<{title:string;body:string;extra?:object;source_ref?:string}>,
+  script:(refs:Array<{id:string;version:number}>)=>unknown[]){
+  const {NodeSqlite}=require("../../../eval/evaluate");
+  const db=new NodeSqlite(jest.requireActual("../../local-memory/storage").SCHEMA_SQL);
+  const notes=new (require("../../local-memory/repository").SqliteMemoryRepository)(db);
+  const c=await notes.createCollection({name:"Записи",slug:"notes",sensitivity:"standard"});
+  const saved=[];
+  for(const {title,body,extra,source_ref="device-approved-agent"} of items)
+    saved.push(await notes.createEntity({collection_id:c.id,domain:"notes",title,source_kind:"user",source_ref,payload:{body,...extra}}));
+  const refs=saved.map(n=>({id:n.id as string,version:1}));
+  const f=recalledFixture(script(refs));
+  const actual=jest.requireActual("../memory");
+  const local=require("../../local-memory/storage").withLocalMemoryDatabase as jest.Mock;
+  local.mockImplementation(async(_profile,fn)=>fn(db));
+  (verifyNoteSources as jest.Mock).mockImplementation((p,sources)=>actual.verifyNoteSources(p,sources,notes));
+  (searchApprovedNotes as jest.Mock).mockResolvedValue(items.map((n,i)=>({...refs[i],title:n.title,
+    body:[n.body,(n.extra as any)?.extracted_text].filter(Boolean).join("\n\n")})));
+  await f.store.initialize();
+  const row=()=>f.store.getSnapshot().conversations[0].rows.find(r=>r.role==="assistant")!;
+  const bodies=()=>Promise.all(refs.map(async r=>(await notes.entity(r.id)).payload.body));
+  return {...f,notes,refs,row,bodies,
+    confirm:(id:string)=>f.store.confirmProposal(row().id,undefined,undefined,row().correctionProposals?.find(p=>p.change.id===id)),
+    async close(){local.mockReset();(verifyNoteSources as jest.Mock).mockReset().mockResolvedValue(undefined);f.store.dispose();db.close();}};
+}
+const inTwoNotes=[
+  {ask:"Номер Ирис теперь 55-20, исправь везде",old:"41-07",next:"55-20",items:[
+    {title:"Ирис",body:"Ирис, телефон 41-07."},{title:"Ремонт",body:"Позвонить Ирис 41-07 в среду."},
+    {title:"Олег",body:"Пропуск Олега 41-07."}]},
+  {ask:"Аренда склада 900, а не 700. Поправь записи",old:"700",next:"900",items:[
+    {title:"Склад",body:"Аренда 700 в месяц."},{title:"Расходы",body:"Склад 700, свет 120."},
+    {title:"Краска",body:"Краска 700 за банку."}]},
+];
+const fix=(provider:string,ref:object,old:string,next:string)=>
+  step(provider,"propose_note_correction",{...ref,kind:"error",original:old,replacement:next});
+
+test.each(connections.flatMap(c=>inTwoNotes.map(topic=>[c[0],c[1],c[2],topic] as const)))(
+  "%s: the same value in two notes gets two independent cards",async(provider,baseUrl,model,{ask,old,next,items})=>{
+  const f=await severalNotes(provider,items,refs=>[
+    fix(provider,refs[0],old,next),
+    fix(provider,refs[0],old,next+"0"), // a second card for the same note
+    fix(provider,refs[1],old,next),
+    step(provider,undefined,{},"Проверьте обе правки."),
+  ]);
+  try{
+    f.store.setQuestion(ask);
+    await f.store.send({...settings,baseUrl,provider,model});
+    expect(f.transport.mock.calls[2][1].body).toContain("already_proposed");
+    expect(f.transport.mock.calls[3][1].body).toContain("Карточек правки в этом ответе: 2");
+    expect(f.row().correctionProposals?.map(p=>p.change.id)).toEqual([f.refs[0].id,f.refs[1].id]);
+    expect(f.row().noteSources).toHaveLength(3);
+    const before=items.map(n=>n.body),after=before.map(b=>b.replace(old,next));
+    await f.confirm(f.refs[0].id);
+    expect(await f.bodies()).toEqual([after[0],before[1],before[2]]);
+    expect(f.row().correctionProposals).toHaveLength(1);
+    // Search hints written after a saved edit raise the version again.
+    await f.notes.reviseEntity(f.refs[0].id,2,(await f.notes.entity(f.refs[0].id)).payload,"Поисковые подсказки ИИ");
+    await f.confirm(f.refs[1].id);
+    expect(f.store.getSnapshot().error).toBeFalsy();
+    expect(await f.bodies()).toEqual([after[0],after[1],before[2]]);
+    expect(f.row().correctionProposals).toBeUndefined();
+    const saved=parseConversation(JSON.stringify(f.records.get(f.store.getSnapshot().activeId!)))!;
+    expect(saved.rows.find(r=>r.id===f.row().id)?.correctionReceipts).toHaveLength(2);
+    const {rowReceipts}=require("../proposals");
+    expect(rowReceipts(f.row()).map((r:any)=>r.handler.presentReceipt(r.receipt,f.row()).text))
+      .toEqual(items.slice(0,2).map(n=>"Запись обновлена\n"+n.title));
+    await f.store.undoProposal(f.row().id,f.row().correctionReceipts![1]);
+    expect(await f.bodies()).toEqual([after[0],before[1],before[2]]);
+    expect(f.row().correctionReceipts?.map(r=>Boolean(r.undone))).toEqual([false,true]);
+  }finally{await f.close();}
+});
+
+test.each(inTwoNotes)("one card is declined or outdated, the other stays usable: $ask",async({ask,old,next,items})=>{
+  const [provider,baseUrl,model]=connections[0];
+  for(const mode of ["dismissed","target edited","evidence edited"]){
+    const f=await severalNotes(provider,items,refs=>[fix(provider,refs[0],old,next),fix(provider,refs[1],old,next),
+      step(provider,undefined,{},"Проверьте обе правки.")]);
+    try{
+      f.store.setQuestion(ask);
+      await f.store.send({...settings,baseUrl,provider,model});
+      if(mode==="dismissed"){
+        f.store.dismissProposal(f.row().id,f.row().correctionProposals![0]);
+        expect(f.row().text).toBe("Проверьте обе правки.");
+      }else await f.confirm(f.refs[0].id);
+      expect(f.row().correctionProposals?.map(p=>p.change.id)).toEqual([f.refs[1].id]);
+      const changed=mode==="target edited"?1:mode==="evidence edited"?2:-1;
+      if(changed>0)await f.notes.reviseEntity(f.refs[changed].id,1,{body:"Переписано вручную."},"Изменено вручную");
+      await f.confirm(f.refs[1].id);
+      const second=(await f.bodies())[1];
+      expect(second).toBe(changed===1?"Переписано вручную.":changed===2?items[1].body:items[1].body.replace(old,next));
+      expect(f.row().correctionProposals).toBeUndefined();
+      expect(f.row().text.includes("Предпросмотр правки истёк")).toBe(changed>0);
+    }finally{await f.close();}
+  }
+});
+
+test("five cards in one answer, a sixth note waits for the next message",async()=>{
+  const [provider,baseUrl,model]=connections[0];
+  const items=Array.from({length:6},(_,i)=>({title:"Смена "+i,body:"Смена "+i+" начинается в 8:00."}));
+  const f=await severalNotes(provider,items,refs=>{
+    const batch=async()=>{
+      const calls=await Promise.all(refs.map(async(ref,i)=>{
+        const packet:any=await fix(provider,ref,"8:00","9:00").json();
+        return {...packet.choices[0].message.tool_calls[0],id:"call"+i};
+      }));
+      return {choices:[{message:{role:"assistant",content:null,tool_calls:calls}}]};
+    };
+    return [{ok:true,status:200,json:batch},fix(provider,refs[5],"8:00","9:00"),step(provider,undefined,{},"Пять правок готовы, шестая следующим сообщением.")];
+  });
+  try{
+    f.store.setQuestion("Все смены теперь с 9:00");
+    await f.store.send({...settings,baseUrl,provider,model});
+    expect(f.transport.mock.calls[1][1].body).toContain("not_executed");
+    expect(f.transport.mock.calls[2][1].body).toContain("correction_limit");
+    expect(f.row().correctionProposals).toHaveLength(5);
+    for(const ref of f.refs.slice(0,5))await f.confirm(ref.id);
+    expect(await f.bodies()).toEqual(items.map((n,i)=>i<5?n.body.replace("8:00","9:00"):n.body));
+    expect(f.row().correctionReceipts).toHaveLength(5);
+  }finally{await f.close();}
+});
+
+test.each([
+  {source_ref:"device-import",body:"Обед в кафе.",text:"ИТОГО 1 249 3",wrong:"1 249 3",add:"Верный итог 1 240 ₽."},
+  {source_ref:"telegram-saved",body:"",text:"Счётчик 0451 кВт",wrong:"0451",add:"Верное показание 0457."},
+])("a note with a file ($source_ref): the recognized text stays, the right value is added to the same note",async({source_ref,body,text,wrong,add})=>{
+  const [provider,baseUrl,model]=connections[0];
+  const extra={extracted_text:text,source_files:["photo.jpg"]};
+  const f=await severalNotes(provider,[{title:"Фото",body,source_ref,extra}],([ref])=>[
+    fix(provider,ref,wrong,"верно"),
+    step(provider,"propose_note_correction",{...ref,kind:"addition",original:null,replacement:add}),
+    step(provider,undefined,{},"Проверьте дополнение."),
+  ]);
+  try{
+    f.store.setQuestion("На фото прочитано неверно. "+add);
+    await f.store.send({...settings,baseUrl,provider,model});
+    expect(f.transport.mock.calls[1][1].body).toContain("file_text");
+    await f.confirm(f.refs[0].id);
+    expect((await f.notes.entity(f.refs[0].id)).payload).toEqual({...extra,body:body?body+"\n"+add:add});
+    await f.store.undoProposal(f.row().id,f.row().correctionReceipts![0]);
+    expect((await f.notes.entity(f.refs[0].id)).payload).toEqual({...extra,body});
+  }finally{await f.close();}
 });
 
 test.each(connections)("X005 %s: same source, original error vs later change, exact owner words through SQLite",async(provider,baseUrl,model)=>{
@@ -2139,15 +2283,15 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
       const row=store.getSnapshot().conversations[0].rows.at(-1)!;
       expect((await notes.entity(note.id)).record_version).toBe(1);
       if(deny){
-        expect(row.correctionProposal).toBeUndefined();
+        expect(row.correctionProposals?.[0]).toBeUndefined();
         expect((await notes.entity(note.id)).record_version).toBe(1);
         continue;
       }
-      expect(row.correctionProposal).toBeDefined();
-      const view=require("../proposals").rowProposal(row,row.correctionProposal).handler.present(row.correctionProposal);
+      expect(row.correctionProposals?.[0]).toBeDefined();
+      const view=require("../proposals").rowProposal(row,row.correctionProposals?.[0]).handler.present(row.correctionProposals?.[0]);
       expect(view.heading).toContain(kind==="transition"?"изменение":"ошибку");
       expect(JSON.stringify(view)).not.toContain("МАРКЕР-Б");
-      await store.confirmProposal(row.id,undefined,undefined,row.correctionProposal);
+      await store.confirmProposal(row.id,undefined,undefined,row.correctionProposals?.[0]);
       const now=await read("guest",note.id,2,0,500,notes);
       if(kind==="error"){
         expect(now.content).toBe(title+" — "+next+".");
@@ -2182,7 +2326,7 @@ test.each(connections)("S08 %s: conflicting evidence, independent objects and an
       const chat=store.getSnapshot().conversations[0],row=chat.rows.at(-1)!;
       expect(row.text).toBe(answer+" [[S1:0-"+raw.length+"]]");
       expect(row.articleReadReport?.entries[0]).toMatchObject(ref);
-      expect(row.correctionProposal).toBeUndefined();
+      expect(row.correctionProposals?.[0]).toBeUndefined();
       expect(chat.drafts).toEqual([]);
       expect(JSON.stringify(records.get(chat.id))).not.toContain("correctionReceipt");
       expect(saveApprovedNote).not.toHaveBeenCalled();
@@ -2222,14 +2366,14 @@ test.each(connections)("X005/X017 %s: seven notes and two older messages reach t
   expect(result.text).toContain("Цена 700 ₽. [[S1:7-17]]");
   expect(result.noteSources).toHaveLength(7);
   expect(verifyNotes).toHaveBeenLastCalledWith(result.noteSources);
-  expect(result.correctionProposal?.sources).toHaveLength(7);
-  expect(result.correctionProposal?.change.id).toBe(target.id);
+  expect(result.correctionProposals?.[0]?.sources).toHaveLength(7);
+  expect(result.correctionProposals?.[0]?.change.id).toBe(target.id);
   expect(result.memory?.map(m=>m.id)).toEqual([target.id]);
   expect(result.articleReadReport?.entries.map(m=>m.id)).toEqual([target.id]);
   expect(result.historySources).toHaveLength(2);
   expect(result.historyCitations).toEqual([]);
   expect(diagnostic).toHaveBeenCalledWith("agent.answer_sources",{noteDependencies:7,
-    memoryLinks:1,historyDependencies:2,historyLinks:0,citedNotes:1,correction:true});
+    memoryLinks:1,historyDependencies:2,historyLinks:0,citedNotes:1,corrections:1});
 });
  
 test.each(connections)("X017 %s: two sources at the same price, late history and explicit links survive reload",async(provider,baseUrl,model)=>{
