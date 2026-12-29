@@ -225,8 +225,8 @@ export function memoryTools(
       hint:"При необходимости дочитай записи через read_local_note с totals=null. Исправь выбор по quantities и повтори totals, если инструмент ещё доступен. Не выдавай непроверенный итог."});
     if(!options.verifyNotes || !canTotal())
       return invalid("Нет согласованного набора прочитанных записей для расчёта.");
-    if(Object.keys(args).some(k=>k!=="totals" && args[k]!=null))
-      return invalid("При расчёте передай только totals, остальные поля должны быть null.");
+    // The reading fields (id, offset, budget) do not change a calculation over ranges already read.
+    if(args.shown!=null)return invalid("Передай либо totals, либо shown.");
     const observed=turn.articleCoverage.report(citations,"cited_note_reads");
     let reason="";
     const explain=(message:string)=>{reason=message;};

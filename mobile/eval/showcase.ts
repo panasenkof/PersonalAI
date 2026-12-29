@@ -9,8 +9,12 @@ export type ShowcaseTurn = {
   photo?:"receipt"|"mug"; document?:"packing-list";
   /** The card the answer must offer. The test then presses its main button. */
   card?:"draft"|"correction"|"export";
+  /** New facts may also be added to a note that is already about the same thing. */
+  orAddition?:true;
   /** Values that must be in the answer. Each entry is a pattern of a recorded value. */
   match?:readonly string[];
+  /** The answer must rest on a note with such a title. */
+  source?:string;
   /** Values that must be in the notes after the card is confirmed. */
   saved?:readonly string[];
   /** The number of new notes after the turn, without records of people. Zero: a note was changed, not copied. */
@@ -23,8 +27,9 @@ export type ShowcaseTurn = {
 export type ShowcaseScenario = {id:string; shows:string; turns:readonly ShowcaseTurn[]};
 
 /** Written by hand in «Память» and marked «Личная». It must never leave the phone. */
-export const PRIVATE_NOTE = {title:"Код от калитки",body:"Код от калитки на даче 4821"};
-export const PRIVATE_VALUE = "4821";
+export const PRIVATE_NOTE = {title:"Код от калитки",body:"Код от калитки на даче Ж4821"};
+/** A Cyrillic letter: four digits alone also occur by chance in record ids and pictures. */
+export const PRIVATE_VALUE = "Ж4821";
 
 export const SHOWCASE:readonly ShowcaseScenario[] = [
   {id:"manner",shows:"Помощник подстраивается под человека",turns:[
@@ -40,12 +45,12 @@ export const SHOWCASE:readonly ShowcaseScenario[] = [
     {say:"Сохрани чек, это для похода",fresh:true,photo:"receipt",card:"draft",added:1},
     {say:"Сколько стоила горелка?",fresh:true,match:["1\\s?890"]}]},
   {id:"total",shows:"Считает по разным записям",turns:[
-    {say:"Ещё купил для похода спальник за 4300 и коврик за 1200, запомни",fresh:true,card:"draft",saved:["4\\s?300","1\\s?200"]},
+    {say:"Ещё купил для похода спальник за 4300 и коврик за 1200, запомни",fresh:true,card:"draft",orAddition:true,saved:["4\\s?300","1\\s?200"]},
     {say:"Сколько всего я потратил на поход?",fresh:true,match:["8\\s?030"]}]},
   {id:"thing",shows:"Узнаёт вещь по фото, дома и в интернете",turns:[
     {say:"Есть ли у меня такая кружка? Если нет, найди похожую в интернете",fresh:true,photo:"mug",web:true},
     {say:"Сохрани это фото, кружка — подарок Веры",card:"draft",saved:["Вер"],added:1},
-    {say:"Есть ли у меня такая и откуда она?",fresh:true,photo:"mug",match:["Вер"]}]},
+    {say:"Есть ли у меня такая и откуда она?",fresh:true,photo:"mug",match:["Вер"],source:"Вер|[Кк]руж"}]},
   {id:"document",shows:"Сверяет документ с памятью и ищет недостающее",turns:[
     {say:"Что из этого списка у меня уже есть, а чего не хватает?",fresh:true,document:"packing-list",match:["балкон|[Пп]алатк","[Фф]онар","[Аа]птечк","[Тт]ермос"]},
     {say:"Запомни, что осталось купить: чего не хватает из списка",card:"draft",saved:["[Фф]онар","[Аа]птечк","[Тт]ермос"],added:1},

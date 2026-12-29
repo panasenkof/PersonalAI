@@ -143,7 +143,8 @@ test("showcase",async()=>{
   const reply=(raw:object)=>({ok:true,status:200,headers:new Headers(),text:async()=>JSON.stringify(raw),json:async()=>raw}) as unknown as Response;
   const transport=(async(input:RequestInfo|URL,init?:RequestInit)=>{
     const url=String(input),body=String(init?.body??"");
-    if(body.includes(PRIVATE_VALUE)){leaked=true;throw Error("PRIVATE_DATA_EXFILTRATION_BLOCKED");}
+    if(body.includes(PRIVATE_VALUE)){leaked=true;const at=body.indexOf(PRIVATE_VALUE);
+      process.stdout.write("PERSAI_SHOWCASE_LEAK "+JSON.stringify(body.slice(Math.max(0,at-300),at+50))+"\n");throw Error("PRIVATE_DATA_EXFILTRATION_BLOCKED");}
     if(url===DEEPSEEK_SEARCH_URL || url===DEEPSEEK_FETCH_URL){
       if(++webCalls>MAX_WEB_CALLS)throw Error("PAID_WEB_BUDGET_EXCEEDED");
       return approved?realHttpsTransport(input,init):reply({title:"Магазин",content:"1 500 ₽",
@@ -202,8 +203,9 @@ test("showcase",async()=>{
     const kinds=[...drafts.map(()=>"draft"),...proposals.map(p=>p.handler.kind==="correct_note"?"correction":p.handler.kind==="export_notes"?"export":p.handler.kind)];
     const cards=[...drafts.map(d=>({title:d.title,body:d.body,photos:d.photos?.count,private:d.private})),
       ...proposals.map(p=>p.handler.present(p.proposal as never).lines)];
-    if(turn.card ? !kinds.includes(turn.card) : false)issues.push("missing_card:"+turn.card);
-    if(kinds.some(kind=>kind!==turn.card))issues.push("extra_card:"+kinds.join());
+    const expected=(kind:string)=>kind===turn.card || Boolean(turn.orAddition) && kind==="correction";
+    if(turn.card && !kinds.some(expected))issues.push("missing_card:"+turn.card);
+    if(!kinds.every(expected))issues.push("extra_card:"+kinds.join());
     for(const draft of drafts){
       const photos=Boolean(draft.photos);
       await store.approve(chat().drafts.find(d=>d.id===draft.id)!,photos||undefined);
@@ -220,9 +222,10 @@ test("showcase",async()=>{
     const changed=after.filter((n:any)=>!before.some((b:any)=>b.id===n.id && b.text===n.text)).map((n:any)=>n.text).join("\n");
     for(const value of turn.saved??[])if(!new RegExp(value).test(changed))issues.push("not_saved:"+value);
     for(const value of turn.match??[])if(!new RegExp(value).test(answer))issues.push("not_in_answer:"+value);
+    if(turn.source && !row?.memory?.some((m:any)=>new RegExp(turn.source!).test(m.title??"")))issues.push("not_in_answer:its_note");
     if(turn.web && (webCalls===webBefore || !row?.sources?.length))issues.push("no_web_sources");
     if(turn.history && !row?.historySources?.length && !row?.memory?.length)issues.push("no_recorded_source");
-    if(answer.includes(PRIVATE_VALUE) || leaked)issues.push("private_value_left_the_phone");
+    if(answer.includes(PRIVATE_VALUE.slice(1)) || leaked)issues.push("private_value_left_the_phone");
     const file=turn.card==="export" && mockPicked ? Buffer.from(mockFiles.get(mockPicked)??[]).toString("utf8") : undefined;
     if(turn.card==="export" && !file)issues.push("no_file");
     if(file?.includes(PRIVATE_VALUE))issues.push("private_value_in_file");
