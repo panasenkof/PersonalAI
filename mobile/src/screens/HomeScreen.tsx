@@ -478,7 +478,7 @@ function NebulaHomeContent() {
           : transferApproval.kind === "photos"
           ? "Модель получит снимки из этого сообщения для одного запроса. Для поиска похожих фото на телефоне передача не требуется."
           : transferApproval.kind === "photo"
-          ? "Отправить этот снимок в " + SEARCH_SERVICE[transferApproval.provider] + " для поиска похожих изображений? Поиск может быть платным. Место и время съёмки из копии удаляются."
+          ? "Отправить этот снимок" + (transferApproval.note ? " из записи «" + transferApproval.note + "»" : "") + " в " + SEARCH_SERVICE[transferApproval.provider] + " для поиска похожих изображений? Поиск может быть платным. Место и время съёмки из копии удаляются."
           : "Отправить " + (transferApproval.kind === "read" ? "ссылку для чтения" : "поисковый запрос") +
             " в " + SEARCH_SERVICE[transferApproval.provider] + "?"}
       </Text>
