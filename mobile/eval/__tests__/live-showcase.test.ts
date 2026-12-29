@@ -61,12 +61,12 @@ jest.mock("expo-image-manipulator",()=>({ImageManipulator:{},SaveFormat:{JPEG:"j
 jest.mock("expo-intent-launcher",()=>({ResultCode:{Success:-1},startActivityAsync:async()=>{
   mockPicked="content://downloads/persai.md";mockFiles.set(mockPicked,new Uint8Array());return {resultCode:-1,data:mockPicked};}}));
 jest.mock("../../src/media/russian-ocr",()=>({refreshRussianOcrStatus:async()=>{},getRussianOcrStatus:()=>({ready:true}),
-  recognizeRussianPhoto:async()=>mockOcrText()}));
-let mockOcrText=()=>"";
+  recognizeRussianPhoto:async(file:any)=>mockOcrText(mockFiles.get(file.uri)!)}));
+let mockOcrText=(_photo:Uint8Array)=>"";
 // The phone compares pictures with its own model. Here only the same picture is a match.
 jest.mock("../../src/media/vision-chat-search",()=>({searchLocalPhotosFromChat83:async(_p:string,query:any,files:any[])=>{
   const rows=await mockDb.getAllAsync("SELECT a.id,a.entity_id,a.created_at,e.title,e.record_version FROM memory_attachments a "+
-    "JOIN memory_entities e ON e.id=a.entity_id WHERE e.record_status='active' AND a.mime='image/jpeg'");
+    "JOIN memory_entities e ON e.id=a.entity_id WHERE e.record_status='active' AND e.sensitivity='standard' AND a.mime='image/jpeg'");
   const same=[];
   for(const row of rows){
     const parts=await mockDb.getAllAsync("SELECT bytes FROM memory_attachment_parts WHERE attachment_id=? ORDER BY ord",[row.id]);
@@ -130,7 +130,8 @@ test("showcase",async()=>{
   db.exec("PRAGMA foreign_keys=ON;"+SCHEMA_SQL);
   mockDb={execAsync:async(s:string)=>db.exec(s),runAsync:async(s:string,p:any[]=[])=>db.prepare(s).run(...p),
     getFirstAsync:async(s:string,p:any[]=[])=>db.prepare(s).get(...p)??null,getAllAsync:async(s:string,p:any[]=[])=>db.prepare(s).all(...p)};
-  mockOcrText=()=>fs.readFileSync(asset("receipt.txt"),"utf8").trim();
+  // Only the receipt has a text on it.
+  mockOcrText=photo=>Buffer.from(photo).equals(fs.readFileSync(asset("receipt.jpg")))?fs.readFileSync(asset("receipt.txt"),"utf8").trim():"";
   const base=approved?process.env.PERSAI_EVAL_LLM_BASE_URL!:"https://api.deepseek.com/v1";
   mockConnection={...defaultDirectPreferences,id:"live",name:"live",provider:"openai-compatible",allowHistory:true,
     baseUrl:base,model:approved?process.env.PERSAI_EVAL_LLM_MODEL!:"scripted",apiKey:approved?process.env.PERSAI_EVAL_LLM_API_KEY!:"k",
@@ -138,7 +139,7 @@ test("showcase",async()=>{
   await saveMediaPreferences("guest",{mode:"device",connectionId:""});
 
   let calls=0,webCalls=0,tokens=0,leaked=false,turn=SHOWCASE[0].turns[0];
-  const refused:string[]=[];
+  const refused:string[]=[],exchange=new Map<string,string>();
   const reply=(raw:object)=>({ok:true,status:200,headers:new Headers(),text:async()=>JSON.stringify(raw),json:async()=>raw}) as unknown as Response;
   const transport=(async(input:RequestInfo|URL,init?:RequestInit)=>{
     const url=String(input),body=String(init?.body??"");
@@ -151,6 +152,8 @@ test("showcase",async()=>{
     if(new URL(url).origin!==new URL(base).origin || !url.endsWith("/chat/completions"))throw Error("UNEXPECTED_ENDPOINT "+url);
     if(++calls>MAX_PAID_CALLS)throw Error("PAID_CALL_BUDGET_EXCEEDED");
     const messages=JSON.parse(body).messages as any[];
+    const asks=new Map(messages.flatMap(m=>m.tool_calls??[]).map((c:any)=>[c.id,c.function.name+" "+c.function.arguments]));
+    for(const m of messages)if(m.role==="tool")exchange.set(m.tool_call_id,String(asks.get(m.tool_call_id)).slice(0,300)+" => "+String(m.content).slice(0,900));
     for(let i=messages.length;i && messages[i-1].role!=="assistant";i--)
       if(messages[i-1].role==="tool" && /^\{"error"/.test(messages[i-1].content))refused.push(messages[i-1].content.slice(0,240));
     if(!approved){const message:any=scripted(JSON.parse(body),turn);
@@ -164,7 +167,7 @@ test("showcase",async()=>{
   // The first run starts like a new user, the others among ordinary notes.
   if(run!=="1")await saveModelCallLimit("guest",MAX_REQUESTS);
   if(run!=="1")for(const [title,body] of ORDINARY)await saveApprovedNote("guest",{title,body} as any);
-  const notes=async()=>(await mockDb.getAllAsync("SELECT id,title,payload_json FROM memory_entities WHERE record_status='active' AND domain='notes'"))
+  const notes=async()=>(await mockDb.getAllAsync("SELECT id,title,payload_json FROM memory_entities WHERE record_status='active' AND domain='notes' AND kind<>'person'"))
     .map((r:any)=>({id:r.id,text:r.title+"\n"+(JSON.parse(r.payload_json).body??"")}));
 
   let tools:string[]=[];
@@ -187,7 +190,7 @@ test("showcase",async()=>{
   for(const scenario of SHOWCASE)for(const [index,next] of scenario.turns.entries()){
     turn=next;
     if(turn.fresh)store.create();
-    tools=[];asked=[];refused.length=0;
+    tools=[];asked=[];refused.length=0;exchange.clear();
     const before=await notes(),callsBefore=calls,webBefore=webCalls,started=Date.now(),oldDrafts=new Set(chat().drafts.map(d=>d.id));
     if(turn.photo)store.setAttachments(chat().id,[attach(turn.photo,"image")]);
     if(turn.document)store.setAttachments(chat().id,[attach(turn.document,"text")]);
@@ -227,12 +230,12 @@ test("showcase",async()=>{
     process.stdout.write("PERSAI_SHOWCASE "+JSON.stringify({run,id:scenario.id,turn:index+1,status:issues.length?"FAIL":"OK",issues,say:turn.say,
       calls:calls-callsBefore,web:webCalls-webBefore,s:Math.round((Date.now()-started)/1000),tools,asked,refused:[...new Set(refused)],
       cards,answer:answer.slice(0,2500),sources:row?.sources,memory:row?.memory?.map((m:any)=>m.title),history:row?.historySources?.length,
-      ...(file?{file:file.slice(0,3000)}:{})})+"\n");
+      ...(file?{file:file.slice(0,3000)}:{}),...(approved && issues.length?{exchange:[...exchange.values()]}:{})})+"\n");
     if(leaked || /PAID_/.test(answer))break;
   }
   process.stdout.write("PERSAI_SHOWCASE_TOTAL "+JSON.stringify({run,turns:TURNS,failed,calls,webCalls,tokens})+"\n");
   store.dispose();
   if(approved)expect(failed).toEqual([]);
   // The scripted model knows no facts, so only the mechanics are compared here.
-  else expect(failed.filter(line=>!/^\S+ (?:not_in_answer:[^;]+(?:; )?)+$/.test(line))).toEqual([]);
+  else expect(failed.filter(line=>!/^\S+ (?:not_(?:in_answer|saved):[^;]+(?:; )?)+$/.test(line))).toEqual([]);
 },3_000_000);

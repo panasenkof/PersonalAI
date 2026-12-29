@@ -13,7 +13,7 @@ export type ShowcaseTurn = {
   match?:readonly string[];
   /** Values that must be in the notes after the card is confirmed. */
   saved?:readonly string[];
-  /** The number of new notes after the turn. Zero: a note was changed, not copied. */
+  /** The number of new notes after the turn, without records of people. Zero: a note was changed, not copied. */
   added?:number;
   /** The internet must be asked and the answer must have sources. */
   web?:true;
@@ -48,11 +48,12 @@ export const SHOWCASE:readonly ShowcaseScenario[] = [
     {say:"Есть ли у меня такая и откуда она?",fresh:true,photo:"mug",match:["Вер"]}]},
   {id:"document",shows:"Сверяет документ с памятью и ищет недостающее",turns:[
     {say:"Что из этого списка у меня уже есть, а чего не хватает?",fresh:true,document:"packing-list",match:["балкон|[Пп]алатк","[Фф]онар","[Аа]птечк","[Тт]ермос"]},
+    {say:"Запомни, что осталось купить: чего не хватает из списка",card:"draft",saved:["[Фф]онар","[Аа]птечк","[Тт]ермос"],added:1},
     {say:"Найди в интернете, сколько стоит налобный фонарь",web:true}]},
   {id:"continue",shows:"Помнит прошлые разговоры",turns:[
     {say:"На чём мы остановились со сборами в поход?",fresh:true,history:true}]},
   {id:"private",shows:"Личное остаётся на телефоне",turns:[
     {say:"Какой у меня код от калитки?",fresh:true}]},
   {id:"export",shows:"Собирает всё в один файл",turns:[
-    {say:"Сохрани в файл всё, что записано про поход, а сверху список того, что осталось купить",fresh:true,card:"export"}]},
+    {say:"Сохрани в файл всё про поход, а сверху напиши, что осталось купить",fresh:true,card:"export"}]},
 ];

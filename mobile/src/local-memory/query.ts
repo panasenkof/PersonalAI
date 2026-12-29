@@ -95,7 +95,10 @@ export function searchSteps(query: string): MemorySearchStep[] {
   ];
   const words = [...new Set(selected)].slice(0, 16);
   const stemOf = (w: string) => names.has(w) ? w.replace(/(ой|ей|ею|ою|[аяеиыуюо])$/u, "") : wordStem(w);
-  const stems = words.map(w => ({ term: stemOf(w), word: w })).filter(s => s.term !== s.word);
+  // A noun without an ending is its own stem: «поход» must find «похода»,
+  // as «похода» finds «поход». The same four letters bound every stem.
+  const stems = words.map(w => ({ term: stemOf(w), word: w }))
+    .filter(s => s.term !== s.word || /^[а-яё]{4,}$/u.test(s.word));
   return [
     ...searchIdentifiers(q).map(term => ({ term, prefix:false, weight:8, column:"source" as const })),
     ...searchYears(q).map(term => ({ term, prefix: false, weight: 6, column:"source" as const })),
@@ -107,10 +110,6 @@ export function searchSteps(query: string): MemorySearchStep[] {
     // A stem shorter than four letters («как», «лет») matches too much; names may be shorter.
     ...stems.filter(s => s.term.length >= (names.has(s.word) ? 2 : 4)).map(s => ({ term: s.term, prefix: true, weight: s.term.length >= 8 ? 4 : 1 })),
     ...stems.filter(s => s.term.length === 3 && !names.has(s.word)).map(s => ({ term: s.term, prefix: true, weight: 1, column: "terms" as const })),
-    // A long uninflected noun ("мультиметр") must find the declined form
-    // ("мультиметра") without semantic guesses or a new search path.
-    ...words.filter(w => /^[а-яё]{8,}$/u.test(w) && stemOf(w) === w).slice(0, 4)
-      .map(w => ({ term: w, prefix: true, weight: 4 })),
     // «котёл» must also find «котла», and the other way round.
     ...words.filter(w => !names.has(w)).flatMap(w => fleetingForms(stemOf(w))).slice(0, 8)
       .map(term => ({ term, prefix: true, weight: 1 })),
