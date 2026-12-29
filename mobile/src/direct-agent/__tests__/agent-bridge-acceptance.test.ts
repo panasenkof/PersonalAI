@@ -45,6 +45,9 @@ jest.mock("expo-crypto",()=>({
   digestStringAsync:async(_algorithm:string,text:string)=>require("node:crypto").createHash("sha256").update(text).digest("hex"),
   randomUUID:()=>
   "id-"+Math.random().toString(36).slice(2)}));
+jest.mock("../../local-memory/profile-texts",()=>({
+  ...jest.requireActual("../../local-memory/profile-texts"),loadProfileTexts:jest.fn(async()=>undefined),
+}));
 jest.mock("../agent-preferences",()=>({loadModelCallLimit:jest.fn(async()=>6)}));
 const settings={provider:"openai-compatible",baseUrl:"https://model.example/v1",model:"gpt-4.1-mini",
   apiKey:"synthetic-only",webSearchKey:""} as any;
@@ -1452,6 +1455,23 @@ test.each([[[1],[2]],[[1,2]]].map(groups=>({groups})))("X016: bind exactly the s
   expect(chat().drafts.map(d=>store.draftPhotos(d.id))).toEqual(groups.map(g=>g.map(n=>files[n-1])));
   expect(transport.mock.calls.at(-1)![1].body).toContain("photo_already_in_draft");
   expectPrivate(transport.mock.calls);
+  store.dispose();
+});
+
+test.each(connections)("%s: a new chat gets the owner's texts in its first request, and a failed reading does not stop the answer",async(provider,baseUrl,model)=>{
+  const {loadProfileTexts}=require("../../local-memory/profile-texts");
+  const {store,transport,records}=fixture([step(provider,undefined,{},"Привет, Анна."),step(provider,undefined,{},"Привет.")]);
+  await store.initialize();
+  const connection={...settings,provider,baseUrl,model};
+  loadProfileTexts.mockResolvedValueOnce([{key:"about",id:"profile-about",title:"Обо мне",version:1,collectionId:"c",text:"Зовут Анна",state:"open"}]);
+  store.setQuestion("Привет");await store.send(connection);
+  const {system,messages}=JSON.parse(transport.mock.calls[0][1].body);
+  expect(system ?? messages[0].content).toContain('version 1): "Зовут Анна"');
+  // The answer depends on no note, so a later edit of the text does not close it.
+  expect(records.get(store.getSnapshot().activeId!)?.rows.at(-1)).not.toHaveProperty("noteSources");
+  loadProfileTexts.mockRejectedValueOnce(new Error("busy"));
+  store.setQuestion("Как дела?");await store.send(connection);
+  expect(store.getSnapshot().conversations[0].rows.at(-1)?.text).toBe("Привет.");
   store.dispose();
 });
 

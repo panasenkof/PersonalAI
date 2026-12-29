@@ -34,6 +34,7 @@ import { InboxTriageChatAccess } from "./inbox-triage-chat";
 import { rowProposal, rowProposals, rowReceipt, rowReceipts, targetsInbox } from "./proposals";
 import { splitNoteText } from "../local-memory/note-text";
 import { draftNamesShown, draftNote, draftText } from "./draft-text";
+import { loadProfileTexts } from "../local-memory/profile-texts";
 import { expireCorrection, uncorrectedSources, type CorrectionProposal } from "./note-correction";
 import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
@@ -617,6 +618,9 @@ export class DirectChatStore {
         update: (patch, save) => this.update(id, patch, save),
         persist: conversation => this.persist(conversation),
       });
+      // Without the texts the answer is still useful, so a failed read does not stop it.
+      if (ordinaryTurn) agentOptions.profileTexts=await Promise.resolve().then(()=>loadProfileTexts(this.profile))
+        .catch(()=>{ trace("turn.profile_texts_unavailable"); return undefined; });
       // A retry reuses the original question, including its timestamp.
       const question=submittedTurn.rows?.at(-1);
       if(question?.role==="user" && question.sentAt) agentOptions.promptSentAt=question.sentAt;

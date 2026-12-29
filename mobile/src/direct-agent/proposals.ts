@@ -11,6 +11,7 @@ import { confirmInboxTriage, undoInboxTriage, type InboxTriageReceipt } from "./
 import { confirmMove, undoMove, type ChatMoveProposal, type ChatMoveReceipt } from "./move-proposal";
 import { confirmSectionAction, type ChatSectionProposal, type ChatSectionReceipt } from "./section-actions";
 import { confirmDuplicateMerge, undoDuplicateMerge, type DuplicateMergeReceipt } from "./duplicate-merge-actions";
+import { profileText } from "../local-memory/profile-texts";
 import type { VerifiedDuplicateMergeRequest } from "./duplicate-merge-gate";
 
 export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note";
@@ -236,6 +237,13 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   fromRow:row=>row.role==="assistant"?row.correctionProposals:undefined,
   receiptFromRow:row=>row.role==="assistant"?row.correctionReceipts:undefined,
   present:({title,change:c,transition})=>{
+    if("rewrite" in c){
+      const {before,after}=c.rewrite;
+      return {heading:"Изменить «"+title+"»?",
+        lines:[before ? "Было — «"+before+"»" : "Сейчас текст пуст.",after ? "Станет — «"+after+"»" : "Текст станет пустым."],
+        note:"Помощник получает этот текст с каждым вашим сообщением. Новый вариант действует со следующего. История правок сохранится.",
+        confirmLabel:"Сохранить текст",workingLabel:"Проверяю…",confirmIcon:"check",danger:false};
+    }
     const added="addition" in c;
     const nameOnly=!added && !("original" in c) && !("title" in c && c.title);
     return {
@@ -249,7 +257,7 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
       "Изменится только показанное, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
     confirmLabel:nameOnly?"Запомнить":added?"Дополнить":transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
   };},
-  presentReceipt:(r,row)=>({text:[r.undone?"Правка отменена":"Запись обновлена",
+  presentReceipt:(r,row)=>({text:[(r.undone?"Правка отменена":"Запись обновлена")+(profileText(r.id)?" — «"+profileText(r.id)!.title+"»":""),
     // Several receipts are told apart by the note they belong to.
     ...((row?.correctionReceipts?.length??0)+(row?.correctionProposals?.length??0)>1
       ?row!.memory?.filter(n=>n.id===r.id && n.title).slice(0,1).map(n=>n.title)??[]:[])].join("\n"),

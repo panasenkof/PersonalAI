@@ -5,6 +5,7 @@ import { withUnlockedTransaction } from "../local-memory/transaction";
 import { searchIdentifiers, evidenceOffset } from "../local-memory/query";
 import { isCalendarDate, isRecordedInstant } from "../local-memory/temporal-claims";
 import type { EntityRecord, MemoryRepository } from "../local-memory/types";
+import { profileText } from "../local-memory/profile-texts";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
 
 import { memoryText, memoryTextParts, normalizeAlias as normalizeName } from "../local-memory/search-index";
@@ -135,7 +136,8 @@ export async function searchApprovedNotes(
       collectionIds:[...standards],sensitivities:["standard","inherit"],limit:SEARCH_PAGE_SIZE,
       ...(values&&space?{vector:{model:space,values}}:{}),
     });
-    const allowed=hits.filter(({entity})=>standards.has(entity.collection_id)&&
+    // The model already has the profile texts, and an edit of theirs must not close an answer.
+    const allowed=hits.filter(({entity})=>!profileText(entity.id)&&standards.has(entity.collection_id)&&
       entity.record_status==="active"&&["standard","inherit"].includes(entity.sensitivity));
     let remaining=SEARCH_PAGE_CHARS;
     const snippets:MemorySnippet[]=[];

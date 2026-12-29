@@ -27,7 +27,7 @@ export function scopeAgentInputs(options:DirectAgentOptions):DirectAgentOptions 
   return {...options, skipLocalMemory:true,
     history:[], attachments:[], previousSources:[], pendingNotes:[], localPhotoCount:0,
     approvedHistory:undefined, taskState:undefined, onTaskState:undefined, context:undefined,
-    contextClassificationEnabled:false};
+    contextClassificationEnabled:false, profileTexts:undefined};
 }
 
 // Bound sequential work and the next request while allowing five actions

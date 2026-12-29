@@ -62,7 +62,7 @@ beforeEach(() => {
 
 test("settings overview navigates to the right owner and shows saved values without expansion", async () => {
   const ui = render(<DeviceSettingsScreen />);
-  expect(ui.getAllByRole("button")).toHaveLength(18);
+  expect(ui.getAllByRole("button")).toHaveLength(19);
   fireEvent.press(ui.getByLabelText("Оформление"));
   expect(mockNavigate).toHaveBeenLastCalledWith("SettingsDetail",{topic:"appearance"});
   await waitFor(()=>ui.getByText("До 7 обращений на сообщение"));

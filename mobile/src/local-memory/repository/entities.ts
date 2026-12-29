@@ -3,7 +3,7 @@
  * provided by the same localMemoryRepository facade. No new writer or reader.
  */
 import { STANDARD_COLLECTIONS_SQL } from "../sections";
-import { MAX_ALIAS_CHARS, MAX_ADDITION_CHARS, MAX_NOTE_BODY_CHARS, MAX_NOTE_TITLE_CHARS } from "../note-limits";
+import { MAX_ALIAS_CHARS, MAX_ADDITION_CHARS, MAX_NOTE_BODY_CHARS, MAX_NOTE_TITLE_CHARS, MAX_PROFILE_TEXT_CHARS } from "../note-limits";
 import { withUnlockedTransaction } from "../transaction";
 import { defaultKind, indexEntity, isMemoryKind, normalizeAlias } from "../search-index";
 import type { MemoryKind } from "../search-index";
@@ -116,6 +116,8 @@ export type NoteCorrection={id:string;version:number;collectionId:string} & (
   {addition:string;title?:TitleChange;alias?:string} |
   {title:TitleChange;alias?:string} |
   {alias:string} |
+  /** One of the owner's profile texts, replaced as a whole. */
+  {rewrite:{before:string;after:string}} |
   {undoRevision:string}
 );
 export type TitleChange={before:string;after:string};
@@ -150,6 +152,12 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
       throw new MemoryConflictError("stale_memory_version");
     return {payload:prior.payload,title:prior.title??null,
       ...(typeof after.added_alias==="string"?{dropAlias:after.added_alias}:{})};
+  }
+  if("rewrite" in request){
+    const {before:old,after}=request.rewrite ?? {};
+    if(old!==body || typeof after!=="string" || after===old || after.length>MAX_PROFILE_TEXT_CHARS || /[\ud800-\udfff]/u.test(after))
+      throw new MemoryConflictError("invalid_note_passage");
+    return {payload:{...before.payload,body:after},title:before.title};
   }
   let title=before.title;
   const named="alias" in request && request.alias!==undefined?{addAlias:request.alias}:{};
@@ -193,7 +201,7 @@ export const aliasOwners=(db:SQL,name:string)=>entitiesByAlias(db,name,"person")
 /** Only a locally reviewed body passage, title and one more name of a person. Never update access or an extraction. */
 export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
   const change={...request};
-  const fields="undoRevision" in change?["undoRevision"]:
+  const fields="undoRevision" in change?["undoRevision"]:"rewrite" in change?["rewrite"]:
     [...("original" in change?passageFields:"addition" in change?["addition"]:[]),...("title" in change?["title"]:[]),...("alias" in change?["alias"]:[])];
   const allowed=["id","version","collectionId",...fields];
   if(!fields.length || !change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||

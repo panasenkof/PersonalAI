@@ -42,7 +42,8 @@ export function DeviceSettingsScreen(){
     {group("Искусственный интеллект",item("model"),item("web"),row("Лимиты и расходы","bar-chart-2",
       data?.limit?"До "+data.limit+" обращений на сообщение":data?"Не удалось проверить":pending,
       ()=>n.navigate("SettingsDetail",{topic:"limits"})))}
-    {group("Память и данные",row("Управление памятью","database","Память открыта",()=>n.navigate("LocalMemory")),
+    {group("Память и данные",row("Обо мне и указания","user","Что помощник учитывает в каждом разговоре",()=>n.navigate("SettingsDetail",{topic:"profile"})),
+      row("Управление памятью","database","Память открыта",()=>n.navigate("LocalMemory")),
       item("memory"),item("backup"),
       row("Очистить данные","trash-2","Диалоги, заметки, корзина или настройки",()=>openCleanup(true)))}
     {group("Голос и материалы",item("files"),item("offline"),item("voice"),item("photos"))}

@@ -42,7 +42,8 @@ export function answerSources(available:ReadonlyMap<string,UsedNote>) {
       const key=JSON.stringify([note.id,note.version,note.segment,note.segment && note.range]);
       if(!links.has(key))links.set(key,note);
     }
-    for(const edit of edits)add({id:edit.change.id,version:edit.change.version,title:edit.title,via:"assistant"});
+    // The owner's profile texts are not sources of this answer.
+    for(const edit of edits)if(!("rewrite" in edit.change))add({id:edit.change.id,version:edit.change.version,title:edit.title,via:"assistant"});
     for(const label of cited)add(available.get(label));
     // A precise N citation already has its own checked renderer. Preserve
     // the record locator for consumers that navigate from the answer.
