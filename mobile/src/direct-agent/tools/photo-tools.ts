@@ -133,7 +133,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
         if(options.signal?.aborted)throw new Error("aborted");
         if(!found || typeof found.text!=="string" || !Array.isArray(found.memory) ||
             found.memory.length>20 ||
-            (found.coverage!==undefined && !["complete","partial","unknown"].includes(found.coverage)) ||
+            (found.coverage!==undefined && !["complete","partial"].includes(found.coverage)) ||
             found.memory.some(item=>!item || item.photo!==true || item.via!=="search" ||
               typeof item.id!=="string" || !/^[A-Za-z0-9:_-]{1,128}$/.test(item.id) ||
               typeof item.photoAttachmentId!=="string" ||
@@ -156,7 +156,8 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
         if(!turn.photoMatches.length)(turn.photoRecovery=found.photoAction);
         const status=memory.length?"found":found.photoAction==="model"?"model_missing":
           found.photoAction==="import"?"no_photos":
-          found.photoAction==="prepare"?"unprepared":"no_matches";
+          // A search over the prepared part did run. Only its absence is "unprepared".
+          found.photoAction==="prepare" && !found.coverage?"unprepared":"no_matches";
         return {scope:"standard_active_local_photos",status,
           count:memory.length,
           photos:memory.map(item=>({id:item.id,title:item.title,
@@ -165,7 +166,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
             ...(item.addedAt && isRecordedInstant(item.addedAt) ? {addedAt:item.addedAt} : {}),
             ...(Number.isFinite(item.similarity) ? {similarity:Math.round(item.similarity!*100)/100} : {})})),
           ...(notes.entries.length ? {notes:notes.entries} : {}),
-          ...(found.coverage ? {coverage:found.coverage} : {}),
+          ...(found.coverage ? {coverage:found.coverage,compared:found.compared,total:found.total} : {}),
           ...(found.more ? {more:true} : {}),
           ...(memory.length ? {hint:FOUND_HINT} : {}),
           notice:notes.gone.size ? "Часть найденных записей закрыта или изменилась во время поиска." : found.text.slice(0,400),

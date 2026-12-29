@@ -218,7 +218,7 @@ function NebulaHomeContent() {
     setPhotoState(undefined);
     if(!profile || !recovery || lostPhoto)return;
     const controller=new AbortController();
-    void photoSearchReadiness83(profile,controller.signal,true).then(status=>{
+    void photoSearchReadiness83(profile,controller.signal).then(({state:status})=>{
       if(!controller.signal.aborted)setPhotoState({id:recovery.id,action:
         status==="model_missing" ? "model" : status==="empty" ? "import" :
         status==="ready" || status==="partial" ? "retry" : "prepare"});

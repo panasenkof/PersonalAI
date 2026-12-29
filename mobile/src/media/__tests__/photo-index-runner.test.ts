@@ -104,15 +104,24 @@ test.each([
   [[{attachmentId:"a",indexedVersion:"old"}],"unprepared"],
   [[{attachmentId:"a",indexedVersion:"a-current"}],"ready"],
   [[{attachmentId:"a",indexedVersion:"a-current"},{attachmentId:"b",indexedVersion:null}],"partial"],
-  [Array.from({length:5},(_,i)=>({attachmentId:String(i),indexedVersion:null})),"unknown"],
-])("readiness is bounded and source-aware",async (items,expected)=>{
+  [Array.from({length:5},(_,i)=>({attachmentId:String(i),indexedVersion:null})),"unprepared"],
+])("readiness is source-aware",async (items,expected)=>{
   db.getAllAsync.mockResolvedValue(items);
-  expect(await photoSearchReadiness83("guest")).toBe(expected);
+  expect((await photoSearchReadiness83("guest")).state).toBe(expected);
   expect(indexOne).not.toHaveBeenCalled();
+});
+test("a larger library is counted in full, without private notes",async()=>{
+  fingerprint.mockImplementation(async(_db:unknown,id:string)=>id.padEnd(64,"0"));
+  const ids=Array.from({length:12},(_,i)=>"p"+(10+i));
+  ids.forEach(id=>photo(id)); ids.forEach(prepared);
+  photo("private",{sensitivity:"sensitive"});
+  expect(await photoSearchReadiness83("guest")).toEqual({state:"ready",total:12,ready:12});
+  photo("new");
+  expect(await photoSearchReadiness83("guest")).toEqual({state:"partial",total:13,ready:12});
 });
 test("readiness refuses missing model, model change, cancellation and lock",async()=>{
   model.mockResolvedValueOnce(null);
-  expect(await photoSearchReadiness83("guest")).toBe("model_missing");
+  expect((await photoSearchReadiness83("guest")).state).toBe("model_missing");
   db.getAllAsync.mockResolvedValue([]);
   model.mockResolvedValueOnce(info()).mockResolvedValueOnce(info(altSpace));
   await expect(photoSearchReadiness83("guest")).rejects.toThrow("vision_model_changed");

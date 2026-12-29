@@ -24,7 +24,7 @@ const photo={entity:{id:"note-1",title:"Красный велосипед"},scor
   originals:[{attachmentId:"a",kind:"image"}]};
 beforeEach(()=>{
   jest.clearAllMocks();
-  (photoSearchReadiness83 as jest.Mock).mockResolvedValue("ready");
+  (photoSearchReadiness83 as jest.Mock).mockResolvedValue({state:"ready",total:9,ready:9});
   unlocked.mockReturnValue(true);
   lease.mockImplementation(async (_:string,cb:(db:unknown)=>Promise<unknown>)=>cb({}));
   Repo.mockImplementation(()=>({searchMemory:search}));
@@ -69,10 +69,10 @@ test("a match keeps its version, the day it was added and its similarity, and th
   const one=await searchLocalPhotosFromChat83("guest",{mode:"image",description:""},[attachment]);
   expect(one).toMatchObject({coverage:"complete",memory:[{version:3,addedAt:at,similarity:0.991}]});
   expect(one.more).toBeUndefined();
-  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce("unknown");
+  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce({state:"partial",total:9,ready:4});
   search.mockResolvedValueOnce([{...photo,originals:Array.from({length:7},(_,i)=>({attachmentId:"a"+i,kind:"image"}))}]);
   expect(await searchLocalPhotosFromChat83("guest",{mode:"image",description:""},[attachment]))
-    .toMatchObject({coverage:"unknown",more:true});
+    .toMatchObject({coverage:"partial",compared:4,total:9,more:true});
 });
 test("lock expiry prevents result display",async()=>{
   imageVector.mockImplementationOnce(async()=>{unlocked.mockReturnValue(false);return {model:"model",values:new Float32Array(768)};});
@@ -82,16 +82,16 @@ test("lock expiry prevents result display",async()=>{
 });
 
 test.each([["model_missing","model"],["empty","import"],["unprepared","prepare"]])("readiness %s offers recovery without inference",async(state,action)=>{
-  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce(state);
+  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce({state,total:2,ready:0});
   const result=await searchLocalPhotosFromChat83("guest",{mode:"text",description:"коробка"});
   expect(result.photoAction).toBe(action);
   expect(textSearch).not.toHaveBeenCalled();
   expect(imageVector).not.toHaveBeenCalled();
 });
 
-test("successful visual matches do not offer prepare action for partial/unknown index",async()=>{
-  for(const state of ["partial","unknown"]){
-    (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce(state);
+test("successful visual matches do not offer prepare action for a partial index",async()=>{
+  for(const ready of [1,8]){
+    (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce({state:"partial",total:9,ready});
     const result=await searchLocalPhotosFromChat83("guest",{mode:"text",description:"красный велосипед"});
     expect(result.memory).toHaveLength(1);
     expect(result.photoAction).toBeUndefined();
@@ -99,10 +99,18 @@ test("successful visual matches do not offer prepare action for partial/unknown 
   }
 });
 test("empty visual matches still offer index recovery when coverage is partial",async()=>{
-  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce("partial");
+  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce({state:"partial",total:9,ready:4});
   textSearch.mockResolvedValueOnce([]);
   const result=await searchLocalPhotosFromChat83("guest",{mode:"text",description:"велосипед"});
   expect(result.photoAction).toBe("prepare");
+  expect(result.text).toContain("по 4 из 9");
+});
+test("nothing similar among all prepared photos is an answer, not an unprepared index",async()=>{
+  search.mockResolvedValueOnce([]);
+  const result=await searchLocalPhotosFromChat83("guest",{mode:"image",description:""},[attachment]);
+  expect(result).toMatchObject({memory:[],coverage:"complete",compared:9,total:9});
+  expect(result.photoAction).toBeUndefined();
+  expect(result.text).toContain("по всем открытым фото (9)");
 });
 
 test("all matched originals of a single note are returned, in similarity order",async()=>{

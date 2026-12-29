@@ -9,7 +9,7 @@ export function diagnosticMemoryOperation(name: string, args: Record<string, unk
     const count = Array.isArray(result.photoAttachmentIds) ? result.photoAttachmentIds.length
       : Array.isArray(result.photos) ? result.photos.length : undefined;
     return { ...(typeof result.error === "string" ? { error: result.error } : {}),
-      ...(name === "search_local_photos" && !("error" in result) ? { mode: args?.mode, count, coverage: result.coverage } : {}),
+      ...(name === "search_local_photos" && !("error" in result) ? { mode: args?.mode, count, coverage: result.coverage, compared: result.compared, total: result.total } : {}),
       ...(name === "request_photo_access" ? { source: typeof args?.noteId === "string" ? "note" : "message", approved: result.approved, count } : {}),
       ...(name === "search_web" ? { source: typeof args?.noteId === "string" ? "note" : args?.photo != null ? "message" : "words" } : {}) };
   }
