@@ -40,6 +40,8 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
+/** An attached photo by its number from 1, or a photo saved with a note. */
+export type PhotoSample = {photo:number} | {noteId:string; photoAttachmentId?:string};
 export type WebRequest = { provider:import("./settings").SearchProvider; kind:"search"|"read"|"photo"; value:string };
 export type DirectAgentOptions = {
   readSetup?:(feature:import("./tools/setup").SetupDestination)=>Promise<readonly {feature:string;state:string}[]>;
@@ -97,9 +99,11 @@ export type DirectAgentOptions = {
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
   requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
-  /** One attached photo (numbered from 1) for one picture search. Asks about
-   * this photo and this recipient, then returns a copy without shooting data. */
-  openPhotoForSearch?: (photo:number,request:WebRequest) => Promise<string | undefined>;
+  /** One photo for one picture search. Asks about this photo and this
+   * recipient, then returns a copy without shooting data. For a note with
+   * several photos and none chosen returns their ids and asks nothing; for a
+   * closed or changed note the list is empty. */
+  openPhotoForSearch?: (sample:PhotoSample,request:WebRequest) => Promise<string | {choose:string[]} | undefined>;
   /** The same one-request capability for photos of a note found in this turn.
    * Undefined when the note is closed, changed or has no such photo. */
   requestSavedPhotos?: (noteId:string,photoAttachmentId?:string) => Promise<{

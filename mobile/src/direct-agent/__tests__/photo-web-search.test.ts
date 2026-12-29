@@ -20,6 +20,7 @@ jest.mock("../../media/vision-chat-search",()=>({searchLocalPhotosFromChat83:jes
 jest.mock("../../media/photo-copy",()=>({
   photoForModel:jest.fn(),photoForWebSearch:jest.fn(async(photo:{id:string})=>"clean-copy-of-"+photo.id),
 }));
+jest.mock("../../media/saved-photos",()=>({savedPhotos:jest.fn(),savedPhotoCounts:jest.fn(async()=>new Map())}));
 jest.mock("expo-crypto",()=>({
   CryptoDigestAlgorithm:{SHA256:"SHA-256"},
   digestStringAsync:async(_:string,text:string)=>require("node:crypto").createHash("sha256").update(text).digest("hex"),
@@ -34,6 +35,7 @@ const asks=()=>require("../transfer-prompts").needsTransferPrompt as jest.Mock;
 const localSearch=searchLocalPhotosFromChat83 as jest.Mock;
 const copy=photoForWebSearch as jest.Mock;
 
+const saved=()=>require("../../media/saved-photos") as {savedPhotos:jest.Mock;savedPhotoCounts:jest.Mock};
 const settings={provider:"openai-compatible",baseUrl:"https://model.example/v1",model:"model",
   apiKey:"synthetic-only",webSearchKey:"search-key",searchProvider:"deepseek"} as any;
 const photo=(id:string,byte:number):ChatAttachment=>({id,name:id+"-private.jpg",kind:"image",mime:"image/jpeg",
@@ -179,4 +181,85 @@ test("a lock during preparation of the copy stops the sending",async()=>{
   copy.mockImplementationOnce(async()=>{(localMemorySessionUnlocked as jest.Mock).mockReturnValue(false);return "clean-copy-of-first";});
   const run=await turn([tools(byPhoto(1)),answer("Без поиска.")]);
   expect(run.searches).toEqual([]);
+});
+
+describe("a photo saved with a note",()=>{
+  const read=jest.fn(async()=>[second]);
+  const find:[string,unknown]=["search_local_notes",{query:"часы"}];
+  const bySaved=(more:object={}):[string,unknown]=>["search_web",{query:null,noteId:"watch",photoAttachmentId:null,...more}];
+  const noSample={files:[] as ChatAttachment[]};
+  beforeEach(()=>{
+    (require("../memory").searchApprovedNotes as jest.Mock).mockResolvedValue([
+      {id:"watch",title:"Часы деда",section:"Заметки",version:2,body:"Лежат на полке",excerptOnly:false}]);
+    saved().savedPhotoCounts.mockResolvedValue(new Map([["watch",1]]));
+    saved().savedPhotos.mockResolvedValue({title:"Часы деда",total:1,ids:["a1"],otherIds:[],read});
+    read.mockResolvedValue([second]);
+  });
+  afterAll(()=>(require("../memory").searchApprovedNotes as jest.Mock).mockResolvedValue([]));
+  const fields=(body:any)=>Object.keys(body.tools.find((t:any)=>t.function.name==="search_web").function.parameters.properties);
+
+  test("is offered after the note is found, and leaves once with a window that names the note",async()=>{
+    const run=await turn([tools(find),tools(bySaved()),pages(),answer("Похожие часы есть.")],noSample);
+    expect(fields(run.model[0])).toEqual(["query"]);
+    expect(fields(run.model[1])).toEqual(["query","noteId","photoAttachmentId"]);
+    expect(run.approvals).toHaveLength(1);
+    expect(run.approvals[0]).toMatchObject({kind:"photo",provider:"deepseek",photo:second,note:"Часы деда"});
+    expect(run.searches).toEqual([{type:"image_to_image",image:{base64:"clean-copy-of-second"},count:6,need_content:false}]);
+    expect(saved().savedPhotos).toHaveBeenCalledWith("guest","watch",undefined,expect.anything());
+  });
+
+  test("a refusal sends nothing",async()=>{
+    const run=await turn([tools(find),tools(bySaved()),answer("Без поиска.")],{...noSample,decide:false});
+    expect(run.approvals).toHaveLength(1);
+    expect(run.searches).toEqual([]);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  test("a note not found in this turn, or given together with an attached photo, asks nothing",async()=>{
+    const unknown=await turn([tools(find),tools(bySaved({noteId:"invented"})),answer("Нет.")],noSample);
+    expect(unknown.result(2)).toMatchObject({error:"unknown_note_photos"});
+    const both=await turn([tools(find),tools(bySaved({photo:1})),answer("Нет.")]);
+    expect(both.result(2)).toMatchObject({error:"invalid_photo_choice"});
+    expect([...unknown.approvals,...both.approvals]).toEqual([]);
+    expect(saved().savedPhotos).not.toHaveBeenCalled();
+  });
+
+  test("several photos need a choice before any window; the chosen one is sent",async()=>{
+    saved().savedPhotos.mockResolvedValue({title:"Часы деда",total:2,ids:["a1","a2"],otherIds:[],read});
+    const run=await turn([tools(find),tools(bySaved()),tools(bySaved({photoAttachmentId:"a2"})),pages(),answer("Есть.")],noSample);
+    expect(run.result(2)).toMatchObject({error:"photo_not_chosen",photoAttachmentIds:["a1","a2"]});
+    expect(run.approvals).toHaveLength(1);
+    expect(saved().savedPhotos).toHaveBeenLastCalledWith("guest","watch","a2",expect.anything());
+    expect(run.searches).toHaveLength(1);
+  });
+
+  test("the same saved photo is not sent twice under another spelling",async()=>{
+    const run=await turn([tools(find),tools(bySaved()),pages([]),tools(bySaved({photoAttachmentId:"a1"})),answer("Нет.")],noSample);
+    expect(run.searches).toHaveLength(1);
+    expect(run.result(3)).toMatchObject({error:"duplicate_search"});
+  });
+
+  test("a note closed before or during the window is not sent",async()=>{
+    saved().savedPhotos.mockResolvedValueOnce(undefined);
+    const closed=await turn([tools(find),tools(bySaved()),answer("Нет.")],noSample);
+    expect(closed.result(2)).toMatchObject({error:"saved_photos_not_available"});
+    expect(closed.approvals).toEqual([]);
+    read.mockReset();
+    read.mockResolvedValueOnce([second]).mockRejectedValueOnce(new Error("note_changed"));
+    const during=await turn([tools(find),tools(bySaved()),answer("Нет.")],noSample);
+    expect(during.approvals).toHaveLength(1);
+    expect(during.searches).toEqual([]);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  test("searching by a saved photo does not open words about an unseen attached one",async()=>{
+    const run=await turn([tools(find),tools(bySaved({photo:null})),pages(),tools(["search_web",{query:"красный велосипед",photo:null,noteId:null,photoAttachmentId:null}]),answer("Нет.")]);
+    expect(run.searches).toHaveLength(1);
+    expect(run.result(3)).toMatchObject({error:"photo_not_viewed"});
+  });
+
+  test("a word service gets no saved photo fields",async()=>{
+    const run=await turn([tools(find),answer("Только словами.")],{...noSample,web:{...settings,searchProvider:"tavily"}});
+    expect(fields(run.model[1])).toEqual(["query"]);
+  });
 });

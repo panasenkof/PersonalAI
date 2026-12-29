@@ -50,7 +50,7 @@ export type LiveConversation = SavedConversation & {
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
-type TransferRequest = (WebRequest & {photo?:ChatAttachment}) | {kind:"photos"; value:string; saved?:true};
+type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {kind:"photos"; value:string; saved?:true};
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
@@ -561,11 +561,23 @@ export class DirectChatStore {
             });
             return granted ? () => transferAvailable("photo") ? localPhotos : [] : undefined;
           } : undefined,
-        openPhotoForSearch: localPhotos.length ? async (number,request) => {
-          const photo = localPhotos[number-1];
+        openPhotoForSearch: async (sample,request) => {
+          let photo:ChatAttachment | undefined, note:string | undefined;
+          const saved = "noteId" in sample ? await savedPhotos(this.profile,sample.noteId,sample.photoAttachmentId,aborter.signal) : undefined;
+          if ("photo" in sample) photo = localPhotos[sample.photo-1];
+          else {
+            if (!saved) return {choose:[]};
+            if (!sample.photoAttachmentId && saved.total>1) return {choose:[...saved.ids,...saved.otherIds]};
+            [photo] = await saved.read();
+            note = saved.title;
+          }
           if (!photo) return;
           const unasked = standing("photo");
-          if (!unasked && !await this.requestTransferApproval(currentTransfer, aborter.signal, {...request, photo})) return;
+          if (!unasked) {
+            if (!await this.requestTransferApproval(currentTransfer, aborter.signal, {...request, photo, note})) return;
+            // The window may stay open for long: check access and the version again.
+            if (saved) [photo] = await saved.read();
+          }
           const copy = await photoForWebSearch(photo, aborter.signal);
           if (!transferAvailable("photo")) return;
           if (unasked) {
@@ -573,7 +585,7 @@ export class DirectChatStore {
             this.update(id, {webSent:[...sent, request]});
           }
           return copy;
-        } : undefined,
+        },
         requestSavedPhotos: async (noteId,photoAttachmentId) => {
             const saved = await savedPhotos(this.profile,noteId,photoAttachmentId,aborter.signal);
             if (!saved) return;
