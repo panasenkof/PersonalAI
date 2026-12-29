@@ -6,6 +6,7 @@ import { loadDirectConnections } from "../direct-agent/settings";
 import { loadModelCallLimit } from "../direct-agent/agent-preferences";
 import { loadPhotoResultCount } from "../media/photo-result-preferences";
 
+jest.mock("expo-speech-recognition", () => ({ useSpeechRecognitionEvent: () => {}, ExpoSpeechRecognitionModule: { abort: jest.fn() } }));
 jest.mock("../components/DataCleanupSheet",()=>({DataCleanupSheet:({visible,initial}:any)=>
   visible?require("react").createElement(require("react-native").Text,null,"Очистка: "+(initial||"без выбора")):null}));
 jest.mock("../setup/SetupOrb",()=>({SetupOrb:()=>null}));
