@@ -26,8 +26,9 @@ export function attachmentMatch(caption:string) {
   };
 }
 
-/** Keep the repository's order, even when a later correction only refers to
- * the previous message. The rank determines membership, never chronology. */
+/** Keep the repository's order. The user's next message comes with a match: it
+ * may correct it without repeating a word. Whether it does is for the model.
+ * The rank determines membership, never chronology. */
 function rank(rows:HistoryExcerpt[], query:Set<string>, matches?:(words:Set<string>)=>boolean) {
   const ranked:{row:HistoryExcerpt;score:number}[]=[];
   let later:HistoryExcerpt|undefined;
@@ -36,15 +37,13 @@ function rank(rows:HistoryExcerpt[], query:Set<string>, matches?:(words:Set<stri
     let score=0;
     for (const term of query) if (words.has(term)) score++;
     if (score && (!matches || matches(words))) {
-      if (later?.conversationId===row.conversationId && later.role==="user" &&
-          /^(?:нет[, ]|ошиб|поправ|уточн|исправ|точнее|actually\b|correction\b)/iu.test(later.text.trim()))
-        ranked.push({row:later,score:score+1});
       ranked.push({row,score});
+      if (later?.conversationId===row.conversationId) ranked.push({row:later,score});
     }
     if (row.role==="user") later=row;
   }
   // Two identical purchases in different messages have separate provenance.
-  // A correction may also be a match itself. Count that message only once.
+  // The next message may also be a match itself. Count that message only once.
   return [...new Set(ranked.sort((a,b)=>b.score-a.score).map(hit=>hit.row))];
 }
 

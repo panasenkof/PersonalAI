@@ -9,17 +9,14 @@ const units={
 } as const;
 type Unit=keyof typeof units;
 export type Quantity={startChar:number;endChar:number;literal:string;unit:Unit;value:number;
-  operation?:string;copy?:boolean;replaces?:number;prior?:boolean;unsettled?:boolean};
+  operation?:string};
 
 // A visible operation code, not an amount, ties two passages together.
-// A copy marker alone never authorizes removing a source.
-export function operationMark(text:string){
+// Whether it is a copy, a correction or a cancellation is for the model.
+export function operationCode(text:string):string|undefined{
   const code=/(?:^|[^\p{L}\p{N}_])((?:\p{L}{1,12}[-/]?|№\s*)\d{1,20})(?![\p{L}\p{N}_])/gu;
   const refs=new Set([...text.matchAll(code)].map(m=>m[1].replace(/\s/g,"")));
-  if(refs.size!==1)return;
-  const copy=/(?:^|[^\p{L}])(?:копия|дубликат|copy|duplicate)(?!\p{L})/iu.test(text) &&
-    !/(?:не|not)\s+(?:копия|дубликат|(?:a )?copy|(?:a )?duplicate)/iu.test(text);
-  return {operation:[...refs][0],...(copy?{copy:true}:{})};
+  return refs.size===1 ? [...refs][0] : undefined;
 }
 
 // Do not carry a code across an unrelated value, URL or unverified chunk.
@@ -29,20 +26,8 @@ function bindOperations(content:string,offset:number,values:Quantity[],ranges?:r
     const range=ranges?.find(r=>r.startChar<=q.startChar&&q.endChar<=r.endChar);
     const start=Math.max(offset,range?.startChar??0,previous?.endChar??0,q.startChar-128);
     const before=content.slice(start-offset,q.startChar-offset);
-    // Negative or uncertain context can bound a consistency check but can
-    // never grant an item the status of an actual transaction.
-    const tail=content.slice(q.endChar-offset,Math.min(range?.endChar??Infinity,
-      values[i+1]?.startChar??Infinity,q.endChar+64)-offset).split(/[.!?;\n]/u)[0];
-    const clause=before.split(/[.!?;\n]/u).at(-1)+" "+tail;
-    if(/отмен[её]н|не\s+(?:оплачен|указан|известен)|неизвест[её]н|предварительн|cancelled|unpaid/iu.test(clause))
-      q.unsettled=true;
-    Object.assign(q,operationMark(before));
-    if(previous?.operation && previous.endChar===start && units[previous.unit][0]===units[q.unit][0] &&
-        /^\s*(?:вместо|instead of)\s*$/iu.test(before)){
-      q.operation=previous.operation;
-      q.prior=true;
-      previous.replaces=q.value;
-    }
+    const operation=operationCode(before);
+    if(operation)q.operation=operation;
   }
 }
 
@@ -110,7 +95,7 @@ const roles=["add","copy","superseded","uncertain","cancelled","plan","outside"]
 export type Operand={at:string;role:typeof roles[number];target:string|null};
 export const totalsField={
   type:["array","null"],
-  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. Для полностью прочитанных записей с одной величиной и одинаковой ролью после проверки каждой можно сгруппировать номера, например at=N1-N50,N52,N54-N80. add — учесть, copy и superseded — копия или заменённое значение с target на учитываемое at. Нужен общий код операции и явная пометка копии или замены в тексте. Совпадение цен недостаточно. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
+  description:"Для подытога по прочитанным данным укажи для каждого значения из quantities его at и роль. Для полностью прочитанных записей с одной величиной и одинаковой ролью после проверки каждой можно сгруппировать номера, например at=N1-N50,N52,N54-N80. Роль определи по смыслу прочитанного текста. add — учесть состоявшееся. Отменённое, неоплаченное и план не учитывай, их роли cancelled и plan. copy и superseded — копия или заменённое поправкой значение, target — учитываемое at. Для них нужен общий код операции (operation в quantities) или одна запись. Совпадение цен недостаточно. Если код одинаков у нескольких add, проверь, что это разные платежи. Для прочих target=null. Неизвестный статус — uncertain, вне запроса — outside. Для позиции без измерения используй unmeasured и at диапазона в виде N1:0-45 (до 160 знаков). Другие поля вызова null. При чтении totals=null. Арифметику и ссылки покажет приложение.",
   items:{type:"object",properties:{at:{type:"string"},role:{type:"string",enum:[...roles,"unmeasured"]},target:{type:["string","null"]}},
     required:["at","role","target"],additionalProperties:false},
 };
@@ -175,6 +160,8 @@ export function subtotal(items:readonly Quantity[]){
     : "Нет подтверждённых величин для расчёта.";
 }
 
+const sameNote=(a:string,b:string)=>a.includes(":") && a.split(":")[0]===b.split(":")[0];
+
 /** Evaluate the model's grouping, never its arithmetic. The only operands are
  * previously revealed ranges, identified by ephemeral per-answer labels. */
 export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity>,explain?:(reason:string)=>void){
@@ -192,14 +179,10 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       return reject("Проверь роль и target у "+item.at+". Для copy и superseded укажи at учитываемой позиции, иначе null.");
     byKey.set(item.at,item);
   }
-  const supports=new Map<string,string[]>(),replacements=new Map<string,Set<Quantity>>();
+  const supports=new Map<string,string[]>(),counted=new Map<string,number>();
   for(const [at,item] of byKey){
     const value=available.get(at)!;
-    if(value.operation && value.replaces!==undefined){
-      const key=JSON.stringify([value.operation,units[value.unit][0],value.replaces]);
-      const updated=replacements.get(key)??new Set<Quantity>();
-      replacements.set(key,updated.add(value));
-    }
+    if(item.role==="add" && value.operation)counted.set(value.operation,(counted.get(value.operation)??0)+1);
     if(item.target!==null){
       const links=supports.get(item.target)??[];
       links.push((item.role==="copy"?"копия":"до поправки "+value.literal)+" [["+at+"]]");
@@ -215,9 +198,9 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
     if(item.target!==null){
       const target=available.get(item.target);
       if(!target || byKey.get(item.target)?.role!=="add" || units[target.unit][0]!==dimension ||
-          !value.operation || value.operation!==target.operation ||
-          (item.role==="copy" ? !value.copy || value.value!==target.value : target.replaces!==value.value))
-        return reject("Не подтверждена связь "+at+" с target. Проверь роль add у цели, общий код операции, величины и явную пометку копии или замены.");
+          !(sameNote(at,item.target) || value.operation && value.operation===target.operation) ||
+          (item.role==="copy")!==(value.value===target.value))
+        return reject("Не подтверждена связь "+at+" с target. Нужны роль add у цели и общий код операции или одна запись. У копии величина та же, у заменённого значения другая.");
       continue;
     }
     if(item.role==="outside")continue;
@@ -226,12 +209,11 @@ export function checkedTotals(rows:unknown,available:ReadonlyMap<string,Quantity
       extra.push(value.literal+" "+link+" ("+reason+")");
       continue;
     }
-    const updated=value.operation && replacements.get(JSON.stringify([value.operation,dimension,value.value]));
-    if(value.copy || value.prior || value.unsettled || updated && (updated.size>1 || !updated.has(value)))
-      return reject("Роль add недопустима для "+at+". Проверь копии, поправки и статус операции.");
     included.push(value);
     const links=supports.get(at);
-    lines.push((lines.length+1)+". "+value.literal+" "+link+(links?" ("+links.join(", ")+")":""));
+    lines.push((lines.length+1)+". "+value.literal+" "+link+(links?" ("+links.join(", ")+")":"")+
+      // Two payments or a missed copy: the person sees the shared code.
+      (value.operation && counted.get(value.operation)!>1?" (код "+value.operation+")":""));
   }
   const result=subtotal(included);
   if(!result)return reject("Точный подытог непредставим. Проверь единицы и допустимый диапазон чисел.");

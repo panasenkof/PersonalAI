@@ -118,12 +118,15 @@ test("X016: invalid scope or a change during external consent never reaches tran
   expect(transport).not.toHaveBeenCalled();
 });
 
-test("rephrasing and explicit retry cannot replace a requested identifier by a neighbour",async()=>{
-  const lookup=jest.fn(async(q:string)=>q.includes("RB-091")?[]:[{id:"near",title:"Прибор",body:"Регламент RB-019"}]);
+test("a near record reaches the model with the fact that the requested number is missing",async()=>{
+  const lookup=jest.fn(async(q:string)=>q.includes("RB-091")?[{id:"near",title:"Прибор",body:"Регламент RB-019",notInText:["rb-091"]}]:[]);
   const transport=jest.fn(async()=>({ok:true,status:200,json:async()=>({choices:[{message:{content:'{"queries":["регламент"]}'}}]})}));
   const opts={...options("Найди инструкцию RB-091",lookup,transport),settings:{...defaults,model:"test"}};
   const catalog=createToolCatalog(opts,[]);
-  expect(await catalog.run("search_local_notes",{query:"прибор"})).toMatchObject({notes:[]});
+  const found=await catalog.run("search_local_notes",{query:"прибор RB-091"});
+  expect(found).toMatchObject({notes:[{id:"near",notInText:["rb-091"]}]});
+  expect(found.hint).toContain("не подтверждает");
+  expect(await catalog.run("search_local_notes",{query:"прибор"})).not.toHaveProperty("hint");
   expect(catalog.finish().noteSources ?? []).toEqual([]);
 });
 

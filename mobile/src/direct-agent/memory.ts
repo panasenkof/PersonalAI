@@ -2,7 +2,7 @@ import * as Crypto from "expo-crypto";
 import { localMemoryRepository, SqliteMemoryRepository } from "../local-memory/repository";
 import { withLocalMemoryDatabase } from "../local-memory/storage";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import { contactExcerpt, contactIn, foldText, searchSteps, searchIdentifiers, evidenceOffset } from "../local-memory/query";
+import { searchIdentifiers, evidenceOffset } from "../local-memory/query";
 import { isCalendarDate, isRecordedInstant } from "../local-memory/temporal-claims";
 import type { EntityRecord, MemoryRepository } from "../local-memory/types";
 import { ensureSections, orderCollections, standardCollectionIds } from "../local-memory/sections";
@@ -26,6 +26,8 @@ function noteTimes(entity:EntityRecord, wholeNote:boolean):NoteTimes {
 }
 
 export type MemorySnippet = NoteTimes & { id: string; title: string; body: string; version?: number; excerptOnly?: boolean; totalChars?: number; excerptStartChar?: number;
+  /** Numbers and years of the query that this note does not contain. */
+  notInText?: string[];
   /** Saved photos of this note the model may ask to see. */
   photos?: number };
 export async function verifyNoteSources(profile:string,refs:readonly import("../local-memory/types").NoteSource[],
@@ -67,7 +69,7 @@ const deviceEmbedder: QueryEmbedder = text => (require("../media/embedder") as t
  * journal that the note screen shows. Read only. An earlier text needs the
  * access of its own time too: a passage once kept in a closed section stays closed. */
 export async function readApprovedVersions(db:SqliteMemoryRepository,id:string,version:number,
-  owner:string,budget:number) {
+  budget:number) {
   if(!await db.noteSourcesCurrent([{id,version}]))throw new Error("memory_read_not_available");
   const allowed=standardCollectionIds(await db.listCollections());
   const states=(await db.revisions("entity",id)).map(({before_state,created_at})=>{
@@ -84,16 +86,14 @@ export async function readApprovedVersions(db:SqliteMemoryRepository,id:string,v
     later=body;
     // Moves, titles and index hints also write a revision without a new text.
     if(body===next || !body.trim())continue;
-    const range=contactExcerpt(body,owner);
     if(!allowed.has(state.collection_id ?? "") || !["standard","inherit"].includes(state.sensitivity ?? "") ||
-       range===null || entries.length>=SEARCH_PAGE_SIZE || remaining<Math.min(body.length,EXCERPT_CHARS)) {
+       entries.length>=SEARCH_PAGE_SIZE || remaining<Math.min(body.length,EXCERPT_CHARS)) {
       partial=true;
       continue;
     }
-    const visible=range ? body.slice(range.start,range.end) : body;
     let changed=0;
-    while(changed<visible.length && visible[changed]===next[changed])changed++;
-    const {text,complete}=searchWindow(body,visible,!range,remaining,0,()=>changed);
+    while(changed<body.length && body[changed]===next[changed])changed++;
+    const {text,complete}=searchWindow(body,body,true,remaining,0,()=>changed);
     remaining-=text.length;
     if(!complete)partial=true;
     entries.push({version:Number(state.record_version),content:text,...(complete?{}:{excerptOnly:true as const}),
@@ -108,7 +108,6 @@ export async function searchApprovedNotes(
   query: string,
   repository?: MemoryRepository,
   embed: QueryEmbedder | undefined = repository ? undefined : deviceEmbedder,
-  owner = query,
 ): Promise<MemorySnippet[]> {
   if (query.trim().length < 2) return [];
   // Native embeddings may be slow and must never run while SQLCipher is
@@ -141,24 +140,22 @@ export async function searchApprovedNotes(
     let remaining=SEARCH_PAGE_CHARS;
     const snippets:MemorySnippet[]=[];
     const ids=searchIdentifiers(query);
-    for (const [index,{entity,chunk}] of allowed.entries()) {
+    for (const [index,{entity,chunk,missing}] of allowed.entries()) {
       const body=memoryText(entity.payload);
-      const original=chunk && body.includes(chunk) ? chunk : undefined;
-      const range=contactExcerpt(body,owner);
-      if(range===null)continue;
-      const visible=range===undefined ? original||body : body.slice(range.start,range.end);
-      const {text,complete,start}=searchWindow(body,visible,range===undefined,remaining,
+      const visible=chunk && body.includes(chunk) ? chunk : body;
+      const {text,complete}=searchWindow(body,visible,true,remaining,
         allowed.length-index-1,()=>evidenceOffset(visible,ids));
       // A hit in the tail of a 60k note must not force the LLM to read from
       // offset zero blindly. Only advertise a source offset if exact text occurs
       // in the saved body, never fabricate coordinates for derived text/OCR.
-      const sourceOffset=!complete && text ? (range ? range.start+start : body.indexOf(text)) : -1;
+      const sourceOffset=!complete && text ? body.indexOf(text) : -1;
       remaining-=text.length;
       snippets.push({
-        id:entity.id, ...noteTimes(entity,complete && range===undefined),
+        id:entity.id, ...noteTimes(entity,complete),
         ...(typeof entity.record_version==="number"?{version:entity.record_version}:{}),
-        title:range!==undefined || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0,160),
+        title:(entity.title?.trim() || "Без названия").slice(0,160),
         body:text,
+        ...(missing?.length ? {notInText:missing} : {}),
         ...(complete?{}:{excerptOnly:true,totalChars:body.length}),
         ...(sourceOffset>=0 ? {excerptStartChar:sourceOffset} : {}),
       });
@@ -187,7 +184,7 @@ export type ReadMemoryEvidence = NoteTimes & {
  * independently checks scope/lock and refuses stale version from a search hit. */
 export async function readApprovedNote(
   profile: string, id: string, expectedVersion: number, offset = 0, requestedChars = 4000,
-  repository?: MemoryRepository,owner="",
+  repository?: MemoryRepository,
 ): Promise<ReadMemoryEvidence> {
   if (!id || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
       !Number.isSafeInteger(offset) || offset < 0 || offset > 2_000_000 ||
@@ -206,16 +203,14 @@ export async function readApprovedNote(
     const origin = noteReadOrigin(entity.payload,fields);
     if (offset > body.length) throw new Error("invalid_memory_read_range");
     const count = Math.min(6000, requestedChars);
-    const range=contactExcerpt(body,owner,offset);
-    if(range===null)throw new Error("memory_read_not_available");
-    const content = body.slice(offset, Math.min(range?.end??body.length,offset + count));
+    const content = body.slice(offset, offset + count);
     const nextOffset = offset + content.length;
     return {
-      id: entity.id, revision: entity.record_version,...noteTimes(entity,offset===0 && nextOffset===body.length && range===undefined),
-      title: range || contactIn(entity.title||"") ? "Запись" : (entity.title?.trim() || "Без названия").slice(0, 160),
+      id: entity.id, revision: entity.record_version,...noteTimes(entity,offset===0 && nextOffset===body.length),
+      title: (entity.title?.trim() || "Без названия").slice(0, 160),
       origin, content, offset, totalChars: body.length, hasMore: nextOffset < body.length,
       ...(nextOffset < body.length ? { nextOffset } : {}),
-      source: { recordId: entity.id, sourceRef: range || contactIn(entity.source_ref||"") ? null : entity.source_ref, location: "unknown" },
+      source: { recordId: entity.id, sourceRef: entity.source_ref, location: "unknown" },
       evidence: { recordId: entity.id, recordVersion: entity.record_version,
         startChar: offset, endChar: nextOffset,
         coverage: offset === 0 && nextOffset >= body.length ? "complete" : "excerpt",

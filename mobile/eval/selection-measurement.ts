@@ -191,17 +191,12 @@ async function measure(db:NodeSqlite) {
   expect(intersect(datedIds,expected.gardenRecords)).toBe(62);
 
   const question="Что менялось в огороде за 2025 год?";
-  const mixed=turn({prompt:question,lookup:q=>searchApprovedNotes("eval",q,repo,undefined,question)});
+  const mixed=turn({prompt:question,lookup:q=>searchApprovedNotes("eval",q,repo)});
   const hit=await mixed.run("search_local_notes",{query:"огород"});
-  const useful="Огород. 14.07.2025 переход на капельный полив.";
-  expect(hit.notes).toContainEqual(expect.objectContaining({id:"G08",title:"Запись",body:useful,
-    excerptOnly:true,excerptStartChar:0}));
-  const portion=await mixed.run("read_local_note",{id:"G08",version:1,offset:0,budget:300});
-  expect(portion).toMatchObject({content:useful,readCoverage:"partial_saved_note",
-    evidence:{startChar:0,endChar:useful.length,coverage:"excerpt"}});
-  const rest=await mixed.run("read_local_note",{id:"G08",version:1,offset:useful.length,budget:300});
-  expect(rest.content).toBeUndefined();
-  expect(JSON.stringify([hit,portion,rest,mixed.finish()])).not.toContain("000-00-00");
+  const whole="Огород. 14.07.2025 переход на капельный полив. Телефон +7 000 000-00-00.";
+  expect(hit.notes).toContainEqual(expect.objectContaining({id:"G08",body:whole}));
+  expect(await mixed.run("read_local_note",{id:"G08",version:1,offset:0,budget:300})).toMatchObject({
+    content:whole,readCoverage:"complete_saved_note_text",evidence:{startChar:0,endChar:whole.length,coverage:"complete"}});
   const past={query:"Риф",knownBefore:"2026-03-07"};
   expect(await turn().run("count_local_notes",past)).toMatchObject({count:0,historicalGaps:false});
   expect(await turn().run("list_local_notes",{...params,...past})).toMatchObject({
@@ -561,7 +556,7 @@ test("X001: offline audit of literal date coverage across all ACL pages, without
       for(const row of batch.records){
         listed.push({id:row.id,version:row.version});
         if(row.createdAt>=year.savedFrom && row.createdAt<year.savedBefore)bySave.push(row.id);
-        const passage=await readApprovedNote("eval",row.id,row.version,0,500,repo,"Огород за 2025 по событиям");
+        const passage=await readApprovedNote("eval",row.id,row.version,0,500,repo);
         const dates=calendarMentions(passage,"2025-01-01","2026-01-01");
         if(dates.mentions.some(m=>m.inWindow))inYear.push(row.id);
         evidence.set(row.id,passage.content);
@@ -575,7 +570,7 @@ test("X001: offline audit of literal date coverage across all ACL pages, without
     expect(intersect(bySave,inYear)).toBe(62);
     expect(evidence.get("G03")).toContain("неизвестна");
     expect(evidence.get("G01")).toContain("План");
-    expect(evidence.get("G08")).not.toContain("000-00-00");
+    expect(evidence.get("G08")).toContain("000-00-00");
     // Open oracle only. These are two references, not two proven operations.
     expect(inYear.filter(id=>evidence.get(id)?.includes("М7"))).toEqual(["G02","G07"]);
   } finally {db.close();}
@@ -593,7 +588,7 @@ test("X001: selected metadata can be read in bounded groups, including the unkno
         model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
-      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
     },[]);
     const before=db.sqlite.prepare("SELECT total_changes() n").get()!.n;
@@ -627,7 +622,7 @@ test.each([false,true])("X008: a shown order persists independently of the SQLit
         model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history,propose:()=>{throw Error("unexpected write");},lookup:async()=>{throw Error("unexpected search");},
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
-      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
     },[]);
     const display=(c:ReturnType<typeof turn>,raw:string)=>{
@@ -684,7 +679,7 @@ test.each(["harvest","trip","without hotel"])("X007: source-linked exact arithme
         model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
-      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),
     };
     const catalog=createToolCatalog(options,[]);
@@ -776,7 +771,7 @@ test("X001: one public page walk can review independent phrases, including an un
         model:"test",apiKey:"offline",webSearchKey:""},
       prompt,history:[],propose:()=>{throw Error("unexpected write");},lookup:async()=>[],
       verifyNotes:refs=>verifyNoteSources("eval",refs,repo),
-      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo,prompt)}),
+      read:async(id,v,o,b)=>({...await readApprovedNote("eval",id,v,o,b,repo)}),
       list:(opts,prior)=>listAllowedNotes(sql,opts,prior),count:opts=>countAllowedNotes(sql,opts),
     },[]);
     const queryTerms=["огород","грядка","моркови","теплица"];
@@ -789,7 +784,7 @@ test("X001: one public page walk can review independent phrases, including an un
       const r=await c.run("list_local_notes",{...params,queryTerms,limit:40,...cursor,
         periodFrom:"2025-01-01",periodBefore:"2026-01-01"});
       expect(r).toMatchObject({contentIncluded:true,hasMore:page===0,review:{scope:"date_mentions_only"}});
-      expect(JSON.stringify(r)).not.toMatch(/СИГНАЛ808|000-00-00/);
+      expect(JSON.stringify(r)).not.toContain("СИГНАЛ808");
       const entries=r.records as Array<{id:string;version:number;linkAs:string;content:string;calendar:{mentions:{inWindow:boolean}[]}}>;
       expect(entries.reduce((n,e)=>n+e.content.length,0)).toBeLessThanOrEqual(6000);
       for(const row of entries){
@@ -802,9 +797,9 @@ test("X001: one public page walk can review independent phrases, including an un
         if(row.content.includes("М7"))references.push(row.id);
       }
       if(!r.hasMore){
-        const {possibleCopies,inWindowRecords}=r.review as {possibleCopies:string[][];inWindowRecords:number};
+        const {sameCode,inWindowRecords}=r.review as {sameCode:string[][];inWindowRecords:number};
         expect(inWindowRecords).toBe(expected.gardenRecords.length);
-        const pairs=possibleCopies.map(labels=>labels.map(label=>byLabel.get(label)));
+        const pairs=sameCode.map(labels=>labels.map(label=>byLabel.get(label)).sort());
         expect(pairs).toEqual([["G02","G07"]]);
         // The script accepts the checked pair. A live model must still
         // evaluate the topic, plan and same-day evidence itself.
@@ -903,9 +898,9 @@ test("Different topic: cross-page copies, ambiguous codes and dates cannot certi
         limit:2,periodFrom:"2026-02-01",periodBefore:"2026-03-01",...cursor});
       for(const row of page.records as {id:string;linkAs:string}[])rows.set(row.linkAs,row.id);
       if(!page.hasMore){
-        const summary=page.review as {possibleCopies:string[][]};
+        const summary=page.review as {sameCode:string[][]};
         expect(summary).toMatchObject({inWindowRecords:7,unresolvedRecords:1});
-        expect(summary.possibleCopies.map(pair=>pair.map(key=>rows.get(key)))).toEqual([["J0","J1"]]);
+        expect(summary.sameCode.map(group=>group.map(key=>rows.get(key)).sort()).sort()).toEqual([["J0","J1"],["J2","J3","J4"]]);
         // The garage is a dated candidate, not an inspection of the lift.
         expect([...rows.values()]).toContain("J6");
         break;
