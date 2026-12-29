@@ -105,7 +105,8 @@ test("a refusal and a limit of the app are different reasons",async()=>{
 
 test.each([["complete",7,undefined],["partial",4,"prepare"]] as const)("an empty result over a %s index is a finished search",async(coverage,compared,photoAction)=>{
   const {trace,catalog}=harness({searchPhotos:jest.fn(async()=>({text:"Похожих нет.",memory:[],coverage,compared,total:7,...(photoAction?{photoAction}:{})}))});
-  expect(await catalog.run(FIND,BY_PHOTO)).toMatchObject({status:"no_matches",count:0,coverage,compared,total:7});
+  expect(await catalog.run(FIND,BY_PHOTO)).toMatchObject({status:"no_matches",count:0,coverage,compared,total:7,
+    hint:expect.stringContaining("похожего фото среди сохранённых нет")});
   expect(catalog.finish().photoAction).toBe(photoAction);
   expect(outcome(trace)[0]).toMatchObject({outcome:"empty",coverage,compared,total:7});
 });

@@ -14,6 +14,8 @@ export const attachedPhoto = (value:unknown, count=0): value is number =>
  * never in the list: every entry is an original kept in a saved note. */
 const FOUND_HINT = "Каждое фото в списке уже лежит в сохранённой записи, это не вложение сообщения. addedAt — когда его добавили в память (UTC). " +
   "similarity — похожесть картинок, она не доказывает, что вещь та же. Сохранённое фото не доказывает, что вещь есть у пользователя: смотри текст записи, а если там этого нет, так и скажи.";
+const NONE_HINT = "Поиск завершён. Прямо скажи, что похожего фото среди сохранённых нет, а при неполном охвате назови, сколько из скольких проверено. " +
+  "Не говори, что поиск недоступен. Отсутствие фото не доказывает, что вещи нет у пользователя.";
 const SHOWN_HINT = "Эти фото уже показаны тебе в этом ходе. Это ограничение приложения, пользователь не отказывал.";
 const REFUSED = {error:"permission_not_given",hint:"Разрешение на просмотр в этом ходе не получено. Не проси снова, продолжи без просмотра."};
 
@@ -168,7 +170,7 @@ export function photoTools(options:DirectAgentOptions, turn:TurnState) {
           ...(notes.entries.length ? {notes:notes.entries} : {}),
           ...(found.coverage ? {coverage:found.coverage,compared:found.compared,total:found.total} : {}),
           ...(found.more ? {more:true} : {}),
-          ...(memory.length ? {hint:FOUND_HINT} : {}),
+          ...(memory.length ? {hint:FOUND_HINT} : status==="no_matches" ? {hint:NONE_HINT} : {}),
           notice:notes.gone.size ? "Часть найденных записей закрыта или изменилась во время поиска." : found.text.slice(0,400),
           imageBytesIncluded:false,originalImagesInspectedByLLM:false,
           ...(found.photoAction?{photoAction:found.photoAction,
