@@ -34,7 +34,7 @@ import { DiagnosticLogsScreen } from "./screens/DiagnosticLogsScreen";
 import { NebulaAppThemeProvider, useTheme } from "./theme";
 import {useAppScheme} from "./design/nebula/scheme";
 
-const SETTINGS_TITLES: Record<SettingsTopic, string> = {
+const SETTINGS_TITLES: Record<SettingsTopic, string> = { profile: "Обо мне и указания",
   appearance: "Оформление чата", voice: "Голосовой ввод", "smart-search": "Настройки работы с памятью",
   limits: "Лимиты и расходы", photos: "Фотографии и поиск", media: "Фото, аудио и сканы", offline: "Для работы офлайн",
 };

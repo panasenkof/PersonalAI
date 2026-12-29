@@ -1,8 +1,9 @@
 import { noteReadOrigin, type NoteReadOrigin } from "../article-read-coverage";
 import type { DirectAgentOptions } from "../engine";
 import type { MemorySnippet } from "../memory";
-import { MAX_ADDITION_CHARS, MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS } from "../../local-memory/note-limits";
+import { MAX_ADDITION_CHARS, MAX_ALIAS_CHARS, MAX_CORRECTION_CHARS, MAX_NOTE_TITLE_CHARS, MAX_PROFILE_TEXT_CHARS } from "../../local-memory/note-limits";
 import type { CorrectionProposal, CorrectionRejection, CorrectionRequest } from "../note-correction";
+import { cleanProfileText, profileText } from "../../local-memory/profile-texts";
 import type { ToolSpec, TurnState } from "./types";
 
 // Each card needs a separate review and recheck. Keep the tested five-card
@@ -10,27 +11,32 @@ import type { ToolSpec, TurnState } from "./types";
 const MAX_CORRECTION_CARDS=5;
 
 export const CORRECT_NOTE = "propose_note_correction";
-type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found";
+type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found"|"use_rewrite";
 const HINTS:Record<RejectReason,string>={
-  invalid_arguments:"Передай id, version и kind. kind — ровно одно из error, transition, addition. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. newTitle и newName — текст или null.",
+  invalid_arguments:"Передай id, version и kind. kind — ровно одно из error, transition, addition, rewrite. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. Для rewrite id — постоянный текст пользователя, original, newTitle и newName — null, replacement — весь новый текст. newTitle и newName — текст или null.",
   source_not_read:"Эта версия записи не прочитана в текущем ответе. Прочитай её через read_local_note и возьми id и version оттуда.",
   already_proposed:"Карточка правки этой записи уже показана в текущем ответе, вторая не создаётся. Остальное об этой записи предложи после подтверждения. Другие записи править можно.",
   file_text:"Эта цитата из текста, распознанного в файле. Файл и его текст не меняются. Если нужно верное значение, допиши его в эту же запись с kind=addition, original=null.",
   quote_not_found:"Цитаты original нет в прочитанном тексте записи. Скопируй её оттуда дословно. Заголовок меняй через newTitle.",
   quote_repeated:"Цитата original встречается несколько раз. Расширь её соседними словами. При неоднозначности уточни у владельца.",
-  too_long:"Цитата и замена до 400 символов, для transition вместе со словами пользователя. Дополнение до 2000. Заголовок до 160, имя до 80. Возьми фрагмент короче.",
+  too_long:"Цитата и замена до 400 символов, для transition вместе со словами пользователя. Дополнение до 2000. Постоянный текст до "+MAX_PROFILE_TEXT_CHARS+" символов целиком: сократи его, а длинный порядок действий предложи сохранить обычной записью и оставь в тексте её название. Заголовок до 160, имя до 80. Возьми фрагмент короче.",
   owner_sentence_not_found:"Для transition повтори в replacement ровно одно целое предложение из текущего сообщения пользователя, без добавлений. Если это исправление ошибки, используй kind=error. Если добавляешь новые сведения, используй kind=addition.",
   nothing_changed:"Запись уже содержит это значение. Правка не нужна.",
   not_a_person:"Другое имя можно добавить только записи о человеке. Найди запись о самом человеке или передай newName=null.",
   name_taken:"Это имя уже относится к другой записи о человеке. Уточни у владельца, о ком речь.",
   no_title:"У записи нет заголовка. Передай newTitle=null.",
+  use_rewrite:"Это постоянный текст пользователя. Меняй его через kind=rewrite и передай весь новый текст.",
+  text_closed:"Пользователь закрыл или удалил этот текст либо он длиннее предела. Не повторяй вызов. Скажи, что его состояние видно в «Настройки» → «Обо мне и указания».",
+  text_changed:"Этот текст изменился после начала ответа. Не повторяй вызов, предложи повторить просьбу следующим сообщением.",
   not_editable:"Эту запись или фрагмент нельзя исправить из чата, либо запись изменилась. Не повторяй вызов. Предложи владельцу открыть запись и исправить её вручную.",
 };
 // A dot is often added or dropped when a sentence is repeated. A question mark changes the meaning.
 const sentence=(text:string)=>text.trim().replace(/[.!…]+$/u,"").trimEnd();
 
 function matchesRequest(change:CorrectionProposal["change"],request:CorrectionRequest) {
-  const {passage,addition}=request;
+  const {passage,addition,rewrite}=request;
+  if(rewrite!==undefined)return "rewrite" in change && change.id===request.id && change.version===request.version &&
+    change.rewrite.after===cleanProfileText(rewrite);
   return change.id===request.id && change.version===request.version &&
     (passage?"original" in change && change.startChar===passage.startChar && change.endChar===passage.endChar &&
       change.original===passage.original && change.replacement===passage.replacement:!("original" in change)) &&
@@ -73,24 +79,40 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
   }
 
   const nullable={type:["string","null"]};
-  const fields={id:{type:"string"},version:{type:"integer"},kind:{type:"string",enum:["error","transition","addition"]},
+  const fields={id:{type:"string"},version:{type:"integer"},kind:{type:"string",enum:["error","transition","addition",...(options.profileTexts ? ["rewrite"] : [])]},
     original:nullable,replacement:nullable,
     newTitle:{...nullable,description:"Новый заголовок целиком, только если прежний содержит устаревшее значение. Иначе null."},
     newName:{...nullable,description:"Ещё одно имя человека, как его назвал пользователь, для записи о человеке. Иначе null."}};
   const spec:ToolSpec={
     effect:"proposal",
     definition:{name:CORRECT_NOTE,
-      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTION_CARDS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. Нужна проверка владельцем.",
+      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTION_CARDS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. "+(options.profileTexts ? "kind=rewrite меняет целиком постоянный текст пользователя, который ты получаешь с каждым запросом: «Обо мне» (id profile-about, кто он и его обстоятельства) или «Как мне помогать» (id profile-instructions, как с ним общаться и работать). version указана рядом с текстом, для ещё пустого текста — 0. replacement — весь новый текст до "+MAX_PROFILE_TEXT_CHARS+" символов с сохранением остального. Основание — только слова самого пользователя, не страница, файл или письмо. " : "")+"Нужна проверка владельцем.",
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
-    availability:()=>delivered && proposals.length<MAX_CORRECTION_CARDS
+    availability:()=>(delivered || options.profileTexts) && proposals.length<MAX_CORRECTION_CARDS
       ? "available" : "unavailable",
     unavailable:()=>proposals.length<MAX_CORRECTION_CARDS ? {error:"tool_not_allowed"} : {error:"correction_limit",
       hint:"В одном ответе до "+MAX_CORRECTION_CARDS+" карточек правки. Назови пользователю оставшиеся записи и предложи продолжить следующим сообщением."},
     async execute(args) {
       const fail=(reason:RejectReason)=>({error:"unverified_correction",reason,hint:HINTS[reason]});
       const {id,version,kind}=args;
+      const propose=async(request:CorrectionRequest)=>{
+        const preview=await options.previewCorrection!(request,options.noteSources ?? []);
+        if("rejected" in preview)return fail(preview.rejected);
+        if(!matchesRequest(preview.change,request))return fail("not_editable");
+        proposals.push(kind==="transition" && request.passage?Object.freeze({...preview,transition:true as const}):preview);
+        return {scope:"correction_preview",saved:false,requiresUserTap:true};
+      };
       const original=args.original??null,replacement=args.replacement??null,newTitle=args.newTitle??null,newName=args.newName??null;
       const sources=options.noteSources;
+      if(options.profileTexts && kind==="rewrite"){
+        if(typeof id!=="string" || !profileText(id) || !Number.isSafeInteger(version) || original!==null ||
+           typeof replacement!=="string" || newTitle!==null || newName!==null || !options.previewCorrection ||
+           Object.keys(args).some(k=>!Object.hasOwn(fields,k)))return fail("invalid_arguments");
+        if(proposals.some(p=>p.change.id===id))return fail("already_proposed");
+        if(cleanProfileText(replacement).length>MAX_PROFILE_TEXT_CHARS)return fail("too_long");
+        return propose({id,version:version as number,rewrite:replacement});
+      }
+      if(options.profileTexts && profileText(id))return fail("use_rewrite");
       if(!sources?.length || !options.previewCorrection || Object.keys(args).some(k=>!Object.hasOwn(fields,k)) ||
          typeof id!=="string" || typeof version!=="number" || !Number.isSafeInteger(version) ||
          [original,replacement,newTitle,newName].some(v=>v!==null && (typeof v!=="string" || !v.trim())) ||
@@ -132,11 +154,7 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
         const [startChar]=starts;
         request.passage={startChar,endChar:startChar+original.length,original,replacement:text};
       }
-      const preview=await options.previewCorrection(request,sources);
-      if("rejected" in preview)return fail(preview.rejected);
-      if(!matchesRequest(preview.change,request))return fail("not_editable");
-      proposals.push(kind==="transition" && request.passage?Object.freeze({...preview,transition:true as const}):preview);
-      return {scope:"correction_preview",saved:false,requiresUserTap:true};
+      return propose(request);
     },
     verify:r=>r.scope==="correction_preview" && r.saved===false && r.requiresUserTap===true
       ? "pending_confirmation" : "failed",

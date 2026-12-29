@@ -102,6 +102,8 @@ export type DirectAgentOptions = {
   draftedPhotos?: number[];
   /** Earlier messages of this chat had photos that are no longer at hand. */
   photosGone?: boolean;
+  /** The owner's own texts for the model. They are not sources of an answer. */
+  profileTexts?: readonly import("../local-memory/profile-texts").ProfileText[];
   draftIsActive?: (id:string)=>boolean;
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
