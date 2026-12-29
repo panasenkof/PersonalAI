@@ -10,11 +10,11 @@ import { onLocalMemorySessionChange } from "../local-memory/storage";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing, nebulaTypography } from "../design/nebula/tokens";
 
-export function NoteAiEditor({ profile, draft, allowed, onApply, onClose }: {
-  profile: string; draft: NoteDraft; allowed: boolean; onApply: (draft: NoteDraft) => void; onClose: () => void;
+export function NoteAiEditor({ profile, draft, allowed, initialInstruction = "", onApply, onClose }: {
+  profile: string; draft: NoteDraft; allowed: boolean; initialInstruction?: string; onApply: (draft: NoteDraft) => void; onClose: () => void;
 }) {
   const t = useTheme(); const focused = useIsFocused();
-  const [instruction, setInstruction] = useState(""); const [result, setResult] = useState<NoteDraft | null>(null);
+  const [instruction, setInstruction] = useState(initialInstruction); const [result, setResult] = useState<NoteDraft | null>(null);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [voice, setVoice] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const request = useRef<AbortController | null>(null);
