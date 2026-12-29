@@ -439,3 +439,21 @@ export async function findAllowedDuplicateCandidates(
       candidates.length>limit||groups.some(g=>!g.complete),
     hasMoreGroups:candidates.length>limit,contentIncluded:false};
 }
+
+/** Every note of one filter in the order the list shows it, for an export.
+ * Handles only: the whole set must be known before a card names its size. */
+export async function listAllowedHandles(db:Db,options:NoteFilter):Promise<CatalogHandle[]> {
+  await checkScope(db,options);
+  const q=filters(options,false);
+  return db.getAllAsync<CatalogHandle>("SELECT e.id,e.record_version AS version "+FROM+" WHERE "+q.where+
+    (options.sortBySaved ? " ORDER BY e.created_at DESC,e.id DESC" : " ORDER BY e.updated_at DESC,e.id DESC"),q.params);
+}
+export type ExportRecord = {id:string;version:number;title:string|null;section:string;createdAt:string;payload:string;attachments:number};
+/** One note under the same access rules as the list. Undefined: closed, removed or changed. */
+export async function readAllowedRecord(db:Db,{id,version}:CatalogHandle):Promise<ExportRecord|undefined> {
+  const q=filters({},false);
+  return await db.getFirstAsync<ExportRecord>("SELECT e.id,e.record_version AS version,e.title,c.name AS section,"+
+    "e.created_at AS createdAt,e.payload_json AS payload,"+
+    "(SELECT count(*) FROM memory_attachments a WHERE a.entity_id=e.id) AS attachments "+
+    FROM+" WHERE "+q.where+" AND e.id=? AND e.record_version=?",[...q.params,id,version]) ?? undefined;
+}

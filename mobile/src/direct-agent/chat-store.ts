@@ -700,7 +700,8 @@ export class DirectChatStore {
         setup:destination && !protectedResult && currentTransfer() ? {feature:destination,rowId:answerRowId}:undefined,
         ...(staged.length ? {drafts:[...c.drafts,...staged.map(({draft})=>draft)]} : {}),
         taskState: mergeTaskReceipts({ ...(result.taskState || c.taskState || taskState), turnStatus: "answered" }, c.taskState),
-        rows: [...c.rows,
+        // A new composition replaces the earlier unsaved one.
+        rows: [...(result.exportProposal ? c.rows.map(({exportProposal:_replaced,...row})=>row) : c.rows),
           ...view.notices.map(text => ({ id: Crypto.randomUUID(), role: "info" as const, text })),
           { id: answerRowId, ...view.row, ...(intent?.inboxApprovalRowId ? {inboxTriageResult:true} : {}) },
         ],
@@ -874,6 +875,8 @@ export class DirectChatStore {
         : handler.kind==="correct_note"
           ? await handler.confirm(this.profile,
             {...proposal,sources:uncorrectedSources(row!,(proposal as CorrectionProposal).sources)},undefined,this.currentAction(c.id,row!))
+          : handler.kind==="export_notes"
+            ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
           : await handler.confirm(this.profile, proposal);
       committed=true;
       if(handler.kind==="correct_note"){

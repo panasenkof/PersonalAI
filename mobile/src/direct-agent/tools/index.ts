@@ -14,6 +14,7 @@ import { CORRECT_NOTE, correctionTool } from "./correction-tool";
 import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
 import { proposalTools } from "./proposal-tools";
+import { exportTool, EXPORT_NOTES } from "./export-tool";
 import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
 import { setupTool } from "./setup";
@@ -60,6 +61,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const edits=correctionTool(options,turn);
   const memory = memoryTools(options,turn,edits);
   const proposals = proposalTools(options,turn);
+  const exporting = exportTool(options,turn,memory);
   const conversations = conversationTools(turn);
   const inbox = inboxTriageTools(options);
   const specs: ToolSpec[] = [
@@ -86,6 +88,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ...memory.listing,
     ...memory.duplicates,
     ...proposals.duplicates,
+    ...exporting.specs,
     ...proposals.move,
     // SAME canonical chat ToolSpec registry as memory search, note drafts and moves.
     // The model never executes a section write: it only stages a card for a user tap.
@@ -154,7 +157,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return {
       draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
       corrections: edits.proposals.length,
-      otherPreview: Boolean(edits.proposals.length || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
+      otherPreview: Boolean(edits.proposals.length || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview || exporting.proposal() ||
         inbox.approval() || inbox.proposal()),
       photo: photos.state(), photoKept: Boolean(options.previousPhotos),
     };
@@ -258,7 +261,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // A coverage snapshot is valid ONLY for this model turn. Do not persist it
     // as task evidence that a later turn could mistake for a reauthorized read.
     if (outcome !== "state_updated" &&
-        canonical!==CORRECT_NOTE && !(canonical==="read_local_note" && args?.correction!=null) &&
+        canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && !(canonical==="read_local_note" && args?.correction!=null) &&
         canonical !== "get_setup_status" &&
         canonical !== "search_conversation_history" &&
         canonical !== "list_inbox_for_triage" && // private text must never be persisted to TaskState
@@ -281,7 +284,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
@@ -313,6 +316,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(memory.lastListing ? {listing:memory.lastListing} : {}),
       ...attachmentState,
       ...(edits.proposals.length ? {correctionProposals:edits.proposals} : {}),
+      ...(exporting.proposal() ? {exportProposal:exporting.proposal()} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),
