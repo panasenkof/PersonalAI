@@ -305,7 +305,7 @@ test("GAP-2: no fallback to another list, guessed position, stale version or old
 });
 
 test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric result or source report",async()=>{
-  for(const kind of ["gap","invented","value","extra","stale","missing"]){
+  for(const kind of ["gap","invented","value","stale","missing"]){
     const ref={id:"price",version:2},content="105 ₽";
     const read=jest.fn().mockResolvedValue({...ref,title:"Счёт",revision:2,content,offset:0,totalChars:content.length,
       hasMore:false,evidence:{recordId:ref.id,recordVersion:2,startChar:0,endChar:content.length,coverage:"complete"}});
@@ -317,7 +317,7 @@ test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric res
     const value={at:kind==="gap"?"N1:1-5":kind==="invented"?"N2:0-5":"N1:0-5",role:"add",target:null,
       ...(kind==="value"?{amount:999}:{})};
     if(kind==="stale")verifyNotes.mockResolvedValueOnce(undefined).mockRejectedValue(new Error("revoked"));
-    const result=await cat.run("read_local_note",{totals:kind==="missing"?[]:[value],...(kind==="extra"?ref:{})});
+    const result=await cat.run("read_local_note",{totals:kind==="missing"?[]:[value]});
     expect(result).toHaveProperty("error");
     if(kind!=="stale"){
       expect(result).toMatchObject({error:"invalid_quantity_selection",reason:expect.stringMatching(/\S/),
@@ -330,6 +330,13 @@ test("GAP-4: incomplete, forged or stale calculations cannot leave a numeric res
     expect(cat.finish().articleReadReport).toBeUndefined();
     expect(cat.memory()).toEqual([]);
   }
+});
+
+test("a calculation is not lost when the model repeats the reading fields in the same call",async()=>{
+  const cat=await readExamples(["Спальник 4300 ₽"]);
+  expect(await cat.run("read_local_note",{id:"0",version:1,offset:0,budget:6000,totals:[{at:"N1:9-15",role:"add",target:null}]}))
+    .toMatchObject({scope:"checked_note_quantities"});
+  expect(cat.finalReply("")).toContain("4 300 ₽");
 });
 
 test("GAP-4: extraction with unknown total and partial reading never implies an original was fully read",async()=>{

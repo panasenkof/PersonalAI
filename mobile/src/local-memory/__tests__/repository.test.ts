@@ -2151,13 +2151,22 @@ test("literal identifiers survive lexical cutoffs and vector fusion, hints canno
 test("equivalent FTS steps reuse one query, retain both weights and never cache across calls",async()=>{
   const db=new FakeSqlite(),repo=new SqliteMemoryRepository(db as never);
   const c=await repo.createCollection({name:"Сад",slug:"garden",sensitivity:"standard"});
-  const note=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Участок",payload:{body:"Клён"}});
+  const note=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Участок",payload:{body:"Acer"}});
   const reads=jest.spyOn(db,"getAllAsync");
-  const search=()=>repo.searchMemory("Клён",{collectionIds:[c.id]});
-  expect(await search()).toMatchObject([{entity:{id:note.id},score:6,chunk:"Клён"}]);
+  const search=()=>repo.searchMemory("Acer",{collectionIds:[c.id]});
+  expect(await search()).toMatchObject([{entity:{id:note.id},score:6,chunk:"Acer"}]);
   expect(reads.mock.calls.filter(([sql])=>sql.includes("MATCH ?"))).toHaveLength(1);
   await repo.setEntityStatus(note.id,note.record_version,"archived");
   expect(await search()).toEqual([]);
+});
+
+test.each([["поход","Чек для похода"],["ремонт","Сколько ушло после ремонта"],["Олег","Дрель отдал Олегу"],["похода","Собираюсь в поход"]])(
+  "a noun without an ending finds its other forms: %s",async(query,body)=>{
+  const repo=new SqliteMemoryRepository(new FakeSqlite() as never);
+  const c=await repo.createCollection({name:"Заметки",slug:"notes",sensitivity:"standard"});
+  const note=await repo.createEntity({collection_id:c.id,domain:"notes",title:"Запись",payload:{body}});
+  await repo.createEntity({collection_id:c.id,domain:"notes",title:"Другое",payload:{body:"Полил цветы"}});
+  expect((await repo.searchMemory(query,{collectionIds:[c.id]})).map(hit=>hit.entity.id)).toEqual([note.id]);
 });
 
 test("an interrupted purge rolls back the batch including the text index", async () => {

@@ -69,7 +69,7 @@ export const FACT_TOOL_PARAMETERS = {
       kind: { type: "string", enum: PROPOSABLE_KINDS, description: "fact — факт о пользователе; person — запись о человеке; event — событие или дата; preference — что нравится или как отвечать; note — остальное" },
       person: { type: ["string", "null"], description: "Имя человека, о котором факт, если он не о самом пользователе; иначе null. Если этот человек уже записан в памяти под другим именем, передай имя из памяти" },
       personAlias: { type: ["string", "null"], description: "Как человека назвали в разговоре, если в памяти он записан иначе: person — «Александр», personAlias — «Санёк». Решай по памяти и разговору. Иначе null" },
-      private: { type: "boolean", description: "true — личная запись: ИИ не будет её находить, её файлы читает только телефон. Реши сам по содержанию и словам пользователя. Перед сохранением он видит отметку и может её изменить" },
+      private: { type: "boolean", description: "true — личная запись: ты больше не найдёшь и не прочитаешь её, даже когда пользователь о ней спросит, её файлы читает только телефон. Реши сам: true, если пользователь просит скрыть запись или раскрытие её содержания может ему навредить, иначе false. Перед сохранением он видит отметку и может её изменить" },
       date: { type: ["string", "null"], description: "Дата события в виде ГГГГ-ММ-ДД, если она есть; иначе null" },
   },
   required: ["title", "body", "copyFrom", "copyTo", "kind", "person", "personAlias", "date", "private"], additionalProperties: false,
