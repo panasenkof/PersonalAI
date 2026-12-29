@@ -218,7 +218,7 @@ test("showcase",async()=>{
     }
     const after=await notes();
     for(const note of after)await pendingAttachmentText("guest",note.id)?.done;
-    if(turn.added!==undefined && after.length-before.length!==turn.added)issues.push("new_notes:"+(after.length-before.length));
+    if(turn.added!==undefined && after.length-before.length!==(drafts.length || !turn.orAddition?turn.added:0))issues.push("new_notes:"+(after.length-before.length));
     const changed=after.filter((n:any)=>!before.some((b:any)=>b.id===n.id && b.text===n.text)).map((n:any)=>n.text).join("\n");
     for(const value of turn.saved??[])if(!new RegExp(value).test(changed))issues.push("not_saved:"+value);
     for(const value of turn.match??[])if(!new RegExp(value).test(answer))issues.push("not_in_answer:"+value);
