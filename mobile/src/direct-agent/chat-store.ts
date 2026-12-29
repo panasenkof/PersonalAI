@@ -57,7 +57,9 @@ type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {k
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
-  transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null };
+  transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null;
+  /** The last history save failed: only then is there something to save again. */
+  historyUnsaved?: boolean };
 /** A blank composer is not a conversation. Unsent work is user content. */
 export function hasConversationContent(chat: SavedConversation): boolean {
   return Boolean(chat.rows.length || chat.drafts.length || chat.attachments?.length || chat.question.trim() || chat.context?.pinned);
@@ -242,7 +244,7 @@ export class DirectChatStore {
     });
     this.writes = work;
     void work.catch(() => {
-      this.publish({ error: "Не удалось сохранить историю. Диалог остаётся открыт; повторите сохранение." });
+      this.publish({ historyUnsaved: true, error: "Не удалось сохранить историю. Диалог остаётся открыт; повторите сохранение." });
     });
     return work;
   }
@@ -386,8 +388,9 @@ export class DirectChatStore {
       const current = this.snapshot.conversations.find(c => c.id === id);
       if (current && (this.dirtyChat===id || hasConversationContent(current))) await this.persist(current);
     }
-    if (scope === "all") this.publish({ error: "" });
+    if (scope === "all") this.publish({ error: "", historyUnsaved: false });
   }
+  dismissError() { this.publish({ error: "" }); }
   async remove(id: string) {
     const conversation = this.snapshot.conversations.find(c => c.id === id);
     if (!conversation || conversation.busy || conversation.savingDraft || conversation.deleting) return;
@@ -876,7 +879,7 @@ export class DirectChatStore {
           ? await handler.confirm(this.profile,
             {...proposal,sources:uncorrectedSources(row!,(proposal as CorrectionProposal).sources)},undefined,this.currentAction(c.id,row!))
           : handler.kind==="export_notes"
-            ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
+            ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!,true))
           : await handler.confirm(this.profile, proposal);
       committed=true;
       if(handler.kind==="correct_note"){
@@ -931,11 +934,13 @@ export class DirectChatStore {
     }
   }
 
-  private currentAction(chatId:string,row:LiveConversation["rows"][number]){
-    const epoch=this.transferEpoch;
+  /** `systemWindow`: the action itself opens an Android window, which sends the
+   * app to the background. Leaving the app does not end it, a lock does. */
+  private currentAction(chatId:string,row:LiveConversation["rows"][number],systemWindow=false){
+    const epoch=this.transferEpoch,locks=this.locks;
     return ()=>{
       const chat=this.snapshot.conversations.find(c=>c.id===chatId);
-      return !this.disposed && epoch===this.transferEpoch && this.snapshot.activeId===chatId &&
+      return !this.disposed && (systemWindow ? locks===this.locks : epoch===this.transferEpoch) && this.snapshot.activeId===chatId &&
         !!chat && !chat.deleting && chat.movingRowId===row.id && chat.rows.includes(row);
     };
   }

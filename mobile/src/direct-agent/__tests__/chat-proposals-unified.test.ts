@@ -195,6 +195,10 @@ test("a new file card replaces the unsaved one, a failed save keeps the card, a 
   (saveExport as jest.Mock).mockRejectedValueOnce(new Error("Место не выбрано. Файл не создан."));
   await store.confirmProposal(cards[0].id);
   expect(store.getSnapshot().error).toBe("Место не выбрано. Файл не создан.");
+  // The history is safe, so saving it again is not offered; the message can be closed.
+  expect(store.getSnapshot().historyUnsaved).toBeFalsy();
+  store.dismissError();
+  expect(store.getSnapshot().error).toBe("");
   expect(find(store, cards[0].id)?.exportProposal).toBe(second);
   let live = false;
   (saveExport as jest.Mock).mockImplementationOnce(async (_p, _card, active) => { live = active(); return { exported: 1 }; });
