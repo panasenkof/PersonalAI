@@ -717,21 +717,18 @@ test("A shared event year alone does not disclose the body of an unrelated note"
   }finally{f.sql.close();}
 });
 
-test("A contact-filtered fragment or unsupported calendar day carries no event day",async()=>{
+test("An unsupported calendar day carries no event day",async()=>{
   const f=fixture();
   try{
     const id=await saveApprovedNote("dialogue-fixture",
       {title:"Метеостанция",body:"Метеостанция работает. Почта station@example.org.",date:"2025-11-07"},f.repo);
     const unsupported=await saveApprovedNote("dialogue-fixture",
       {title:"Метеостанция",body:"Метеостанция открыта.",date:"0999-12-31"},f.repo);
-    const fragment=await f.read(id,1,0,500);
-    expect(fragment.content).toContain("работает");
-    expect(fragment.content).not.toContain("@");
-    expect(fragment).not.toHaveProperty("noteEventDate");
+    expect(await f.read(id,1,0,500)).toMatchObject({noteEventDate:"2025-11-07",content:expect.stringContaining("station@example.org")});
     expect(await f.read(unsupported,1,0,500)).not.toHaveProperty("noteEventDate");
     const hits=await f.lookup("Метеостанция");
     expect(hits).toHaveLength(2);
-    for(const hit of hits)expect(hit).not.toHaveProperty("noteEventDate");
+    expect(hits.find(hit=>hit.id===unsupported)).not.toHaveProperty("noteEventDate");
   }finally{f.sql.close();}
 });
 
@@ -791,7 +788,7 @@ test("X006: the model reads earlier texts of an edited note through read_local_n
     await edit(1,{body:"Рабочий номер 772006."});
     await edit(2,{title:"Ирис, доставка"});
     await edit(3,{body:"Рабочий номер 773300."});
-    const readVersions=jest.fn((id:string,version:number,budget:number)=>readApprovedVersions(f.repo,id,version,prompt,budget));
+    const readVersions=jest.fn((id:string,version:number,budget:number)=>readApprovedVersions(f.repo,id,version,budget));
     const args={id,version:4,versions:true,additional:null,periodFrom:null,periodBefore:null,offset:null,budget:null};
     const last=(payload:any)=>JSON.parse(payload.messages.filter((m:any)=>m.role==="tool").at(-1).content);
     const {answer}=await f.run(prompt,[
@@ -814,7 +811,7 @@ test("X006: the model reads earlier texts of an edited note through read_local_n
   }finally{f.sql.close();}
 });
 
-test("X006: an earlier text keeps the access and contact limits of its own time",async()=>{
+test("X006: an earlier text keeps the access limits of its own time",async()=>{
   const f=fixture();
   try{
     const closed=await f.repo.createCollection({name:"Личное",slug:"private",sensitivity:"sensitive"});
@@ -825,22 +822,22 @@ test("X006: an earlier text keeps the access and contact limits of its own time"
     await edit(1,"Тайный шифр 4471.",closed.id);
     await edit(2,"Склад на западе. Телефон +7 912 345-67-89.",standard,"open");
     await edit(3,"Склад на севере.");
-    const page=await readApprovedVersions(f.repo,id,4,"Где был склад?",6000);
+    const page=await readApprovedVersions(f.repo,id,4,6000);
     expect(page.partial).toBe(true);
-    expect(page.entries.map(e=>[e.version,e.content])).toEqual([[3,"Склад на западе."],[1,"Склад на юге."]]);
-    expect(JSON.stringify(page)).not.toMatch(/4471|345-67/);
-    await expect(readApprovedVersions(f.repo,id,3,"",6000)).rejects.toThrow("memory_read_not_available");
+    expect(page.entries.map(e=>[e.version,e.content])).toEqual([[3,"Склад на западе. Телефон +7 912 345-67-89."],[1,"Склад на юге."]]);
+    expect(JSON.stringify(page)).not.toContain("4471");
+    await expect(readApprovedVersions(f.repo,id,3,6000)).rejects.toThrow("memory_read_not_available");
     // A long text shows the changed place, a small budget is reported as a gap.
     const long="я".repeat(9000);
     await edit(4,long+" старое");
     await edit(5,long+" новое");
-    const [first]=(await readApprovedVersions(f.repo,id,6,"",6000)).entries;
+    const [first]=(await readApprovedVersions(f.repo,id,6,6000)).entries;
     expect(first).toMatchObject({version:5,excerptOnly:true,content:expect.stringContaining("старое")});
-    const small=await readApprovedVersions(f.repo,id,6,"",20);
+    const small=await readApprovedVersions(f.repo,id,6,20);
     expect(small).toMatchObject({partial:true,entries:[{version:4}]});
     // Archiving writes the journal in the stored-row shape and changes no text.
     await f.repo.changeNotes("archive",[{id,record_version:6}]);
     await f.repo.changeNotes("unarchive",[{id,record_version:7}]);
-    expect((await readApprovedVersions(f.repo,id,8,"",6000)).entries[0].version).toBe(5);
+    expect((await readApprovedVersions(f.repo,id,8,6000)).entries[0].version).toBe(5);
   }finally{f.sql.close();}
 });

@@ -1,4 +1,4 @@
-import { checkedTotals,expandQuantityRanges,operationMark,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
+import { checkedTotals,expandQuantityRanges,operationCode,quantityEvidence,subtotal,subtotalPrefix,totalsField,type Quantity } from "../verified-quantities";
 import { extractionSummary, type NoteReadOrigin } from "../article-read-coverage";
 import { ARTICLE_CITATION_RE, resolveArticleCitation, shownNoteItems } from "../article-citations";
 import type { correctionTool } from "./correction-tool";
@@ -6,7 +6,6 @@ import type { DirectAgentOptions } from "../engine";
 import { parseListing, type ChatListing } from "../conversations";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
-import { matchingSnippets } from "../../local-memory/query";
 import { inEventOrder, usedNotes } from "../context";
 import { EXCERPT_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
@@ -16,6 +15,7 @@ import { checkedPage, queryParameters, text } from "./helpers";
 const READ_CHARS=6000, GROUP_NOTES=5, GROUP_MIN=100, GROUP_MAX=2200;
 const GROUP_LIMITS="offset=0, budget "+GROUP_MIN+"–"+GROUP_MAX+" на запись и до "+READ_CHARS+" суммарно";
 const GROUP_READ_HINT="Группа — до "+GROUP_NOTES+" записей в additional, "+GROUP_LIMITS+".";
+const NOT_IN_TEXT_HINT="notInText — номера и годы из запроса, которых в тексте записи нет. Такая запись близка по другим словам и сама по себе не подтверждает ответ об этом номере или годе.";
 const optionalText={type:["string","null"]};
 const filterFields={
   query:optionalText,collectionId:optionalText,
@@ -113,11 +113,11 @@ function noteFilter(args:Record<string,unknown>,windows:SavedWindows,paged=false
 // Keep only labels for explicit, single-day references across pages. No
 // passage is retained or dropped. A duplicated code is not an event identity.
 type DateReview={
-  groups:Map<string,{original:string[];copies:string[]}>;
-  progress:{inWindowRecords:number;unresolvedRecords:number;possibleCopies:string[][]};
+  groups:Map<string,string[]>;
+  progress:{inWindowRecords:number;unresolvedRecords:number;sameCode:string[][]};
 };
 function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateReview {
-  const groups=prior?.groups??new Map<string,{original:string[];copies:string[]}>();
+  const groups=prior?.groups??new Map<string,string[]>();
   let inWindowRecords=prior?.progress.inWindowRecords??0;
   let unresolvedRecords=prior?.progress.unresolvedRecords??0;
   for(const row of entries){
@@ -130,16 +130,13 @@ function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateRev
     }
     if(matches.length!==1 || dates.mentions.length!==1 || typeof row.content!=="string" ||
        typeof row.linkAs!=="string" || (row.origin as NoteReadOrigin|undefined)?.textRanges)continue;
-    const mark=operationMark(row.content);
-    if(!mark)continue;
-    const key=matches[0].day+"/"+mark.operation;
-    const group=groups.get(key)??{original:[],copies:[]};
-    group[mark.copy?"copies":"original"].push(row.linkAs);
-    groups.set(key,group);
+    const code=operationCode(row.content);
+    if(!code)continue;
+    const key=matches[0].day+"/"+code;
+    groups.set(key,[...groups.get(key)??[],row.linkAs]);
   }
-  const possibleCopies=[...groups.values()].flatMap(g=>g.original.length===1 && g.copies.length?
-    [[...g.original,...g.copies]]:[]);
-  return {groups,progress:{inWindowRecords,unresolvedRecords,possibleCopies}};
+  const sameCode=[...groups.values()].filter(g=>g.length>1);
+  return {groups,progress:{inWindowRecords,unresolvedRecords,sameCode}};
 }
 
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
@@ -170,7 +167,7 @@ export function memoryTools(
       if(values.has(at) && values.get(at)!.literal!==q.literal)
         incompleteValues=true;
       else values.set(at,q);
-      return {at,literal:q.literal};
+      return {at,literal:q.literal,...(q.operation?{operation:q.operation}:{})};
     });
     edits.remember(id,version,Number(passage.offset??0),passage.content,origin);
     return {citeAs,...(quantities.length?{quantities,limited:incompleteValues}:{}),
@@ -358,7 +355,7 @@ export function memoryTools(
         options.status?.("Поиск в памяти телефона");
         const matches = await options.lookup(query);
         if (!Array.isArray(matches) || matches.some(n => !n || typeof n.id !== "string" || typeof n.body !== "string")) return { error: "invalid_memory_result" };
-        const found=matchingSnippets(options.prompt,matches,query);
+        const found=matches;
         found.forEach(turn.trackNote);
         const labels=usedNotes(found,"assistant").map(rememberSource);
         found.forEach(admitNoteHandle);
@@ -371,8 +368,9 @@ export function memoryTools(
         // This is a hint, never a capability. verifiedNoteRead still checks the source.
         const one=found.length===1 && options.read ? found[0] : undefined;
         const limited=matches.length>=SEARCH_PAGE_SIZE && !!options.list;
+        const hints=[...(limited?[SEARCH_LIMIT_HINT]:[]),...(found.some(n=>n.notInText)?[NOT_IN_TEXT_HINT]:[])];
         return { notes: inEventOrder(found.map((n,i)=>({...n,linkAs:labels[i]}))),
-          ...(limited?{limitReached:true}:{}), ...(limited?{hint:SEARCH_LIMIT_HINT}:{}), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
+          ...(limited?{limitReached:true}:{}), ...(hints.length?{hint:hints.join(" ")}:{}), ...(one && one.version && turn.noteHandles.get(one.id)===one.version
           ? {read_local_note:{id:one.id,version:one.version,offset:0,budget:null,additional:null,periodFrom:null,periodBefore:null,
               ...(readVersions?{versions:null}:{}),
               ...(report?{shown:null}:{}),...(canTotal()?{totals:null}:{})}}
@@ -563,7 +561,7 @@ export function memoryTools(
         const {entries,...counts}=overview;
         pageReviews.set(filter,{records,complete:!page.hasMore && page.metadataCoverage==="complete_for_filter"});
         return {...page,contentIncluded:true,review:{...counts,...summary?.progress,scope:review?"date_mentions_only":"note_text",
-          hint:"Счётчики дат накопительные. Пары с тем же кодом, датой и пометкой копии — подсказки, сохрани оба источника. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
+          hint:"Счётчики дат накопительные. sameCode — записи с одним кодом и датой. Это может быть копия, поправка или отдельное событие, реши по тексту и сохрани источники. Проверь смысл даты и дубли. Без даты или при пропуске укажи неопределённость. Перечень совпадений не доказывает охват темы."},
           records:entries.map(row=>{
             const {id,version,content,status,linkAs,calendar,origin,nextOffset,title,
               noteCreatedAt,versionRecordedAt,noteEventDate}=row;

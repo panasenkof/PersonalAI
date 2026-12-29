@@ -52,6 +52,8 @@ export type VerifiedOriginalLocator = {
   metadataOnly: true; originalTime: null; originalPage: null;
 };
 export type MemoryHit = { entity: EntityRecord; chunk: string; score: number;
+  /** Numbers and years of the query that the saved text does not contain. */
+  missing?: string[];
   /** Only the confirmed relationship→participant branch provides locators. */
   originals?: VerifiedOriginalLocator[];
   /** Only verified relation→participant results carry a proof; plain FTS never does. */

@@ -20,7 +20,8 @@ const INSTRUCTIONS = `Ты исправляешь расшифровку дик�
 Если слово или намерение неоднозначно, оставь исходный вариант. Если исправлять
 нечего, верни исходный текст. Не сокращай и не обрезай текст.`;
 
-/** These checks catch some dangerous edits; they cannot prove semantic equality. */
+/** Only the form and the digits are checked. The meaning is the model's job;
+ * the owner sees the text before sending and can bring the original back. */
 export function parseNormalizedDraft(answer: string, original: string): string {
   let data: unknown;
   try { data = JSON.parse(answer.trim().replace(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i, "$1")); }
@@ -31,11 +32,8 @@ export function parseNormalizedDraft(answer: string, original: string): string {
     throw new Error("Модель вернула пустой или слишком длинный текст. Исходный текст сохранён.");
   }
   const numbers = (value: string) => value.match(/\d+(?:[.,:/-]\d+)*/g) || [];
-  const negatives = (value: string) => (value.toLowerCase().match(/[а-яё]+|[a-z]+/g) || [])
-    .filter(word => ["не", "ни", "нельзя", "без", "not", "no", "never", "without"].includes(word)).sort();
-  if (JSON.stringify(numbers(text)) !== JSON.stringify(numbers(original)) ||
-      JSON.stringify(negatives(text)) !== JSON.stringify(negatives(original))) {
-    throw new Error("Модель изменила числа или отрицания. Исходный текст сохранён; проверьте его вручную.");
+  if (JSON.stringify(numbers(text)) !== JSON.stringify(numbers(original))) {
+    throw new Error("Модель изменила числа. Исходный текст сохранён; проверьте его вручную.");
   }
   return text;
 }

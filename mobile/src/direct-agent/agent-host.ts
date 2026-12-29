@@ -110,7 +110,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     contextClassificationEnabled: maxRequests >= 2,
     diagnostic: trace,
     lookup: query => checkedRead(async()=>{
-      const notes=await searchApprovedNotes(profile, query,undefined,undefined,prompt);
+      const notes=await searchApprovedNotes(profile, query);
       if (!input.requestSavedPhotos || !notes.length) return notes;
       // Losing the photo hint must not lose the notes. checkedRead rechecks the session.
       const counts=await savedPhotoCounts(profile,[...new Set(notes.map(n=>n.id))]).catch(()=>new Map<string,number>());
@@ -150,9 +150,9 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         throw new Error("application_locked");
       return found;
     },
-    read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget,undefined,prompt)),
+    read: (id, version, offset, budget) => checkedRead(()=>readApprovedNote(profile,id,version,offset,budget)),
     readVersions: (id,version,budget) => catalogRead(db=>
-      readApprovedVersions(new SqliteMemoryRepository(db),id,version,prompt,budget)),
+      readApprovedVersions(new SqliteMemoryRepository(db),id,version,budget)),
     searchSources: (query, limit, offset) => checkedRead(()=>searchLocalApprovedSourceSegments(profile,query,limit,offset)),
     listSources: (id, version, limit) => checkedRead(()=>listLocalApprovedSourceSegments(profile,id,version,limit)),
     readSource: (id, version, attachmentId, extractionId, segmentId, offset, budget) =>

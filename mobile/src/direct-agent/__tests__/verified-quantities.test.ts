@@ -41,7 +41,7 @@ test("GAP-4: unsupported, ambiguous and truncated values do not become smaller v
 test("GAP-4: sums use issued references, never proposed amounts, repeated handles or incompatible corrections",()=>{
   const keys=["N1:0-5","N2:0-5","N3:0-5","N4:0-5","N5:0-5"];
   const values=new Map(keys.map((k,i)=>[k,read(["А1 100 ₽","Копия А1 100 ₽","Б2 100 ₽",
-    "Б2 130 ₽ вместо 100 ₽","120 €"][i])[0]]));
+    "Б2 130 ₽ после поправки","120 €"][i])[0]]));
   const rows=keys.map((at,i)=>({at,role:["add","copy","superseded","add","uncertain"][i],
     target:i===1?keys[0]:i===2?keys[3]:null}));
   const text=checkedTotals(rows,values);
@@ -71,21 +71,32 @@ test("equal amounts never authorize loss of a second transaction",()=>{
     return checkedTotals(rows,new Map([["A",read(a)[0]],["B",read(b)[0]]]));
   }
   expect(compare("TX-8 40 €","Копия TX-8 40 €")).toContain("40 €");
-  for(const other of ["TX-9 40 €","Не копия TX-8 40 €","Копия TX-9 40 €","TX-8 40 €","Копия 40 €","Копия TX-8 TX-9 40 €"])
+  // The app checks the shared code and the amounts, not the words around them.
+  expect(compare("TX-8 40 €","Дубль чека TX-8 40 €")).toContain("копия [[B]]");
+  for(const other of ["TX-9 40 €","Копия TX-9 40 €","Копия 40 €","Копия TX-8 TX-9 40 €","Копия TX-8 41 €"])
     expect(compare("TX-8 40 €",other)).toBeUndefined();
   expect(compare("100 ₽","100 ₽")).toBeUndefined();
-  expect(compare("Т1 90 ₽","Т1 100 ₽","superseded")).toBeUndefined();
-  expect(compare("Т1 90 ₽ вместо 50 ₽","Т1 100 ₽","superseded")).toBeUndefined();
-  expect(compare("Т1 90 ₽ вместо 100 ₽","Т1 100 ₽","superseded")).toContain("90 ₽");
+  expect(compare("Т1 90 ₽","Т1 100 ₽","superseded")).toContain("до поправки 100 ₽ [[B]]");
+  expect(compare("Т1 90 ₽","Т1 90 ₽","superseded")).toBeUndefined();
+  expect(compare("Т1 90 ₽","Т2 100 ₽","superseded")).toBeUndefined();
   const content="Копия ZX2 55 €";
   const values=quantityEvidence({content,offset:0,hasMore:false,origin:{kind:"mixed",
     textRanges:[{startChar:content.indexOf("55"),endChar:content.length}]}});
   expect(values[0].operation).toBeUndefined();
 });
 
-test("a previous value cannot be counted a second time after an explicit correction",()=>{
-  const values=new Map([["old",read("М8 700 ₽")[0]],["new",read("М8 720 ₽ вместо 700 ₽")[0]]]);
-  expect(checkedTotals([...values.keys()].map(at=>({at,role:"add",target:null})),values)).toBeUndefined();
+test("a correction in the same record needs no code, and a code counted twice is shown to the person",()=>{
+  const body="Аренда 720 ₽ вместо 700 ₽";
+  const [now,before]=read(body),at=(q:{startChar:number;endChar:number})=>"N1:"+q.startChar+"-"+q.endChar;
+  const values=new Map([[at(now),now],[at(before),before]]);
+  expect(checkedTotals([{at:at(now),role:"add",target:null},{at:at(before),role:"superseded",target:at(now)}],values))
+    .toContain("720 ₽ [["+at(now)+"]] (до поправки 700 ₽ [["+at(before)+"]])");
+  // Two payments of one order are legal. The shared code stays visible.
+  const parts=new Map([["N1:0-5",read("М8 700 ₽")[0]],["N2:0-5",read("М8 720 ₽")[0]],["N3:0-5",read("К1 10 ₽")[0]]]);
+  const text=checkedTotals([...parts.keys()].map(at=>({at,role:"add",target:null})),parts)!;
+  expect(text).toContain("1 430 ₽");
+  expect(text.match(/\(код М8\)/g)).toHaveLength(2);
+  expect(text).not.toContain("код К1");
 });
 
 test("ranges are shorthand for complete, single-value notes and never authorize extra operands",()=>{
@@ -104,7 +115,8 @@ test("ranges are shorthand for complete, single-value notes and never authorize 
   }
   expect(expandQuantityRanges([add("N1-N60")],values,i=>i!==60)).toBeUndefined();
   values.set(keys(60),read("Отменено 100 ₽")[0]);
-  expect(checkedTotals(all,values)).toBeUndefined();
+  expect(checkedTotals(expandQuantityRanges([add("N1-N59"),{...add("N60"),role:"cancelled"}],values,()=>true),values))
+    .toMatch(/5 900 ₽[^]*В расчёт не вошли 100 ₽ \[\[N60:0-5\]\] \(отменено\)/);
   values.set("N60:9-14",read("500 ₽")[0]);
   expect(expandQuantityRanges([add("N1-N60")],values,()=>true)).toBeUndefined();
 });

@@ -1,4 +1,4 @@
-import { contentHash, matchingSnippets, searchIdentifiers } from "../query";
+import { contentHash, searchIdentifiers, searchYears } from "../query";
 import { chunkText, defaultKind, normalizeAlias } from "../search-index";
 import { fleetingStem, foldText, ftsPhrase, searchSteps, wordStem } from "../query";
 
@@ -30,7 +30,10 @@ test("search steps: the phrase, words without helper words, then stems; a questi
   expect(steps[0]).toEqual({ term: "Сколько лет моей машине?", prefix: false, weight: 4 });
   expect(steps.filter(s => s.weight === 2).map(s => s.term)).toEqual(["машине"]);
   expect(steps.filter(s => s.prefix).map(s => s.term)).toEqual(["машин"]);
-  expect(searchSteps("Что ты знаешь обо мне?")).toEqual([{ term: "", prefix: false, weight: 1 }]);
+  // No list of such questions: any query without a meaningful word ends with the latest records.
+  for (const query of ["Что ты знаешь обо мне?", "кто я", "Расскажи про меня"])
+    expect(searchSteps(query)).toEqual([{ term: query, prefix: false, weight: 4 }, { term: "", prefix: false, weight: 1 }]);
+  expect(searchSteps("машина").some(s => !s.term)).toBe(false);
   expect(searchSteps("a")).toEqual([]);
 });
 
@@ -63,12 +66,7 @@ test("a three-letter stem is searched only among index words and names", () => {
   expect(ftsPhrase("шеф", true, "terms")).toBe('{terms aliases} : "шеф"*');
 });
 
-test("conditional missing source is not a negative fact; declension probes stay bounded",()=>{
-  const {requiredSearchEvidence}=require("../query");
-  const q="Открой статью о мультиметре. Если полный текст не сохранился, скажи об этом.";
-  expect(requiredSearchEvidence(q)).toEqual([]);
-  expect(requiredSearchEvidence("Если в 2024 записи нет, проверь 2025.")).toEqual(["2025"]);
-  expect(requiredSearchEvidence("Кто не любит кофе в 2025 году?")).toEqual(["не любит","2025"]);
+test("declension probes stay bounded",()=>{
   expect(searchSteps("мультиметр статья")).toContainEqual({
     term:"мультиметр",prefix:true,weight:4,
   });
@@ -87,22 +85,16 @@ test("vectors: cosine, BLOB round trip and rank fusion", () => {
 });
 
 
-test("negation and exact year require literal source evidence, rather than an unrelated positive hit", () => {
-  const { requiredSearchEvidence } = require("../query");
-  expect(requiredSearchEvidence("Кто не любит кофе в 2025 году?")).toEqual(["не любит", "2025"]);
+test("numbers and years are read by form only, a negation is a phrase to rank by", () => {
+  expect(searchYears("Кто не любит кофе в 2025 году?")).toEqual(["2025"]);
   expect(searchSteps("Кто не любит кофе в 2025 году?")).toContainEqual({
     term: "не любит", prefix: false, weight: 6, column:"source",
   });
-  expect(requiredSearchEvidence("Событие в 2024, а не 2025?")).toEqual(["2024"]);
-  expect(requiredSearchEvidence("Что не стоит готовить мне на ужин?")).toEqual([]);
-});
-
-test("source constraints preserve comparisons without turning dates, units or uncertainty into identifiers",()=>{
-  const snippets=[{title:"",body:"PV-2025 и PV-005, разные партии"}, {title:"PV-05",body:"2024"}];
-  expect(matchingSnippets("PV‑005, а не PV-05",snippets)).toEqual(snippets.slice(0,1));
-  expect(matchingSnippets("Вроде PV-005 с опечаткой",snippets)).toEqual(snippets);
-  expect(searchIdentifiers("В декабре 2024 было 35кг. Если не найдёшь AB-77, скажи.")).toEqual([]);
-  expect(matchingSnippets("сравни PV-2025 и PV-05",snippets)).toEqual(snippets);
+  expect(searchYears("Событие в 2024-2025, телефон 12024")).toEqual(["2024","2025"]);
+  expect(searchIdentifiers("В декабре 2024 было 35кг.")).toEqual([]);
+  // «Вроде», «если» and «не» do not switch the search. The model writes the query.
+  for (const query of ["PV‑005", "Вроде PV-005 с опечаткой", "Если не найдёшь PV-005, скажи", "не PV-005"])
+    expect(searchIdentifiers(query)).toEqual(["pv-005"]);
 });
 
 test("a fleeting vowel gives one key and searches both forms",()=>{

@@ -596,7 +596,7 @@ test("attachment metadata is searchable on create and append only after atomic c
 });
 
 
-test("search requiring negation and year does not return affirmative or wrong-year records", async () => {
+test("an exact year narrows the search, a negation only ranks first and the model reads both", async () => {
   const repo = new SqliteMemoryRepository(new FakeSqlite() as never);
   const col = await repo.createCollection({ name: "Факты", slug: "notes", sensitivity: "standard" });
   const positive = await repo.createEntity({ collection_id: col.id, domain: "notes",
@@ -606,10 +606,12 @@ test("search requiring negation and year does not return affirmative or wrong-ye
   const old = await repo.createEntity({ collection_id: col.id, domain: "notes",
     title: "Про кофе", payload: { body: "Не любит кофе в 2024 году" } });
   const found = await repo.searchMemory("Кто не любит кофе в 2025?");
-  expect(found.map(h => h.entity.id)).toContain(negative.id);
-  expect(found.map(h => h.entity.id)).not.toContain(positive.id);
-  expect(found.map(h => h.entity.id)).not.toContain(old.id);
-  expect(await repo.searchMemory("Кто не любит кофе в 2023?")).toEqual([]);
+  expect(found.map(h => h.entity.id)).toEqual([negative.id, positive.id]);
+  expect(found.every(h => !h.missing)).toBe(true);
+  // No record has the year: near ones come with that fact, not as an answer.
+  const near = await repo.searchMemory("Кто не любит кофе в 2023?");
+  expect(near.map(h => h.entity.id).sort()).toEqual([negative.id, positive.id, old.id].sort());
+  expect(near.every(h => h.missing?.join() === "2023")).toBe(true);
 });
 
 test("vector queue and progress page in SQL without materializing the full corpus", async () => {
@@ -2137,9 +2139,13 @@ test("literal identifiers survive lexical cutoffs and vector fusion, hints canno
   const hits=await find("Какой диаметр у ЖР-0042?");
   expect(hits.map(h=>h.entity.id)).toEqual([target.id]);
   expect(hits[0].chunk).toContain("31 мм");
-  expect(await find("Диаметр ЖР-0043")).toEqual([]);
-  expect(await find("Какая партия не поступила в 2030?")).toEqual([]);
-  expect((await find("Сравни ЖР-042 и ЖР-0042")).map(h=>h.entity.id).sort()).toEqual([target.id,sample.id].sort());
+  for(const [query,literal] of [["Диаметр ЖР-0043","жр-0043"],["Какая партия не поступила в 2030?","2030"]]) {
+    const near=await find(query);
+    expect(near).toHaveLength(5);
+    expect(near.every(h=>h.missing?.join()===literal)).toBe(true);
+  }
+  const compared=await find("Сравни ЖР-042 и ЖР-0042");
+  expect(new Map(compared.map(h=>[h.entity.id,h.missing]))).toEqual(new Map([[target.id,["жр-042"]],[sample.id,["жр-0042"]]]));
 });
 
 test("equivalent FTS steps reuse one query, retain both weights and never cache across calls",async()=>{

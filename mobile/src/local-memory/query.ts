@@ -3,7 +3,7 @@
 
 export const STOP_WORDS = new Set(["что", "как", "где", "когда", "кто", "чем", "мне", "меня", "мой", "моя", "моё", "мои", "моих", "моей", "моего",
   "для", "это", "эта", "этот", "эти", "найди", "найти", "пожалуйста", "расскажи", "напомни", "помоги", "подскажи", "скажи", "знаешь", "помнишь",
-  "интернет", "интернете", "есть", "был", "была", "было", "про", "при", "или", "его", "её", "них", "там", "тут", "так", "уже", "ещё", "еще", "мы", "вы", "ты",
+  "обо", "интернет", "интернете", "есть", "был", "была", "было", "про", "при", "или", "его", "её", "них", "там", "тут", "так", "уже", "ещё", "еще", "мы", "вы", "ты",
   // Question and helper words: they occur everywhere and found unrelated notes
   // («Сколько лет Де Ниро?» → «Маше 7 лет»), so the assistant skipped the internet.
   "какой", "какая", "какое", "какие", "каких", "каким", "какую", "каком", "сколько", "который", "которая", "которое", "которые",
@@ -50,15 +50,15 @@ export type MemorySearchStep = { term: string; prefix: boolean; weight: number; 
 const normalize = (s:string) => foldText(s).toLowerCase().replace(/[‐‑‒–—]/gu,"-");
 const tokenPattern = /[\p{L}\d]+(?:-[\p{L}\d]+)*/gu;
 const tokensOf = (s:string) => normalize(s).match(tokenPattern) || [];
-const assertions = (s:string) => s.replace(/(?:^|[\s,;.!?])если\s+[^,;.!?]+/giu, " ");
 // Preserve significant digits and suffixes. A standalone amount, date or
-// measurement is not a product number. Approximate recall keeps normal rank.
+// measurement is not a product number. Only the form is read here. Whether a
+// number is approximate or excluded is for the model, which writes the query.
 export function searchIdentifiers(query:string):string[] {
-  const q = normalize(assertions(query));
-  if (/(?:^|\s)(?:примерн\p{L}*|похож\p{L}*|вроде|приблизительно|не помню точно|точно не помню)(?:\s|$)/u.test(q)) return [];
-  const tokens = tokensOf(q);
-  return [...new Set(tokens.filter((t,i) => tokens[i-1]!=="не" && t.length>=3 && t.length<=64 &&
-    /^\p{L}+-?\d/u.test(t)))].slice(0,4);
+  return [...new Set(tokensOf(query).filter(t => t.length>=3 && t.length<=64 && /^\p{L}+-?\d/u.test(t)))].slice(0,4);
+}
+export function searchYears(query:string):string[] {
+  return [...new Set(tokensOf(query).filter(t=>/^[\d-]+$/.test(t)).flatMap(t=>t.split("-"))
+    .filter(t=>/^(?:19|20)\d{2}$/.test(t)))].slice(0,4);
 }
 
 export function evidenceOffset(text:string, identifiers:string[]):number {
@@ -66,47 +66,6 @@ export function evidenceOffset(text:string, identifiers:string[]):number {
     if (identifiers.includes(match[0])) return match.index!;
   }
   return -1;
-}
-
-/** Literal facts that MUST occur in a matched source. Without such a gate,
- * lexical/semantic rank fusion can answer a negated or dated question from an
- * unrelated affirmative note. The gate is deliberately conservative: it
- * protects against false positives, not a substitute for temporal claims. */
-export function requiredSearchEvidence(query: string): string[] {
-  const tail = query.trim();
-  // Conditional requests ("если текст не сохранился, скажи") do not assert
-  // that the source literally contains a negative fact. The evidence gate
-  // still protects questions asserting negation and exact years.
-  const asserted = assertions(tail);
-  const exceptYears = new Set([...asserted.matchAll(/(?:^|[^\p{L}])не\s+((?:19|20)\d{2})(?!\d)/giu)].map(m => m[1]));
-  const years = tokensOf(asserted).filter(t=>/^[\d-]+$/.test(t)).flatMap(t=>t.split("-"))
-    .filter(t=>/^(?:19|20)\d{2}$/u.test(t)).filter(year => !exceptYears.has(year));
-  // Negated helper verbs are an instruction about the answer, NOT evidence
-  // that the source must literally contain the phrase «не стоит».
-  const helpers = new Set(["стоит", "нужно", "надо", "следует", "показывай", "ищи",
-    // A user saying "не могу найти" or "не помню" describes difficulty,
-    // not a negative claim that must literally appear in a saved record.
-    "могу", "смогу", "помню", "знаю", "нашёл", "нашел", "нахожу", "удаётся", "удается", "удалось"]);
-  const negations = [...asserted.matchAll(/(?:^|[^\p{L}])не\s+([\p{L}][\p{L}\p{N}-]{2,})/giu)]
-    .map(m => m[1].toLowerCase()).filter(word => !helpers.has(word) && !/\d/.test(word))
-    .map(word => "не " + word);
-  return [...new Set([...negations.slice(0, 3), ...years.slice(0, 4)])];
-}
-
-// Re-check what can actually reach the model after rewriting, excerpting
-// or a second tool search. Generated words and hidden fields are not proof.
-export function matchingSnippets<T extends {title:string;body:string}>(query:string, notes:T[], search=query) {
-  // Explicit lookups can target an earlier fact. Preserve the owner's exact
-  // identifiers, but require dates and negations of the lookup itself.
-  const ids=searchIdentifiers(query);
-  const required=requiredSearchEvidence(search);
-  if (!ids.length && !required.length) return notes;
-  const words=(s:string)=>" "+foldText(s).toLowerCase().replace(/[^\p{L}\d]+/gu," ").trim()+" ";
-  return notes.filter(n=>{
-    const sources=[n.title||"",n.body];
-    if (ids.length && !sources.some(s=>evidenceOffset(s,ids)>=0)) return false;
-    return required.every(t=>sources.some(s=>words(s).includes(words(t))));
-  });
 }
 
 function lexicalTerms(q:string){
@@ -118,15 +77,14 @@ function lexicalTerms(q:string){
   return {names,eligible};
 }
 
-/** Searches from the most specific to the broadest. A question about the user
- * («что ты знаешь обо мне») returns one empty search: the latest records. */
+/** Searches from the most specific to the broadest. A query without a single
+ * meaningful word («кто я») ends with an empty search: the latest records. */
 export function searchSteps(query: string): MemorySearchStep[] {
   // Bound work without silently removing the end of a long question.
   // Exact identifiers, dates and the last clause often determine the intent.
   const raw = query.trim();
   const q = raw.length > 4096 ? raw.slice(0, 2048) + " " + raw.slice(-2048) : raw;
   if (q.length < 2) return [];
-  if (/(?:помнишь|знаешь|расскажи).*(?:обо? мне|про меня)|кто я\b/iu.test(q)) return [{ term: "", prefix: false, weight: 1 }];
   const {names,eligible}=lexicalTerms(q);
   // Front + tail + exact dates/numbers; a long question must not lose its
   // discriminating final clause. Max 16 lexical searches plus bounded stems.
@@ -140,7 +98,10 @@ export function searchSteps(query: string): MemorySearchStep[] {
   const stems = words.map(w => ({ term: stemOf(w), word: w })).filter(s => s.term !== s.word);
   return [
     ...searchIdentifiers(q).map(term => ({ term, prefix:false, weight:8, column:"source" as const })),
-    ...requiredSearchEvidence(q).map(term => ({ term, prefix: false, weight: 6, column:"source" as const })),
+    ...searchYears(q).map(term => ({ term, prefix: false, weight: 6, column:"source" as const })),
+    // «Не любит» next to each other ranks above «любит». Both stay in the result.
+    ...[...q.matchAll(/(?:^|[^\p{L}])(не\s+\p{L}{3,})/giu)].slice(0,3)
+      .map(m => ({ term: m[1].toLowerCase(), prefix: false, weight: 6, column:"source" as const })),
     ...(q.length <= 160 ? [{ term: q, prefix: false, weight: 4 }] : []),
     ...words.map(w => ({ term: w, prefix: false, weight: 2 })),
     // A stem shorter than four letters («как», «лет») matches too much; names may be shorter.
@@ -153,6 +114,7 @@ export function searchSteps(query: string): MemorySearchStep[] {
     // «котёл» must also find «котла», and the other way round.
     ...words.filter(w => !names.has(w)).flatMap(w => fleetingForms(stemOf(w))).slice(0, 8)
       .map(term => ({ term, prefix: true, weight: 1 })),
+    ...(words.length ? [] : [{ term: "", prefix: false, weight: 1 }]),
   ];
 }
 
@@ -165,54 +127,4 @@ export function contentHash(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
   return hash.toString(16).padStart(8, "0") + ":" + text.length.toString(16);
-}
-
-// A mixed record may be searchable without making adjacent contact details
-// relevant. Inspect the original BEFORE slicing. Keep coordinates in that
-// exact string, never join non-contiguous pieces or rewrite the stored text.
-const phone=/(?:\+\d|(?:^|[^\p{L}\d])(?:тел(?:ефон)?|моб|phone|mobile|tel)\.?[ \t:№-]*\+?\d|(?:^|[^\d])8[ \t]*\(\d)(?:[ \t\u00a0().–-]{0,4}\d){6,14}(?!\d)/iu;
-const email=/[\p{L}\d._%+-]{1,64}@[\p{L}\d.-]{1,180}\.[\p{L}]{2,20}/iu;
-function omittedContacts(owner:string) {
-  const restrict=/(?:^|[^\p{L}])(?:не(?!\s+помню(?!\p{L}))|без|кроме|исключи|скрой|without|omit)(?!\p{L})/iu.test(owner);
-  // A device, e.g. a phone in a photo, is not a request for a phone number.
-  const numbers=/(?:^|[^\p{L}])(?:номер(?:а)?\s+(?:его |её |моего )?телефон(?:а|ов)|контактн\p{L}* телефон|как позвонить|phone number)(?!\p{L})/iu;
-  const addresses=/(?:^|[^\p{L}])(?:адрес (?:электронной )?почты|e-?mail|электронн\p{L}* адрес)(?!\p{L})/iu;
-  return {phone:restrict || !numbers.test(owner),email:restrict || !addresses.test(owner)};
-}
-export function contactIn(text:string):boolean {
-  return phone.test(text) || (text.includes("@") && email.test(text));
-}
-
-export function contactExcerpt(text:string,owner:string,requestedOffset?:number) {
-  if(!contactIn(text))return;
-  const omit=omittedContacts(owner);
-  // Never split inside the contact itself, even at dots or whitespace.
-  const blocked=[...(omit.phone?[phone]:[]),...(omit.email && text.includes("@")?[email]:[])]
-    .flatMap(pattern=>Array.from(text.matchAll(new RegExp(pattern.source,"giu")),
-      m=>({start:m.index!,end:m.index!+m[0].length}))).sort((a,b)=>a.start-b.start);
-  if(!blocked.length)return;
-  const ranges:{start:number;end:number}[]=[];
-  let start=0,previousEnd=0,index=0;
-  const cut=(end:number,next:number)=>{
-    if(blocked[index]?.start<end){
-      const until=start+text.slice(start,previousEnd).trimEnd().length;
-      if(until>start)ranges.push({start,end:until});
-      start=next;
-      while(index<blocked.length && blocked[index].end<=next)index++;
-    }
-    previousEnd=next;
-  };
-  for(const boundary of text.matchAll(/(?:[.!?;](?=\s)|[\r\n])\s*/gu)){
-    if(/(?:тел|моб|tel|mob)\.$/iu.test(text.slice(Math.max(0,boundary.index!-4),boundary.index!+1)))continue;
-    cut(boundary.index!+1,boundary.index!+boundary[0].length);
-  }
-  cut(text.length,text.length);
-  if(start<text.length)ranges.push({start,end:text.length});
-  if(requestedOffset!==undefined)
-    return ranges.find(r=>r.start<=requestedOffset && requestedOffset<r.end) ?? null;
-  const terms=searchSteps(owner).map(s=>foldText(s.term).toLowerCase()).filter(Boolean);
-  return ranges.find(r=>{
-    const value=foldText(text.slice(r.start,r.end)).toLowerCase();
-    return terms.some(term=>value.includes(term));
-  }) ?? null;
 }

@@ -465,17 +465,6 @@ test("GAP-1: a dated link list also protects the unknown publication group",asyn
   } finally {db.sqlite.close();}
 });
 
-test("GAP-1: the metadata page cannot reintroduce a phone or email via a label",async()=>{
-  const db=new Db();
-  try {
-    db.add("known","c-standard","active","standard","Позвонить +39 345 111 22 33","2026-03-08T10:00:00.000Z");
-    db.sqlite.exec("UPDATE memory_collections SET name='mail@example.test' WHERE id='c-standard'");
-    const page=await listAllowedNotes(db as never);
-    expect(page.records).toMatchObject([{id:"known",title:"Запись",section:"Раздел"}]);
-    expect(db.sqlite.prepare("SELECT title FROM memory_entities WHERE id='known'").get().title).toContain("+39");
-  } finally {db.sqlite.close();}
-});
-
 test("GAP-1: facts about a previous day are not necessarily known on that day",async()=>{
   const db=new Db();
   try {

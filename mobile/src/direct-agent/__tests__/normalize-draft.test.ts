@@ -50,11 +50,13 @@ test.each(["ответ вместо JSON", "[]", "{}", '{"normalized_text":42}',
   expect(() => parseNormalizedDraft(answer, "исходный текст")).toThrow("Исходный текст сохранён");
 });
 
-test("JSON fences are accepted, but changed numbers and lost or invented negations are refused", () => {
+test("JSON fences are accepted, but changed numbers are refused", () => {
   expect(parseNormalizedDraft('```json\n{"normalized_text":"Не удаляй 15 заметок."}\n```', "не удаляй 15 заметок")).toBe("Не удаляй 15 заметок.");
-  for (const [original, text] of [["не удаляй 15 заметок", "Не удаляй 50 заметок."], ["не удаляй заметку", "Удаляй заметку."], ["удаляй заметку", "Не удаляй заметку."]]) {
-    expect(() => parseNormalizedDraft(JSON.stringify({ normalized_text: text }), original)).toThrow("числа или отрицания");
+  for (const [original, text] of [["не удаляй 15 заметок", "Не удаляй 50 заметок."], ["купить 2 кг", "Купить."]]) {
+    expect(() => parseNormalizedDraft(JSON.stringify({ normalized_text: text }), original)).toThrow("изменила числа");
   }
+  // A self-correction may drop a «не». The owner sees the text and can undo it.
+  expect(parseNormalizedDraft('{"normalized_text":"Встреча в среду."}', "встреча не во вторник а в среду")).toBe("Встреча в среду.");
 });
 
 test("one short deadline aborts a stalled service, with no retry", async () => {

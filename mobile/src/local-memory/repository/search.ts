@@ -9,7 +9,7 @@ import { withUnlockedTransaction } from "../transaction";
 import { findCurrentRelativeConversationPaths } from "../relation-evidence";
 import { type ImageVectorHit, attachmentImageMatches } from "../attachment-vectors";
 import { CURRENT_MODEL_TERMS } from "../enrichment-policy";
-import { ftsPhrase, searchSteps, requiredSearchEvidence, searchIdentifiers, evidenceOffset, type MemorySearchStep } from "../query";
+import { ftsPhrase, searchSteps, searchYears, searchIdentifiers, evidenceOffset, type MemorySearchStep } from "../query";
 import { fuseRanks } from "../vectors";
 import { entityFrom } from "./entities";
 import { vectorMatches } from "./vectors";
@@ -199,7 +199,7 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
     // proportional to the requested result set, with a fixed per-step ceiling.
     const lexicalCandidates = Math.min(300,Math.max(32,limit * 3));
     const identifiers=searchIdentifiers(query);
-    const exactChunks=new Map<string,string>();
+    const exactChunks=new Map<string,Map<string,string>>();
     // Only share equivalent SQL reads inside this invocation. Replay every
     // step in its original order, including its weight and chunk preference.
     const reads=new Map<string,Row[]>();
@@ -213,8 +213,10 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
       for (const row of rows) {
         const id = String(row.id);
         const found = scored.get(id) || { row, score: 0, order: scored.size, chunk: null, weight: 0 };
-        if(step.column==="source" && identifiers.includes(step.term) && !exactChunks.has(id))
-          exactChunks.set(id,String(row.match_chunk));
+        if(step.column==="source" && identifiers.includes(step.term)) {
+          const chunks=exactChunks.get(id) ?? new Map<string,string>();
+          exactChunks.set(id,chunks.set(step.term,String(row.match_chunk)));
+        }
         found.score += step.weight;
         // The chunk of the most specific search that found the record.
         if (step.weight > found.weight && row.match_chunk) { found.chunk = String(row.match_chunk); found.weight = step.weight; }
@@ -282,29 +284,34 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
           (fused.get(String(b.row.id))||0)-(fused.get(String(a.row.id))||0) || a.order-b.order);
       }
     }
-    const required = requiredSearchEvidence(query);
-    if (required.length || identifiers.length) {
-      const verified: typeof top = [];
-      // Do not infer a negative statement or an exact year from a positive
-      // keyword/embedding hit. The original encrypted FTS is the evidence.
-      for (const candidate of top) {
-        if(identifiers.length) {
-          const chunk=exactChunks.get(String(candidate.row.id));
-          if(!chunk) continue;
-          candidate.chunk=chunk;
-        }
-        let complete = true;
-        for (const phrase of required) {
-          const witness = await db.getFirstAsync<Row>(
-            "SELECT 1 AS ok FROM memory_search_fts WHERE memory_search_fts MATCH ? AND entity_id=? LIMIT 1",
-            [ftsPhrase(phrase,false,"source"), String(candidate.row.id)],
-          );
-          if (!witness) { complete = false; break; }
-        }
-        if (complete) verified.push(candidate);
-        if (verified.length >= limit) break;
+    // Records with the exact number or year replace the near ones. When none
+    // has it, the near ones stay, each with the plain fact of what is missing.
+    const missing = new Map<string,string[]>();
+    const years = searchYears(query);
+    const narrow = (literals:string[], found:(id:string,literal:string)=>boolean) => {
+      if (!literals.length) return;
+      for (const {row} of top) {
+        const id = String(row.id);
+        const absent = literals.filter(literal => !found(id,literal));
+        if (absent.length) missing.set(id,[...missing.get(id) ?? [],...absent]);
       }
-      top = verified;
+      const exact = top.filter(({row}) => literals.some(literal => found(String(row.id),literal)));
+      if (exact.length) top = exact;
+    };
+    narrow(identifiers,(id,literal) => !!exactChunks.get(id)?.has(literal));
+    for (const candidate of top) {
+      const chunk = exactChunks.get(String(candidate.row.id))?.values().next().value;
+      if (chunk) candidate.chunk = chunk;
+    }
+    if (years.length) {
+      const dated = new Set<string>();
+      for (const {row} of top) for (const year of years) {
+        const id = String(row.id);
+        if (await db.getFirstAsync<Row>(
+          "SELECT 1 AS ok FROM memory_search_fts WHERE memory_search_fts MATCH ? AND entity_id=? LIMIT 1",
+          [ftsPhrase(year,false,"source"), id])) dated.add(id+"/"+year);
+      }
+      narrow(years,(id,year) => dated.has(id+"/"+year));
     }
     top = top.slice(0, limit);
     const hits: MemoryHit[] = [];
@@ -319,7 +326,8 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
         mime:photo.mime,size:photo.size,kind:"image" as const,
         metadataOnly:true as const,originalTime:null,originalPage:null,
       }));
-      hits.push({ entity: entityFrom(item.row), score: item.score,
+      const absent = missing.get(String(item.row.id));
+      hits.push({ entity: entityFrom(item.row), score: item.score, ...(absent ? {missing:absent} : {}),
         chunk: TEXT(chunk?.text) || photos?.[0]?.name || "", ...(originals?.length ? {originals} : {}) });
     }
     return hits;

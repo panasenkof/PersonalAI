@@ -29,3 +29,9 @@ test("X006: a wording without matches leaves another one available, a repeated s
   expect(await guarded.refineHistory!("Протерм",false)).toEqual({incomplete:true});
   expect(guarded.refineHistory).toBeUndefined();
 });
+
+test("the user's next message comes with a match in any wording, a message before it does not",async()=>{
+  // Newest first, as the repository returns them.
+  const found=await search("Когда забрать велосипед?",["Спасибо","Да не, в пятницу же","Велосипед забрать в среду","Полить цветы"]);
+  expect(found.links.map(l=>l.rowId)).toEqual(["r1","r2"]);
+});
