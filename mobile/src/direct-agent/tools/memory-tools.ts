@@ -7,12 +7,12 @@ import { parseListing, type ChatListing } from "../conversations";
 import { validPhraseSet, type CatalogHandle, type NoteFilter, type NotePageOptions } from "../../local-memory/agent-catalog";
 import { calendarMentions, calendarBoundary, isCalendarDate, isRecordedInstant } from "../../local-memory/temporal-claims";
 import { inEventOrder, usedNotes } from "../context";
-import { EXCERPT_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-window";
+import { EXCERPT_CHARS, GROUP_MAX, READ_CHARS, SEARCH_LIMIT_HINT, SEARCH_PAGE_SIZE } from "../search-window";
 import type { ToolSpec, TurnState } from "./types";
 import { checkedPage, queryParameters, text } from "./helpers";
 
 // One source for the check, the tool description and the refusal.
-const READ_CHARS=6000, GROUP_NOTES=5, GROUP_MIN=100, GROUP_MAX=2200;
+const GROUP_NOTES=5, GROUP_MIN=100;
 const GROUP_LIMITS="offset=0, budget "+GROUP_MIN+"–"+GROUP_MAX+" на запись и до "+READ_CHARS+" суммарно";
 const GROUP_READ_HINT="Группа — до "+GROUP_NOTES+" записей в additional, "+GROUP_LIMITS+".";
 const NOT_IN_TEXT_HINT="notInText — номера и годы из запроса, которых в тексте записи нет. Такая запись близка по другим словам и сама по себе не подтверждает ответ об этом номере или годе.";

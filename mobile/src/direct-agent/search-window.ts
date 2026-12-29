@@ -6,6 +6,9 @@ export const SEARCH_PAGE_CHARS = 24_000;
 export const SEARCH_LIMIT_HINT = `Показаны первые ${SEARCH_PAGE_SIZE} совпадений, могут быть и другие. Для полной истории или перечня пройди list_local_notes до hasMore=false.`;
 export const FULL_RESULT_CHARS = 12_000;
 export const EXCERPT_CHARS = 900;
+/** One reading of notes: all texts together, and one note of a group. */
+export const READ_CHARS = 6000;
+export const GROUP_MAX = 2200;
 
 /** Leave space for the remaining hits. Only take an excerpt from the part
  * already approved for display (e.g. a note's permitted contact range). */

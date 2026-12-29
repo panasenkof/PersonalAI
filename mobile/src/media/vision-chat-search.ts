@@ -4,7 +4,7 @@ import { photoSearchReadiness83 } from "./photo-readiness";
 import { loadPhotoResultCount, DEFAULT_PHOTO_RESULT_COUNT } from "./photo-result-preferences";
 import type { ChatAttachment } from "../direct-agent/chat-attachments";
 import type { MemoryHit } from "../local-memory/types";
-import type { ChatMemoryRef } from "../direct-agent/conversations";
+import type { DirectAgentOptions, FoundPhoto } from "../direct-agent/engine";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
 import { SqliteMemoryRepository } from "../local-memory/repository";
 import { searchWithVision83 } from "./vision-memory-query";
@@ -17,20 +17,21 @@ type PhotoQuery = { mode:"text"|"image"; description:string };
  */
 export const VISION_TEXT_FLOOR83 = 0.65;
 export const VISION_IMAGE_FLOOR83 = 0.77;
-function closestPhotos(hits: MemoryHit[], count: number): ChatMemoryRef[] {
+function closestPhotos(hits: MemoryHit[]): FoundPhoto[] {
   return hits.flatMap(({entity, originals}) =>
     (originals || []).filter(file => file.kind === "image").map(file => ({entity, file}))
   ).sort((a, b) => (b.file.imageSimilarity ?? -1) - (a.file.imageSimilarity ?? -1))
-    .slice(0, count).map(({entity, file}) => ({
+    .map(({entity, file}) => ({
       id: entity.id, title: (entity.title || "Фотография в памяти").slice(0, 160),
       via: "search", photo: true, photoAttachmentId: file.attachmentId,
+      version: file.recordVersion, addedAt: file.addedAt, similarity: file.imageSimilarity,
     }));
 }
 
 export async function searchLocalPhotosFromChat83(
   profile:string,query:PhotoQuery,attachments:readonly ChatAttachment[]=[],
   signal?:AbortSignal,
-):Promise<{ text:string; memory:ChatMemoryRef[]; photoAction?: "model" | "import" | "prepare" }> {
+):Promise<Awaited<ReturnType<NonNullable<DirectAgentOptions["searchPhotos"]>>>> {
   const guard=()=> {
     if(signal?.aborted)throw new Error("vision_query_cancelled");
     if(!localMemorySessionUnlocked())throw new Error("application_locked");
@@ -63,12 +64,12 @@ export async function searchLocalPhotosFromChat83(
   guard();
   // A note can hold several photos: each matching original gets its own
   // result card; no photos vanish merely because they share a record ID.
-  const memory = closestPhotos(hits, maxPhotos);
+  const found = closestPhotos(hits), memory = found.slice(0, maxPhotos);
   return {
     text:memory.length
       ? `${memory.length === 1 ? "Нашёл одно подходящее фото." : `Нашёл подходящих фото: ${memory.length}. Остальные варианты можно раскрыть.` } Нажмите на снимок, чтобы открыть оригинал.`
       : "Среди подготовленных доступных фотографий похожих не найдено. Попробуйте другое описание или снимок предмета крупнее. Если вы недавно добавили фото, подготовьте их для поиска в настройках.",
-    memory,
+    memory, coverage: readiness === "ready" ? "complete" : readiness, ...(found.length > memory.length ? {more:true} : {}),
     ...(!memory.length && (readiness === "partial" || readiness === "unknown") ? {photoAction:"prepare" as const} : {}),
   };
 }

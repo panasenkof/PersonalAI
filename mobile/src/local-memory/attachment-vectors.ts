@@ -16,6 +16,8 @@ type ModelSpace = { model: string; values: Float32Array };
 export type ImageVectorHit = {
   entityId: string; attachmentId: string; name: string; mime: string;
   size: number; recordVersion: number; similarity: number;
+  /** When the photo was added to the note. */
+  addedAt: string;
 };
 function validateSpace(input: ModelSpace): void {
   if (!MODEL.test(input.model) ||
@@ -94,13 +96,13 @@ export async function attachmentImageMatches(db: SQL, input: ModelSpace & {
   const PAGE_SIZE = 256;
   type Row = {
     entityId:string;attachmentId:string;name:string;mime:string;size:number;
-    recordVersion:number;vector:Uint8Array;sourceVersion:string;
+    recordVersion:number;vector:Uint8Array;sourceVersion:string;addedAt:string;
   };
   const candidates: Array<{row:Omit<Row,"vector">;similarity:number}> = [];
   let afterId = "";
   while (true) {
     const rows = await db.getAllAsync<Row>(`SELECT e.id AS entityId,a.id AS attachmentId,a.name,a.mime,a.size,
-         e.record_version AS recordVersion,v.vector,v.source_version AS sourceVersion
+         e.record_version AS recordVersion,v.vector,v.source_version AS sourceVersion,a.created_at AS addedAt
       FROM memory_attachment_vectors v JOIN memory_attachments a ON a.id=v.attachment_id
       JOIN memory_entities e ON e.id=a.entity_id
       JOIN memory_collections c ON c.id=e.collection_id
@@ -128,7 +130,7 @@ export async function attachmentImageMatches(db: SQL, input: ModelSpace & {
       if (row.sourceVersion!==await fingerprintExtractionSource(db,row.attachmentId)) continue;
     } catch { continue; }
     out.push({entityId:row.entityId,attachmentId:row.attachmentId,name:row.name,
-      mime:row.mime,size:row.size,recordVersion:Number(row.recordVersion),similarity});
+      mime:row.mime,size:row.size,recordVersion:Number(row.recordVersion),similarity,addedAt:row.addedAt});
   }
   return out;
 }

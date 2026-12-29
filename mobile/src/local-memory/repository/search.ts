@@ -321,7 +321,7 @@ export async function searchMemory(db:SQL, query: string, options: { collectionI
         [item.chunk ?? String(item.row.id)]);
       const photos = imageLocators.get(String(item.row.id));
       const originals = photos?.map(photo=>({
-        imageSimilarity:photo.similarity,attachmentId:photo.attachmentId,recordId:String(item.row.id),
+        imageSimilarity:photo.similarity,addedAt:photo.addedAt,attachmentId:photo.attachmentId,recordId:String(item.row.id),
         recordVersion:photo.recordVersion,name:photo.name,
         mime:photo.mime,size:photo.size,kind:"image" as const,
         metadataOnly:true as const,originalTime:null,originalPage:null,

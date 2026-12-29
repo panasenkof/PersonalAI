@@ -4,7 +4,7 @@ export type TurnFacts = {
   otherPreview: boolean;
   /** Correction cards shown in this answer, one per note. */
   corrections: number;
-  photo: "absent" | "available" | "declined" | "local" | "viewed";
+  photo: "absent" | "available" | "declined" | "local" | "partial" | "viewed";
 };
 
 /** Facts for the model before each request, so that it decides whether to go
@@ -21,7 +21,8 @@ export function turnStatus(left:number,facts:TurnFacts,canDraft:boolean,canEdit=
       : "Карточка для сохранения или изменения записи в этом ответе не создана, в память ничего не записано. Не говори пользователю, что записал, запомнил, сохранил или подготовил карточку: на экране её нет, подтверждать нечего. " +
         (canDraft ? "Если сведения нужно сохранить и пользователь не просил этого не делать, до ответа создай карточку. "+
           (canEdit ? "Если найденная запись о том же, дополни или исправь её вызовом propose_note_correction, иначе вызови draft_memory_fact." : "Вызови draft_memory_fact.") : "Если он просил сохранить, прямо скажи, что запись не создана.")) +
-    (facts.photo==="absent" || facts.photo==="viewed" ? "" : " Приложенное фото тебе не передано, его содержимое неизвестно.");
+    (facts.photo==="absent" || facts.photo==="viewed" ? "" :
+      facts.photo==="partial" ? " Тебе показаны не все приложенные фото, содержимое остальных неизвестно." : " Приложенное фото тебе не передано, его содержимое неизвестно.");
 }
 
 // A textual tool imitation is never a call. Keep the provider's raw buffer

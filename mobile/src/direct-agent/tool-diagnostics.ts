@@ -4,6 +4,15 @@ export function diagnosticMemoryOperation(name: string, args: Record<string, unk
   result: Record<string, unknown>) {
   // Fixed host codes. Quotes, titles, search phrases and dates stay private.
   const reason = typeof result.reason === "string" ? { reason: result.reason } : {};
+  // Whether a photo was found, shown or refused, and why. Host codes and counts only.
+  if (name === "search_local_photos" || name === "request_photo_access" || name === "search_web") {
+    const count = Array.isArray(result.photoAttachmentIds) ? result.photoAttachmentIds.length
+      : Array.isArray(result.photos) ? result.photos.length : undefined;
+    return { ...(typeof result.error === "string" ? { error: result.error } : {}),
+      ...(name === "search_local_photos" && !("error" in result) ? { mode: args?.mode, count, coverage: result.coverage } : {}),
+      ...(name === "request_photo_access" ? { source: typeof args?.noteId === "string" ? "note" : "message", approved: result.approved, count } : {}),
+      ...(name === "search_web" ? { source: typeof args?.noteId === "string" ? "note" : args?.photo != null ? "message" : "words" } : {}) };
+  }
   if (name === "propose_note_correction" || name === "count_local_notes") return reason;
   if (name !== "read_local_note" && name !== "list_local_notes") return {};
   const operation = name === "list_local_notes" ? (result.contentIncluded || args?.readPage ? "page" : "list")
@@ -27,7 +36,7 @@ export function diagnosticMemoryOperation(name: string, args: Record<string, unk
 export function diagnosticToolResultContent(
   toolName: string, result: unknown,
 ): Record<string, string> | undefined {
-  if (toolName === "get_setup_status" || toolName === "list_inbox_for_triage" || toolName === "find_duplicate_candidates" || toolName === "propose_merge_notes") return undefined;
+  if (toolName === "get_setup_status" || toolName === "list_inbox_for_triage" || toolName === "search_local_photos" || toolName === "find_duplicate_candidates" || toolName === "propose_merge_notes") return undefined;
   return { result: JSON.stringify(result) };
 }
 

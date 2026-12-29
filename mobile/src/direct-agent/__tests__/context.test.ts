@@ -113,7 +113,7 @@ test("X016: invalid scope or a change during external consent never reaches tran
   for(const args of [{query:"a".repeat(129)},{query:"велосипед",file:"other.jpg"}])
     expect(await catalog.run("search_web",args)).toMatchObject({error:"invalid_search_query"});
   expect(confirmWeb).not.toHaveBeenCalled();
-  expect(await catalog.run("search_web",{query:"цена велосипеда"})).toMatchObject({error:"web_not_approved"});
+  expect(await catalog.run("search_web",{query:"цена велосипеда"})).toMatchObject({error:"web_unavailable"});
   expect(confirmWeb).toHaveBeenCalledTimes(1);
   expect(transport).not.toHaveBeenCalled();
 });
