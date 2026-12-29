@@ -439,7 +439,7 @@ test.each(connections)("X016 %s: the reply to a clarification uses the same loca
   const {store,transport,records}=fixture([
     step(provider,"update_task_state",{goal:"Уточнить цель",selection:"",openQuestions:["Что сделать?"]}),
     step(provider,undefined,{},"Что сделать?"),
-    step(provider,"draft_memory_fact",note),step(provider),
+    step(provider,"draft_memory_fact",{...note,photoNumbers:[1]}),step(provider),
   ]);
   const connection={...settings,provider,baseUrl,model};
   await store.initialize();
@@ -451,7 +451,7 @@ test.each(connections)("X016 %s: the reply to a clarification uses the same loca
   store.setQuestion("Сохрани к отпуску");
   await store.send(connection);
   expect(chat().drafts).toHaveLength(0);
-  expect(chat().turnPhotos?.awaitingReply).toBe(true);
+  expect(chat().turnPhotos?.files).toEqual([image]);
   store.setQuestion("Просто хочу оставить эту заметку к отпуску");
   await store.send(connection);
   expect(chat().drafts).toHaveLength(1);
@@ -459,7 +459,7 @@ test.each(connections)("X016 %s: the reply to a clarification uses the same loca
   expect(chat().drafts[0].photos).not.toHaveProperty("include");
   expect(store.draftPhotos(chat().drafts[0].id)).toEqual([image]);
   expect(transport.mock.calls[2][1].body).toContain("в память ничего не записано");
-  expect(transport.mock.calls[2][1].body).toContain("Приложенное фото тебе не передано");
+  expect(transport.mock.calls[2][1].body).toContain("Фото из прошлого сообщения в этом ответе тебе не показано");
   expect(transport.mock.calls[3][1].body).toContain("Черновик заметки создан, но запись ещё не сохранена");
   expect(transport.mock.calls[3][1].body).not.toContain("в память ничего не записано");
   expect(grants).not.toHaveBeenCalled();
@@ -531,10 +531,10 @@ test.each(connections)("X016 %s: a plain attachment question and a short answer 
     store.setAttachments(id,[image]);
     store.setQuestion(request);
     await store.send(connection);
-    expect(chat().turnPhotos?.awaitingReply).toBe(true);
+    expect(chat().turnPhotos?.files).toEqual([image]);
     store.setQuestion(follow);
     await store.send(connection);
-    expect(chat().turnPhotos).toBeUndefined();
+    expect(chat().turnPhotos?.files).toEqual([image]);
   }
   expect(transport.mock.calls[1][1].body).toContain("photoNumbers");
   expect(chat().drafts).toHaveLength(2);
@@ -556,7 +556,7 @@ test("X016: after a denied action, an unrelated proposal or a working goal the m
     tool("search_web",{query:"тариф"},"web"),answer("Проверил в интернете, цена сегодня 1500 рублей."),
     tool("update_task_state",{goal:"Передумал",selection:"",openQuestions:[]},"state"),answer("Запись сохранил."),
     tool("draft_memory_fact",note,"unexpected"),answer("Не сохраняю."),
-    tool("draft_memory_fact",{...note,title:"Турнир"},"t"),answer("Файл будет прикреплён к заметке."),
+    tool("draft_memory_fact",{...note,title:"Турнир",photoNumbers:[]},"t"),answer("Файл будет прикреплён к заметке."),
   ]);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
@@ -601,8 +601,8 @@ test("X016: questions, quotes and third-party statuses remain ordinary answers",
     await store.send(settings);
     const chat=store.getSnapshot().conversations[0];
     expect(chat.rows.at(-1)?.text).toBe(text);
-    // An unused photo waits for one reply whatever the answer says.
-    expect(chat.turnPhotos).toMatchObject({files:[image],awaitingReply:true});
+    // The photo waits for later messages whatever the answer says.
+    expect(chat.turnPhotos).toEqual({files:[image]});
     expect(transport).toHaveBeenCalledTimes(i+1);
   }
   store.dispose();
@@ -621,7 +621,7 @@ test("X016: a short dictated answer keeps the original photo local until a fresh
   });
   store.setAttachments(id,[image]);
   await store.send(settings);
-  expect(store.getSnapshot().conversations[0].turnPhotos?.awaitingReply).toBe(true);
+  expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   expect(records.get(id)?.attachments).toEqual([]);
   expectPrivate(transport.mock.calls,records.get(id));
   expect(decisions).not.toHaveBeenCalled();
@@ -634,13 +634,14 @@ test("X016: a short dictated answer keeps the original photo local until a fresh
   expect(wire[2]).toContain("request_photo_access");
   expectPrivate(wire[2],records.get(id));
   expect(wire[3]).toContain(image.data);
-  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  // The photo stays while the chat is open, whatever was done with it.
+  expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   store.setAttachments(id,[image]);
   store.setQuestion("Ура, наконец купил!");
   await store.send(settings);
   expect(transport.mock.calls[4][1].body).toContain("поддержи разговор без действий");
   expectPrivate(transport.mock.calls[4],records.get(id));
-  expect(store.getSnapshot().conversations[0].turnPhotos?.awaitingReply).toBe(true);
+  expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   expect(searchLocalPhotosFromChat83).not.toHaveBeenCalled();
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();
@@ -681,7 +682,8 @@ test("X016: declining recognition of an uncaptioned receipt allows an answer wit
   const last=JSON.parse(transport.mock.calls[2][1].body).messages.at(-1);
   expect(JSON.parse(last.content)).toMatchObject({approved:false});
   expectPrivate(records.get(id),transport.mock.calls);
-  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  // The photo stays while the chat is open, whatever was done with it.
+  expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   expect(records.get(id)?.rows.at(-1)?.text).toContain("Без просмотра");
   store.dispose();
 });
@@ -708,7 +710,8 @@ test("X016: clarify then search locally, an empty result never opens the web or 
   expect(output(3)).toMatchObject({status:"no_matches",count:0});
   expect(output(4)).toMatchObject({error:"tool_not_allowed"});
   expect(decisions).not.toHaveBeenCalled();
-  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  // The photo stays while the chat is open, whatever was done with it.
+  expect(store.getSnapshot().conversations[0].turnPhotos?.files).toEqual([image]);
   expectPrivate(transport.mock.calls,records.get(id),diagnostic.mock.calls);
   store.dispose();
 });
@@ -1024,7 +1027,7 @@ test.each(connections)("X017 %s: two topics share one bounded selection and a fr
     store.setAttachments(id,[image]);
     await store.send(recipient);
     expect(transport).toHaveBeenCalledTimes(3);
-    expect(store.getSnapshot().conversations.find(c=>c.id===id)?.turnPhotos?.awaitingReply).toBe(true);
+    expect(store.getSnapshot().conversations.find(c=>c.id===id)?.turnPhotos?.files).toEqual([image]);
     expect(JSON.stringify(records.get(id)?.taskState)).not.toMatch(/Скрытая поправка|белые пятна/);
     const plant=transport.mock.calls[1][1].body;
     expect(plant).toContain("белые пятна");
@@ -1456,13 +1459,13 @@ test("X016: the model decides that a kept photo is unrelated to a new subject. a
   const note={title:"Встреча",body:"в 14 часов",kind:"note",date:null,person:null};
   const {store,transport,runner}=fixture([
     answer("Что сделать с фото?"),tool("draft_memory_fact",{...note,photoNumbers:[]},"meeting"),answer("Черновик готов."),
-    tool("draft_memory_fact",{...note,body:"зелёный ящик"},"edit"),answer("После подтверждения запись обновится."),
+    tool("draft_memory_fact",{...note,body:"зелёный ящик",photoNumbers:[]},"edit"),answer("После подтверждения запись обновится."),
   ]);
   await store.initialize();
   const chat=()=>store.getSnapshot().conversations[0];
   store.setAttachments(chat().id,[image]);
   store.setQuestion("Вот");await store.send(settings);
-  expect(chat().turnPhotos?.awaitingReply).toBe(true);
+  expect(chat().turnPhotos?.files).toEqual([image]);
   store.setQuestion("Новая задача. Запиши время встречи на завтра, 14 часов");await store.send(settings);
   expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:1,previousPhotos:true});
   expect(transport.mock.calls[1][1].body).toContain("Сам реши, нужно ли оно для текущей просьбы");
@@ -1527,12 +1530,12 @@ test("a replacement photo carries only the earlier count, and never its content"
   const chat=()=>store.getSnapshot().conversations[0];
   store.setAttachments(id,[image]);
   await store.send(settings);
-  store.dismissPhotoReply(id,chat().turnPhotos!.rowId);
+  store.dismissPhotos(id);
   const next={...image,id:"new-photo",data:Buffer.from([255,216,255,1,1,1]).toString("base64")};
   store.setAttachments(id,[next]);
   store.setQuestion("В заметку нужен только второй");
   await store.send(settings);
-  expect(transport.mock.calls[1][1].body).toContain("Предыдущее сообщение содержало фото (1)");
+  expect(transport.mock.calls[1][1].body).toContain("Раньше в этом чате было фото (1)");
   expectPrivate(transport.mock.calls);
   expect(store.draftPhotos(chat().drafts[0].id)).toEqual([next]);
   store.dispose();

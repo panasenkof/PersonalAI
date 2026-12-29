@@ -156,7 +156,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       corrections: edits.proposals.length,
       otherPreview: Boolean(edits.proposals.length || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview ||
         inbox.approval() || inbox.proposal()),
-      photo: photos.state(),
+      photo: photos.state(), photoKept: Boolean(options.previousPhotos),
     };
   }
   function proseForOwner(raw:string,partial=false) {
@@ -281,10 +281,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "photosUnused" | "listing" | "photoAction" | "correctionProposals" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
-      ...(photos.state()==="available" && !proposalIds.size && !facts().otherPreview
-        ? {photosUnused:true} : {}),
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
     // Only verified answer annotations and proposals may leave a protected turn.

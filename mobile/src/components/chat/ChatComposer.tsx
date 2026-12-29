@@ -19,7 +19,7 @@ export function ChatComposer({
   ready, busy, dictating, cameraBusy, attachments,
   example,question, activeId, voiceReset, showTinyASRImprove, normalizationBusy,
   normalizationNormalized, normalizationAlternate, canSend, settings,
-  folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotoReply,
+  folderFor, onCancelAttachmentPreparation, onPickAttachment, onImportFile, onDismissFailure, onDismissPhotos,
   onPreview, onRemoveAttachment, onQuestionChange, onClearQuestion,
   onFocusChange, onCaptureCamera, onVoiceChange, onVoiceError, onVoiceSetup, onDownloads, onVoiceBegin,
   onVoicePhaseChange, onToggleNormalization, onSendOrStop,
@@ -44,7 +44,7 @@ export function ChatComposer({
   normalizationAlternate: boolean;
   canSend: boolean;
   settings: DirectAgentSettings | null;
-  onDismissPhotoReply?: () => void;
+  onDismissPhotos?: () => void;
   onCancelAttachmentPreparation: () => void;
   folderFor?:(id:string)=>string|undefined;
   onPickAttachment: () => void;
@@ -72,8 +72,8 @@ export function ChatComposer({
         <NebulaAction icon="x" label="Отмена" accessibilityLabel="Отменить распознавание аудио"
           onPress={onCancelAttachmentPreparation} />
       </View> : null}
-      {onDismissPhotoReply ? <NebulaAction icon="x" size="compact"
-        label="Убрать фото из уточнения" onPress={onDismissPhotoReply} /> : null}
+      {onDismissPhotos ? <NebulaAction icon="x" size="compact"
+        label="Убрать фото из диалога" onPress={onDismissPhotos} /> : null}
       {draftPhotos ? <Text accessibilityLiveRegion="polite"
         style={{color:t.secondary,fontSize:13,lineHeight:19,paddingHorizontal:6}}>
         {photoPrompt ? "Фото останутся на телефоне, пока вы не разрешите передачу модели."

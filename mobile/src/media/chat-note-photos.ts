@@ -27,13 +27,6 @@ export class ChatNotePhotos {
     return size;
   }
 
-  owner(chatId:string, photos:ChatAttachment[]) {
-    const id = photos.length ? this.sources.get(photos[0].id)?.draftId : undefined;
-    if (!id) return;
-    const bound = this.files(chatId,id);
-    if (bound.length===photos.length && photos.every((p,i)=>same(bound[i],p))) return id;
-  }
-
   bind(chatId:string, draftId:string, photos:ChatAttachment[]):ChatDraft["photos"] {
     if (!photos.length) return;
     const items:Source[] = photos.map(photo => this.sources.get(photo.id) ?? {chatId,photo});
@@ -51,6 +44,8 @@ export class ChatNotePhotos {
     for (const [key,item] of this.sources) {
       if ((chatId && item.chatId !== chatId) || keep?.(item.photo,item.draftId)) continue;
       if (item.draftId) this.saving.get(item.draftId)?.abort();
+      // A closed card returns the photo to the chat that still keeps it.
+      if (item.draftId && keep?.(item.photo)) { this.sources.set(key,{...item,draftId:undefined}); continue; }
       if (item.originalUri) require("./vision-chat-camera").discardCameraPhotoDraft83(item.originalUri);
       this.sources.delete(key);
     }

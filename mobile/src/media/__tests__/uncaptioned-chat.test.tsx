@@ -54,8 +54,8 @@ test("X016: the composer identifies the recipient of an uncaptioned file before 
   expect(remove).toHaveBeenCalledWith("i");
   expect(send).toHaveBeenCalledTimes(1);
   const dismiss=jest.fn();
-  ui.rerender(<ChatComposer {...props} attachments={[]} onDismissPhotoReply={dismiss}/>);
-  fireEvent.press(ui.getByText("Убрать фото из уточнения"));
+  ui.rerender(<ChatComposer {...props} attachments={[]} onDismissPhotos={dismiss}/>);
+  fireEvent.press(ui.getByText("Убрать фото из диалога"));
   expect(dismiss).toHaveBeenCalledTimes(1);
   expect(ui.getByLabelText("Отправить запрос").props.accessibilityState.disabled).toBe(true);
 });

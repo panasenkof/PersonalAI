@@ -34,7 +34,7 @@ export type AgentTurn = { sentAt?:string; listing?:ChatListing; articleReadRepor
 export type DirectResult = { text: string; sources: string[]; requests: number; notice?: string;
   historySources?: HistorySource[]; historyCitations?: number[]; noteSources?:ChatNoteSource[];
   /** The attached photos were neither viewed nor used in a card this turn. */
-  photosUnused?: boolean; listing?: ChatListing;
+  listing?: ChatListing;
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
@@ -75,7 +75,7 @@ export type DirectAgentOptions = {
   skipLocalMemory?: boolean;
   taskState?: TaskState;
   onTaskState?: (state: TaskState) => void;
-  pendingNotes?: Array<NoteProposal & { id: string }>;
+  pendingNotes?: Array<NoteProposal & { id: string; photoNumbers?: number[] }>;
   /** Links of the sources shown under earlier answers of this conversation,
    * newest answer first: «открой первую ссылку» means the first of them. */
   previousSources?: string[];
@@ -98,6 +98,10 @@ export type DirectAgentOptions = {
   localPhotoCount?: number;
   replacedPhotoCount?:number;
   previousPhotos?: boolean;
+  /** Photos already placed in an open draft card. */
+  draftedPhotos?: number[];
+  /** Earlier messages of this chat had photos that are no longer at hand. */
+  photosGone?: boolean;
   draftIsActive?: (id:string)=>boolean;
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */

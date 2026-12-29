@@ -47,7 +47,7 @@ export type AgentHostInput = {
   previousSources: string[];
   taskState: NonNullable<AgentOptions["taskState"]>;
   localPhotos: ChatAttachment[];
-  pendingPhotoDraft?: string;
+  draftPhotos: (draftId:string) => ChatAttachment[];
   bindPhotos: (draftId:string, photos:ChatAttachment[]) => ChatDraft["photos"];
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   requestSavedPhotos?: AgentOptions["requestSavedPhotos"];
@@ -97,10 +97,15 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     return result;
   }
   let stage = "";
+  const numbersOf=(draftId:string)=>input.draftPhotos(draftId).map(f=>localPhotos.findIndex(p=>p.id===f.id)+1);
   return { settings,
     confirmWeb: input.confirmWeb, ...(inboxTriage || {}), maxRequests, prompt, attachments, transferAvailable,
-    history, previousSources, taskState, pendingNotes: current.drafts.filter(d =>
-      d.historyAnswerId===undefined && (localPhotos.length ? d.id===input.pendingPhotoDraft : !d.photos)),
+    history, previousSources, taskState, pendingNotes: current.drafts.flatMap(d => {
+      const photoNumbers=numbersOf(d.id);
+      return d.historyAnswerId!==undefined || photoNumbers.length!==(d.photos?.count ?? 0) || photoNumbers.includes(0)
+        ? [] : [{...d,photoNumbers}];
+    }),
+    draftedPhotos: current.drafts.flatMap(d=>numbersOf(d.id)).filter(Boolean),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
     requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch,
     onTaskState: next => {
@@ -191,8 +196,8 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       const c = getConversation();
       if (c && !signal.aborted) {
         const draftId = Crypto.randomUUID();
-        if (localPhotos.length && !transferAvailable("photo")) throw new Error("photo_grant_expired");
         const selected=selectedPhotos(localPhotos,numbers);
+        if (selected.length && !transferAvailable("photo")) throw new Error("photo_grant_expired");
         const photos=selected.length ? input.bindPhotos(draftId,selected) : undefined;
         if (selected.length && !photos) throw new Error("photo_already_in_draft");
         update({drafts:[...c.drafts, { ...note, id:draftId, ...(photos ? {photos} : {}),
@@ -296,10 +301,11 @@ export function pendingTurnPatch(input: {
   intent?: AgentSendIntent;
   rerun: boolean;
   textFiles: ChatAttachment[];
-  fileCount: number;
+  /** Photos attached to this very message. */
+  photos: ChatAttachment[];
 }) {
-  const { taskState, prompt, intent, rerun, textFiles, fileCount } = input;
-  const photoCount = fileCount - textFiles.length;
+  const { taskState, prompt, intent, rerun, textFiles, photos } = input;
+  const photoCount = photos.length;
   const updatedAt = new Date().toISOString();
   const preserve = rerun || intent?.preserveDraft;
   const row = rerun ? undefined : {
@@ -309,12 +315,12 @@ export function pendingTurnPatch(input: {
   // Apply the same row to the durable snapshot and to the then-current UI.
   // Concurrent edits and decisions about other drafts must survive the write.
   return (current:LiveConversation):Partial<LiveConversation> => ({
-    taskState:mergeTaskReceipts(taskState,current.taskState), turnPhotos:undefined, accepting:undefined,
+    taskState:mergeTaskReceipts(taskState,current.taskState), accepting:undefined, ...(photoCount ? {turnPhotos:{files:photos}} : {}),
     question:current.accepting==="edited" || preserve ? current.question : "",
     attachments:preserve ? current.attachments : [],
     busy:true, progress:"Готовлю ответ…", updatedAt,
     title:current.rows.length ? current.title : prompt.slice(0,60) ||
-      (fileCount>1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
+      (photoCount+textFiles.length>1 ? "Вложения" : photoCount ? "Фото" : "Файл"),
     // Supersede only the retried error, after the new request is durable.
     rows:row ? [...current.rows,row] : (current.rows.at(-1)?.error || current.rows.at(-1)?.photoAction) ? current.rows.slice(0,-1) : current.rows,
   });

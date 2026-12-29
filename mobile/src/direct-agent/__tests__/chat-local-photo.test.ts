@@ -134,33 +134,89 @@ test("model missing local vision keeps a retry handle, never saves the query ima
   await store.retry(settings,id,state.rows.at(-1)!.id);
   expect(search).toHaveBeenCalledWith("guest",{mode:"image",description:""},[image],expect.any(Object));
   expect(records.get(id)?.rows.at(-1)?.memory?.[0].photoAttachmentId).toBe("saved-image");
-  expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
+  expect(store.getSnapshot().conversations[0].turnPhotos).toEqual({files:[image]});
   expect(JSON.stringify(records.get(id))).not.toContain(image.data);
   expect(runner).toHaveBeenCalledTimes(2);
   store.dispose();
 });
 
-test.each(["dismiss","replace","lock"])("a pending photo reference expires on %s and can't follow a new message",async reason=>{
+test.each(["dismiss","lock"])("a kept photo ends on %s and can't follow a new message, and the model is told so",async reason=>{
   const {repo,runner,records}=fixture();
   const store=new DirectChatStore("guest",repo,runner);
   await store.initialize();
   const id=store.getSnapshot().activeId!;
-  runner.mockResolvedValueOnce({text:"Что проверить?",sources:[],requests:1,photosUnused:true});
+  runner.mockResolvedValueOnce({text:"Что проверить?",sources:[],requests:1});
   store.setAttachments(id,[image]);
   await store.send(settings);
   const reference=store.getSnapshot().conversations[0].turnPhotos!;
   expect(reference.files).toEqual([image]);
   store.setQuestion("Новая задача");
-  if(reason==="dismiss")store.dismissPhotoReply(id,reference.rowId);
-  if(reason==="replace"){
-    store.setAttachments(id,[{id:"file",kind:"text",mime:"text/plain",name:"list.txt",data:"Текст",size:5}]);
-    store.setAttachments(id,[]);
-  }
+  if(reason==="dismiss")store.dismissPhotos(id);
   if(reason==="lock")require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls.at(-1)[0](false);
   expect(store.getSnapshot().conversations[0].turnPhotos).toBeUndefined();
   await store.send(settings);
-  expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:0,prompt:"Новая задача"});
+  expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:0,prompt:"Новая задача",photosGone:true});
   expect(JSON.stringify(records.get(id))).not.toContain(image.data);
+  store.dispose();
+});
+
+test("the photo stays through a search, other messages and a rejected card, until it is saved into a note",async()=>{
+  const {discardCameraPhotoDraft83:discard}=require("../../media/vision-chat-camera");
+  const {saveMediaNote}=require("../../media/attachments");
+  const {repo,runner,records}=fixture();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  const say=async(text:string,act?:(options:any)=>Promise<void>)=>{
+    runner.mockImplementationOnce(async options=>{await act?.(options);return {text:"Ответ",sources:[],requests:1};});
+    store.setQuestion(text);
+    await store.send(settings);
+    return runner.mock.calls.at(-1)![0];
+  };
+  store.setAttachments(chat().id,[image],{attachment:image,originalUri:"file:///camera"});
+  expect(await say("Есть у меня такой?",o=>o.searchPhotos({mode:"image",description:""}))).toMatchObject({localPhotoCount:1});
+  expect(await say("Какая завтра погода?")).toMatchObject({localPhotoCount:1,previousPhotos:true});
+  // A text file does not push the photo out.
+  store.setAttachments(chat().id,[{id:"file",kind:"text",mime:"text/plain",name:"list.txt",data:"Текст",size:5}]);
+  expect(await say("А что в файле?")).toMatchObject({localPhotoCount:1,previousPhotos:true});
+  const propose=async(o:any)=>{o.propose({title:"Клубок",body:"Клубок ниток"},[1]);};
+  await say("Сохрани в заметку",propose);
+  expect(chat().rows.filter(r=>r.role==="user").map(r=>r.photoCount)).toEqual([1,undefined,undefined,undefined]);
+  // The open card holds the photo, and the model knows it.
+  expect(await say("А ещё?")).toMatchObject({draftedPhotos:[1],pendingNotes:[{photoNumbers:[1]}]});
+  store.dismiss(chat().drafts[0]);
+  expect(discard).not.toHaveBeenCalled();
+  expect(await say("Нет, новой заметкой",propose)).toMatchObject({draftedPhotos:[]});
+  expect(chat().drafts[0].photos).toEqual({count:1,originals:1});
+  await store.approve(chat().drafts[0],true);
+  expect(saveMediaNote.mock.calls[0][1].files).toEqual([{name:image.name,uri:"file:///camera",mimeType:image.mime}]);
+  expect(chat().turnPhotos).toBeUndefined();
+  expect(discard).toHaveBeenCalledWith("file:///camera");
+  expect(await say("Спасибо")).toMatchObject({localPhotoCount:0,photosGone:true});
+  expect(JSON.stringify(records.get(chat().id))).not.toContain(image.data);
+  store.dispose();
+});
+
+test("a stopped answer and another open chat keep the photo, a new photo replaces it",async()=>{
+  const {repo,runner}=fixture();
+  const store=new DirectChatStore("guest",repo,runner);
+  await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const chat=()=>store.getSnapshot().conversations.find(c=>c.id===id)!;
+  runner.mockImplementationOnce(()=>{store.create();store.stop(id);throw new Error("aborted");});
+  store.setAttachments(id,[image]);
+  store.setQuestion("Что это?");
+  await store.send(settings);
+  expect(chat().rows.at(-1)?.text).toBe("Запрос остановлен");
+  store.select(id);
+  expect(chat().turnPhotos?.files).toEqual([image]);
+  const next={...image,id:"next"};
+  store.setAttachments(id,[next]);
+  store.setQuestion("А это?");
+  await store.send(settings);
+  expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:1,replacedPhotoCount:1});
+  expect(runner.mock.calls[1][0].previousPhotos).toBeUndefined();
+  expect(chat().turnPhotos?.files).toEqual([next]);
   store.dispose();
 });
 
@@ -180,6 +236,7 @@ test("X016: cancel frees camera ownership, the next gallery draft saves just its
   await store.send(settings);
   const draft=chat().drafts[0];
   store.dismiss(draft);
+  store.dismissPhotos(chat().id);
   expect(discard).toHaveBeenCalledWith(camera.originalUri);
   expect(store.draftPhotos(draft.id)).toEqual([]);
   expect(saveMediaNote).not.toHaveBeenCalled();

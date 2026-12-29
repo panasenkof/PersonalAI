@@ -52,7 +52,6 @@ export function assistantRowFromResult(
 export function interruptedAssistantPatch(input: {
   conversation: import("./chat-store").LiveConversation;
   taskState: NonNullable<import("./engine").DirectAgentOptions["taskState"]>;
-  photos?: Omit<NonNullable<import("./chat-store").LiveConversation["turnPhotos"]>, "rowId">;
   inboxTriageResult?: boolean;
   signalAborted: boolean;
   sentAt?: string;
@@ -60,11 +59,10 @@ export function interruptedAssistantPatch(input: {
   error: unknown;
   newId: () => string;
 }): Partial<import("./chat-store").LiveConversation> {
-  const {conversation,taskState,photos,inboxTriageResult,signalAborted,latest,error,newId} = input;
+  const {conversation,taskState,inboxTriageResult,signalAborted,latest,error,newId} = input;
   const partial = signalAborted ? latest.trim() : "";
   const errorRowId = newId();
   return {
-    turnPhotos: photos && !signalAborted ? {rowId:errorRowId,...photos} : undefined,
     taskState: {...(conversation.taskState || taskState),turnStatus:"interrupted"},
     rows: [...conversation.rows,
       ...(partial ? [{id:newId(),role:"assistant" as const,text:partial,

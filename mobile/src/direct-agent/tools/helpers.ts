@@ -8,6 +8,10 @@ export function limited(exhausted:()=>boolean,error:string,hint?:string):Pick<To
   };
 }
 
+/** All photos of the turn are the plain case. Another choice makes another draft. */
+export const photoKey = (numbers:readonly number[] | undefined, count=0) =>
+  !numbers || numbers.length===count && numbers.every((n,i)=>n===i+1) ? "" : JSON.stringify(numbers);
+
 export const queryParameters = { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false };
 export const text = (v: unknown, cap = 600) => typeof v === "string" ? v.slice(0, cap) : "";
 const SECTION_TOOL_ERRORS = new Set([

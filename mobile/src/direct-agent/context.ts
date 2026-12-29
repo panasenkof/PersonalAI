@@ -47,7 +47,7 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const { signal } = options;
   const check = () => { if (signal?.aborted) throw new Error("Запрос остановлен"); };
   check();
-  const attached=Boolean(options.localPhotoCount || options.attachments?.length);
+  const attached=Boolean(options.localPhotoCount && !options.previousPhotos || options.attachments?.length);
   const priorList=!attached && !!options.history.at(-1)?.articleReadReport;
   // Reserve the existing inline text budget for the new request first.
   const room=Math.min(SEARCH_PAGE_CHARS,MAX_USER_PROMPT_CHARS-options.prompt.length-
@@ -84,12 +84,14 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
     taskContext(options.taskState),
     evidence?.text || "",
     allowed ? "Отдели подтверждённые личные сведения от актуальных публичных. Если нужен внешний поиск, предложи только общедоступные признаки без имени, чека, суммы покупки и переписки." : "",
-    options.localPhotoCount ? "Локальных фото в сообщении: " + options.localPhotoCount +
-      ". Ты пока не видел содержимое. Не запрашивай доступ ради определения цели. Сам факт вложения не означает просьбу найти похожие фотографии." : "",
+    options.localPhotoCount ? (options.previousPhotos ? "Локальных фото из прошлого сообщения: " : "Локальных фото в сообщении: ") + options.localPhotoCount +
+      (options.previousPhotos ? ". В этом ответе содержимое тебе ещё не показано." : ". Ты пока не видел содержимое.") + " Не запрашивай доступ ради определения цели. Сам факт вложения не означает просьбу найти похожие фотографии." : "",
     options.localPhotoCount && options.replacedPhotoCount
-      ? "Предыдущее сообщение содержало фото ("+options.replacedPhotoCount+"). Сейчас приложены новые. В последовательности учитывай предыдущие, но для действий и нумерации доступны только текущие. Если указан единственный новый снимок, не переспрашивай." : "",
+      ? "Раньше в этом чате было фото ("+options.replacedPhotoCount+"). Сейчас приложены новые. В последовательности учитывай предыдущие, но для действий и нумерации доступны только текущие. Если указан единственный новый снимок, не переспрашивай." : "",
     options.localPhotoCount && options.previousPhotos
-      ? "Фото приложено к предыдущему сообщению. Сам реши, нужно ли оно для текущей просьбы. Если речь о другом, не используй и не включай его в новый черновик." : "",
+      ? "Фото приложено к одному из прошлых сообщений этого чата и по-прежнему доступно: его можно сохранить в новую заметку, искать по нему и попросить показать. Сам реши, нужно ли оно для текущей просьбы. Если речь о другом, не используй и не включай его в новый черновик." : "",
+    options.photosGone
+      ? "Фото из прошлых сообщений этого чата больше не доступно: его убрали, уже сохранили в запись или приложение перезапускалось. Приложить его к новой заметке, показать или искать по нему нельзя, не обещай этого. Сохранённое в записи ищи в памяти. Если оно нужно, попроси приложить снова." : "",
     options.attachments?.some(f=>f.kind==="text")
       ? "В чат передан текст файла. При сохранении заметки владелец может приложить и сам файл." : "",
     options.localPhotoCount && !options.requestPhotoAccess ? "Для этого сообщения просмотр снимка моделью недоступен." : "",
