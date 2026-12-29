@@ -47,6 +47,8 @@ export type EntityRecord = {
  * Read/open needs an independent fresh app-lock + ACL + source check. */
 export type VerifiedOriginalLocator = {
   imageSimilarity?: number;
+  /** When the original was added to the note. */
+  addedAt?: string;
   attachmentId: string; recordId: string; recordVersion: number;
   name: string; mime: string; size: number; kind: "audio" | "video" | "document" | "image" | "other";
   metadataOnly: true; originalTime: null; originalPage: null;

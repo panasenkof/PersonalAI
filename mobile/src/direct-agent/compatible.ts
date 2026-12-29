@@ -56,6 +56,7 @@ export async function runCompatibleAgent(options: DirectAgentOptions): Promise<D
     if (signal?.aborted) throw new Error("Запрос остановлен");
     options.status?.("Запрос к LLM (" + attempt + "/" + maxRequests + ")");
     const photos = catalog.takePhotos();
+    if (photos.length) options.diagnostic?.("llm.photos_attached", { attempt, count:photos.length });
     const {definitions:tools,guidance,correction,evidence,recap}=catalog.forRequest(maxRequests-attempt);
     const systemText = buildAgentSystemPrompt({
       ...evidence,hasHistoryEvidence:Boolean(search.historySources?.length),

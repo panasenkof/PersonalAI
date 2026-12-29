@@ -63,6 +63,17 @@ test("two attached pictures are rejected instead of guessing which one to search
   ])).rejects.toThrow("vision_query_one_image");
   expect(search).not.toHaveBeenCalled();
 });
+test("a match keeps its version, the day it was added and its similarity, and the result tells the coverage",async()=>{
+  const at="2026-12-29T12:45:32.000Z";
+  search.mockResolvedValueOnce([{...photo,originals:[{attachmentId:"a",kind:"image",imageSimilarity:0.991,recordVersion:3,addedAt:at}]}]);
+  const one=await searchLocalPhotosFromChat83("guest",{mode:"image",description:""},[attachment]);
+  expect(one).toMatchObject({coverage:"complete",memory:[{version:3,addedAt:at,similarity:0.991}]});
+  expect(one.more).toBeUndefined();
+  (photoSearchReadiness83 as jest.Mock).mockResolvedValueOnce("unknown");
+  search.mockResolvedValueOnce([{...photo,originals:Array.from({length:7},(_,i)=>({attachmentId:"a"+i,kind:"image"}))}]);
+  expect(await searchLocalPhotosFromChat83("guest",{mode:"image",description:""},[attachment]))
+    .toMatchObject({coverage:"unknown",more:true});
+});
 test("lock expiry prevents result display",async()=>{
   imageVector.mockImplementationOnce(async()=>{unlocked.mockReturnValue(false);return {model:"model",values:new Float32Array(768)};});
   await expect(searchLocalPhotosFromChat83("guest",{mode:"image",description:""},[attachment]))

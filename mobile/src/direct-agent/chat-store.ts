@@ -555,11 +555,12 @@ export class DirectChatStore {
           return true;
         },
         requestPhotoAccess: localPhotos.length
-          ? async () => {
+          ? async (numbers = localPhotos.map((_,i) => i+1)) => {
+            const shown = numbers.map(n => localPhotos[n-1]);
             const granted = standing("photo") || await this.requestTransferApproval(currentTransfer, aborter.signal, {
-              kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + localPhotos.length,
+              kind:"photos", value:settings.model + " · " + host + "\nФото в сообщении: " + (shown.length===localPhotos.length ? shown.length : "№ " + numbers.join(", ") + " из " + localPhotos.length),
             });
-            return granted ? () => transferAvailable("photo") ? localPhotos : [] : undefined;
+            return granted ? () => transferAvailable("photo") ? shown : [] : undefined;
           } : undefined,
         openPhotoForSearch: async (sample,request) => {
           let photo:ChatAttachment | undefined, note:string | undefined;

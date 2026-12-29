@@ -324,7 +324,7 @@ function expectPrivate(...parts:unknown[]) {
     expect(serialized).not.toContain(secret);
 }
 
-test.each(connections)("X016 %s: paraphrases expose only the local match, even on an attempted escalation",async(provider,baseUrl,model,question)=>{
+test.each(connections)("X016 %s: paraphrases expose only the local match, and a refused viewing after it shows nothing",async(provider,baseUrl,model,question)=>{
   const {store,transport,diagnostic,records}=fixture([
     step(provider,"search_local_photos",{mode:"image",description:""}),
     step(provider,"request_photo_access"),step(provider),
@@ -343,10 +343,11 @@ test.each(connections)("X016 %s: paraphrases expose only the local match, even o
   expect(searchLocalPhotosFromChat83).toHaveBeenCalledWith("guest",
     {mode:"image",description:""},[image],expect.any(Object));
   expect(transport).toHaveBeenCalledTimes(3);
-  expect(decisions).not.toHaveBeenCalled();
+  // The local search itself asks nothing. Viewing afterwards is a separate decision.
+  expect(decisions).toHaveBeenCalledTimes(1);
   expect(diagnostic).toHaveBeenCalled();
   expectPrivate(transport.mock.calls,diagnostic.mock.calls,records.get(id));
-  expect(transport.mock.calls[2][1].body).toContain("tool_not_allowed");
+  expect(transport.mock.calls[2][1].body).toContain('approved\\":false');
   expect(records.get(id)?.rows.at(-1)?.memory?.[0]).toEqual({
     id:"saved",title:"Велосипед",via:"search",photo:true,photoAttachmentId:"photo-bike"});
   store.dispose();

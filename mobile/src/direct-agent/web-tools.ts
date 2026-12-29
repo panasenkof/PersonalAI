@@ -89,7 +89,9 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], p
     if (granted !== true) declined = true;
     return !declined && current();
   }
-  const denied = {error:"web_not_approved", hint:"Продолжи без интернета. Не повторяй запрос."};
+  // A refusal is the person's word, a changed setting or a lock is not.
+  const denied = () => declined ? {error:"web_not_approved", hint:"Продолжи без интернета. Не повторяй запрос."}
+    : {error:"web_unavailable", hint:"Отправка сейчас недоступна по условиям приложения. Не говори, что пользователь отказал. Продолжи без интернета."};
   const queries = new Set<string>();
   let searches = 0, pages = 0;
   let searchError: string | undefined;
@@ -117,12 +119,12 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], p
       if (!query) return { error: "invalid_search_query" };
       if (queries.has(query.toLowerCase())) return { error: "duplicate_search", hint: "Измени запрос или используй уже полученные результаты." };
       if (searches >= 3) return { error: "search_budget_exhausted" };
-      if (!await approved("search", query)) return denied;
+      if (!await approved("search", query)) return denied();
       searches++; queries.add(query.toLowerCase());
       options.status?.("Ищу в интернете");
       options.diagnostic?.("web.tool_search_started", { provider, search: searches }, { query });
       try {
-        if (!webAllowed(options)) return denied;
+        if (!webAllowed(options)) return denied();
         const result = await fetchWebContext(query, options.settings, options.transport || fetch, options.signal);
         searchError = undefined;
         result.sources.forEach(url => { add(url); remember(url); });
@@ -141,12 +143,12 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], p
       if (!allowed.has(url) || (options.verifyHistory && !sources.includes(url))) return { error: "url_not_from_search_results", hint: "Ссылка должна происходить из поиска, найденной заметки или сообщения пользователя. Используй search_web по теме, затем открой полученный источник." };
       if (readUrls.has(url)) return { error: "duplicate_page_read", hint: "Используй полученный текст или найди другой источник." };
       if (pages >= 3) return { error: "too_many_pages" };
-      if (!await approved("read", url)) return denied;
+      if (!await approved("read", url)) return denied();
       pages++; readUrls.add(url);
       options.status?.("Читаю страницу " + new URL(url).host);
       options.diagnostic?.("web.page_read_started", { host: new URL(url).host, page: pages }, { url });
       try {
-        if (!webAllowed(options)) return denied;
+        if (!webAllowed(options)) return denied();
         const page = await fetchWebPage(url, key, options.transport || fetch, options.signal);
         if (!page.content.trim()) return { error: "empty_page", hint: "Найди другой источник через search_web." };
         remember(url);
@@ -175,13 +177,13 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], p
     if (Object.keys(words).some(k => k !== "query") || (words.query && !query)) return { error: "invalid_search_query" };
     if (alreadySent(sample)) return { error: "duplicate_search", hint: "Этот снимок уже отправлен на поиск. Используй полученный результат." };
     if (searches >= 3) return { error: "search_budget_exhausted" };
-    if (declined || !current()) return denied;
+    if (declined || !current()) return denied();
     const data = await options.openPhotoForSearch!(sample, { provider, kind: "photo", value: query });
     if (typeof data === "object") return data.choose.length
       ? { error: "photo_not_chosen", photoAttachmentIds: data.choose, hint: "В записи несколько фото. Укажи photoAttachmentId. Если неясно, какое нужно, спроси пользователя." }
       : { error: "saved_photos_not_available" };
     if (!data) declined = true;
-    if (!data || !current()) return denied;
+    if (!data || !current()) return denied();
     searches++; sentPhotos.push(sample);
     options.status?.("Ищу по снимку в интернете");
     options.diagnostic?.("web.tool_search_started", { provider, search: searches, photo: true }, { query });
@@ -204,7 +206,7 @@ export function createWebTools(options: DirectAgentOptions, sources: string[], p
       return {error:"tool_not_allowed",message:missingKey};
     }
     if(availability(name)==="exhausted")return {error:name===SEARCH_WEB_TOOL.name?"search_budget_exhausted":"too_many_pages"};
-    return declined ? denied : {error:"tool_not_allowed"};
+    return declined ? denied() : {error:"tool_not_allowed"};
   }
   return { definitions, definition, addNotes, run, availability, unavailable, searchesByPhoto: byPhoto, get sentAttached() { return sentPhotos.some(sent => "photo" in sent); }, get searchError() { return searchError; } };
 }

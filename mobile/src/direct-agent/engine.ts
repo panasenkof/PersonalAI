@@ -41,6 +41,9 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 /** An attached photo by its number from 1, or a photo saved with a note. */
+/** A photo saved in a note that the local search found. The facts of the match
+ * serve the current turn only, the chat keeps the plain reference. */
+export type FoundPhoto = ChatMemoryRef & {addedAt?:string; similarity?:number};
 export type PhotoSample = {photo:number} | {noteId:string; photoAttachmentId?:string};
 export type WebRequest = { provider:import("./settings").SearchProvider; kind:"search"|"read"|"photo"; value:string };
 export type DirectAgentOptions = {
@@ -98,7 +101,7 @@ export type DirectAgentOptions = {
   draftIsActive?: (id:string)=>boolean;
   /** A one-request capability, rechecked immediately before serialization.
    * Neither the capability nor the images are tool results. */
-  requestPhotoAccess?: () => Promise<(() => ChatAttachment[]) | undefined>;
+  requestPhotoAccess?: (photos?:number[]) => Promise<(() => ChatAttachment[]) | undefined>;
   /** One photo for one picture search. Asks about this photo and this
    * recipient, then returns a copy without shooting data. For a note with
    * several photos and none chosen returns their ids and asks nothing; for a
@@ -110,7 +113,11 @@ export type DirectAgentOptions = {
     ids:string[]; otherIds:string[]; photos?:()=>ChatAttachment[];
   } | undefined>;
   searchPhotos?: (query: {mode:"text"|"image";description:string;photo?:number}) => Promise<{
-    text: string; memory: ChatMemoryRef[];
+    text: string; memory: FoundPhoto[];
+    /** Whether every open photo was compared. Unknown for a larger library. */
+    coverage?: "complete" | "partial" | "unknown";
+    /** Closest matches are listed, further ones were cut off. */
+    more?: boolean;
     photoAction?: "model" | "import" | "prepare";
   }>;
   /** Recheck access and record version before reading a source excerpt. */
