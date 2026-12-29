@@ -2,6 +2,8 @@ import { DirectChatStore } from "../chat-store";
 import { parseConversation, type ChatRow, type ConversationRepository, type SavedConversation } from "../conversations";
 import { confirmMove, undoMove, type ChatMoveProposal, type ChatMoveReceipt } from "../move-proposal";
 import { confirmSectionAction, type ChatSectionProposal, type ChatSectionReceipt } from "../section-actions";
+import { saveExport, type ExportProposal } from "../knowledge-export";
+import { testModel } from "../../test-support/connection";
 import { waitForApplicationSession } from "../../local-memory/storage";
 
 jest.mock("../../local-memory/storage", () => ({
@@ -17,6 +19,7 @@ jest.mock("../section-actions", () => ({
   ...jest.requireActual("../section-actions"),
   previewSectionAction: jest.fn(), confirmSectionAction: jest.fn(),
 }));
+jest.mock("../knowledge-export", () => ({...jest.requireActual("../knowledge-export"), saveExport: jest.fn()}));
 jest.mock("../memory", () => ({
   searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(),
   proposableMemorySections: jest.fn(async () => []),
@@ -171,4 +174,35 @@ test("ARCH-4b: busy, moving and disposed store refuse all confirmation paths", a
   await store.confirmProposal("m1");
   await store.undoProposal("m1");
   expect(confirmMove).not.toHaveBeenCalled();
+});
+
+test("a new file card replaces the unsaved one, a failed save keeps the card, a saved one leaves a mark", async () => {
+  const { repo, records } = fixture();
+  const runner = jest.fn();
+  const store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  const card = (title: string): ExportProposal => ({ title, summary: "", texts: true, selection: { notes: [] },
+    members: [{ id: "n", version: 1 }], titles: ["З"], attachments: 0, summaryRead: 0 });
+  const [first, second] = [card("первый"), card("второй")];
+  const settings = { ...testModel, apiKey: "k", webSearchKey: "" };
+  for (const exportProposal of [first, second]) {
+    runner.mockResolvedValueOnce({ text: "Готово", requests: 1, sources: [], exportProposal });
+    store.setQuestion("В файл");
+    await store.send(settings);
+  }
+  const cards = store.getSnapshot().conversations[0].rows.filter(r => r.exportProposal);
+  expect(cards.map(r => r.exportProposal)).toEqual([second]);
+  (saveExport as jest.Mock).mockRejectedValueOnce(new Error("Место не выбрано. Файл не создан."));
+  await store.confirmProposal(cards[0].id);
+  expect(store.getSnapshot().error).toBe("Место не выбрано. Файл не создан.");
+  expect(find(store, cards[0].id)?.exportProposal).toBe(second);
+  let live = false;
+  (saveExport as jest.Mock).mockImplementationOnce(async (_p, _card, active) => { live = active(); return { exported: 1 }; });
+  await store.confirmProposal(cards[0].id);
+  expect(live).toBe(true);
+  expect(find(store, cards[0].id)).toMatchObject({ exportReceipt: { exported: 1 } });
+  expect(find(store, cards[0].id)?.exportProposal).toBeUndefined();
+  await store.checkpoint();
+  expect(parseConversation(JSON.stringify(records.get("c1")))?.rows.find(r => r.id === cards[0].id)?.exportReceipt).toEqual({ exported: 1 });
+  store.dispose();
 });

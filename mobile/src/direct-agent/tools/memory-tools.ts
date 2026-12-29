@@ -142,7 +142,7 @@ function reviewDates(entries:Record<string,unknown>[],prior?:DateReview):DateRev
 /** ARCH-2: note search/read/list/count still use the same host ACL readers. */
 export function memoryTools(
   options: DirectAgentOptions, turn: TurnState, edits:ReturnType<typeof correctionTool>,
-): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];readonly lastListing?:ChatListing;duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly answerOverride?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
+): {search:ToolSpec;read:ToolSpec[];listing:ToolSpec[];readonly lastListing?:ChatListing;readonly lastFilter?:NoteFilter;duplicates:ToolSpec[];citations:CatalogHandle[];readonly shownReply?:string;readonly answerOverride?:string;coverageWarning:()=>string;readCoverage:()=>string;coverageReply:(raw:string)=>string} {
   const {web, rememberSource, admitNoteHandle} = turn;
   const searched=new Set<string>();
   const readVersions=options.verifyNotes && options.readVersions;
@@ -486,6 +486,7 @@ export function memoryTools(
   }
   let continuation:{filter:string;cursor:string;records:CatalogHandle[];review?:ReturnType<typeof reviewDates>}|undefined;
   let listing:ChatListing|undefined;
+  let lastFilter:NoteFilter|undefined;
   const listingSpecs:ToolSpec[] = [
     ...(options.list ? [{
       definition: { name: "list_local_notes", description: "Список разрешённых заметок. limit до 50, с readPage=true до 200. Для обзора событий укажи periodFrom и periodBefore. Без периода и readPage текст не читается. query — точная фраза FTS. Для следующей страницы сохраняй фильтры и nextCursor. Только metadataCoverage=complete_for_filter подтверждает перечень по фильтру. Это не охват всей темы или содержимого.", parameters: {
@@ -555,6 +556,8 @@ export function memoryTools(
         if(page.hasMore && c)continuation={filter,cursor:cursor(c),records,review:summary};
         // Only the owner-visible filter and counters. Ids and text stay out.
         const {beforeUpdatedAt:_u,beforeCreatedAt:_c,beforeId:_i,limit:_l,...conditions}=args;
+        // A review by event dates is a reading aid, its period filters nothing.
+        lastFilter=review ? undefined : scope;
         listing=parseListing({received:records.length,hasMore:page.hasMore,
           conditions:Object.fromEntries(Object.entries(conditions).filter(([,x])=>x!=null && x!==false))});
         if(!overview)return page;
@@ -630,5 +633,6 @@ export function memoryTools(
   return {search:searchSpecs[0],read:readSpecs,listing:listingSpecs,duplicates,citations,coverageReply,coverageWarning,readCoverage,
     get answerOverride(){return shownReply??totalsFallback;},
     get lastListing(){return listing;},
+    get lastFilter(){return lastFilter;},
     get shownReply(){return shownReply;}};
 }

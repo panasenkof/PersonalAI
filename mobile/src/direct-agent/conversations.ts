@@ -12,6 +12,7 @@ import { parseTaskState } from "./task-state";
 import type { TaskState } from "./task-state";
 import type { ArticleCoverageStatus } from "./article-read-coverage";
 import { restoredProposal } from "./fact-tool";
+import { validExportReceipt, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import { validMoveProposal, validMoveReceipt, type ChatMoveProposal, type ChatMoveReceipt } from "./move-proposal";
 import type { InboxTriageApproval } from "./inbox-triage";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
@@ -84,6 +85,8 @@ export type ChatRow = { listing?: ChatListing; id: string; role: "user" | "assis
   memoryProposal?: boolean;
   /** Independent cards may coexist. Recheck the selected object and current rights at the click. */
   correctionProposals?: readonly CorrectionProposal[]; correctionReceipts?: readonly CorrectionReceipt[];
+  /** The composition of a file is never restored; a receipt is only a mark. */
+  exportProposal?: ExportProposal; exportReceipt?: ExportReceipt;
   moveProposal?: ChatMoveProposal; moveReceipt?: ChatMoveReceipt;
   sectionProposal?: ChatSectionProposal; sectionReceipt?: ChatSectionReceipt; inboxApproval?: InboxTriageApproval;
   /** Permission and suggestion cards are in-memory; only the undo receipt survives reload. */
@@ -302,6 +305,7 @@ export function parseConversation(json: string): SavedConversation | null {
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
       ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
       ...(correctionReceipts.length?{correctionReceipts}:{}),
+      ...(r.role==="assistant"&&validExportReceipt(r.exportReceipt)?{exportReceipt:{exported:r.exportReceipt.exported}}:{}),
       ...(moveProposal?{moveProposal}:{}),...(moveReceipt?{moveReceipt}:{}),
       ...(sectionProposal?{sectionProposal}:{}),...(sectionReceipt?{sectionReceipt}:{}),
       ...(inboxTriageReceipt?{inboxTriageReceipt}:{}),

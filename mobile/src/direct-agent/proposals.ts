@@ -5,6 +5,7 @@
  * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
 import {applyCorrection,withoutCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
+import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import type { ChatRow } from "./conversations";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
 import { confirmInboxTriage, undoInboxTriage, type InboxTriageReceipt } from "./inbox-triage-actions";
@@ -14,7 +15,7 @@ import { confirmDuplicateMerge, undoDuplicateMerge, type DuplicateMergeReceipt }
 import { profileText } from "../local-memory/profile-texts";
 import type { VerifiedDuplicateMergeRequest } from "./duplicate-merge-gate";
 
-export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note";
+export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note" | "export_notes";
 export type ProposalCardView = {
   heading: string;
   lines: string[];
@@ -278,10 +279,42 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   withoutProposal:withoutCorrection,
 };
 
+const SHOWN_TITLES=10; // The answer itself names the rest when it matters; the count is always exact.
+const exportHandler:ProposalHandler<ExportProposal,ExportReceipt>={
+  kind:"export_notes",
+  fromRow:row=>row.role==="assistant"?row.exportProposal:undefined,
+  receiptFromRow:row=>row.role==="assistant"?row.exportReceipt:undefined,
+  present:p=>{
+    const more=p.titles.length-SHOWN_TITLES;
+    const coverage=summaryCoverage(p);
+    return {
+      heading:"Сохранить в файл?",
+      lines:[p.title+(p.texts?". Полные тексты записей: ":". Только сводка и перечень источников: ")+p.members.length,...(p.summary?["Сводка — "+p.summary]:[]),...(coverage?[coverage]:[]),
+        ...p.titles.slice(0,SHOWN_TITLES).map((title,i)=>(i+1)+". "+title),...(more>0?["и ещё "+more]:[]),
+        ...(p.attachments?["Вложений: "+p.attachments+". В файл они не войдут."]:[])],
+      note:"Это обычный текстовый файл без шифрования, его прочитает каждый, у кого есть к нему доступ. Закрытые записи в него не входят. Место на телефоне выберете дальше.",
+      confirmLabel:"Сохранить файл",workingLabel:"Сохраняю…",confirmIcon:"download",danger:false,
+    };
+  },
+  presentReceipt:r=>({text:"Файл сохранён. Записей: "+r.exported,undoable:false,undone:false}),
+  confirm:(profile,p,_selected,active)=>saveExport(profile,p,active),
+  confirmNotice:()=>"Файл сохранён в выбранном месте. Приложение им больше не управляет, удалить его можно в «Файлах».",
+  dismissNotice:"Файл не создан.",
+  confirmErrorSuffix:"",
+  withReceipt:(row,receipt)=>{
+    const {exportProposal:_discard,...rest}=row;
+    return {...rest,exportReceipt:receipt};
+  },
+  withoutProposal:row=>{
+    const {exportProposal:_discard,...rest}=row;
+    return rest;
+  },
+};
+
 // Registry order is presentation order only. A live proposal/receipt object
 // is the identity of the rendered button. It is never accepted from the model.
 export const proposalHandlers: ProposalHandler<any, any>[] = [
-  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler,
+  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler, exportHandler,
 ];
 
 const listed=(value:any):any[]=>Array.isArray(value)?value:value?[value]:[];

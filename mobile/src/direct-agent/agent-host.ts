@@ -13,6 +13,7 @@ import { withUnlockedTransaction } from "../local-memory/transaction";
 import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
 import { SqliteMemoryRepository } from "../local-memory/repository";
 import { inspectCorrection, expireCorrection } from "./note-correction";
+import { previewExport } from "./knowledge-export";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
@@ -132,6 +133,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       return preview;
     },
     previewCorrection: (request,sources)=>catalogRead(tx=>inspectCorrection(new SqliteMemoryRepository(tx),request,sources)),
+    previewExport: request=>catalogRead(tx=>previewExport(tx,request)),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");

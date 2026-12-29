@@ -38,6 +38,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
+  exportProposal?: import("./knowledge-export").ExportProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
 /** An attached photo by its number from 1, or a photo saved with a note. */
@@ -84,6 +85,9 @@ export type DirectAgentOptions = {
   /** Safe 9T2 read-only proposal; this callback NEVER writes a note. */
   previewCorrection?: (request:import("./note-correction").CorrectionRequest,sources:readonly ChatNoteSource[])=>
     Promise<import("./note-correction").CorrectionProposal|{rejected:import("./note-correction").CorrectionRejection}>;
+  /** Counts and names of one file; no text leaves the phone and nothing is written. */
+  previewExport?: (request:import("./knowledge-export").ExportRequest) =>
+    Promise<import("./knowledge-export").ExportProposal|{rejected:import("./knowledge-export").ExportRejection}>;
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;
