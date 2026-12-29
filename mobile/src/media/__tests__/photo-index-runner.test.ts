@@ -2,7 +2,6 @@ import { SCHEMA_SQL } from "../../local-memory/storage";
 import { getPhotoIndexState, indexWaitingPhotos } from "../photo-index-runner";
 import { photoSearchReadiness83 } from "../photo-readiness";
 import { localMemorySessionUnlocked, onLocalMemorySessionChange, withLocalMemoryDatabase } from "../../local-memory/storage";
-import { fingerprintExtractionSource } from "../../local-memory/extractions";
 import { indexSavedPhoto83 } from "../vision-index-attachment";
 import { readyNativeVisionModel83 } from "../vision-native-model";
 
@@ -10,15 +9,11 @@ jest.mock("../../local-memory/storage", () => ({
   SCHEMA_SQL: jest.requireActual("../../local-memory/storage").SCHEMA_SQL,
   localMemorySessionUnlocked: jest.fn(), onLocalMemorySessionChange: jest.fn(), withLocalMemoryDatabase: jest.fn(),
 }));
-jest.mock("../../local-memory/extractions", () => ({
-  fingerprintExtractionSource: jest.fn(),
-}));
 jest.mock("../vision-index-attachment", () => ({ indexSavedPhoto83: jest.fn() }));
 jest.mock("../vision-native-model", () => ({ readyNativeVisionModel83: jest.fn() }));
 
 const unlocked = localMemorySessionUnlocked as jest.Mock;
 const database = withLocalMemoryDatabase as jest.Mock;
-const fingerprint = fingerprintExtractionSource as jest.Mock;
 const indexOne = indexSavedPhoto83 as jest.Mock;
 const model = readyNativeVisionModel83 as jest.Mock;
 const modelSpace = "eg2|vision|768|sha256:" + "a".repeat(64);
@@ -51,7 +46,6 @@ beforeEach(() => {
   model.mockResolvedValue(info());
   database.mockImplementation(async (_profile: string, work: (connection: any) => Promise<unknown>) => work(db));
   db.getAllAsync.mockImplementation(async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params));
-  fingerprint.mockImplementation(async (_db: unknown, id: string) => id + "-current");
   indexOne.mockImplementation(async (_profile: string, id: string) => { prepared(id); return { indexed: true, attachmentId: id, modelSpace }; });
 });
 const touched = () => indexOne.mock.calls.map(call => call[1]);
@@ -98,22 +92,23 @@ test("a lock stops the pass and nothing starts without the model", async () => {
   expect(touched()).toEqual(["a"]);
 });
 
-test.each([
-  [[],"empty"],
-  [[{attachmentId:"a",indexedVersion:null}],"unprepared"],
-  [[{attachmentId:"a",indexedVersion:"old"}],"unprepared"],
-  [[{attachmentId:"a",indexedVersion:"a-current"}],"ready"],
-  [[{attachmentId:"a",indexedVersion:"a-current"},{attachmentId:"b",indexedVersion:null}],"partial"],
-  [Array.from({length:5},(_,i)=>({attachmentId:String(i),indexedVersion:null})),"unknown"],
-])("readiness is bounded and source-aware",async (items,expected)=>{
-  db.getAllAsync.mockResolvedValue(items);
-  expect(await photoSearchReadiness83("guest")).toBe(expected);
+test.each([[0,0,"empty"],[1,0,"unprepared"],[5,0,"unprepared"],[1,1,"ready"],[2,1,"partial"],[40,40,"ready"],[40,39,"partial"]])(
+"readiness of %i photos with %i prepared is %s",async(total,ready,state)=>{
+  for(let i=0;i<total;i++){photo("p"+i);if(i<ready)prepared("p"+i);}
+  expect(await photoSearchReadiness83("guest")).toEqual({state,total,ready});
   expect(indexOne).not.toHaveBeenCalled();
+});
+test("a larger library is counted in full, without private notes",async()=>{
+  const ids=Array.from({length:12},(_,i)=>"p"+(10+i));
+  ids.forEach(id=>photo(id)); ids.forEach(prepared);
+  photo("private",{sensitivity:"sensitive"});
+  expect(await photoSearchReadiness83("guest")).toEqual({state:"ready",total:12,ready:12});
+  photo("new");
+  expect(await photoSearchReadiness83("guest")).toEqual({state:"partial",total:13,ready:12});
 });
 test("readiness refuses missing model, model change, cancellation and lock",async()=>{
   model.mockResolvedValueOnce(null);
-  expect(await photoSearchReadiness83("guest")).toBe("model_missing");
-  db.getAllAsync.mockResolvedValue([]);
+  expect((await photoSearchReadiness83("guest")).state).toBe("model_missing");
   model.mockResolvedValueOnce(info()).mockResolvedValueOnce(info(altSpace));
   await expect(photoSearchReadiness83("guest")).rejects.toThrow("vision_model_changed");
   const aborter=new AbortController();aborter.abort();

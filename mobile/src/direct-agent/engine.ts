@@ -114,8 +114,9 @@ export type DirectAgentOptions = {
   } | undefined>;
   searchPhotos?: (query: {mode:"text"|"image";description:string;photo?:number}) => Promise<{
     text: string; memory: FoundPhoto[];
-    /** Whether every open photo was compared. Unknown for a larger library. */
-    coverage?: "complete" | "partial" | "unknown";
+    /** Whether every open photo was compared, and how many of them. */
+    coverage?: "complete" | "partial";
+    compared?: number; total?: number;
     /** Closest matches are listed, further ones were cut off. */
     more?: boolean;
     photoAction?: "model" | "import" | "prepare";

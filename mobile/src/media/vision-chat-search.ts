@@ -41,7 +41,7 @@ export async function searchLocalPhotosFromChat83(
   guard();
   if(query.mode==="image" && attachments.filter(a=>a.kind==="image").length!==1)
     throw new Error("vision_query_one_image");
-  const readiness = await photoSearchReadiness83(profile, signal);
+  const {state: readiness, total, ready} = await photoSearchReadiness83(profile, signal);
   guard();
   if (readiness === "model_missing") return {text:"Для поиска фотографий нужна модель на телефоне.",memory:[],photoAction:"model"};
   if (readiness === "empty") return {text:"Пока нет фотографий, доступных для поиска.",memory:[],photoAction:"import"};
@@ -68,8 +68,9 @@ export async function searchLocalPhotosFromChat83(
   return {
     text:memory.length
       ? `${memory.length === 1 ? "Нашёл одно подходящее фото." : `Нашёл подходящих фото: ${memory.length}. Остальные варианты можно раскрыть.` } Нажмите на снимок, чтобы открыть оригинал.`
-      : "Среди подготовленных доступных фотографий похожих не найдено. Попробуйте другое описание или снимок предмета крупнее. Если вы недавно добавили фото, подготовьте их для поиска в настройках.",
-    memory, coverage: readiness === "ready" ? "complete" : readiness, ...(found.length > memory.length ? {more:true} : {}),
-    ...(!memory.length && (readiness === "partial" || readiness === "unknown") ? {photoAction:"prepare" as const} : {}),
+      : (ready < total ? `Поиск выполнен по ${ready} из ${total} открытых фото, похожих среди них нет. Остальные ещё не подготовлены.`
+        : `Поиск выполнен по всем открытым фото (${total}), похожих нет.`) + " Другое описание или более крупный снимок предмета могут дать другой результат.",
+    memory, coverage: ready < total ? "partial" : "complete", compared: ready, total, ...(found.length > memory.length ? {more:true} : {}),
+    ...(!memory.length && ready < total ? {photoAction:"prepare" as const} : {}),
   };
 }

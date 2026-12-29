@@ -19,7 +19,7 @@ const BY_PHOTO={mode:"image",description:""}, VIEW="request_photo_access", FIND=
 function harness(more:Partial<DirectAgentOptions>={},memory=[match("note","saved")]) {
   const options:DirectAgentOptions={settings,prompt:"Есть ли у меня такой?",history:[],lookup:jest.fn(async()=>[]),propose:jest.fn(),
     localPhotoCount:1,requestPhotoAccess:jest.fn(async()=>()=>[shown]),read:read(),verifyNotes:jest.fn(async()=>{}),
-    searchPhotos:jest.fn(async()=>({text:"Нашёл одно подходящее фото.",memory,coverage:"unknown" as const})),
+    searchPhotos:jest.fn(async()=>({text:"Нашёл одно подходящее фото.",memory,coverage:"complete" as const,compared:7,total:7})),
     diagnostic:jest.fn(),...more};
   // The turn wraps the diagnostic once it has sources, so keep the mock itself.
   return {options,trace:options.diagnostic as jest.Mock,catalog:createToolCatalog(options,[])};
@@ -30,7 +30,7 @@ const outcome=(trace:jest.Mock)=>trace.mock.calls
 test("a saved match comes with where it is kept, since when, how similar it is and the note text",async()=>{
   const {options,trace,catalog}=harness();
   const result=await catalog.run(FIND,BY_PHOTO) as any;
-  expect(result).toMatchObject({status:"found",coverage:"unknown",
+  expect(result).toMatchObject({status:"found",coverage:"complete",compared:7,total:7,
     photos:[{id:"note",photoAttachmentId:"saved",version:2,addedAt,similarity:0.99}],
     notes:[{id:"note",version:2,content:body,status:"complete_saved_note_text",noteCreatedAt:addedAt}]});
   expect(result.hint).toContain("не вложение сообщения");
@@ -39,7 +39,7 @@ test("a saved match comes with where it is kept, since when, how similar it is a
   expect(options.noteSources).toEqual([expect.objectContaining({id:"note",version:2})]);
   // The chat keeps only the plain reference to the exact original.
   expect(catalog.memory()).toEqual([{id:"note",title:"Фото от 29 декабря",via:"search",photo:true,photoAttachmentId:"saved"}]);
-  expect(outcome(trace)).toEqual([expect.objectContaining({name:FIND,mode:"image",count:1,coverage:"unknown"})]);
+  expect(outcome(trace)).toEqual([expect.objectContaining({name:FIND,mode:"image",count:1,coverage:"complete",compared:7,total:7})]);
 });
 
 test("photos of one note share its text, a long text says how to read on",async()=>{
@@ -101,4 +101,12 @@ test("a refusal and a limit of the app are different reasons",async()=>{
   catalog.forRequest(4);
   expect(await catalog.run(VIEW,{})).toMatchObject({error:"photos_already_shown"});
   expect(outcome(trace).at(-1)).toMatchObject({outcome:"failed",error:"photos_already_shown"});
+});
+
+test.each([["complete",7,undefined],["partial",4,"prepare"]] as const)("an empty result over a %s index is a finished search",async(coverage,compared,photoAction)=>{
+  const {trace,catalog}=harness({searchPhotos:jest.fn(async()=>({text:"Похожих нет.",memory:[],coverage,compared,total:7,...(photoAction?{photoAction}:{})}))});
+  expect(await catalog.run(FIND,BY_PHOTO)).toMatchObject({status:"no_matches",count:0,coverage,compared,total:7,
+    hint:expect.stringContaining("похожего фото среди сохранённых нет")});
+  expect(catalog.finish().photoAction).toBe(photoAction);
+  expect(outcome(trace)[0]).toMatchObject({outcome:"empty",coverage,compared,total:7});
 });
