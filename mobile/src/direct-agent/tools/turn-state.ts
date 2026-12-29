@@ -30,7 +30,9 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
     addNoteSource(refs,{...n,version:n.version});
   }
   for(const row of options.history) row.noteSources?.forEach(trackNote);
-  const web = createWebTools(options, sources);
+  // Notes of this turn whose saved photos the model may ask to see or search by.
+  const photoNotes = new Set<string>();
+  const web = createWebTools(options, sources, photoNotes);
   // Every label names one immutable, already disclosed locator. Keep the
   // authorisation dependencies above independent from the display selection.
   const used = new Map<string,UsedNote>();
@@ -68,8 +70,6 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   // A model turn only keeps ACL-scoped handles returned by the existing local
   // visual search. The bytes/vectors never go into LLM tools or TaskState.
   const photoMatches: ChatMemoryRef[] = [];
-  // Notes of this turn whose saved photos the model may ask to see.
-  const photoNotes = new Set<string>();
   let photoRecovery: "model" | "import" | "prepare" | undefined;
   let photoLookups = 0;
   let state:TaskState = beginTask(options.taskState, options.prompt);

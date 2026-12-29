@@ -93,14 +93,14 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ...inbox.specs,
     proposals.draft,
     conversations.taskTool,
-    ...web.definitions.map((definition): ToolSpec => ({ definition, effect: "read", availability:()=>web.availability(definition.name),
+    ...web.definitions.map((definition): ToolSpec => ({ get definition() { return web.definition(definition.name); }, effect: "read", availability:()=>web.availability(definition.name),
       unavailable:()=>web.unavailable(definition.name),
       async execute(args) {
         // A search by the picture needs no viewing; words about it do.
-        if (definition.name==="search_web" && args.photo==null && !canSearchWords())
-          return {error:"photo_not_viewed",hint:"Ты не видел приложенное фото. Ищи по самому снимку через photo или сначала попроси показать его."};
+        if (definition.name==="search_web" && args.photo==null && args.noteId==null && !canSearchWords())
+          return {error:"photo_not_viewed",hint:"Ты ещё не видел фото. Ищи по самому снимку или сначала попроси показать его."};
         const result=await web.run(definition.name, args) as Record<string, unknown>;
-        if (web.sentPhoto) photos.markSent();
+        if (web.sentAttached) photos.markSent();
         return result;
       },
       verify: r => definition.name === "search_web"
@@ -116,7 +116,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     : options.skipLocalMemory ? []
     : specs;
   const registry = new Map(activeSpecs.map(s => [s.definition.name, s]));
-  const canSearchWords = () => web.sentPhoto || photos.canProposeWeb();
+  const canSearchWords = () => web.sentAttached || photos.canProposeWeb();
   const onlineTools = new Set(web.definitions.map(tool=>tool.name));
   // A refinement can add private evidence after the catalog was built.
   // The same live policy gates both advertisement and execution.
@@ -127,7 +127,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (memory.shownReply)return "exhausted";
     if (remaining<1 || (name==="search_conversation_history" && !options.refineHistory)) return "exhausted";
     if(name==="get_setup_status" && turn.protectedTurn())return "forbidden";
-    if (onlineTools.has(name) && !canSearchWords() && !(name==="search_web" && web.searchesByPhoto)) return "unavailable";
+    if (onlineTools.has(name) && !canSearchWords() && !(name==="search_web" && web.searchesByPhoto())) return "unavailable";
     if (turn.protectedTurn() && !onlineTools.has(name)) {
       // A title outlives the turn and has no provenance. Conversation writes
       // below are ephemeral and proposals belong to the verified row.
