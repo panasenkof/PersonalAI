@@ -131,8 +131,13 @@ test("cancel, a changed composition, a lock and a closed card write nothing",asy
   mockOnPick=()=>db.sqlite.exec("UPDATE memory_entities SET record_version=2 WHERE id='A'");
   await expect(saveExport("me",p,()=>true)).rejects.toThrow("изменился");
   expect(mockFile).toMatchObject({text:"",deleted:1});
+  // The empty document could not be removed: the owner still sees why nothing was written.
+  db.sqlite.exec("UPDATE memory_entities SET record_version=1 WHERE id='A'");
+  mockFile.failDelete=true;
+  await expect(saveExport("me",p,()=>true)).rejects.toThrow(/изменился.*пустой файл, удалите его вручную/);
+  mockFile.failDelete=false;
   await expect(saveExport("me",p,()=>true)).rejects.toThrow("изменился");
-  expect(mockLaunch).toHaveBeenCalledTimes(2);
+  expect(mockLaunch).toHaveBeenCalledTimes(3);
   const next=await preview();
   mockOnPick=()=>{mockUnlocked=false;};
   await expect(saveExport("me",next,()=>true)).rejects.toThrow("устарело");

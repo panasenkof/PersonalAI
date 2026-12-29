@@ -60,7 +60,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, notice: historyNotice, conversations, active, transferApproval, sourcePreview } = useDirectChat();
+  const { store, ready, error, historyUnsaved, notice: historyNotice, conversations, active, transferApproval, sourcePreview } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -499,12 +499,13 @@ function NebulaHomeContent() {
     {error || notice || historyNotice ? <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
       <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
         <Text accessibilityRole="alert" style={{ flex:1,color: error || notice ? t.err : t.muted }}>{error || notice || historyNotice}</Text>
-        {notice ? <Pressable accessibilityRole="button" accessibilityLabel="Закрыть сообщение об ошибке" onPress={() => setNotice("")}
+        {notice || (error && ready && !historyUnsaved) ? <Pressable accessibilityRole="button" accessibilityLabel="Закрыть сообщение об ошибке"
+          onPress={() => error && ready && !historyUnsaved ? store.dismissError() : setNotice("")}
           style={{minWidth:48,minHeight:48,justifyContent:"center",alignItems:"center"}}>
           <Feather name="x" size={18} color={t.secondary}/>
         </Pressable> : null}
       </View>
-      {error && ready ? <NebulaAction icon="refresh-cw" label="Повторить сохранение истории"
+      {error && historyUnsaved && ready ? <NebulaAction icon="refresh-cw" label="Повторить сохранение истории"
         onPress={() => void store.checkpoint().catch(() => {})} /> : null}</View> : null}
     {needsSetup && ready && active?.rows.length ? <View style={{paddingHorizontal:nebulaSpacing.md}}>
       <NebulaAction icon="settings" label="Настроить подключение модели"

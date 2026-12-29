@@ -2,6 +2,7 @@ import type * as SQLite from "expo-sqlite";
 import * as IntentLauncher from "expo-intent-launcher";
 import { File } from "expo-file-system";
 import { listAllowedHandles, readAllowedRecord, type CatalogHandle, type NoteFilter } from "../local-memory/agent-catalog";
+import { memoryErrorMessage } from "../local-memory/errors";
 import { memoryTextParts } from "../local-memory/search-index";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
 import { isCalendarDate } from "../local-memory/temporal-claims";
@@ -28,7 +29,7 @@ export type ExportReceipt = { exported:number };
 export type ExportRejection = "nothing_selected"|"note_changed";
 
 type Db = Pick<SQLite.SQLiteDatabase,"getAllAsync"|"getFirstAsync">;
-const CHANGED="Состав или текст записей изменился. Файл не создан. Попросите подготовить его заново.";
+const CHANGED="Состав или текст записей изменился. Файл не записан. Попросите подготовить его заново.";
 const nameOf=(title:string|null)=>title?.trim() || "Без названия";
 const day=(value:Date)=>[value.getFullYear(),value.getMonth()+1,value.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
 
@@ -105,7 +106,7 @@ const pickPlace=(name:string)=>IntentLauncher.startActivityAsync("android.intent
 
 export async function saveExport(profile:string,proposal:ExportProposal,active:()=>boolean=()=>false):Promise<ExportReceipt> {
   const build=async()=>{
-    if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не создан.");
+    if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не записан.");
     let text:string|undefined;
     await withLocalMemoryDatabase(profile,db=>withUnlockedTransaction(db,async tx=>{text=await exportText(tx,proposal);}));
     if(text===undefined)throw new Error(CHANGED);
@@ -128,7 +129,7 @@ export async function saveExport(profile:string,proposal:ExportProposal,active:(
     if(!picked)throw new Error("Место не выбрано. Файл не создан.");
     // The system window may stay open for long. Collect the texts again.
     const text=await build();
-    if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не создан.");
+    if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не записан.");
     writing=true;
     picked.write(text);
     if(picked.textSync()!==text)throw new Error("written_text_differs");
@@ -138,7 +139,7 @@ export async function saveExport(profile:string,proposal:ExportProposal,active:(
     try { (file as File|undefined)?.delete(); } catch { removed=false; }
     if(!removed)throw new Error(writing
       ? "Файл записан не полностью или не проверен, удалить его не удалось. Удалите его вручную."
-      : "Файл не записан. В выбранном месте мог остаться пустой файл.");
+      : memoryErrorMessage(error)+" В выбранном месте мог остаться пустой файл, удалите его вручную.");
     throw writing ? new Error("Не удалось записать файл. Неполный файл удалён.") : error;
   }
 }
