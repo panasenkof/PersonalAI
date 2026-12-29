@@ -42,7 +42,9 @@ import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-resul
 /** `progressSince` is when the current stage began, for the elapsed timer. */
 export type LiveConversation = SavedConversation & {
   setup?:{rowId:string;feature:import("./tools/setup").SetupDestination};
-  turnPhotos?: {rowId:string; files:ChatAttachment[]; awaitingReply?:boolean};
+  /** The latest photos of this chat, in memory only. They serve later messages until
+   * replaced, saved into a note, removed by the owner, or the session locks. */
+  turnPhotos?: {files:ChatAttachment[]};
   /** What this turn sent to web search without asking. Shown, never persisted. */
   webSent?: WebRequest[];
   /** Composer ownership ends only after the user row is durably saved. */
@@ -204,8 +206,6 @@ export class DirectChatStore {
     const previous = this.snapshot.conversations.find(c => c.id === id);
     if (!previous || this.disposed) return;
     const next = { ...previous, ...patch };
-    if (next.turnPhotos?.awaitingReply && (next.attachments?.length ||
-        next.rows.at(-1)?.id !== next.turnPhotos.rowId)) next.turnPhotos = undefined;
     if (patch.drafts || patch.busy===false || "turnPhotos" in patch || "attachments" in patch)
       this.notePhotos.release(id,(photo,draftId)=>draftId
         ? next.drafts.some(d=>d.id===draftId)
@@ -342,10 +342,9 @@ export class DirectChatStore {
     const chat = this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
     if (chat) this.updateDraft(chat.id, {question,...(chat.accepting ? {accepting:"edited" as const} : {})});
   }
-  dismissPhotoReply(id:string, rowId:string) {
+  dismissPhotos(id:string) {
     const chat = this.snapshot.conversations.find(c => c.id === id);
-    if (this.snapshot.activeId === id && chat?.turnPhotos?.awaitingReply && chat.turnPhotos.rowId === rowId)
-      this.update(id, {turnPhotos:undefined});
+    if (this.snapshot.activeId === id && chat?.turnPhotos && !chat.busy) this.update(id, {turnPhotos:undefined});
   }
   private validateDraftAttachments(current: LiveConversation, files: ChatAttachment[]) {
     const checked = checkedChatAttachments(files);
@@ -451,31 +450,28 @@ export class DirectChatStore {
     // On retry the original user row is the input, not part of its own history.
     // The composer may already contain an unrelated draft.
     let submitted = current;
-    // Only the immediate answer to a current question can refer to its photos.
-    // The original row remains the sole owner. Never copy them into the composer.
-    const reply = !intent && !rerun && current.question.trim() &&
-      current.turnPhotos?.awaitingReply && !current.attachments?.length ? current.turnPhotos : undefined;
-    if (reply) submitted = {...current, attachments:reply.files};
     if (rerun) {
       const row = [...current.rows].reverse().find(r => r.role === "user");
       if (!row) return;
-      const previous = current.turnPhotos;
-      if (row.photoCount && (previous?.rowId !== current.rows.at(-1)?.id ||
-          previous?.files.length !== row.photoCount)) {
+      if (row.photoCount && current.turnPhotos?.files.length !== row.photoCount) {
         this.publish({notice:"Фото больше недоступно. Прикрепите его заново."});
         return;
       }
-      submitted = { ...current, question: visibleMessageText(row), attachments: [...(row.attachments || []), ...(previous?.files || [])],
+      submitted = { ...current, question: visibleMessageText(row), attachments: row.attachments,
         rows: current.rows.slice(0, current.rows.indexOf(row)) };
     }
-    if (!intent && !submitted.question.trim() && !submitted.attachments?.length) return;
+    if (!intent && !rerun && !submitted.question.trim() && !submitted.attachments?.length) return;
     settings = {...settings};
     const drafted = prepareAgentDraft({
       current: submitted, settings, documentApprovalKey, intent,
       report: patch => this.publish(patch),
     });
     if (!drafted) return;
-    const { prompt, draftFiles, localPhotos, textFiles, documentPlan } = drafted;
+    const { prompt, draftFiles, textFiles, documentPlan } = drafted;
+    // A message without its own photos can still refer to the ones kept in this chat.
+    const kept = !intent && !documentPlan && !drafted.localPhotos.length ? current.turnPhotos?.files : undefined;
+    const localPhotos = kept ?? drafted.localPhotos;
+    const previousPhotos = Boolean(kept && !(rerun && [...current.rows].reverse().find(r => r.role === "user")?.photoCount));
     const transferEpoch = this.transferEpoch;
     const answerRowId=Crypto.randomUUID();
     const trace = diagnosticTrace(this.profile, id, answerRowId);
@@ -525,7 +521,7 @@ export class DirectChatStore {
       const before = this.update(id,{progress:"Сохраняю вопрос…"});
       if (!before) return;
       const pending = pendingTurnPatch({
-        taskState, prompt, intent, rerun, textFiles, fileCount:draftFiles.length,
+        taskState, prompt, intent, rerun, textFiles, photos:drafted.localPhotos,
       });
       // Keep the live composer intact if this write fails. The original row ID
       // is allocated once and is also used on subsequent explicit retries.
@@ -600,7 +596,7 @@ export class DirectChatStore {
             return {...found, photos:() => transferAvailable("photo") ? files : []};
           },
         transferAvailable, history, previousSources, taskState, localPhotos,
-        pendingPhotoDraft:this.notePhotos.owner(id,localPhotos),
+        draftPhotos:draftId=>this.notePhotos.files(id,draftId),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
         signal: aborter.signal,
         inboxTriage: {
@@ -627,14 +623,15 @@ export class DirectChatStore {
       if (ordinaryTurn)
         Object.assign(agentOptions,historyForTurn({
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
-          attachmentCaption:localPhotos.length || textFiles.length ? prompt : undefined,
+          attachmentCaption:localPhotos.length && !previousPhotos || textFiles.length ? prompt : undefined,
           active:turnActive,conversations:()=>this.snapshot.conversations,
           verifyNotes:agentOptions.verifyNotes,
         }));
       const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
-      if (reply) agentOptions.previousPhotos=true;
-      else if (localPhotos.length && !rerun)
-        agentOptions.replacedPhotoCount=[...current.rows].reverse().find(r=>r.role==="user")?.photoCount;
+      const earlierPhotos=rerun ? undefined : [...current.rows].reverse().find(r=>r.role==="user" && r.photoCount)?.photoCount;
+      if (previousPhotos) agentOptions.previousPhotos=true;
+      else if (localPhotos.length) agentOptions.replacedPhotoCount=earlierPhotos;
+      else if (earlierPhotos && !current.turnPhotos) agentOptions.photosGone=true;
       agentOptions.draftIsActive=draftId=>staged.some(({draft})=>draft.id===draftId) ||
         Boolean(this.snapshot.conversations.find(chat=>chat.id===id)?.drafts.some(d=>d.id===draftId));
       agentOptions.stageHistoryDraft=(note,numbers)=>{
@@ -644,7 +641,7 @@ export class DirectChatStore {
       };
       let destination:import("./tools/setup").SetupDestination|undefined;
       const inspect=this.setupStatus;
-      if(inspect && !documentPlan && (!localPhotos.length || reply) && !textFiles.length && !intent?.inboxApprovalRowId){
+      if(inspect && !documentPlan && (!localPhotos.length || previousPhotos) && !textFiles.length && !intent?.inboxApprovalRowId){
         agentOptions.readSetup=async feature=>{
           if(!currentTransfer() || !localMemorySessionUnlocked())throw Error("locked");
           const states=await inspect(this.profile,settings,feature);
@@ -695,13 +692,9 @@ export class DirectChatStore {
         result,
         c, [], updatedAt,
       );
-      const awaitingReply = Boolean(result.photosUnused && !result.photoAction &&
-        !reply && !c.question.trim() && !c.attachments?.length);
       const patch: Partial<LiveConversation> = {
         setup:destination && !protectedResult && currentTransfer() ? {feature:destination,rowId:answerRowId}:undefined,
         ...(staged.length ? {drafts:[...c.drafts,...staged.map(({draft})=>draft)]} : {}),
-        turnPhotos: localPhotos.length && (result.photoAction || awaitingReply) && currentTransfer()
-          ? {rowId:answerRowId,files:localPhotos,awaitingReply} : undefined,
         taskState: mergeTaskReceipts({ ...(result.taskState || c.taskState || taskState), turnStatus: "answered" }, c.taskState),
         rows: [...c.rows,
           ...view.notices.map(text => ({ id: Crypto.randomUUID(), role: "info" as const, text })),
@@ -738,7 +731,6 @@ export class DirectChatStore {
         }
         this.update(id, interruptedAssistantPatch({
           conversation:c,taskState,
-          photos:localPhotos.length && currentTransfer() ? {files:localPhotos} : undefined,
           inboxTriageResult:Boolean(intent?.inboxApprovalRowId),
           signalAborted:aborter.signal.aborted,latest:getLatest(),error:e,sentAt:new Date().toISOString(),
           newId:Crypto.randomUUID,
@@ -1075,6 +1067,13 @@ export class DirectChatStore {
       const noteId = includeOriginals ? await this.notePhotos.save(this.profile,c.id,draft,documents)
         : await saveApprovedNote(this.profile, draftNamesShown(draft, linked.length > 0) ? draft : {...draft, personAlias:undefined}, undefined, {conversationId:c.id,draftId:id});
       this.traceDecision(c.id,id,"create","applied");
+      // Photos now in a note are found through memory. The rest stay in the chat.
+      const live = this.snapshot.conversations.find(chat=>chat.id===c.id);
+      if (includeOriginals && live?.turnPhotos) {
+        const stored = this.notePhotos.files(c.id,id);
+        const files = live.turnPhotos.files.filter(f=>!stored.some(s=>s.id===f.id));
+        this.update(c.id,{turnPhotos:files.length ? {files} : undefined});
+      }
       this.recordSavedDraft(c.id,draft,noteId,draft.title);
       this.afterSave?.();
     } catch (error) {

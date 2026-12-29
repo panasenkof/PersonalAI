@@ -12,6 +12,7 @@ import type { ContextCandidate } from "../conversation-context";
 import { createArticleReadCoverage, type NoteReadOrigin } from "../article-read-coverage";
 import { createWebTools } from "../web-tools";
 import { beginTask,recordEvidence } from "../task-state";
+import { photoKey } from "./helpers";
 import type { TaskState,TaskEvidence } from "../task-state";
 
 /** One independent, per-LLM-turn state. Nothing is cached across turns. */
@@ -77,7 +78,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   const emit = () => { if (!protectedTurn()) options.onTaskState?.(state); };
   const observe = (e: TaskEvidence) => { state = recordEvidence(state, e); emit(); };
   const fingerprint = (p: { title: string; body: string; section?: string; newSection?: string; kind?: string; person?: string; date?: string }) => JSON.stringify([p.title, p.body, p.section, p.newSection, p.kind, p.person, p.date]);
-  const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n), n.id as string | undefined]));
+  const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n)+photoKey(n.photoNumbers,options.localPhotoCount), n.id as string | undefined]));
   const proposalIds = new Set<string>();
   // Single notes, batches and later chunks share the versioned reader
   // and evidence contract. A chunk at the end is NOT proof earlier chunks were read.

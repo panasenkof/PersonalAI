@@ -163,7 +163,6 @@ function NebulaHomeContent() {
   const draftPhotos = Boolean(active?.attachments?.some(f => f.kind === "image"));
   const example=store.exampleText?.();
   const question = example ?? active?.question ?? "";
-  const photoReply = active?.turnPhotos?.awaitingReply ? active.turnPhotos : undefined;
   const busy = active?.busy || false;
   const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
@@ -211,8 +210,7 @@ function NebulaHomeContent() {
   const last=active?.rows.at(-1);
   const recovery=last?.photoAction ? last : undefined;
   const retryInput=recovery && active?.rows.slice().reverse().find(row=>row.role==="user");
-  const lostPhoto=!!retryInput?.photoCount && (active?.turnPhotos?.rowId!==recovery?.id ||
-    active?.turnPhotos?.files.length!==retryInput.photoCount);
+  const lostPhoto=!!retryInput?.photoCount && active?.turnPhotos?.files.length!==retryInput.photoCount;
   const [photoState,setPhotoState]=useState<{id:string;action:"model"|"prepare"|"import"|"retry"}>();
   useFocusEffect(useCallback(()=>{
     setPhotoState(undefined);
@@ -536,8 +534,8 @@ function NebulaHomeContent() {
       normalizationNormalized={Boolean(normalization.normalized)}
       normalizationAlternate={Boolean(normalization.alternate)}
       canSend={canSend} settings={settings}
-      onDismissPhotoReply={active && photoReply
-        ? () => store.dismissPhotoReply(active.id,photoReply.rowId) : undefined}
+      onDismissPhotos={active?.turnPhotos && !busy && !draftPhotos
+        ? () => store.dismissPhotos(active.id) : undefined}
       onCancelAttachmentPreparation={cancelAttachmentPreparation}
       folderFor={id=>store.documentFolder(id)}
       onImportFile={()=>navigation.navigate("MemoryImport",{source:"file"})}

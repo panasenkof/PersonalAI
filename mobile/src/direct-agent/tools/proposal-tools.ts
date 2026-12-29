@@ -3,7 +3,7 @@ import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, copiedBody
 import { validMoveProposal } from "../move-proposal";
 import { verifyDuplicateMergeRequest } from "../duplicate-merge-gate";
 import { validSectionProposal, type ChatSectionProposal } from "../section-actions";
-import { limited, sectionToolError } from "./helpers";
+import { limited, photoKey, sectionToolError } from "./helpers";
 import type { ToolSpec, TurnState } from "./types";
 
 /** ARCH-2: all memory mutations remain proposals, never direct device writes. */
@@ -148,13 +148,13 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   const count=options.localPhotoCount || 0;
   const all=Array.from({length:count},(_,i)=>i+1);
   const select=count>1 || Boolean(count && options.previousPhotos);
-  const claimed=new Set<number>();
+  const claimed=new Set<number>(options.draftedPhotos);
   const textSource=options.attachments?.some(f=>f.kind==="text");
   const parameters = select ? {
     ...FACT_TOOL_PARAMETERS,
     properties:{...FACT_TOOL_PARAMETERS.properties,photoNumbers:{
       type:"array",items:{type:"integer"},maxItems:count,
-      description:"Номера фото в этой заметке от 1 до "+count+" по порядку в сообщении. Для общей подписи укажи все номера в одном черновике. При смене задачи после уточнения укажи [].",
+      description:"Номера фото в этой заметке от 1 до "+count+" по порядку в сообщении. Для общей подписи укажи все номера в одном черновике. "+(options.previousPhotos ? "Если фото к этой заметке не относится, укажи []." : "Каждая заметка должна содержать хотя бы одно фото.")+"",
     }},
     required:[...FACT_TOOL_PARAMETERS.required,"photoNumbers"],
   } : FACT_TOOL_PARAMETERS;
@@ -169,19 +169,20 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       (textSource ? " Если черновик один, исходный файл сохранится вместе с заметкой по выбору владельца." : "")},
     effect:"proposal",
     execute: async args=>{
-      const numbers=args.photoNumbers===undefined && count<2 ? all : args.photoNumbers;
+      const numbers=args.photoNumbers===undefined && !select ? all : args.photoNumbers;
       if ((!select && args.photoNumbers!==undefined) || !Array.isArray(numbers) ||
           numbers.length>count || (!numbers.length && count && !options.previousPhotos) ||
           numbers.some(n=>!Number.isInteger(n) || !all.includes(n)) || new Set(numbers).size!==numbers.length)
-        return {error:"invalid_photo_selection"};
+        return {error:"invalid_photo_selection",
+          hint:options.previousPhotos ? "Укажи в photoNumbers номера фото из прошлого сообщения или [], если фото к этой заметке не относится." : "Укажи номера приложенных фото для этой заметки."};
       const copied=copiedBody(args,ownerTexts());
       if (copied && "error" in copied) return copied;
       const proposal=factProposal(copied ? {...args,...copied} : args);
-      const subset=numbers.length!==count || numbers.some((n,i)=>n!==i+1);
-      const key=turn.fingerprint(proposal)+(subset ? JSON.stringify(numbers) : "");
+      const key=turn.fingerprint(proposal)+photoKey(numbers,count);
       const duplicate=turn.pending.has(key);
       if (!duplicate) {
-        if (numbers.some(n=>claimed.has(n))) return {error:"photo_already_in_draft"};
+        if (numbers.some(n=>claimed.has(n))) return {error:"photo_already_in_draft",
+          hint:"Этот снимок уже лежит в открытой карточке. Пользователь может исправить её текст сам или отклонить её, тогда снимок можно положить в новую."};
         const propose=turn.protectedTurn() ? options.stageHistoryDraft : options.propose;
         if (!propose) return {error:"tool_not_allowed"};
         const id=select ? propose(proposal,numbers) : propose(proposal);
