@@ -15,6 +15,7 @@ import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
 import { historyEvidence } from "./diagnostic-evidence";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
+import type { CalendarReceipt } from "./calendar-change";
 import { calendarReady } from "../calendar/phone-calendar";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
@@ -840,8 +841,8 @@ export class DirectChatStore {
     this.updateDraft(c.id, { draftError:undefined,
       drafts: c.drafts.map(d => d.id === id ? { ...d, person:undefined, personAlias:undefined } : d) });
   }
-  private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"undo",
-    outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict") {
+  private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"calendar"|"undo",
+    outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict"|"unknown") {
     diagnosticTrace(this.profile,chat,row)("memory.decision",{action,outcome});
   }
 
@@ -908,8 +909,11 @@ export class DirectChatStore {
           : handler.kind==="export_notes"
             ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!,true),
               diagnosticTrace(this.profile,c.id,rowId))
+          : handler.kind==="calendar"
+            ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
           : await handler.confirm(this.profile, proposal);
       committed=true;
+      if(handler.kind==="calendar")this.traceDecision(c.id,rowId,"calendar",(receipt as CalendarReceipt).state==="unknown"?"unknown":"applied");
       if(handler.kind==="correct_note"){
         this.traceDecision(c.id,rowId,"correct_note","applied");
         const {change:changed,files}=proposal as CorrectionProposal;
@@ -951,6 +955,7 @@ export class DirectChatStore {
       if (patch) await this.persist(patch);
       this.afterSave?.();
     } catch (error) {
+      if(handler.kind==="calendar" && !committed)this.traceDecision(c.id,rowId,"calendar","rejected");
       if(handler.kind==="correct_note" && !committed){
         this.traceDecision(c.id,rowId,"correct_note",
           error instanceof Error && error.message==="stale_memory_version"?"conflict":"rejected");
@@ -1007,7 +1012,7 @@ export class DirectChatStore {
     }
     const selected = row ? rowProposal(row,target) : undefined;
     if (!selected) return;
-    if(selected.handler.kind==="correct_note")this.traceDecision(c.id,rowId,"correct_note","dismissed");
+    if(selected.handler.kind==="correct_note" || selected.handler.kind==="calendar")this.traceDecision(c.id,rowId,selected.handler.kind,"dismissed");
     const rows = c.rows.map(r => r.id === rowId ? selected.handler.withoutProposal(r,selected.proposal) : r);
     this.update(c.id, { rows: [...rows, {
       id: Crypto.randomUUID(), role: "info" as const,
@@ -1026,10 +1031,10 @@ export class DirectChatStore {
     const { handler, receipt } = selected;
     this.update(c.id, { movingRowId: rowId });
     try {
-      const reversed = handler.kind==="correct_note"
+      const reversed = handler.kind==="correct_note" || handler.kind==="calendar"
         ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!))
         : await handler.undo!(this.profile, receipt);
-      if(handler.kind==="correct_note")this.traceDecision(c.id,rowId,"undo","applied");
+      if(handler.kind==="correct_note" || handler.kind==="calendar")this.traceDecision(c.id,rowId,"undo","applied");
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
       const current = latest.rows.find(r => r.id === rowId);

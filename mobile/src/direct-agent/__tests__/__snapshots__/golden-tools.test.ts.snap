@@ -709,6 +709,125 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
         }
       },
       {
+        "name": "propose_calendar_change",
+        "description": "Предложить событие в календаре телефона, в том числе напоминание на время. Один вызов — одно событие, до 5 за ответ. Приложение показывает карточку, записывает событие только подтверждение пользователя. overlaps в ответе — занятое время, скажи о нём.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "create"
+              ]
+            },
+            "calendar": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "ref календаря, если пользователь его назвал. Иначе null, приложение возьмёт основной."
+            },
+            "title": {
+              "type": "string",
+              "description": "Короткое название без даты и времени."
+            },
+            "start": {
+              "type": "string",
+              "description": "Начало: местное время YYYY-MM-DDTHH:mm или дата YYYY-MM-DD при allDay=true."
+            },
+            "end": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Конец в том же виде. У события на весь день — последний день. null — 60 минут или один день."
+            },
+            "allDay": {
+              "type": "boolean"
+            },
+            "location": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Место или null."
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Описание только со сведениями пользователя или null."
+            },
+            "reminders": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "integer"
+              },
+              "description": "За сколько минут до начала напомнить, 0 — в момент начала. У события на весь день счёт от 00:00 первого дня. null — без напоминания."
+            },
+            "repeat": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Повтор или null. Разные дни недели — отдельные события.",
+              "properties": {
+                "every": {
+                  "type": "string",
+                  "enum": [
+                    "day",
+                    "week",
+                    "month",
+                    "year"
+                  ]
+                },
+                "interval": {
+                  "type": "integer"
+                },
+                "until": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Последняя дата YYYY-MM-DD или null."
+                },
+                "count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Число повторений или null."
+                }
+              },
+              "required": [
+                "every",
+                "interval",
+                "until",
+                "count"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "action",
+            "calendar",
+            "title",
+            "start",
+            "end",
+            "allDay",
+            "location",
+            "notes",
+            "reminders",
+            "repeat"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "propose_move_local_note",
         "description": "9T2: ТОЛЬКО предпросмотр переноса ОДНОЙ найденной активной заметки между двумя существующими стандартными разделами. Сначала search_local_notes/list_local_notes, возьми точный ID и record version. Пользователь отдельно подтверждает карточку. Не создавать копию заметки, не выполнять запись/merge, не трогать Документы и закрытые разделы.",
         "parameters": {
