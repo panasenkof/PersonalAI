@@ -13,6 +13,7 @@ import { withUnlockedTransaction } from "../local-memory/transaction";
 import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
 import { SqliteMemoryRepository } from "../local-memory/repository";
 import { inspectCorrection, expireCorrection } from "./note-correction";
+import { previewNoteFile } from "./save-file";
 import { previewExport } from "./knowledge-export";
 import { previewMove } from "./move-proposal";
 import { expireCalendarCards, previewCalendarChange } from "./calendar-change";
@@ -59,6 +60,8 @@ export type AgentHostInput = {
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   requestSavedPhotos?: AgentOptions["requestSavedPhotos"];
   openPhotoForSearch?: AgentOptions["openPhotoForSearch"];
+  disk?: AgentOptions["disk"];
+  messageFiles?: Omit<NonNullable<AgentOptions["saveFile"]>,"note">;
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
   trace: NonNullable<AgentOptions["diagnostic"]>;
@@ -115,7 +118,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     draftedPhotos: [...current.drafts.map(d=>d.id),
       ...current.rows.flatMap(r=>r.correctionProposals?.flatMap(p=>p.files?.key ?? []) ?? [])].flatMap(numbersOf).filter(Boolean),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
-    requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch,
+    requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch, disk: input.disk,
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);
@@ -142,6 +145,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     },
     previewCorrection: (request,sources)=>catalogRead(tx=>inspectCorrection(new SqliteMemoryRepository(tx),request,sources)),
     previewExport: request=>catalogRead(tx=>previewExport(tx,request)),
+    ...(input.messageFiles ? {saveFile:{...input.messageFiles,note:(id,version,attachmentId)=>catalogRead(tx=>previewNoteFile(tx,{id,version},attachmentId))}} : {}),
     ...(input.calendarReady ? {calendar:{
       list:(period,offset,limit)=>checkedRead(()=>readCalendarPage(profile,period,offset,limit)),
       preview:request=>checkedRead(()=>previewCalendarChange(profile,request)),

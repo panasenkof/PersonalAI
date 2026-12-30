@@ -19,11 +19,12 @@ export const features={
   files:feature("Чтение фото, аудио и сканов","Читать фото, аудио и сканы","file-text",n=>n.push("SettingsDetail",{topic:"media"})),
   offline:feature("Для работы офлайн","Работать без интернета","download",n=>n.push("SettingsDetail",{topic:"offline"})),
   telegram:feature("Telegram","Работать с Telegram","send",n=>n.push("TelegramSettings")),
+  disk:feature("Яндекс Диск","Работать с файлами на Диске","hard-drive",n=>n.push("SettingsDetail",{topic:"disk"})),
   calendar:feature("Календарь телефона","Работать с календарём","calendar",n=>n.push("SettingsDetail",{topic:"calendar"})),
 };
 export type Feature=keyof typeof features;
 export const featureIds=(Object.keys(features) as Feature[]).filter(id=>id!=="calendar" || calendarSupported());
-export const options:Feature[]=["voice","photos","files","web","telegram"];
+export const options:Feature[]=["voice","photos","files","web","telegram","disk"];
 export type SetupPage="welcome"|"overview"|"connect"|"services"|"memory"|"options"|"examples"|"help"|"privacy"|"about"|"local";
 export const pageTitles:Record<SetupPage,string>={
   welcome:"",overview:"Начальная настройка",connect:"Помощник",services:"Выберите сервис",

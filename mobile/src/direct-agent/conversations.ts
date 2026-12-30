@@ -1,3 +1,4 @@
+import { validSaveReceipt, type SaveFileProposal, type SaveFileReceipt } from "./save-file";
 import { validCalendarReceipt, type CalendarProposal, type CalendarReceipt } from "./calendar-change";
 import { calendarsClosed, parseCalendarSources, type CalendarSource } from "../calendar/access";
 import { segmentSource, type NoteSource } from "../local-memory/types";
@@ -89,6 +90,7 @@ export type ChatRow = { listing?: ChatListing; id: string; role: "user" | "assis
   correctionProposals?: readonly CorrectionProposal[]; correctionReceipts?: readonly CorrectionReceipt[];
   /** The composition of a file is never restored; a receipt is only a mark. */
   exportProposal?: ExportProposal; exportReceipt?: ExportReceipt;
+  saveProposals?: readonly SaveFileProposal[]; saveReceipts?: readonly SaveFileReceipt[];
   /** Cards are not restored. A receipt keeps the fields that undo compares. */
   calendarProposals?: readonly CalendarProposal[]; calendarReceipts?: readonly CalendarReceipt[];
   moveProposal?: ChatMoveProposal; moveReceipt?: ChatMoveReceipt;
@@ -298,6 +300,8 @@ export function parseConversation(json: string): SavedConversation | null {
       ? (Array.isArray(r.correctionReceipts)?r.correctionReceipts:[r.correctionReceipt])
         // A saved edit has its own undo right, independent of today's proposal limit.
         .filter(validCorrectionReceipt).map((x:CorrectionReceipt)=>({...x})) : [];
+    const saveReceipts=r.role==="assistant" && Array.isArray(r.saveReceipts)
+      ? r.saveReceipts.filter(validSaveReceipt).map(({name,place}:SaveFileReceipt)=>({name,place})) : [];
     const calendarReceipts:CalendarReceipt[]=r.role==="assistant" && Array.isArray(r.calendarReceipts)
       ? r.calendarReceipts.filter(validCalendarReceipt) : [];
     const calendarSources=r.role==="assistant" ? parseCalendarSources(r.calendarSources) : undefined;
@@ -316,7 +320,8 @@ export function parseConversation(json: string): SavedConversation | null {
           r.photoCount <= MAX_CHAT_FILES ? {photoCount:r.photoCount} : {}),
       ...(r.error === true && r.role === "info" ? { error: true } : {}), ...(["model","import","prepare"].includes(r.photoAction) ? {photoAction:r.photoAction} : {}), ...(r.attachments?.length ? {attachments:checkedChatAttachments(r.attachments)} : {}), ...(sources?.length ? { sources } : {}), ...(memory?.length ? { memory } : {}), ...(articlePage ? {articlePage} : {}), ...(articleReadReport ? {articleReadReport} : {}), ...(dialogueSummary ? {dialogueSummary} : {}),
       ...(correctionReceipts.length?{correctionReceipts}:{}),...(calendarReceipts.length?{calendarReceipts}:{}),
-      ...(r.role==="assistant"&&validExportReceipt(r.exportReceipt)?{exportReceipt:{exported:r.exportReceipt.exported}}:{}),
+      ...(r.role==="assistant"&&validExportReceipt(r.exportReceipt)?{exportReceipt:{exported:r.exportReceipt.exported,...(r.exportReceipt.place==="disk"?{place:"disk" as const}:{})}}:{}),
+      ...(saveReceipts.length?{saveReceipts}:{}),
       ...(moveProposal?{moveProposal}:{}),...(moveReceipt?{moveReceipt}:{}),
       ...(sectionProposal?{sectionProposal}:{}),...(sectionReceipt?{sectionReceipt}:{}),
       ...(inboxTriageReceipt?{inboxTriageReceipt}:{}),

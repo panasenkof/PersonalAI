@@ -21,6 +21,8 @@ jest.mock("../section-actions", () => ({
   previewSectionAction: jest.fn(), confirmSectionAction: jest.fn(),
 }));
 jest.mock("../knowledge-export", () => ({...jest.requireActual("../knowledge-export"), saveExport: jest.fn()}));
+const mockSave = jest.fn();
+jest.mock("../save-file", () => ({...jest.requireActual("../save-file"), confirmSaveFile: (...a: unknown[]) => mockSave(...a)}));
 jest.mock("../calendar-change", () => ({...jest.requireActual("../calendar-change"), applyCalendarChange: jest.fn(), undoCalendarChange: jest.fn()}));
 jest.mock("../memory", () => ({
   searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(),
@@ -210,6 +212,32 @@ test("a new file card replaces the unsaved one, a failed save keeps the card, a 
   expect(find(store, cards[0].id)?.exportProposal).toBeUndefined();
   await store.checkpoint();
   expect(parseConversation(JSON.stringify(records.get("c1")))?.rows.find(r => r.id === cards[0].id)?.exportReceipt).toEqual({ exported: 1 });
+  store.dispose();
+});
+
+test("two file cards of one answer are saved separately, each to the chosen place", async () => {
+  const { repo, records } = fixture();
+  const runner = jest.fn(), store = new DirectChatStore("guest", repo, runner);
+  await store.initialize();
+  const card = (name: string) => ({ name, mime: "application/pdf", size: 3, origin: { kind: "message" as const, key: name } });
+  const [a, b] = [card("а.pdf"), card("б.pdf")];
+  runner.mockResolvedValueOnce({ text: "Готово", requests: 1, sources: [], saveProposals: [a, b] });
+  store.setQuestion("Сохрани файлы");
+  await store.send({ ...testModel, apiKey: "k", webSearchKey: "" });
+  const id = store.getSnapshot().conversations[0].rows.find(r => r.saveProposals)!.id;
+  mockSave.mockRejectedValueOnce(new Error("На Яндекс Диске не хватает места."));
+  await store.confirmProposal(id, undefined, undefined, b, "disk");
+  expect(store.getSnapshot().error).toBe("На Яндекс Диске не хватает места.");
+  expect(find(store, id)?.saveProposals).toEqual([a, b]);
+  mockSave.mockImplementation(async (_p, p, place) => ({ name: p.name, place }));
+  await store.confirmProposal(id, undefined, undefined, b, "disk");
+  expect(find(store, id)).toMatchObject({ saveProposals: [a], saveReceipts: [{ name: "б.pdf", place: "disk" }] });
+  // The original was never kept for this chat: a lost file is said to be lost.
+  await expect(mockSave.mock.calls.at(-1)![1].stage()).rejects.toThrow("Прикрепите его заново");
+  store.dismissProposal(id, a);
+  expect(find(store, id)?.saveProposals).toBeUndefined();
+  await store.checkpoint();
+  expect(parseConversation(JSON.stringify(records.get("c1")))?.rows.find(r => r.id === id)?.saveReceipts).toEqual([{ name: "б.pdf", place: "disk" }]);
   store.dispose();
 });
 

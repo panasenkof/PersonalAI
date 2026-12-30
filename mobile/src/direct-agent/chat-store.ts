@@ -39,6 +39,11 @@ import { draftNamesShown, draftNote, draftText } from "./draft-text";
 import { loadProfileTexts } from "../local-memory/profile-texts";
 import { expireCorrection, uncorrectedSources, type CorrectionProposal } from "./note-correction";
 import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
+import type { PrivateCopy, SaveFileProposal } from "./save-file";
+import type { SavePlace } from "../media/save-file";
+import { inspectDisk } from "../yandex-disk/account";
+import { listDisk } from "../yandex-disk/api";
+import { diskFileFormat, diskFileReadable, readDiskFile } from "../yandex-disk/read";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
@@ -55,7 +60,7 @@ export type LiveConversation = SavedConversation & {
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
-type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {kind:"photos"; value:string; saved?:true};
+type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {kind:"photos"; value:string; saved?:true} | {kind:"file"; value:string};
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
@@ -223,8 +228,8 @@ export class DirectChatStore {
       for (const [key,handle] of this.documents) {
         if(handle.chatId!==id) continue;
         const keep=handle.draftId ? waiting(handle.draftId) :
-          next.busy || next.attachments?.some(f=>f.id===key);
-        if(!keep) this.documents.delete(key);
+          next.busy || [next.attachments,next.turnPhotos?.files].some(files=>files?.some(f=>f.id===key));
+        if(!keep && !next.rows.some(row=>row.saveProposals?.some(p=>p.origin.kind==="message" && p.origin.key===key))) this.documents.delete(key);
       }
     }
     this.publish({ conversations: this.snapshot.conversations.map(c => c.id === id ? next : c) });
@@ -369,7 +374,7 @@ export class DirectChatStore {
     if (camera) this.notePhotos.capture(id,camera);
     for(const file of originals || []) {
       if(file.uri.startsWith("content://") && file.md5 && !this.documents.has(file.id) &&
-         attachments.some(f=>f.kind==="text" && f.id===file.id) && localMemorySessionUnlocked())
+         attachments.some(f=>f.id===file.id) && localMemorySessionUnlocked())
         this.documents.set(file.id,{chatId:id,file});
     }
     this.update(id, {attachments}, true);
@@ -516,7 +521,8 @@ export class DirectChatStore {
       aborter.signal, text => this.update(id, { streamText: text }),
     );
     try {
-      const [configured] = await Promise.all([loadModelCallLimit(this.profile), loadTransferPrompts(this.profile)]);
+      const [configured, diskReady] = await Promise.all([loadModelCallLimit(this.profile),
+        inspectDisk(this.profile).then(d=>d.connected,()=>false), loadTransferPrompts(this.profile)]);
       // A one-time exception belongs only to the exact reviewed document
       // plan. It cannot change the profile or enlarge a normal chat budget.
       const maxRequests = documentPlan && typeof approval==="object" && approval.calls===documentPlan.calls &&
@@ -609,6 +615,28 @@ export class DirectChatStore {
             const files = await saved.read();
             return {...found, photos:() => transferAvailable("photo") ? files : []};
           },
+        messageFiles: ordinaryTurn ? {documents:textFiles.map(f=>f.name),
+          message:(kind,number)=>{
+            const file=(kind==="photo" ? localPhotos : textFiles)[number-1];
+            return file && this.messageOriginal(id,file);
+          }} : undefined,
+        disk: ordinaryTurn && diskReady ? {
+          readable:diskFileReadable,
+          list:async folder=>{
+            if(!turnActive())throw new Error("application_locked");
+            const listing=await listDisk(this.profile,folder,aborter.signal);
+            if(!turnActive())throw new Error("application_locked");
+            return listing;
+          },
+          open:async file=>{
+            const kind=diskFileFormat(file)!.kind;
+            if(!standing(kind) && !await this.requestTransferApproval(currentTransfer,aborter.signal,{
+              kind:"file",value:settings.model+" · "+host+"\nФайл: "+file.name+"\nПапка: "+file.path.slice(5,-file.name.length)}))return;
+            const read=await readDiskFile(this.profile,file,aborter.signal);
+            if(!transferAvailable(kind))return;
+            return "unreadable" in read ? read : {file:read,allowed:()=>transferAvailable(kind)};
+          },
+        } : undefined,
         transferAvailable, history, previousSources, calendarReady:calendar, taskState, localPhotos,
         draftPhotos:draftId=>this.notePhotos.files(id,draftId),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
@@ -860,7 +888,7 @@ export class DirectChatStore {
    * The handler calls the EXISTING SQLCipher writer. No model-side mutation.
    * A stale version or an ACL change still fails inside the canonical writer. */
   async confirmProposal(rowId: string, settings?:DirectAgentSettings,
-    selectedInboxIds?:readonly string[], target?:object): Promise<void> {
+    selectedInboxIds?:readonly string[], target?:object, place?:SavePlace): Promise<void> {
     const c = this.snapshot.conversations.find(x => x.id === this.snapshot.activeId);
     const row = c?.rows.find(x => x.id === rowId && x.role === "assistant");
     if(row?.inboxApproval && targetsInbox(row,target)){
@@ -908,7 +936,10 @@ export class DirectChatStore {
             undefined,this.currentAction(c.id,row!)))
           : handler.kind==="export_notes"
             ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!,true),
-              diagnosticTrace(this.profile,c.id,rowId))
+              diagnosticTrace(this.profile,c.id,rowId),place)
+          : handler.kind==="save_file"
+            ? await handler.confirm(this.profile,{...proposal,stage:()=>this.stageOriginal(c.id,proposal)},undefined,
+              this.currentAction(c.id,row!,true),undefined,place)
           : handler.kind==="calendar"
             ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!))
           : await handler.confirm(this.profile, proposal);
@@ -968,6 +999,30 @@ export class DirectChatStore {
     }
   }
 
+  /** The original behind a file of the message. A reduced picture or a transcript never stands in for it. */
+  private messageOriginal(chatId:string,file:ChatAttachment):SaveFileProposal|undefined {
+    const handle=this.documents.get(file.id);
+    if(handle?.chatId===chatId)return {name:handle.file.name,mime:handle.file.mimeType || file.mime,size:handle.file.size,
+      origin:{kind:"message",key:file.id}};
+    const camera=this.notePhotos.original(chatId,file);
+    if(!camera)return;
+    const {File}:typeof import("expo-file-system") = require("expo-file-system");
+    const size=new File(camera.uri).size;
+    return size ? {name:camera.name,mime:camera.mime,size,origin:{kind:"message",key:file.id}} : undefined;
+  }
+  private async stageOriginal(chatId:string,{origin}:SaveFileProposal):Promise<PrivateCopy> {
+    const {stageDocument}:typeof import("../media/chat-note-photos") = require("../media/chat-note-photos");
+    const {removeCopy}:typeof import("../media/save-file") = require("../media/save-file");
+    const key=origin.kind==="message" ? origin.key : "",handle=this.documents.get(key);
+    if(handle?.chatId===chatId){
+      // Its own copy: the same file may be on its way into a note.
+      const uri=await stageDocument({...handle.file,id:Crypto.randomUUID()},this.lifetime.signal);
+      return {uri,close:()=>removeCopy(uri)};
+    }
+    const camera=this.notePhotos.original(chatId,{id:key} as ChatAttachment);
+    if(camera)return {uri:camera.uri,close:()=>{}};
+    throw new Error("Файл больше недоступен. Прикрепите его заново.");
+  }
   private documentsOf(chatId:string,key:string) {
     return [...this.documents.values()].filter(h=>h.chatId===chatId && h.draftId===key)
       .sort((a,b)=>a.position!-b.position!).map(h=>h.file);

@@ -161,7 +161,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   // Only the owner's original text, never host notices or assistant replies.
   const ownerTexts=()=>[{content:options.prompt,attachments:options.attachments,ownerTextChars:undefined},
     ...options.history.filter(t=>t.role==="user")].flatMap(t=>
-      [t.content.slice(0,t.ownerTextChars),...(t.attachments||[]).filter(f=>f.kind==="text").map(f=>f.data)]);
+      [t.content.slice(0,t.ownerTextChars),...(t.attachments||[]).filter(f=>f.kind==="text").map(f=>f.data)]).concat(turn.openedTexts);
   const draft:ToolSpec={
     definition: {name:FACT_TOOL_NAME,parameters,description:FACT_TOOL_DESCRIPTION +
       (count ? " Для сохранения без просмотра моделью достаточно подписи. На карточке владелец выбирает «Сохранить с фото» или «Только текст»." : "") +

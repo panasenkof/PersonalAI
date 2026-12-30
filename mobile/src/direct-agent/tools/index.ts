@@ -16,6 +16,8 @@ import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
 import { proposalTools } from "./proposal-tools";
 import { exportTool, EXPORT_NOTES } from "./export-tool";
+import { saveFileTool, SAVE_FILE } from "./save-file-tool";
+import { diskTools, LIST_DISK, OPEN_DISK } from "./disk-tool";
 import type { CalendarSource } from "../../calendar/access";
 import { CHANGE_CALENDAR, calendarTools, LIST_EVENTS } from "./calendar-tool";
 import { conversationTools } from "./conversation-tools";
@@ -68,6 +70,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const calendar = calendarTools(options);
   const conversations = conversationTools(turn);
   const inbox = inboxTriageTools(options);
+  const disk = diskTools(options,turn);
+  const saving = saveFileTool(options,turn);
   const specs: ToolSpec[] = [
     ...(options.contextClassificationEnabled ? [conversations.contextTool] : []),
     memory.search,
@@ -93,6 +97,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ...memory.duplicates,
     ...proposals.duplicates,
     ...exporting.specs,
+    ...saving.specs,
+    ...disk.specs,
     ...calendar.specs,
     ...proposals.move,
     // SAME canonical chat ToolSpec registry as memory search, note drafts and moves.
@@ -266,8 +272,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // A coverage snapshot is valid ONLY for this model turn. Do not persist it
     // as task evidence that a later turn could mistake for a reauthorized read.
     if (outcome !== "state_updated" &&
-        canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && !(canonical==="read_local_note" && args?.correction!=null) &&
+        canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && canonical!==SAVE_FILE && !(canonical==="read_local_note" && args?.correction!=null) &&
         canonical !== "get_setup_status" &&
+        canonical !== LIST_DISK && canonical !== OPEN_DISK && // names and texts of the Disk stay in this answer
         canonical !== LIST_EVENTS && canonical !== CHANGE_CALENDAR && // events are re-read, never remembered
         canonical !== "search_conversation_history" &&
         canonical !== "list_inbox_for_triage" && // private text must never be persisted to TaskState
@@ -290,7 +297,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "calendarProposals" | "calendarSources" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "calendarProposals" | "calendarSources" | "exportProposal" | "saveProposals" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
@@ -333,6 +340,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(calendar.proposals.length ? {calendarProposals:calendar.proposals} : {}),
       ...(calendarSources.length ? {calendarSources} : {}),
       ...(exporting.proposal() ? {exportProposal:exporting.proposal()} : {}),
+      ...(saving.proposals().length ? {saveProposals:saving.proposals()} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),
@@ -364,7 +372,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},
     get guidance(){return describe(offered.filter(permitted)).guidance;},
-    run, finish, takePhotos: photos.takePhotos,
+    run, finish, takePhotos: () => [...photos.takePhotos(),...disk.takeImages()],
     memory: memoryLinks,
   };
 }

@@ -734,7 +734,7 @@ test.each(connections)("X016 %s: only the confirmed query and URL reach the exte
   store.subscribe(()=>{
     const a=store.getSnapshot().transferApproval;
     if(!a)return;
-    approvals.push(a.kind==="photos" ? "photos" : [a.kind,a.provider,a.value].join(" "));
+    approvals.push(a.kind==="photos" || a.kind==="file" ? a.kind : [a.kind,a.provider,a.value].join(" "));
     a.decide(true);
   });
   store.setAttachments(id,[image,receiptFile]);

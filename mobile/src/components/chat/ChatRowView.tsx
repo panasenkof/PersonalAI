@@ -53,7 +53,7 @@ export function ChatRowView({
   onRetryRequest?: () => void;
   photoRecovery?: "model"|"import"|"prepare"|"retry"|"missing"|"checking";
   onPhotoAction: (action: NonNullable<PresentedChatRow["photoAction"]>) => void;
-  onConfirmProposal: (rowId: string, target:object, selectedInboxIds?:readonly string[]) => void;
+  onConfirmProposal: (rowId: string, target:object, selectedInboxIds?:readonly string[], place?:import("../../media/save-file").SavePlace) => void;
   onDismissProposal: (rowId: string, target:object) => void;
   onUndoProposal: (rowId: string, target:object) => void;
   onOpenSource: (url: string) => void;
@@ -132,7 +132,7 @@ export function ChatRowView({
           <ChatProposalCards row={item}
             busy={busy || Boolean(movingRowId)}
             working={movingRowId === item.id}
-            onConfirm={(target,ids) => onConfirmProposal(item.id,target,ids)}
+            onConfirm={(target,ids,place) => onConfirmProposal(item.id,target,ids,place)}
             onDismiss={target => onDismissProposal(item.id,target)}
             onUndo={target => onUndoProposal(item.id,target)}
             onOpenNote={id => onOpenNote(id)} /> : null}

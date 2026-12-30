@@ -1,14 +1,14 @@
 import type { DiagnosticTrace } from "./diagnostics";
 import type * as SQLite from "expo-sqlite";
-import { createDocumentAsync } from "../../modules/persai-export";
-import { File } from "expo-file-system";
+import * as Crypto from "expo-crypto";
+import { File, Paths } from "expo-file-system";
 import { listAllowedHandles, readAllowedRecord, type CatalogHandle, type NoteFilter } from "../local-memory/agent-catalog";
-import { memoryErrorMessage } from "../local-memory/errors";
 import { memoryTextParts } from "../local-memory/search-index";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
 import { isCalendarDate } from "../local-memory/temporal-claims";
 import { withUnlockedTransaction } from "../local-memory/transaction";
-import { withNativeInteraction } from "../security/native-interaction";
+import { removeCopy, saveToPhone, type SavePlace } from "../media/save-file";
+import { saveToDisk } from "../yandex-disk/api";
 import { extractionSummary, noteReadOrigin } from "./article-read-coverage";
 
 /** The model chose the notes and wrote the summary. The app collects the texts,
@@ -26,7 +26,7 @@ export type ExportProposal = Omit<ExportRequest,"readInFull"> & {
   members:readonly CatalogHandle[]; titles:readonly string[];
   attachments:number; summaryRead:number;
 };
-export type ExportReceipt = { exported:number };
+export type ExportReceipt = { exported:number; place?:"disk" };
 export type ExportRejection = "nothing_selected"|"note_changed";
 
 type Db = Pick<SQLite.SQLiteDatabase,"getAllAsync"|"getFirstAsync">;
@@ -99,7 +99,7 @@ export async function exportText(db:Db,proposal:ExportProposal,now=new Date()):P
   return parts.join("\n\n")+"\n";
 }
 
-export async function saveExport(profile:string,proposal:ExportProposal,active:()=>boolean=()=>false,trace?:DiagnosticTrace):Promise<ExportReceipt> {
+export async function saveExport(profile:string,proposal:ExportProposal,active:()=>boolean=()=>false,trace?:DiagnosticTrace,place:SavePlace="phone"):Promise<ExportReceipt> {
   const build=async()=>{
     if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не записан.");
     let text:string|undefined;
@@ -108,49 +108,27 @@ export async function saveExport(profile:string,proposal:ExportProposal,active:(
     return text;
   };
   await build(); // No place is asked for a file that can no longer be made.
-  let file:File|undefined;
-  // Log the failed operation separately from cleanup. Never include a path,
-  // error message, filename or note text in diagnostic metadata.
-  let stage="picker";
   const counts={notes:proposal.members.length,readInFull:proposal.summaryRead};
-  try {
-    await withNativeInteraction(async()=>{
-      const uri=await createDocumentAsync("PersAI-"+day(new Date())+".md");
-      if(uri===null){stage="cancel";return;}
-      stage="address";
-      // Android returns a document URI. Never treat an Intent description as a path.
-      if(!/^content:\/\/[^/\s]+\/\S+$/.test(uri))
-        throw new Error("Не удалось получить адрес файла. Выберите место заново.");
-      stage="size";
-      const chosen=new File(uri);
-      // Cleanup is safe only after confirming we received an empty document.
-      const size=chosen.size;
-      if(size==null)throw new Error("Не удалось проверить размер файла. Файл не изменён.");
-      if(size!==0)throw new Error("Выбран файл, в котором уже есть данные. Он не изменён. Сохраните под другим именем.");
-      file=chosen;
-      stage="recheck";
-    });
-    const picked=file as File|undefined;
-    if(!picked)throw new Error("Место не выбрано. Файл не создан.");
-    // The system window may stay open for long. Collect the texts again.
+  const name="PersAI-"+day(new Date())+".md";
+  // The system window may stay open for long. Collect the texts again.
+  const content=async()=>{
     const text=await build();
     if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не записан.");
-    stage="write";
-    picked.write(text);
-    stage="verify";
-    if(picked.textSync()!==text)throw new Error("written_text_differs");
-  } catch(error) {
-    const writing=stage==="write" || stage==="verify";
-    let removed=true;
-    try { (file as File|undefined)?.delete(); } catch { removed=false; }
-    trace?.("export.document",{...counts,stage,outcome:stage==="cancel"?"cancelled":"failed",
-      cleanup:!file?"not_needed":removed?"deleted":"failed"});
-    if(!removed)throw new Error(writing
-      ? "Файл записан не полностью или не проверен, удалить его не удалось. Удалите его вручную."
-      : memoryErrorMessage(error)+" В выбранном месте мог остаться пустой файл, удалите его вручную.");
-    throw writing ? new Error("Не удалось записать файл. Неполный файл удалён.") : error;
+    return {write:(file:File)=>file.write(text),matches:(file:File)=>file.textSync()===text};
+  };
+  if(place==="disk"){
+    const copy=new File(Paths.cache,"export-"+Crypto.randomUUID()+".md");
+    try {
+      (await content()).write(copy);
+      await saveToDisk(profile,copy,name);
+    } catch(error) {
+      trace?.("export.document",{...counts,stage:"disk",outcome:"failed"});
+      throw error;
+    } finally { removeCopy(copy.uri); }
+    trace?.("export.document",{...counts,stage:"disk",outcome:"saved"});
+    return {exported:proposal.members.length,place};
   }
-  trace?.("export.document",{...counts,stage,outcome:"saved"});
+  await saveToPhone(name,"text/markdown",content,result=>trace?.("export.document",{...counts,...result}));
   return {exported:proposal.members.length};
 }
 

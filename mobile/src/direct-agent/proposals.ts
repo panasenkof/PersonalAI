@@ -8,6 +8,9 @@ import {applyCorrection,withoutCorrection,type CorrectionProposal,type Correctio
 import {applyCalendarChange,calendarName,changeLines,reminderText,repeatText,titleText,undoCalendarChange,whenText,withoutCalendarCard,type CalendarProposal,type CalendarReceipt} from "./calendar-change";
 import type { DiagnosticTrace } from "./diagnostics";
 import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
+import { confirmSaveFile, type SaveFileProposal, type SaveFileReceipt } from "./save-file";
+import { SAVE_PLACES, type SavePlace } from "../media/save-file";
+import { readableAttachmentSize } from "../media/attachmentPresentation";
 import type { ChatRow } from "./conversations";
 import type { ChatAttachment } from "./chat-attachments";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
@@ -18,7 +21,7 @@ import { confirmDuplicateMerge, undoDuplicateMerge, type DuplicateMergeReceipt }
 import { profileText } from "../local-memory/profile-texts";
 import type { VerifiedDuplicateMergeRequest } from "./duplicate-merge-gate";
 
-export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note" | "export_notes" | "calendar";
+export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note" | "export_notes" | "calendar" | "save_file";
 export type ProposalCardView = {
   heading: string;
   lines: string[];
@@ -30,6 +33,8 @@ export type ProposalCardView = {
   danger: boolean;
   openNoteId?: string;
   workingLabel?: string;
+  /** One button for each place instead of the single confirmation. */
+  places?: typeof SAVE_PLACES;
 };
 export type ReceiptView = { text: string; undoable: boolean; undone: boolean; undoLabel?: string };
 
@@ -40,7 +45,7 @@ export interface ProposalHandler<P, R> {
   receiptFromRow(row: ChatRow): R | readonly R[] | undefined;
   present(proposal: P): ProposalCardView;
   presentReceipt(receipt: R, row?: ChatRow): ReceiptView;
-  confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean, trace?: DiagnosticTrace): Promise<R>;
+  confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean, trace?: DiagnosticTrace, place?: SavePlace): Promise<R>;
   undo?(profile: string, receipt: R, active?:()=>boolean): Promise<R>;
   /** `replaced` is the confirmed proposal or the receipt that was undone. */
   withReceipt(row: ChatRow, receipt: R, replaced?: P | R): ChatRow;
@@ -291,6 +296,7 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   withoutProposal:withoutCorrection,
 };
 
+const DISK_NOTICE="Файл сохранён на Яндекс Диск, в папку приложения внутри «Приложений». Проверено по размеру и контрольной сумме.";
 const SHOWN_TITLES=10; // The answer itself names the rest when it matters; the count is always exact.
 const exportHandler:ProposalHandler<ExportProposal,ExportReceipt>={
   kind:"export_notes",
@@ -304,13 +310,13 @@ const exportHandler:ProposalHandler<ExportProposal,ExportReceipt>={
       lines:[p.title+(p.texts?". Полные тексты записей: ":". Только сводка и перечень источников: ")+p.members.length,...(p.summary?["Сводка — "+p.summary]:[]),...(coverage?[coverage]:[]),
         ...p.titles.slice(0,SHOWN_TITLES).map((title,i)=>(i+1)+". "+title),...(more>0?["и ещё "+more]:[]),
         ...(p.attachments?["Вложений: "+p.attachments+". В файл они не войдут."]:[])],
-      note:"Это обычный текстовый файл без шифрования, его прочитает каждый, у кого есть к нему доступ. Закрытые записи в него не входят. Место на телефоне выберете дальше.",
-      confirmLabel:"Сохранить файл",workingLabel:"Сохраняю…",confirmIcon:"download",danger:false,
+      note:"Это обычный текстовый файл без шифрования, его прочитает каждый, у кого есть к нему доступ. Закрытые записи в него не входят. Куда сохранить, выберите кнопкой.",
+      confirmLabel:"Сохранить файл",workingLabel:"Сохраняю…",confirmIcon:"download",danger:false,places:SAVE_PLACES,
     };
   },
-  presentReceipt:r=>({text:"Файл сохранён. Записей: "+r.exported,undoable:false,undone:false}),
-  confirm:(profile,p,_selected,active,trace)=>saveExport(profile,p,active,trace),
-  confirmNotice:()=>"Файл сохранён в выбранном месте. Приложение им больше не управляет, удалить его можно в «Файлах».",
+  presentReceipt:r=>({text:(r.place==="disk"?"Файл сохранён на Яндекс Диск. Записей: ":"Файл сохранён. Записей: ")+r.exported,undoable:false,undone:false}),
+  confirm:(profile,p,_selected,active,trace,place)=>saveExport(profile,p,active,trace,place),
+  confirmNotice:r=>r.place==="disk" ? DISK_NOTICE : "Файл сохранён в выбранном месте. Приложение им больше не управляет, удалить его можно в «Файлах».",
   dismissNotice:"Файл не создан.",
   confirmErrorSuffix:"",
   withReceipt:(row,receipt)=>{
@@ -323,6 +329,28 @@ const exportHandler:ProposalHandler<ExportProposal,ExportReceipt>={
   },
 };
 
+const saveFileHandler:ProposalHandler<SaveFileProposal,SaveFileReceipt>={
+  kind:"save_file",
+  fromRow:row=>row.role==="assistant"?row.saveProposals:undefined,
+  receiptFromRow:row=>row.role==="assistant"?row.saveReceipts:undefined,
+  present:p=>({
+    heading:"Куда сохранить файл?",
+    lines:[p.name+" · "+readableAttachmentSize(p.size),p.origin.kind==="note"?"Из записи «"+p.origin.title+"»":"Из вашего сообщения"],
+    note:"Сохранится исходный файл без шифрования, его увидит каждый, у кого есть доступ к этому месту. В PersAI он останется.",
+    confirmLabel:"Сохранить файл",workingLabel:"Сохраняю…",confirmIcon:"download",danger:false,places:SAVE_PLACES,
+  }),
+  presentReceipt:r=>({text:(r.place==="disk"?"Файл сохранён на Яндекс Диск":"Файл сохранён на телефон")+"\n"+r.name,undoable:false,undone:false}),
+  confirm:(profile,p,_selected,active,_trace,place="phone")=>confirmSaveFile(profile,p,place,active??(()=>false)),
+  confirmNotice:r=>r.place==="disk" ? DISK_NOTICE : "Файл сохранён в выбранном месте. Приложение этой копией не управляет.",
+  dismissNotice:"Файл не сохранён.",
+  confirmErrorSuffix:"",
+  withReceipt:(row,receipt,replaced)=>({...withoutSaved(row,replaced as SaveFileProposal),saveReceipts:[...(row.saveReceipts??[]),receipt]}),
+  withoutProposal:(row,proposal)=>withoutSaved(row,proposal),
+};
+function withoutSaved(row:ChatRow,proposal?:SaveFileProposal):ChatRow {
+  const {saveProposals,...rest}=row,left=saveProposals?.filter(p=>p!==proposal) ?? [];
+  return left.length ? {...rest,saveProposals:left} : rest;
+}
 const calendarHandler:ProposalHandler<CalendarProposal,CalendarReceipt>={
   kind:"calendar",
   fromRow:row=>row.role==="assistant"?row.calendarProposals:undefined,
@@ -377,7 +405,7 @@ const calendarHandler:ProposalHandler<CalendarProposal,CalendarReceipt>={
 // Registry order is presentation order only. A live proposal/receipt object
 // is the identity of the rendered button. It is never accepted from the model.
 export const proposalHandlers: ProposalHandler<any, any>[] = [
-  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler, exportHandler, calendarHandler,
+  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler, exportHandler, calendarHandler, saveFileHandler,
 ];
 
 const listed=(value:any):any[]=>Array.isArray(value)?value:value?[value]:[];

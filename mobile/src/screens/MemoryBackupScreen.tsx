@@ -12,8 +12,10 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useProfile } from "../profile/ProfileContext";
 import { useDirectChat } from "../direct-agent/ChatContext";
-import { createRecoveryCode, restoreEncryptedBackup, shareEncryptedBackup } from "../local-memory/backup";
+import { createRecoveryCode, restoreEncryptedBackup, saveBackupToDisk, shareEncryptedBackup } from "../local-memory/backup";
 import { memoryErrorMessage } from "../local-memory/errors";
+import { inspectDisk } from "../yandex-disk/account";
+import { NebulaAction } from "../design/nebula/components";
 import { withNativeInteraction } from "../security/native-interaction";
 import { useTheme } from "../theme";
 import {
@@ -109,6 +111,12 @@ export function MemoryBackupScreen() {
           // the file; a dismissed share sheet is NOT evidence of a backup.
           setNotice("Меню обмена закрыто. Проверьте, что файл копии действительно сохранён. Код восстановления оставьте отдельно.");
         })} style={{ ...button, backgroundColor: t.accent, opacity: busy || !confirmed ? 0.45 : 1 }}><Text style={{ color: t.userText, fontWeight: "700" }}>{busy ? "Подготовка…" : "3 · Сохранить файл копии"}</Text></Pressable>
+        <NebulaAction icon="hard-drive" label="Сохранить на Яндекс Диск" disabled={busy || !confirmed} onPress={() => void run(async () => {
+          if (!(await inspectDisk(profile!)).connected) { n.push("SettingsDetail", { topic: "disk" }); return; }
+          try { await store.checkpoint(); } catch { throw new Error("backup_checkpoint_failed"); }
+          await saveBackupToDisk(profile!, code);
+          setNotice("Копия сохранена на Яндекс Диск, в папку приложения, и проверена. Код восстановления туда не отправлен, храните его отдельно.");
+        })} />
       </> : null}
       </>}
       {!restored && <Card icon="shield" title="Вернуть данные из копии">

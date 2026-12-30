@@ -12,6 +12,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import type * as SQLite from "expo-sqlite";
 
+import { DiskError } from "../yandex-disk/errors";
 import { LOCAL_MEMORY_SCHEMA_VERSION, withLocalMemoryDatabase } from "./storage";
 import { withUnlockedTransaction } from "./transaction";
 import { reindexAll } from "./search-index";
@@ -269,8 +270,22 @@ async function readEncryptedBackupMetadata<T>(read: () => Promise<T>): Promise<T
 }
 
 export async function shareEncryptedBackup(profileId: string, recoveryCode: string): Promise<void> {
-  const code = checkedRecoveryCode(recoveryCode);
+  checkedRecoveryCode(recoveryCode);
   if (!await Sharing.isAvailableAsync()) throw new Error("backup_sharing_unavailable");
+  await exportEncryptedBackup(profileId, recoveryCode, path => Sharing.shareAsync(path, {
+    mimeType: "application/octet-stream",
+    dialogTitle: "Сохранить зашифрованную резервную копию PersAI",
+  }));
+}
+/** The same encrypted file. The recovery code never goes to the Disk. */
+export async function saveBackupToDisk(profileId: string, recoveryCode: string): Promise<void> {
+  const { File }: typeof import("expo-file-system") = require("expo-file-system");
+  const { saveToDisk }: typeof import("../yandex-disk/api") = require("../yandex-disk/api");
+  await exportEncryptedBackup(profileId, recoveryCode, path => saveToDisk(profileId, new File(path),
+    "PersAI-копия-" + new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10) + ".db"));
+}
+async function exportEncryptedBackup(profileId: string, recoveryCode: string, handOff: (path: string) => Promise<void>): Promise<void> {
+  const code = checkedRecoveryCode(recoveryCode);
   let settingsPayload: string;
   try { settingsPayload = await capturePortableBackupSettings(profileId); }
   catch { throw new Error("backup_settings_capture_failed"); }
@@ -353,11 +368,9 @@ export async function shareEncryptedBackup(profileId: string, recoveryCode: stri
     // The shared file is SQLCipher ciphertext; code must be stored
     // separately and never included in the name or exported file.
     exportStage = "handoff";
-    await Sharing.shareAsync(path, {
-      mimeType: "application/octet-stream",
-      dialogTitle: "Сохранить зашифрованную резервную копию PersAI",
-    });
+    await handOff(path);
   } catch (error) {
+    if (error instanceof DiskError) throw error; // Its texts are fixed.
     const code = error instanceof Error ? error.message : "";
     // Retain safe, actionable preflight/validation codes. Never pass through
     // raw SQLite/OS exceptions: those may embed paths or SQL parameters.

@@ -12,6 +12,7 @@ import {getRussianOcrStatus} from "../media/russian-ocr";
 import {getPhotoIndexState} from "../media/photo-index-runner";
 import {loadMediaPreferences} from "../media/preferences";
 import {inspectTelegramBot} from "../telegram/bot-settings";
+import {inspectDisk} from "../yandex-disk/account";
 import {tdlibAvailable,tdlibAccountState} from "../telegram/account";
 import {localMemorySessionUnlocked} from "../local-memory/storage";
 import {calendarSupported,loadCalendarAccess} from "../calendar/access";
@@ -83,10 +84,11 @@ export async function setupReport(profile:string,settings:import("../direct-agen
 }
 async function resolveSetup(profile:string,chat?:import("../direct-agent/settings").DirectAgentSettings){
   if(!localMemorySessionUnlocked())throw new Error("locked");
-  const [saved,limit,mic,consent,bot,media,calendar]=await Promise.all([
+  const [saved,limit,mic,consent,bot,media,calendar,disk]=await Promise.all([
     chat?{activeId:"active",connections:[{...chat,id:"active",name:""}]}:safe(()=>loadDirectConnections(profile)),
     chat?undefined:safe(()=>loadModelCallLimit(profile)),safe(readMic),
-    safe(hasOnlineSpeechConsent),chat?undefined:safe(()=>inspectTelegramBot(profile)),safe(()=>loadMediaPreferences(profile)),safe(()=>calendarState(profile))]);
+    safe(hasOnlineSpeechConsent),chat?undefined:safe(()=>inspectTelegramBot(profile)),safe(()=>loadMediaPreferences(profile)),safe(()=>calendarState(profile)),
+    safe(()=>inspectDisk(profile))]);
   const active=saved?.connections.find(c=>c.id===saved.activeId && configured(c));
   const terms=active && !chat?await safe(()=>termsAccess(profile,active)):false;
   const recipients=chat?undefined:saved?.connections.filter(configured).map(c=>({
@@ -115,6 +117,8 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
       recipients && !recipients.some(c=>c.reads)?"Через ИИ · Нужно подключение":"Через ИИ в интернете":"На телефоне, офлайн"),
     offline:offlineState(),
     telegram:status(bot?.paired?"partial":tdlibAvailable()?"unknown":"unavailable",account+" · "+channel),
+    disk:!disk?unreadable:disk.connected?status("savedUnverified","Подключён"):
+      status("needsPrerequisite",disk.signInAgain?"Войдите снова":"Не подключён"),
     calendar:calendar??unreadable,
     backup:status("unknown","Сохранение не подтверждено")
   };

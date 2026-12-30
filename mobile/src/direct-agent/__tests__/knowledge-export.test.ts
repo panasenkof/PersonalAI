@@ -4,10 +4,13 @@ const mockLaunch=jest.fn(async(..._args:unknown[])=>{mockOnPick();return mockPic
 const mockFile={size:0 as number|null,text:"",failWrite:false,failVerify:false,failDelete:false,deleted:0};
 let mockUnlocked=true;
 let mockDb:unknown;
-jest.mock("expo-crypto",()=>({CryptoDigestAlgorithm:{SHA256:"SHA-256"},digestStringAsync:jest.fn()}));
+jest.mock("expo-crypto",()=>({CryptoDigestAlgorithm:{SHA256:"SHA-256"},digestStringAsync:jest.fn(),randomUUID:()=>"u"}));
 jest.mock("../../../modules/persai-export",()=>({createDocumentAsync:(...a:unknown[])=>mockLaunch(...a)}));
-jest.mock("expo-file-system",()=>({File:class {
-  constructor(uri:string){expect(uri).toBe(mockPicked);}
+const mockToDisk=jest.fn();
+jest.mock("../../yandex-disk/api",()=>({saveToDisk:(...a:unknown[])=>mockToDisk(...a)}));
+jest.mock("expo-file-system",()=>({Paths:{cache:"cache"},File:class {
+  exists=true;uri="file:///copy";
+  constructor(uri:string,name?:string){if(!name && uri!=="file:///copy")expect(uri).toBe(mockPicked);}
   get size(){return mockFile.size;}
   write(t:string){if(mockFile.failWrite){mockFile.text=t.slice(0,5);throw new Error("ENOSPC");}mockFile.text=t;}
   textSync(){return mockFile.failVerify ? "" : mockFile.text;}
@@ -121,7 +124,19 @@ test("saving asks for a place on this device only and checks the written text",a
   expect(await saveExport("me",p,()=>true,trace)).toEqual({exported:3});
   expect(trace).toHaveBeenCalledWith("export.document",{stage:"verify",outcome:"saved",notes:3,readInFull:0});
   expect(mockFile.text).toBe(await exportText(db as never,p));
-  expect(mockLaunch).toHaveBeenCalledWith(expect.stringMatching(/^PersAI-\d{4}-\d\d-\d\d\.md$/));
+  expect(mockLaunch).toHaveBeenCalledWith(expect.stringMatching(/^PersAI-\d{4}-\d\d-\d\d\.md$/),"text/markdown");
+});
+
+test("on the Disk the same checked text is saved without a system window and the copy is removed",async()=>{
+  const p=await preview();
+  expect(await saveExport("me",p,()=>true,undefined,"disk")).toEqual({exported:3,place:"disk"});
+  expect(mockToDisk).toHaveBeenCalledWith("me",expect.anything(),expect.stringMatching(/^PersAI-.*\.md$/));
+  expect(mockFile).toMatchObject({text:await exportText(db as never,p),deleted:1});
+  expect(mockLaunch).not.toHaveBeenCalled();
+  mockToDisk.mockClear();
+  db.sqlite.exec("UPDATE memory_entities SET record_version=2 WHERE id='A'");
+  await expect(saveExport("me",p,()=>true,undefined,"disk")).rejects.toThrow("изменился");
+  expect(mockToDisk).not.toHaveBeenCalled();
 });
 
 test.each(["", "Intent { dat=content://docs/document/1 flg=0x43 }", "file:///data/example.md"])(

@@ -14,6 +14,7 @@ import { revokeOnlineSpeechConsent, setVoiceEngine } from "../media/voice-engine
 import { forgetTelegramAccount } from "../telegram/account";
 import { clearTelegramBot } from "../telegram/bot-settings";
 import { clearTelegramApiCredentials, clearTelegramSettings } from "../telegram/settings";
+import { clearDisk } from "../yandex-disk/account";
 import { updateFlags } from "./preferences";
 
 /** Every owner returns its own settings to the first-launch values. App lock,
@@ -37,6 +38,7 @@ export async function resetSettings(profile: string, assertActive: () => void): 
     ["оформление", async () => { await resetAppearance(); assertActive(); await saveMemoryLibraryView(profile, "grid"); }],
     ["подсказки", async () => { await updateFlags(profile, () => ({ intro: "done" })); assertActive(); await saveRecoveryModels(profile); }],
     ["бот и загрузка из Telegram", async () => { await clearTelegramSettings(profile); assertActive(); await clearTelegramBot(profile); }],
+    ["Яндекс Диск", () => clearDisk(profile)],
     // Last: it needs the network. The app credentials stay until it succeeds, to allow a repeat.
     ["вход в Telegram", async () => { await forgetTelegramAccount(profile, assertActive); assertActive(); await clearTelegramApiCredentials(profile); }],
   ];
