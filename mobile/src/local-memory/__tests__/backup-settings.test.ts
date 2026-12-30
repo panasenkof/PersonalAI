@@ -25,7 +25,7 @@ jest.mock("../../telegram/bot-settings",()=>({
   loadTelegramBotConfig:jest.fn(),restoreTelegramBotConfig:jest.fn(),
   parseTelegramBotConfig:jest.fn((v:any)=>v&&typeof v.token==="string"&&v.botId>0&&v.username&&v.cursor>=0?v:null),
 }));
-jest.mock("../../telegram/import-target",()=>({telegramTargetOptions:jest.fn(async()=>[{id:"section-1",name:"Учёба"}])}));
+jest.mock("../../telegram/import-target",()=>({TELEGRAM_INBOX:"inbox",telegramTargetOptions:jest.fn(async()=>[{id:"section-1",name:"Учёба"}])}));
 // Existing settings fixture does not invoke native model hashing/downloads.
 jest.mock("../../media/model-backup-recovery", () => ({
   captureInstalledModels: jest.fn(async () => ({version:1,models:[]})),
@@ -170,6 +170,9 @@ test("encrypted snapshot includes full Telegram configuration, but not TDLib dev
  expect(restoreTelegramBotConfig).toHaveBeenCalledWith("guest",bot);
  expect(saveTelegramTargetId).toHaveBeenCalledWith("guest","saved","section-1");
  expect(saveTelegramTargetId).toHaveBeenCalledWith("guest","bot","");
+ // An explicit choice of the private Inbox must survive a restore.
+ await applyPortableBackupSettings("guest",{...parsed,telegram:{...parsed.telegram!,botTargetId:"inbox"}});
+ expect(saveTelegramTargetId).toHaveBeenLastCalledWith("guest","bot","inbox");
 });
 test("bad Telegram backup data is rejected before restoration",async()=>{
  const data=JSON.parse(await capturePortableBackupSettings("guest"));
