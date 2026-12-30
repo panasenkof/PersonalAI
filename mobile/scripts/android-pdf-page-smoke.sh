@@ -30,8 +30,10 @@ if [[ -f "modules/persai-pdf/android/src/androidTest/java/expo/modules/persaipdf
   echo "Pinned Russian OCR test-only model verified, 3861738 bytes"
 fi
 # No second VM boot or additional release APK; only the instrumented module APKs.
+# Packaging the test APK with its OCR data ran out of the template's 2 GB heap
+# (PR 713). The runner has 16 GB and the emulator takes about 2.
 set +e
-(cd android && ./gradlew :persai-pdf:connectedDebugAndroidTest :persai-export:connectedDebugAndroidTest --build-cache --no-configuration-cache --no-daemon --stacktrace) >"$OUT/gradle.log" 2>&1
+(cd android && ./gradlew "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=512m" :persai-pdf:connectedDebugAndroidTest :persai-export:connectedDebugAndroidTest --build-cache --no-configuration-cache --no-daemon --stacktrace) >"$OUT/gradle.log" 2>&1
 status=$?
 set -e
 find android -path '*/build/outputs/androidTest-results/connected/*' -type f \( -name '*.xml' -o -name '*.txt' \) -exec cp '{}' "$OUT/" \; 2>/dev/null || true

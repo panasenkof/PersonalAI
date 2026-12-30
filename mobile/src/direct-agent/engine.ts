@@ -38,6 +38,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
+  calendarProposals?: readonly import("./calendar-change").CalendarProposal[];
   exportProposal?: import("./knowledge-export").ExportProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
@@ -92,7 +93,9 @@ export type DirectAgentOptions = {
     Promise<import("./knowledge-export").ExportProposal|{rejected:import("./knowledge-export").ExportRejection}>;
   /** Present only when the owner opened the phone calendar to the assistant. */
   calendar?: {list:(period:import("../calendar/phone-calendar").CalendarPeriod,offset:number,limit:number)=>
-    Promise<import("../calendar/phone-calendar").CalendarPage|{rejected:import("../calendar/phone-calendar").CalendarRejection}>};
+    Promise<import("../calendar/phone-calendar").CalendarPage|{rejected:import("../calendar/phone-calendar").CalendarRejection}>;
+    /** Checks a change and prepares its card. Nothing is written. */
+    preview:(request:import("./calendar-change").CalendarRequest)=>ReturnType<typeof import("./calendar-change").previewCalendarChange>};
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;

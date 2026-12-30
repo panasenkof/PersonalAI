@@ -9,12 +9,17 @@ const library = () => require("expo-calendar") as typeof import("expo-calendar")
 const DAY = 86_400_000;
 
 export type PhoneCalendar = { id: string; name: string; account: string; writable: boolean; primary: boolean };
-/** `start` and `end` are the stored instants. An all-day event is stored as UTC
- * midnights with an exclusive end; `eventTimes` gives its dates. */
-export type PhoneEvent = {
-  id: string; calendarId: string; title: string; start: number; end: number; allDay: boolean; busy: boolean;
+/** `until` is the last date on which the series may begin. */
+export type RepeatRule = { every: "day" | "week" | "month" | "year"; interval: number; until?: string; count?: number };
+/** What a card shows and a write is checked against. `start` and `end` are the
+ * stored instants. An all-day event is stored as UTC midnights with an exclusive
+ * end; `eventTimes` gives its dates. Reminders are minutes before the start. */
+export type EventFields = { title: string; start: number; end: number; allDay: boolean; location: string; notes: string;
+  reminders: number[]; rule?: RepeatRule };
+export type PhoneEvent = EventFields & {
+  id: string; calendarId: string; busy: boolean;
   /** Part of a series, or one occurrence changed on its own. */
-  repeats: boolean; location: string; notes: string; reminders: number[]; hasGuests: boolean;
+  repeats: boolean; hasGuests: boolean;
 };
 export type CalendarRejection = "no_permission" | "no_open_calendar" | "calendar_changed";
 export type CalendarPage = { calendars: PhoneCalendar[]; events: PhoneEvent[]; total: number; fingerprint: string };
@@ -38,6 +43,12 @@ export function wallTime(value: unknown): number | undefined {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return;
   const ms = Date.parse(value + ":00.000Z");
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 16) === value ? ms : undefined;
+}
+/** A local time as an instant. Undefined for a time skipped by a clock change. */
+export function localInstant(value: unknown): number | undefined {
+  if (wallTime(value) === undefined) return;
+  const ms = instant(value as string);
+  return localTime(ms) === value ? ms : undefined;
 }
 const instant = (wall: string) => new Date(wall + ":00").getTime();
 
@@ -65,6 +76,15 @@ async function visibleCalendars() {
 }
 export const listPhoneCalendars = async (): Promise<PhoneCalendar[]> => (await visibleCalendars()).map(plainCalendar);
 
+const EVERY = { daily: "day", weekly: "week", monthly: "month", yearly: "year" } as const;
+const FREQUENCY = { day: "daily", week: "weekly", month: "monthly", year: "yearly" } as const;
+function plainRule(rule: ExpoCalendarEvent["recurrenceRule"], allDay: boolean): RepeatRule | undefined {
+  if (!rule) return;
+  const until = rule.endDate ? new Date(rule.endDate).getTime() : undefined;
+  return { every: EVERY[rule.frequency as keyof typeof EVERY], interval: rule.interval ?? 1,
+    ...(until !== undefined ? { until: allDay ? utcDate(until) : localTime(until).slice(0, 10) } : {}),
+    ...(rule.occurrence ? { count: rule.occurrence } : {}) };
+}
 function plainEvent(e: ExpoCalendarEvent): Omit<PhoneEvent, "hasGuests"> {
   const start = new Date(e.startDate).getTime(), end = new Date(e.endDate).getTime();
   if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error("invalid_calendar_event");
@@ -72,7 +92,8 @@ function plainEvent(e: ExpoCalendarEvent): Omit<PhoneEvent, "hasGuests"> {
     busy: e.availability !== "free", repeats: Boolean(e.recurrenceRule || e.originalId), location: e.location || "", notes: e.notes || "",
     // The library counts from the start: an hour before is -60.
     reminders: (e.alarms || []).flatMap(a => typeof a.relativeOffset === "number" && a.relativeOffset <= 0 ? [0 - a.relativeOffset] : [])
-      .sort((a, b) => a - b) };
+      .sort((a, b) => a - b),
+    ...(e.recurrenceRule ? { rule: plainRule(e.recurrenceRule, e.allDay === true) } : {}) };
 }
 /** Someone besides the owner of the calendar takes part. Unreadable counts as yes. */
 async function guests(event: ExpoCalendarEvent, owner?: string): Promise<boolean> {
@@ -89,14 +110,25 @@ function inside(e: Pick<PhoneEvent, "start" | "end" | "allDay">, { from, before 
   return e.start < instant(before) && (e.end > instant(from) || e.start >= instant(from));
 }
 
+type Open = { access: ReturnType<typeof calendarAccess>; calendars: ExpoCalendar[] } | { rejected: CalendarRejection };
+async function openCalendars(profile: string): Promise<Open> {
+  if (!await calendarReady(profile)) return { rejected: "no_permission" };
+  const access = calendarAccess(profile);
+  const calendars = (await visibleCalendars()).filter(c => !access.closedCalendarIds.includes(String(c.id)));
+  return calendars.length ? { access, calendars } : { rejected: "no_open_calendar" };
+}
+export async function openPhoneCalendars(profile: string): Promise<PhoneCalendar[] | { rejected: CalendarRejection }> {
+  const open = await openCalendars(profile);
+  return "rejected" in open ? open : open.calendars.map(plainCalendar);
+}
+
 /** One page of events of the open calendars, in order of time. */
 export async function readCalendarPage(profile: string, period: CalendarPeriod, offset: number, limit: number):
   Promise<CalendarPage | { rejected: CalendarRejection }> {
-  if (!await calendarReady(profile)) return { rejected: "no_permission" };
-  const access = calendarAccess(profile);
-  const open = (await visibleCalendars()).filter(c => !access.closedCalendarIds.includes(String(c.id)));
+  const opened = await openCalendars(profile);
   // An empty list would mean every calendar to the library.
-  if (!open.length) return { rejected: "no_open_calendar" };
+  if ("rejected" in opened) return opened;
+  const { access, calendars: open } = opened;
   const { listEvents } = library();
   // All-day events live in UTC, up to 14 hours away from the local day.
   const found = (await listEvents(open.map(c => String(c.id)),
@@ -111,4 +143,69 @@ export async function readCalendarPage(profile: string, period: CalendarPeriod, 
   if (calendarAccess(profile) !== access) return { rejected: "calendar_changed" };
   return { calendars: open.map(plainCalendar), events, total: found.length,
     fingerprint: JSON.stringify(found.map(({ event: e }) => [e.calendarId, e.id, e.start, e.end, e.title])) };
+}
+
+const fieldsOf = (e: EventFields): EventFields => ({ title: e.title, start: e.start, end: e.end, allDay: e.allDay,
+  location: e.location, notes: e.notes, reminders: e.reminders, ...(e.rule ? { rule: e.rule } : {}) });
+export const sameFields = (a: EventFields, b: EventFields) => {
+  const key = (e: EventFields) => { const { rule, ...f } = fieldsOf(e);
+    return JSON.stringify([Object.values(f), rule && [rule.every, rule.interval, rule.until, rule.count]]); };
+  return key(a) === key(b);
+};
+/** The calendar a confirmed action works with, checked again at the tap. */
+async function writableCalendar(profile: string, id: string): Promise<ExpoCalendar> {
+  const open = await openCalendars(profile);
+  const calendar = "rejected" in open ? undefined : open.calendars.find(c => String(c.id) === id);
+  if (!calendar) throw new Error("Доступ к этому календарю закрыт. Ничего не изменено.");
+  if (!calendar.allowsModifications) throw new Error("Этот календарь доступен только для чтения. Ничего не изменено.");
+  return calendar;
+}
+/** Events of one calendar as they stand now. An occurrence is found by its
+ * start: a stored endless series has no end of its own. */
+async function around(calendar: ExpoCalendar, { start, end }: Pick<EventFields, "start" | "end">) {
+  return (await library().listEvents([String(calendar.id)], new Date(start - DAY), new Date(end + DAY)))
+    .filter(e => e.status !== "canceled").map(native => ({ native, event: plainEvent(native) }));
+}
+const EXPIRED = "Действие устарело. Ничего не изменено.";
+
+/** Creates one event and reads it back. The library reports the entered values,
+ * and an error may come after the event is already stored. Undefined means that
+ * the result is unknown: nothing is ever created a second time. */
+export async function createPhoneEvent(profile: string, calendarId: string, fields: EventFields, active: () => boolean):
+  Promise<PhoneEvent | undefined> {
+  const calendar = await writableCalendar(profile, calendarId);
+  const before = new Set((await around(calendar, fields)).map(({ event }) => event.id));
+  if (!active()) throw new Error(EXPIRED);
+  const { rule } = fields;
+  const zone = fields.allDay ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let id: string | undefined;
+  try {
+    id = String((await calendar.createEvent({ title: fields.title, startDate: new Date(fields.start), endDate: new Date(fields.end),
+      allDay: fields.allDay, timeZone: zone, endTimeZone: zone,
+      ...(fields.location ? { location: fields.location } : {}), ...(fields.notes ? { notes: fields.notes } : {}),
+      alarms: fields.reminders.map(minutes => ({ relativeOffset: 0 - minutes, method: library().AlarmMethod.ALERT })),
+      ...(rule ? { recurrenceRule: { frequency: FREQUENCY[rule.every] as never, interval: rule.interval,
+        ...(rule.count ? { occurrence: rule.count } : {}),
+        // The last day is included: its end for timed events, its date for all-day ones.
+        ...(rule.until ? { endDate: new Date(fields.allDay ? wallTime(rule.until + "T00:00")! : instant(rule.until + "T23:59")) } : {}) } } : {}),
+    })).id);
+  } catch { /* Look for it below. */ }
+  try {
+    const found = (await around(calendar, fields)).filter(({ event: e }) => e.start === fields.start && (id !== undefined ? e.id === id
+      : !before.has(e.id) && e.title === fields.title && e.end === fields.end && e.allDay === fields.allDay));
+    return found.length === 1 ? { ...found[0].event, hasGuests: false } : undefined;
+  } catch { return undefined; }
+}
+
+/** Removes an event only while it is exactly the given one, then checks that it is gone. */
+export async function removePhoneEvent(profile: string, expected: PhoneEvent, active: () => boolean): Promise<void> {
+  const calendar = await writableCalendar(profile, expected.calendarId);
+  const same = (e: { id: string; start: number }) => e.id === expected.id && e.start === expected.start;
+  const found = (await around(calendar, expected)).find(({ event }) => same(event));
+  if (!found || !sameFields(found.event, expected) || await guests(found.native, calendar.ownerAccount) !== expected.hasGuests)
+    throw new Error("Событие уже изменено или удалено. Проверьте его в календаре.");
+  if (!active()) throw new Error(EXPIRED);
+  await found.native.delete().catch(() => {});
+  if ((await around(calendar, expected)).some(({ event }) => same(event)))
+    throw new Error("Календарь не удалил событие. Проверьте его в календаре.");
 }

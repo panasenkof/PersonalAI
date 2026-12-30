@@ -16,7 +16,7 @@ import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
 import { proposalTools } from "./proposal-tools";
 import { exportTool, EXPORT_NOTES } from "./export-tool";
-import { calendarTools, LIST_EVENTS } from "./calendar-tool";
+import { CHANGE_CALENDAR, calendarTools, LIST_EVENTS } from "./calendar-tool";
 import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
 import { setupTool } from "./setup";
@@ -161,7 +161,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     return {
       draft: [...proposalIds].some(id=>options.draftIsActive?.(id) ?? true),
       corrections: edits.proposals.length,
-      otherPreview: Boolean(edits.proposals.length || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview || exporting.proposal() ||
+      otherPreview: Boolean(edits.proposals.length || calendar.proposals.length || turn.movePreview || turn.sectionPreview || turn.duplicateMergePreview || exporting.proposal() ||
         inbox.approval() || inbox.proposal()),
       photo: photos.state(), photoKept: Boolean(options.previousPhotos),
     };
@@ -267,7 +267,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (outcome !== "state_updated" &&
         canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && !(canonical==="read_local_note" && args?.correction!=null) &&
         canonical !== "get_setup_status" &&
-        canonical !== LIST_EVENTS && // events are re-read, never remembered
+        canonical !== LIST_EVENTS && canonical !== CHANGE_CALENDAR && // events are re-read, never remembered
         canonical !== "search_conversation_history" &&
         canonical !== "list_inbox_for_triage" && // private text must never be persisted to TaskState
         canonical !== "propose_inbox_triage" && // proposals stay off TaskState
@@ -289,7 +289,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "calendarProposals" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
@@ -326,6 +326,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...(memory.lastListing ? {listing:memory.lastListing} : {}),
       ...attachmentState,
       ...(edits.proposals.length ? {correctionProposals:edits.proposals} : {}),
+      ...(calendar.proposals.length ? {calendarProposals:calendar.proposals} : {}),
       ...(exporting.proposal() ? {exportProposal:exporting.proposal()} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
