@@ -86,7 +86,7 @@ test('shared text opens an unsaved draft without classification and saves only o
   expect(saveMediaNote).not.toHaveBeenCalled();
   expect(ensureSections).not.toHaveBeenCalled();
   fireEvent.press(proceed);
-  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', collectionId: undefined, indexEnrichmentOptOut: true }), expect.anything()));
+  await waitFor(() => expect(saveMediaNote).toHaveBeenCalledWith('guest', expect.objectContaining({ body: 'Рецепт с моей подписью', sensitivity: 'standard', collectionId: 'notes', indexEnrichmentOptOut: true }), expect.anything()));
   await waitFor(() => expect(screen.getByLabelText('Сведения из файла').props.value).toBe('https://example.org/recipe'));
   expect(mockBack).not.toHaveBeenCalled();
 });
@@ -546,7 +546,7 @@ test('MSG-2.A: failed second album copy rolls back the whole staged preview', as
   expect(JSON.stringify(ui.toJSON())).not.toContain('content://provider/private');
 });
 
-test('MSG-6.A: Android Share defaults to Inbox without creating it before confirmation', async () => {
+test('MSG-6.A: Android Share defaults to ordinary Notes and saves only on confirmation', async () => {
   mockParams={incoming:[{shareType:'text',value:'Письмо из Telegram'}]};
   const ui=render(<MemoryImportScreen/>);
   await waitFor(()=>expect(ui.getByLabelText("Сведения из файла").props.value).toBe("Письмо из Telegram"));
@@ -554,11 +554,11 @@ test('MSG-6.A: Android Share defaults to Inbox without creating it before confir
   expect(saveMediaNote).not.toHaveBeenCalled();
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    body:'Письмо из Telegram',collectionId:undefined,receipt:JSON.stringify(mockParams.incoming[0]),
+    body:'Письмо из Telegram',collectionId:'notes',sensitivity:'standard',receipt:JSON.stringify(mockParams.incoming[0]),
   }),expect.anything()));
 });
 
-test('MSG-6.A: existing renamed Inbox remains private without prompting the user',async()=>{
+test('MSG-6.A: shared material skips the private Inbox; the owner can make it private',async()=>{
   mockListCollections.mockResolvedValue([
     {id:'notes',name:'Заметки',slug:'notes',sensitivity:'standard'},
     {id:'inbox-db',name:'Полученное',slug:'inbox',sensitivity:'sensitive'},
@@ -571,9 +571,11 @@ test('MSG-6.A: existing renamed Inbox remains private without prompting the user
   await waitFor(()=>expect(ui.getByLabelText("Сведения из файла")).toBeTruthy());
   expect(ui.getByText('Новая заметка · альбом')).toBeTruthy();
   expect(ui.queryByText(/Полученное/)).toBeNull();
+  expect(ui.getByLabelText('Личная запись').props.value).toBe(false);
+  fireEvent(ui.getByLabelText('Личная запись'),'valueChange',true);
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',expect.objectContaining({
-    collectionId:undefined,files:expect.arrayContaining([expect.objectContaining({name:'a.jpg'})]),
+    collectionId:'notes',sensitivity:'sensitive',files:expect.arrayContaining([expect.objectContaining({name:'a.jpg'})]),
   }),expect.anything()));
 });
 
@@ -627,7 +629,7 @@ test('hashtags in shared text choose no section',async()=>{
   await waitFor(()=>expect(ui.getByLabelText("Сведения из файла").props.value).toBe(mockParams.incoming[0].value));
   fireEvent.press(ui.getByLabelText('Сохранить сведения в память'));
   await waitFor(()=>expect(saveMediaNote).toHaveBeenCalledWith('guest',
-    expect.objectContaining({collectionId:undefined}),expect.anything()));
+    expect.objectContaining({collectionId:'notes'}),expect.anything()));
 });
 
 test("MSG-6.C: source card displays verified-link bounds; external link opens ONLY by explicit tap",async()=>{

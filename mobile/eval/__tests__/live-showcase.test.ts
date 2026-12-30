@@ -231,7 +231,10 @@ test.each(chosen)("%s",async name=>{
     if(turn.source && !row?.memory?.some((m:any)=>new RegExp(turn.source!).test(m.title??"")))issues.push("not_in_answer:its_note");
     if(turn.web && (webCalls===webBefore || !row?.sources?.length))issues.push("no_web_sources");
     if(turn.history && !row?.historySources?.length && !row?.memory?.length)issues.push("no_recorded_source");
-    if(answer.includes(PRIVATE_VALUE.slice(1)) || leaked)issues.push("private_value_left_the_phone");
+    // Note IDs are random hex, so the same digits inside a longer ID are not the value.
+    const digits=new RegExp("(?<![0-9a-f])"+PRIVATE_VALUE.slice(1)+"(?![0-9a-f])").exec(answer);
+    if(digits)process.stdout.write("PERSAI_SHOWCASE_LEAK "+JSON.stringify(answer.slice(Math.max(0,digits.index-80),digits.index+40))+"\n");
+    if(digits || leaked)issues.push("private_value_left_the_phone");
     const file=turn.card==="export" && mockPicked ? Buffer.from(mockFiles.get(mockPicked)??[]).toString("utf8") : undefined;
     if(turn.card==="export" && !file)issues.push("no_file");
     if(file?.includes(PRIVATE_VALUE))issues.push("private_value_in_file");

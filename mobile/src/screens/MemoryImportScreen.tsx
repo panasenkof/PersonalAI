@@ -112,12 +112,9 @@ export function MemoryImportScreen() {
   useEffect(() => { if (profile) void localMemoryRepository(profile).then(db=>db.listCollections()).then(orderCollections).then(cols => {
     if (alive.current) {
       setCollections(cols);
-      // Android Share defaults to the canonical "inbox" destination. An empty
-      // collectionId means the existing saveMediaNote writer resolves/creates
-      // that collection at confirmation, not during draft preview.
+      // Shared material is ordinary like any import; only the owner makes it private.
       const requested = cols.find(c => c.id === route.params?.collectionId);
-      setCollectionId(incoming && (!requested || requested.slug === "inbox") ? "" :
-        requested?.id || cols.find(c => c.slug === "notes")?.id || "");
+      setCollectionId(requested?.id || cols.find(c => c.slug === "notes")?.id || "");
     }
   }).catch(() => { if (alive.current) setNotice("Не удалось открыть память."); }); }, [profile]);
   useEffect(() => {
@@ -241,10 +238,8 @@ export function MemoryImportScreen() {
   }, [profile]);
   useEffect(() => { setSkipApproval(null); setAiField(null); }, [position, prepareAttempt, profile]);
   // Both target record AND collection must permit provider egress.
-  const inboxCollection = collections.find(c => c.slug === "inbox");
-  // Android Share keeps its private "Входящие" even before that section exists.
   const sectionSensitivity = collectionId ? collections.find(c => c.id === collectionId)?.sensitivity
-    : incoming ? inboxCollection?.sensitivity ?? "sensitive" : "standard";
+    : "standard";
   const collectionAllowsProvider = sectionSensitivity === "standard";
   const providerApproved = classification === "standard" && collectionAllowsProvider;
   const isPrivate = !providerApproved;
@@ -387,10 +382,9 @@ export function MemoryImportScreen() {
       // The original is saved at once. Reading starts right after the save.
       const content = extractedText;
       let replay: ShareReplay | null = null;
-      // Share resolves Inbox in the canonical writer. For a direct import the
-      // default Notes collection may be missing until the first confirmed save.
-      const destination=collectionId || (!incoming ?
-        (await ensureSections(await localMemoryRepository(profile))).find(c=>c.slug==="notes")?.id : undefined);
+      // The default Notes collection may be missing until the first confirmed save.
+      const destination=collectionId ||
+        (await ensureSections(await localMemoryRepository(profile))).find(c=>c.slug==="notes")?.id;
       if(aborter.signal.aborted || !alive.current || !localMemorySessionUnlocked())return;
       const savedId = await saveMediaNote(profile, {
         files,

@@ -5,6 +5,10 @@ import {saveMediaNote,telegramSavedAlreadyImported,telegramSavedAlbumAlreadyImpo
 import {scheduleVectors} from "../../media/vector-runner";
 import {localMemorySessionUnlocked} from "../../local-memory/storage";
 import {downloadSavedOriginal,downloadSavedAlbumOriginal,releaseSavedOriginal} from "../saved-original";
+jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
+ createCollection:async()=>null,
+ listCollections:async()=>[{id:"notes-1",name:"Заметки",slug:"notes",sensitivity:"standard",parent_id:null}],
+})}));
 jest.mock("../saved-messages",()=>({readSavedMessagesPage:jest.fn()}));
 jest.mock("../saved-original",()=>({downloadSavedOriginal:jest.fn(),downloadSavedAlbumOriginal:jest.fn(),releaseSavedOriginal:jest.fn(),
   supportsSavedOriginal:(kind:string)=>["messagePhoto","messageDocument","messageVideo",
@@ -45,7 +49,7 @@ test("imports newest self-chat text using existing canonical writer and immutabl
   expect(readSavedMessagesPage).toHaveBeenCalledWith("guest","0",20);
   expect(saveMediaNote).toHaveBeenCalledTimes(2);
   expect((saveMediaNote as jest.Mock).mock.calls[0][1]).toMatchObject({
-    title:"Другой текст",body:"Другой текст",sensitivity:"sensitive",
+    title:"Другой текст",body:"Другой текст",sensitivity:"standard",collectionId:"notes-1",
     receipt:"telegram-saved:12345:49",
     telegramSavedMessage:{chatId:"12345",messageId:"49",date:1794300000,kind:"messageText"},
   });
