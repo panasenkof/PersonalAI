@@ -58,8 +58,8 @@ jest.mock("expo-video",()=>({createVideoPlayer:jest.fn()}));
 jest.mock("expo-image-manipulator",()=>({ImageManipulator:{},SaveFormat:{JPEG:"jpeg"},
   manipulateAsync:async(uri:string)=>{const copy=uri+"-copy-"+require("node:crypto").randomUUID();mockFiles.set(copy,mockFiles.get(uri)!);return {uri:copy,width:1200,height:900};}}));
 // The system window for choosing a place creates an empty document.
-jest.mock("expo-intent-launcher",()=>({ResultCode:{Success:-1},startActivityAsync:async()=>{
-  mockPicked="content://downloads/persai.md";mockFiles.set(mockPicked,new Uint8Array());return {resultCode:-1,data:mockPicked};}}));
+jest.mock("../../modules/persai-export",()=>({createDocumentAsync:async()=>{
+  mockPicked="content://downloads/persai.md";mockFiles.set(mockPicked,new Uint8Array());return mockPicked;}}));
 jest.mock("../../src/media/russian-ocr",()=>({refreshRussianOcrStatus:async()=>{},getRussianOcrStatus:()=>({ready:true}),
   recognizeRussianPhoto:async(file:any)=>mockOcrText(mockFiles.get(file.uri)!)}));
 let mockOcrText=(_photo:Uint8Array)=>"";

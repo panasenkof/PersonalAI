@@ -5,6 +5,7 @@
  * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
 import {applyCorrection,withoutCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
+import type { DiagnosticTrace } from "./diagnostics";
 import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import type { ChatRow } from "./conversations";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
@@ -35,7 +36,7 @@ export interface ProposalHandler<P, R> {
   receiptFromRow(row: ChatRow): R | readonly R[] | undefined;
   present(proposal: P): ProposalCardView;
   presentReceipt(receipt: R, row?: ChatRow): ReceiptView;
-  confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean): Promise<R>;
+  confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean, trace?: DiagnosticTrace): Promise<R>;
   undo?(profile: string, receipt: R, active?:()=>boolean): Promise<R>;
   /** `replaced` is the confirmed proposal or the receipt that was undone. */
   withReceipt(row: ChatRow, receipt: R, replaced?: P | R): ChatRow;
@@ -297,7 +298,7 @@ const exportHandler:ProposalHandler<ExportProposal,ExportReceipt>={
     };
   },
   presentReceipt:r=>({text:"Файл сохранён. Записей: "+r.exported,undoable:false,undone:false}),
-  confirm:(profile,p,_selected,active)=>saveExport(profile,p,active),
+  confirm:(profile,p,_selected,active,trace)=>saveExport(profile,p,active,trace),
   confirmNotice:()=>"Файл сохранён в выбранном месте. Приложение им больше не управляет, удалить его можно в «Файлах».",
   dismissNotice:"Файл не создан.",
   confirmErrorSuffix:"",

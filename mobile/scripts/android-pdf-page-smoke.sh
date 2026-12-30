@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real native PdfRenderer round-trip on the SAME API-35 emulator as the UI smoke.
+# Native PDF and document export tests on the SAME API-35 emulator as the UI smoke.
 # Runs AFTER normal app login/smoke; a failing parser never counts as emulator ANR.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,15 +29,15 @@ if [[ -f "modules/persai-pdf/android/src/androidTest/java/expo/modules/persaipdf
   mv "$MODEL_ASSET.partial" "$MODEL_ASSET"
   echo "Pinned Russian OCR test-only model verified, 3861738 bytes"
 fi
-# No second VM boot or additional release APK; only the test-only module APK.
+# No second VM boot or additional release APK; only the instrumented module APKs.
 set +e
-(cd android && ./gradlew :persai-pdf:connectedDebugAndroidTest --build-cache --no-configuration-cache --no-daemon --stacktrace) >"$OUT/gradle.log" 2>&1
+(cd android && ./gradlew :persai-pdf:connectedDebugAndroidTest :persai-export:connectedDebugAndroidTest --build-cache --no-configuration-cache --no-daemon --stacktrace) >"$OUT/gradle.log" 2>&1
 status=$?
 set -e
 find android -path '*/build/outputs/androidTest-results/connected/*' -type f \( -name '*.xml' -o -name '*.txt' \) -exec cp '{}' "$OUT/" \; 2>/dev/null || true
 tail -n 80 "$OUT/gradle.log"
 if [[ "$status" -ne 0 ]]; then
-  echo "::error::Real Android PDF page extraction instrumented test failed"
+  echo "::error::Android PDF or document export test failed"
   exit "$status"
 fi
-echo "Native PDF page fixture PASS on Android 35"
+echo "Native PDF and document export fixtures PASS on Android 35"

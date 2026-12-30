@@ -696,23 +696,44 @@ test("paged totals: an interrupted scan stays visibly partial, even for an other
   expect(reply).not.toContain("999");
 });
 
-test("the model sees partial reads until the tail is verified, without an automatic answer suffix",async()=>{
-  const body="2025-02-01 оплата 100 ₽. "+"x".repeat(513);
-  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records:[{id:"tail",version:1}],
+function reviewTexts(bodies:string[]){
+  const records=bodies.map((_,i)=>({id:"note"+i,version:1}));
+  const list=jest.fn().mockResolvedValue({scope:"standard_active_notes",records,
     hasMore:false,metadataCoverage:"complete_for_filter"});
   const read=jest.fn().mockImplementation(async(id:string,version:number,offset:number,budget:number)=>{
+    const body=bodies[Number(id.slice(4))];
     const content=body.slice(offset,offset+budget),end=offset+content.length,hasMore=end<body.length;
     return {id,title:"Счёт",revision:version,offset,content,totalChars:body.length,hasMore,
       ...(hasMore?{nextOffset:end}:{}),evidence:{recordId:id,recordVersion:version,startChar:offset,endChar:end,
         coverage:offset===0&&!hasMore?"complete":"excerpt"}};
   });
-  const catalog=createToolCatalog({settings,prompt:"Прочитай счета",history:[],
+  return createToolCatalog({settings,prompt:"Прочитай счета",history:[],
     lookup:jest.fn(),read,list,verifyNotes:jest.fn(),propose:jest.fn()},[]);
+}
+
+test.each([499,500,501,6000])("a single review includes all %i characters within the page",async length=>{
+  const content="x".repeat(length-1)+"₽";
+  const catalog=reviewTexts([content]);
   expect(await catalog.run("list_local_notes",{query:"Счёт",readPage:true})).toMatchObject({
-    hasMore:false,records:[{status:"partial_saved_note",nextOffset:500}]});
+    records:[{status:"complete_saved_note_text",content}]});
+});
+
+test("short notes release space for later notes while the page stays within its budget",async()=>{
+  const text="x".repeat(6000);
+  const catalog=reviewTexts([text,"Полив",text]);
+  expect(await catalog.run("list_local_notes",{query:"Счёт",readPage:true})).toMatchObject({
+    records:[{status:"partial_saved_note",nextOffset:2000},
+      {status:"complete_saved_note_text",content:"Полив"},
+      {status:"partial_saved_note",nextOffset:3995}]});
+});
+
+test("the model sees partial reads until the tail is verified, without an automatic answer suffix",async()=>{
+  const catalog=reviewTexts(["x".repeat(6000)+" Оплата 100 ₽."]);
+  expect(await catalog.run("list_local_notes",{query:"Счёт",readPage:true})).toMatchObject({
+    hasMore:false,records:[{status:"partial_saved_note",nextOffset:6000}]});
   expect(catalog.forRequest(1).correction).toContain("выборка 1 — 1 из 1");
   expect(catalog.finalReply("Ответ.")).toBe("Ответ.");
-  await catalog.run("read_local_note",{id:"tail",version:1,offset:500});
+  await catalog.run("read_local_note",{id:"note0",version:1,offset:6000});
   expect(catalog.forRequest(0).correction).not.toContain("Неполное чтение");
   expect(catalog.finalReply("Ответ.")).toBe("Ответ.");
 });

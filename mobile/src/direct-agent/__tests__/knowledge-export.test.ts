@@ -1,16 +1,16 @@
-let mockPicked:{resultCode:number;data?:string}={resultCode:0};
+let mockPicked:string|null=null;
 let mockOnPick=()=>{};
 const mockLaunch=jest.fn(async(..._args:unknown[])=>{mockOnPick();return mockPicked;});
-const mockFile={size:0 as number|null,text:"",failWrite:false,failDelete:false,deleted:0};
+const mockFile={size:0 as number|null,text:"",failWrite:false,failVerify:false,failDelete:false,deleted:0};
 let mockUnlocked=true;
 let mockDb:unknown;
 jest.mock("expo-crypto",()=>({CryptoDigestAlgorithm:{SHA256:"SHA-256"},digestStringAsync:jest.fn()}));
-jest.mock("expo-intent-launcher",()=>({ResultCode:{Success:-1,Canceled:0},startActivityAsync:(...a:unknown[])=>mockLaunch(...a)}));
+jest.mock("../../../modules/persai-export",()=>({createDocumentAsync:(...a:unknown[])=>mockLaunch(...a)}));
 jest.mock("expo-file-system",()=>({File:class {
-  constructor(_uri:string){}
+  constructor(uri:string){expect(uri).toBe(mockPicked);}
   get size(){return mockFile.size;}
   write(t:string){if(mockFile.failWrite){mockFile.text=t.slice(0,5);throw new Error("ENOSPC");}mockFile.text=t;}
-  textSync(){return mockFile.text;}
+  textSync(){return mockFile.failVerify ? "" : mockFile.text;}
   delete(){if(mockFile.failDelete)throw new Error("no");mockFile.deleted++;}
 }}));
 jest.mock("../../security/native-interaction",()=>({withNativeInteraction:(work:()=>Promise<unknown>)=>work()}));
@@ -48,8 +48,8 @@ const all=(exclude:string[]=[]):ExportRequest=>({title:"Теплица",summary:
 const preview=async(r:ExportRequest=all())=>await previewExport(db as never,r) as ExportProposal;
 beforeEach(()=>{
   db=new Db();mockDb=db;mockUnlocked=true;mockOnPick=()=>{};mockLaunch.mockClear();
-  mockPicked={resultCode:-1,data:"content://docs/document/1"};
-  Object.assign(mockFile,{size:0,text:"",failWrite:false,failDelete:false,deleted:0});
+  mockPicked="content://docs/document/1";
+  Object.assign(mockFile,{size:0,text:"",failWrite:false,failVerify:false,failDelete:false,deleted:0});
   db.add("A",{body:"Полив утром",date:"2025-05-02"},{updated:"2026-10-05T00:00:00.000Z"});
   db.add("B",{body:"Рассада"},{updated:"2026-10-04T00:00:00.000Z"});
   db.add("C",{body:"Урожай 2 кг",source_url:"https://example.org/a"},{updated:"2026-10-03T00:00:00.000Z"});
@@ -117,17 +117,31 @@ test("a summary without the notes keeps their own text out of the file",async()=
 
 test("saving asks for a place on this device only and checks the written text",async()=>{
   const p=await preview();
-  expect(await saveExport("me",p,()=>true)).toEqual({exported:3});
+  const trace=jest.fn();
+  expect(await saveExport("me",p,()=>true,trace)).toEqual({exported:3});
+  expect(trace).toHaveBeenCalledWith("export.document",{stage:"verify",outcome:"saved",notes:3,readInFull:0});
   expect(mockFile.text).toBe(await exportText(db as never,p));
-  expect(mockLaunch).toHaveBeenCalledWith("android.intent.action.CREATE_DOCUMENT",expect.objectContaining({type:"text/markdown",
-    extra:{"android.intent.extra.TITLE":expect.stringMatching(/^PersAI-\d{4}-\d\d-\d\d\.md$/),"android.intent.extra.LOCAL_ONLY":true}}));
+  expect(mockLaunch).toHaveBeenCalledWith(expect.stringMatching(/^PersAI-\d{4}-\d\d-\d\d\.md$/));
+});
+
+test.each(["", "Intent { dat=content://docs/document/1 flg=0x43 }", "file:///data/example.md"])(
+  "an invalid picker result is never written or deleted: %s",async result=>{
+    mockPicked=result;
+    await expect(saveExport("me",await preview(),()=>true)).rejects.toThrow("адрес файла");
+    expect(mockFile).toMatchObject({text:"",deleted:0});
+  });
+
+test("unknown size is not proof of an empty document",async()=>{
+  mockFile.size=null;
+  await expect(saveExport("me",await preview(),()=>true)).rejects.toThrow("проверить размер");
+  expect(mockFile).toMatchObject({text:"",deleted:0});
 });
 
 test("cancel, a changed composition, a lock and a closed card write nothing",async()=>{
   const p=await preview();
-  mockPicked={resultCode:0};
+  mockPicked=null;
   await expect(saveExport("me",p,()=>true)).rejects.toThrow("Место не выбрано");
-  mockPicked={resultCode:-1,data:"content://docs/document/1"};
+  mockPicked="content://docs/document/1";
   mockOnPick=()=>db.sqlite.exec("UPDATE memory_entities SET record_version=2 WHERE id='A'");
   await expect(saveExport("me",p,()=>true)).rejects.toThrow("изменился");
   expect(mockFile).toMatchObject({text:"",deleted:1});
@@ -144,6 +158,15 @@ test("cancel, a changed composition, a lock and a closed card write nothing",asy
   mockUnlocked=true;mockOnPick=()=>{};
   await expect(saveExport("me",next)).rejects.toThrow("устарело");
   expect(mockFile.text).toBe("");
+});
+
+test.each(["write","verify"])("diagnostics keep %s separate from failed cleanup and omit private data",async stage=>{
+  mockFile.failWrite=stage==="write";
+  mockFile.failVerify=stage==="verify";
+  mockFile.failDelete=true;
+  const trace=jest.fn();
+  await expect(saveExport("me",await preview(),()=>true,trace)).rejects.toThrow("Удалите его вручную");
+  expect(trace.mock.calls).toEqual([["export.document",{stage,outcome:"failed",cleanup:"failed",notes:3,readInFull:0}]]);
 });
 
 test("an existing file is neither changed nor removed; a broken write is cleaned up or named",async()=>{

@@ -36,7 +36,7 @@ const reviewFields={
 };
 // Group successive verified catalogue pages only when the model explicitly
 // requests a wide review. Never increase the SQL page or model call limit.
-const PAGE_SIZE=50, PAGE_CHARS=6000, REVIEW_PAGES=4;
+const PAGE_SIZE=50, REVIEW_PAGES=4;
 const pageFields={...reviewFields,
   readPage:{type:["boolean","null"],description:"true — прочитать фрагменты для сводки и расчёта. Можно объединить до четырёх страниц по 50 записей и 6000 знаков. Для полного обзора за период можно без ключевых слов. Для одних метаданных null."},
   limit:{type:["integer","null"]},beforeUpdatedAt:optionalText,beforeCreatedAt:optionalText,beforeId:optionalText};
@@ -550,7 +550,7 @@ export function memoryTools(
         }
         added.forEach(n=>{turn.trackNote(n);admitNoteHandle(n);});
         const overview=withText ? await turn.verifiedBatch(added,0,
-          Math.min(500,Math.floor(PAGE_CHARS*pages/Math.max(1,added.length))),
+          {pageChars:READ_CHARS*pages},
           {includeNoteTimes:true,window:review?{from:periodFrom as string,before:periodBefore as string}:undefined}) : undefined;
         const summary=overview && review ? reviewDates(overview.entries,reviewed):undefined;
         if(page.hasMore && c)continuation={filter,cursor:cursor(c),records,review:summary};

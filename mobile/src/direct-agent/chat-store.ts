@@ -879,7 +879,8 @@ export class DirectChatStore {
           ? await handler.confirm(this.profile,
             {...proposal,sources:uncorrectedSources(row!,(proposal as CorrectionProposal).sources)},undefined,this.currentAction(c.id,row!))
           : handler.kind==="export_notes"
-            ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!,true))
+            ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!,true),
+              diagnosticTrace(this.profile,c.id,rowId))
           : await handler.confirm(this.profile, proposal);
       committed=true;
       if(handler.kind==="correct_note"){

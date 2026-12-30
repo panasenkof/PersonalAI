@@ -1,5 +1,6 @@
+import type { DiagnosticTrace } from "./diagnostics";
 import type * as SQLite from "expo-sqlite";
-import * as IntentLauncher from "expo-intent-launcher";
+import { createDocumentAsync } from "../../modules/persai-export";
 import { File } from "expo-file-system";
 import { listAllowedHandles, readAllowedRecord, type CatalogHandle, type NoteFilter } from "../local-memory/agent-catalog";
 import { memoryErrorMessage } from "../local-memory/errors";
@@ -98,13 +99,7 @@ export async function exportText(db:Db,proposal:ExportProposal,now=new Date()):P
   return parts.join("\n\n")+"\n";
 }
 
-/** Only places on this device: a cloud folder would send the file away. */
-const pickPlace=(name:string)=>IntentLauncher.startActivityAsync("android.intent.action.CREATE_DOCUMENT",{
-  category:"android.intent.category.OPENABLE",type:"text/markdown",
-  extra:{"android.intent.extra.TITLE":name,"android.intent.extra.LOCAL_ONLY":true},
-});
-
-export async function saveExport(profile:string,proposal:ExportProposal,active:()=>boolean=()=>false):Promise<ExportReceipt> {
+export async function saveExport(profile:string,proposal:ExportProposal,active:()=>boolean=()=>false,trace?:DiagnosticTrace):Promise<ExportReceipt> {
   const build=async()=>{
     if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не записан.");
     let text:string|undefined;
@@ -114,34 +109,49 @@ export async function saveExport(profile:string,proposal:ExportProposal,active:(
   };
   await build(); // No place is asked for a file that can no longer be made.
   let file:File|undefined;
-  let writing=false;
+  // Log the failed operation separately from cleanup. Never include a path,
+  // error message, filename or note text in diagnostic metadata.
+  let stage="picker";
+  const counts={notes:proposal.members.length,readInFull:proposal.summaryRead};
   try {
     await withNativeInteraction(async()=>{
-      const result=await pickPlace("PersAI-"+day(new Date())+".md");
-      if(result.resultCode===IntentLauncher.ResultCode.Success && result.data){
-        const chosen=new File(result.data);
-        // The system has just created an empty document. Anything else is the owner's file.
-        if(chosen.size)throw new Error("Выбран файл, в котором уже есть данные. Он не изменён. Сохраните под другим именем.");
-        file=chosen;
-      }
+      const uri=await createDocumentAsync("PersAI-"+day(new Date())+".md");
+      if(uri===null){stage="cancel";return;}
+      stage="address";
+      // Android returns a document URI. Never treat an Intent description as a path.
+      if(!/^content:\/\/[^/\s]+\/\S+$/.test(uri))
+        throw new Error("Не удалось получить адрес файла. Выберите место заново.");
+      stage="size";
+      const chosen=new File(uri);
+      // Cleanup is safe only after confirming we received an empty document.
+      const size=chosen.size;
+      if(size==null)throw new Error("Не удалось проверить размер файла. Файл не изменён.");
+      if(size!==0)throw new Error("Выбран файл, в котором уже есть данные. Он не изменён. Сохраните под другим именем.");
+      file=chosen;
+      stage="recheck";
     });
     const picked=file as File|undefined;
     if(!picked)throw new Error("Место не выбрано. Файл не создан.");
     // The system window may stay open for long. Collect the texts again.
     const text=await build();
     if(!active() || !localMemorySessionUnlocked())throw new Error("Действие устарело. Файл не записан.");
-    writing=true;
+    stage="write";
     picked.write(text);
+    stage="verify";
     if(picked.textSync()!==text)throw new Error("written_text_differs");
-    return {exported:proposal.members.length};
   } catch(error) {
+    const writing=stage==="write" || stage==="verify";
     let removed=true;
     try { (file as File|undefined)?.delete(); } catch { removed=false; }
+    trace?.("export.document",{...counts,stage,outcome:stage==="cancel"?"cancelled":"failed",
+      cleanup:!file?"not_needed":removed?"deleted":"failed"});
     if(!removed)throw new Error(writing
       ? "Файл записан не полностью или не проверен, удалить его не удалось. Удалите его вручную."
       : memoryErrorMessage(error)+" В выбранном месте мог остаться пустой файл, удалите его вручную.");
     throw writing ? new Error("Не удалось записать файл. Неполный файл удалён.") : error;
   }
+  trace?.("export.document",{...counts,stage,outcome:"saved"});
+  return {exported:proposal.members.length};
 }
 
 export function validExportReceipt(value:unknown):value is ExportReceipt {

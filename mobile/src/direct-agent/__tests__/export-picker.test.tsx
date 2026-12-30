@@ -3,7 +3,13 @@
 let mockDuring=()=>{};
 const mockWrite=jest.fn();
 jest.mock("expo-crypto",()=>({randomUUID:()=>"id-"+Math.random()}));
-jest.mock("expo-intent-launcher",()=>({ResultCode:{Success:-1},startActivityAsync:async()=>{mockDuring();return {resultCode:-1,data:"content://docs/document/1"};}}));
+jest.mock("expo-modules-core",()=>({
+  ...jest.requireActual("expo-modules-core"),
+  requireNativeModule:(name:string)=>{
+    if(name!=="PersaiExport")return jest.requireActual("expo-modules-core").requireNativeModule(name);
+    return {createDocumentAsync:async()=>{mockDuring();return "content://docs/document/1";}};
+  },
+}));
 jest.mock("expo-file-system",()=>({File:class {
   size=0;text="";
   write(t:string){this.text=t;mockWrite(t);}
