@@ -16,6 +16,7 @@ import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
 import { proposalTools } from "./proposal-tools";
 import { exportTool, EXPORT_NOTES } from "./export-tool";
+import { calendarTools, LIST_EVENTS } from "./calendar-tool";
 import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
 import { setupTool } from "./setup";
@@ -63,6 +64,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const memory = memoryTools(options,turn,edits);
   const proposals = proposalTools(options,turn);
   const exporting = exportTool(options,turn,memory);
+  const calendar = calendarTools(options);
   const conversations = conversationTools(turn);
   const inbox = inboxTriageTools(options);
   const specs: ToolSpec[] = [
@@ -90,6 +92,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ...memory.duplicates,
     ...proposals.duplicates,
     ...exporting.specs,
+    ...calendar.specs,
     ...proposals.move,
     // SAME canonical chat ToolSpec registry as memory search, note drafts and moves.
     // The model never executes a section write: it only stages a card for a user tap.
@@ -264,6 +267,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if (outcome !== "state_updated" &&
         canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && !(canonical==="read_local_note" && args?.correction!=null) &&
         canonical !== "get_setup_status" &&
+        canonical !== LIST_EVENTS && // events are re-read, never remembered
         canonical !== "search_conversation_history" &&
         canonical !== "list_inbox_for_triage" && // private text must never be persisted to TaskState
         canonical !== "propose_inbox_triage" && // proposals stay off TaskState

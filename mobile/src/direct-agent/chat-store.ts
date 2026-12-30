@@ -15,6 +15,7 @@ import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
 import { historyEvidence } from "./diagnostic-evidence";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
+import { calendarReady } from "../calendar/phone-calendar";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
 import { savedPhotos } from "../media/saved-photos";
@@ -550,6 +551,8 @@ export class DirectChatStore {
           throw new Error("Разрешение на разбор «Входящих» истекло. Запросите его снова.");
         this.activeInboxTurns.add(id);
       }
+      const calendar = ordinaryTurn && await calendarReady(this.profile);
+      if (aborter.signal.aborted) throw new Error("aborted");
       let searchNumber=0;
       const agentOptions = buildAgentOptions({
         profile: this.profile, id, current, settings, maxRequests, prompt, attachments:textFiles,
@@ -605,7 +608,7 @@ export class DirectChatStore {
             const files = await saved.read();
             return {...found, photos:() => transferAvailable("photo") ? files : []};
           },
-        transferAvailable, history, previousSources, taskState, localPhotos,
+        transferAvailable, history, previousSources, calendarReady:calendar, taskState, localPhotos,
         draftPhotos:draftId=>this.notePhotos.files(id,draftId),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),
         signal: aborter.signal,

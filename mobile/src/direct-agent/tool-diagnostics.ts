@@ -14,6 +14,8 @@ export function diagnosticMemoryOperation(name: string, args: Record<string, unk
       ...(name === "search_web" ? { source: typeof args?.noteId === "string" ? "note" : args?.photo != null ? "message" : "words" } : {}) };
   }
   if (name === "propose_note_correction" || name === "count_local_notes") return reason;
+  if (name === "list_calendar_events") return { ...reason,
+    ...(Array.isArray(result.events) ? { count: result.events.length, more: result.more } : {}) };
   if (name !== "read_local_note" && name !== "list_local_notes") return {};
   const operation = name === "list_local_notes" ? (result.contentIncluded || args?.readPage ? "page" : "list")
     : args?.totals != null ? "totals" : args?.shown != null ? "shown" : "read";
@@ -36,7 +38,7 @@ export function diagnosticMemoryOperation(name: string, args: Record<string, unk
 export function diagnosticToolResultContent(
   toolName: string, result: unknown,
 ): Record<string, string> | undefined {
-  if (toolName === "get_setup_status" || toolName === "list_inbox_for_triage" || toolName === "search_local_photos" || toolName === "find_duplicate_candidates" || toolName === "propose_merge_notes") return undefined;
+  if (toolName === "list_calendar_events" || toolName === "get_setup_status" || toolName === "list_inbox_for_triage" || toolName === "search_local_photos" || toolName === "find_duplicate_candidates" || toolName === "propose_merge_notes") return undefined;
   return { result: JSON.stringify(result) };
 }
 
@@ -47,7 +49,7 @@ export function diagnosticToolArguments(
 ): Record<string, string> | undefined {
   if (name==="propose_note_correction" || name==="propose_export_notes")return undefined;
   if (name==="read_local_note" && args && typeof args==="object" && "correction" in args && args.correction!=null)return undefined;
-  if (name === "get_setup_status" || name === "list_inbox_for_triage" || name === "propose_inbox_triage" ||
+  if (name === "list_calendar_events" || name === "get_setup_status" || name === "list_inbox_for_triage" || name === "propose_inbox_triage" ||
       name === "find_duplicate_candidates" || name === "propose_merge_notes")
     return undefined;
   return { arguments: JSON.stringify(args) || "" };

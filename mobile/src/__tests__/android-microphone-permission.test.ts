@@ -25,5 +25,7 @@ test('Android microphone remains enabled alongside the camera image-picker plugi
   expect(speech).not.toBeNull();
   expect(speech?.microphonePermission).toEqual(expect.any(String));
   expect(config.expo.android?.permissions).toContain('android.permission.RECORD_AUDIO');
+  // expo-calendar asks for both at once and declares neither.
+  expect(config.expo.android?.permissions).toEqual(expect.arrayContaining(['android.permission.READ_CALENDAR', 'android.permission.WRITE_CALENDAR']));
   expect(config.expo.android?.blockedPermissions || []).not.toContain('android.permission.RECORD_AUDIO');
 });

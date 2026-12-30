@@ -1,3 +1,4 @@
+import { resetCalendarAccess } from "../calendar/access";
 import { saveModelCallLimit } from "../direct-agent/agent-preferences";
 import { DEFAULT_DIAGNOSTICS, setDiagnosticSettings } from "../direct-agent/diagnostics";
 import { setIndexTermsEnabled } from "../direct-agent/enrich-runner";
@@ -22,6 +23,7 @@ import { updateFlags } from "./preferences";
 export async function resetSettings(profile: string, assertActive: () => void): Promise<string[]> {
   const steps: [string, () => Promise<unknown>][] = [
     ["вопросы перед передачей данных", () => saveTransferPrompts(profile, "all")],
+    ["доступ к календарю", () => resetCalendarAccess(profile)],
     ["слова для поиска", () => setIndexTermsEnabled(false, profile)],
     ["подключения моделей и ключи", () => clearDirectConnections(profile)],
     ["чтение файлов", () => saveMediaPreferences(profile, DEFAULT_MEDIA_PREFERENCES)],

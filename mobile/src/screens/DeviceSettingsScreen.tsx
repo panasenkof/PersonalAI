@@ -9,6 +9,7 @@ import {SetupOrb} from "../setup/SetupOrb";
 import {NebulaSurface,NebulaAction} from "../design/nebula/components";
 import {useTheme} from "../theme";
 import {Badge,type Icon} from "../setup/Surface";
+import {calendarSupported} from "../calendar/access";
 import {features,openSetup,type Feature,type SetupNav} from "../setup/features";
 import {useSetup} from "../setup/useSetup";
 
@@ -47,7 +48,7 @@ export function DeviceSettingsScreen(){
       item("memory"),item("backup"),
       row("Очистить данные","trash-2","Диалоги, заметки, корзина или настройки",()=>openCleanup(true)))}
     {group("Голос и материалы",item("files"),item("offline"),item("voice"),item("photos"))}
-    {group("Подключённые сервисы",item("telegram"))}
+    {group("Подключённые сервисы",item("telegram"),...(calendarSupported()?[item("calendar")]:[]))}
     {group("Приложение",
       row("Оформление","moon","Вид чата и анимация",()=>n.navigate("SettingsDetail",{topic:"appearance"})),
       row("Конфиденциальность и безопасность","shield",data?.recipients?
