@@ -2,7 +2,7 @@ import { segmentSource, type NoteSource } from "../local-memory/types";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
-import { plainHistoryMessage } from "./dialogue";
+import { historyMarks, visibleMessageText } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
@@ -127,7 +127,8 @@ export type HistorySource = {
 };
 export type HistoryExcerpt = HistorySource & {text:string; sentAt?:string; truncated?:true; startChar?:number;
   /** Local checks behind an old answer. Never sent to a model. */
-  noteSources?:ChatNoteSource[]; historySources?:HistorySource[]};
+  noteSources?:ChatNoteSource[]; historySources?:HistorySource[];
+  marks?:import("./dialogue").HistoryMark[]};
 /** An old answer that must not be sent. Its text only decides whether it matches a search. */
 export type WithheldReply = {conversationId:string; text:string};
 export type HistoryPage = {excerpts:HistoryExcerpt[]; incomplete:boolean; withheld?:WithheldReply[]};
@@ -372,6 +373,8 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     seen.add(row.id);
   }
   const pending:Promise<HistoryExcerpt>[]=[];
+  // Rows go from the last to the first, so a hidden answer comes before its question.
+  let hiddenAnswer=false;
   for (let i=snapshot.rows.length-1; i>=0; i--) {
     if (scope.signal.aborted) return;
     const row = snapshot.rows[i];
@@ -391,11 +394,22 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
       history.every(link=>link.conversationId!==source.id) &&
       (!("historyCitations" in row) || (Array.isArray(row.historyCitations) && row.historyCitations.every(
         (i:number)=>Number.isSafeInteger(i) && i>=1 && i<=history.length)));
-    if (!plainHistoryMessage(row,notes,fromHistory)) {
-      if (row.role==="assistant" && !row.inboxTriageResult && !opening)
+    const marks=historyMarks(row,notes,fromHistory);
+    if (!marks) {
+      if (row.role==="assistant" && !row.inboxTriageResult && !opening) {
         (page.withheld ??= []).push({conversationId:source.id,text:row.text});
+        hiddenAnswer=true;
+      }
       continue;
     }
+    if (row.role==="user") {
+      if (hiddenAnswer) marks.push("answer_hidden");
+      hiddenAnswer=false;
+    }
+    // Found photos belong to notes too. Without a saved version (0) only access to the note is checked.
+    const pictured:ChatNoteSource[]=(row.memory ?? []).filter((m:ChatMemoryRef)=>m.photo && !notes?.some(n=>n.id===m.id))
+      .map((m:ChatMemoryRef)=>({id:m.id,version:m.version ?? 0}));
+    const refs=[...notes ?? [],...pictured];
     // Hash the entire original, including any text beyond the excerpt. A
     // change to unrelated drafts or the chat's sort timestamp does not matter.
     // Keep the original digest for undated rows so old citations still open.
@@ -405,8 +419,9 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
         ...(history ? [history,notes] : [])])).then(version=>({
         conversationId:source.id,rowId:row.id,role:row.role,version,
         ...(sentAt ? {sentAt} : {}),
-        text:row.text,
-        ...(notes ? {noteSources:notes} : {}),
+        text:visibleMessageText(row),
+        ...(refs.length ? {noteSources:refs} : {}),
+        ...(marks.length ? {marks} : {}),
         ...(history ? {historySources:history} : {}),
       })));
     if (!opening && pending.length===DIGEST_BATCH_SIZE)

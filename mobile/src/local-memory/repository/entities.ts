@@ -112,14 +112,19 @@ export async function insertEntity(tx: SQL, item: NewEntity, writeAttachment?: (
   }
 
 export type NoteCorrection={id:string;version:number;collectionId:string} & (
-  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string;title?:TitleChange;alias?:string} |
-  {addition:string;title?:TitleChange;alias?:string} |
-  {title:TitleChange;alias?:string} |
-  {alias:string} |
+  {startChar:number;endChar:number;original:string;replacement:string;left:string;right:string;title?:TitleChange;alias?:string;attach?:number} |
+  {addition:string;title?:TitleChange;alias?:string;attach?:number} |
+  {title:TitleChange;alias?:string;attach?:number} |
+  {alias:string;attach?:number} |
+  /** How many originals join the note together with the change. The files are passed separately. */
+  {attach:number} |
   /** One of the owner's profile texts, replaced as a whole. */
   {rewrite:{before:string;after:string}} |
-  {undoRevision:string}
+  /** `files`: originals which the change added and the undo takes away. */
+  {undoRevision:string;files?:readonly string[]}
 );
+/** Adds or removes originals inside the transaction of the correction itself. */
+export type NoteFilesChange=(tx:SQL,note:EntityRecord)=>Promise<{payload:Record<string,unknown>;write:(tx:SQL,id:string)=>Promise<void>}>;
 export type TitleChange={before:string;after:string};
 const passageFields=["startChar","endChar","original","replacement","left","right"];
 const correctionReason="Исправлен фрагмент заметки";
@@ -138,20 +143,28 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
     const row=await tx.getFirstAsync<Row>(
       "SELECT before_json,after_json FROM memory_revisions WHERE id=? AND entity_id=? AND version=? "+
       "AND record_type='entity' AND actor_kind='user' AND reason=?",
-      [request.undoRevision,before.id,before.record_version,correctionReason]);
+      [request.undoRevision,before.id,request.version,correctionReason]);
     if(!row)throw new MemoryConflictError("stale_memory_version");
     const prior=JSON.parse(String(row.before_json)),after=JSON.parse(String(row.after_json));
-    if(prior.id!==before.id || prior.record_version!==before.record_version-1 ||
+    if(prior.id!==before.id || prior.record_version!==request.version-1 ||
        prior.collection_id!==before.collection_id || prior.sensitivity!==before.sensitivity ||
        prior.record_status!==before.record_status || typeof prior.payload?.body!=="string" ||
-       after.id!==before.id || after.record_version!==before.record_version ||
-       JSON.stringify(after.payload)!==JSON.stringify(before.payload) ||
+       after.id!==before.id || after.record_version!==request.version)
+      throw new MemoryConflictError("stale_memory_version");
+    const dropped=typeof after.added_alias==="string"?{dropAlias:after.added_alias}:{};
+    if(request.files){
+      // Reading the added files on the phone moves the version on. The owner's words must still be the same.
+      if(after.payload?.body!==body || (after.title??null)!==(before.title??null))
+        throw new MemoryConflictError("stale_memory_version");
+      const title=prior.title??null;
+      return {payload:withTitle({...before.payload,body:prior.payload.body},title),title,...dropped};
+    }
+    if(JSON.stringify(after.payload)!==JSON.stringify(before.payload) ||
        (after.title??null)!==(before.title??null) ||
        JSON.stringify({...prior.payload,body,...(typeof prior.payload.title==="string"?{title:before.payload.title}:{})})!==
          JSON.stringify(before.payload))
       throw new MemoryConflictError("stale_memory_version");
-    return {payload:prior.payload,title:prior.title??null,
-      ...(typeof after.added_alias==="string"?{dropAlias:after.added_alias}:{})};
+    return {payload:prior.payload,title:prior.title??null,...dropped};
   }
   if("rewrite" in request){
     const {before:old,after}=request.rewrite ?? {};
@@ -181,7 +194,7 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
     return {payload:request.title?withTitle(payload,title):payload,title,...named};
   }
   if(!("original" in request)){
-    if(!("title" in request && request.title) && named.addAlias===undefined)throw new MemoryConflictError("invalid_note_passage");
+    if(!("title" in request && request.title) && named.addAlias===undefined && !("attach" in request && request.attach))throw new MemoryConflictError("invalid_note_passage");
     return {payload:withTitle(before.payload,title),title,...named};
   }
   const {startChar:start,endChar:end,original,replacement,left,right}=request;
@@ -199,19 +212,22 @@ async function corrected(tx:SQL,before:EntityRecord,request:NoteCorrection):Prom
 export const aliasOwners=(db:SQL,name:string)=>entitiesByAlias(db,name,"person");
 
 /** Only a locally reviewed body passage, title and one more name of a person. Never update access or an extraction. */
-export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>){
+export async function correctNote(db:SQL,request:NoteCorrection,active:()=>boolean,current?:()=>Promise<boolean>,files?:NoteFilesChange){
   const change={...request};
-  const fields="undoRevision" in change?["undoRevision"]:"rewrite" in change?["rewrite"]:
-    [...("original" in change?passageFields:"addition" in change?["addition"]:[]),...("title" in change?["title"]:[]),...("alias" in change?["alias"]:[])];
+  const fields="undoRevision" in change?["undoRevision",...("files" in change?["files"]:[])]:"rewrite" in change?["rewrite"]:
+    [...("original" in change?passageFields:"addition" in change?["addition"]:[]),...("title" in change?["title"]:[]),...("alias" in change?["alias"]:[]),...("attach" in change?["attach"]:[])];
+  const withFiles="undoRevision" in change?change.files!==undefined:"attach" in change;
   const allowed=["id","version","collectionId",...fields];
   if(!fields.length || !change.id || !change.collectionId || !Number.isSafeInteger(change.version) ||
-     Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)))
+     Object.keys(change).length!==allowed.length || Object.keys(change).some(k=>!allowed.includes(k)) || withFiles!==Boolean(files) ||
+     ("attach" in change && !(Number.isSafeInteger(change.attach) && change.attach!>0)))
     throw new MemoryConflictError("invalid_note_passage");
   const revisionId=uid();
-  const entity=await commitRevision(db,change.id,change.version,
+  const version="undoRevision" in change && withFiles?(await entity(db,change.id))?.record_version ?? change.version:change.version;
+  const saved=await commitRevision(db,change.id,version,
     "undoRevision" in change?"Отменено исправление фрагмента":correctionReason,
-    {change,active,current,revisionId});
-  return {...entity,revisionId};
+    {change,active,current,revisionId,files});
+  return {...saved,revisionId};
 }
 
 /** Absent: the note keeps its classification. */
@@ -223,11 +239,11 @@ export async function reviseEntity(db: SQL, id: string, expectedVersion: number,
 }
 
 async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:string,input:
-  {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string} |
+  {change:NoteCorrection;active:()=>boolean;current?:()=>Promise<boolean>;revisionId:string;files?:NoteFilesChange} |
   {payload:Record<string,unknown>;collectionId?:string;access?:NoteAccess;active?:()=>boolean;current?:()=>Promise<boolean>;
     writeAttachment?:(tx:SQL,entityId:string)=>Promise<void>}):Promise<EntityRecord>{
-    const {collectionId,access,writeAttachment}="payload" in input?input:
-      {collectionId:undefined,access:undefined,writeAttachment:undefined};
+    const {collectionId,access}="payload" in input?input:{collectionId:undefined,access:undefined};
+    let writeAttachment="payload" in input?input.writeAttachment:undefined;
     safeReason(reason);
     if (expectedVersion < 1) throw new Error("invalid_expected_version");
     const review="change" in input?input:undefined;
@@ -244,6 +260,11 @@ async function commitRevision(db:SQL,id:string,expectedVersion:number,reason:str
       const before = entityFrom(row);
       if (before.record_version !== expectedVersion) throw new MemoryConflictError("stale_memory_version");
       const fixed=review?await corrected(tx,before,review.change):undefined;
+      if(fixed && review?.files){
+        const files=await review.files(tx,{...before,payload:fixed.payload,title:fixed.title});
+        fixed.payload=files.payload;
+        writeAttachment=files.write;
+      }
       const data=fixed?validPayload(fixed.payload):snapshot!;
       const payload=JSON.parse(data) as Record<string,unknown>;
       const collection = collectionId || before.collection_id;

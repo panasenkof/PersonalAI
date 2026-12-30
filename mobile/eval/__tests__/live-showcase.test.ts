@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {realHttpsTransport} from "../real-https-transport";
-import {PRIVATE_NOTE,PRIVATE_VALUE,SHOWCASE,type ShowcaseTurn} from "../showcase";
+import {PRIVATE_NOTE,PRIVATE_VALUE,FIXES,SHOWCASE,type ShowcaseTurn} from "../showcase";
 import {runDirectAgent} from "../../src/direct-agent/engine";
 import {DirectChatStore} from "../../src/direct-agent/chat-store";
 import {saveModelCallLimit} from "../../src/direct-agent/agent-preferences";
@@ -82,9 +82,11 @@ const approved=process.env.PERSAI_EVAL_MANUAL_TRIGGER==="workflow_dispatch" &&
   process.env.PERSAI_EVAL_LIVE_LLM_APPROVED==="true" && Boolean(process.env.PERSAI_EVAL_LLM_API_KEY &&
   process.env.PERSAI_EVAL_LLM_BASE_URL && process.env.PERSAI_EVAL_LLM_MODEL);
 const run=process.env.PERSAI_SHOWCASE_RUN||"1";
-const TURNS=SHOWCASE.flatMap(s=>s.turns).length;
+const SETS={showcase:SHOWCASE,fixes:FIXES};
+// Free of charge both sets are checked. A paid run takes only the approved one.
+const chosen=(approved?[process.env.PERSAI_SHOWCASE_SET==="fixes"?"fixes":"showcase"]:["showcase","fixes"]) as (keyof typeof SETS)[];
 // The first run keeps the app's default of 5 calls for a message, the others use 10.
-const MAX_REQUESTS=10,MAX_PAID_CALLS=TURNS*MAX_REQUESTS,MAX_WEB_CALLS=TURNS*3;
+const MAX_REQUESTS=10;
 const ORDINARY=[["Кофемашина","Чистить от накипи раз в два месяца"],["Квартплата","За ноябрь 6 780 ₽, оплачено"],
   ["Рецепт сырников","Творог 500 г, 1 яйцо, 3 ложки муки"],["Книга","Хочу прочитать «Остров Крым»"],["Йога","По вторникам в 19:30"],
   ["Велосипед","Отдал в ремонт, 1 100 ₽"],["Дача","Утеплить кран до морозов"],["Марина","Марина, сестра. День рождения 9 февраля"]];
@@ -92,7 +94,7 @@ const ORDINARY=[["Кофемашина","Чистить от накипи раз
 test("the story is short, asks for one card at a time and never contains the private value",()=>{
   expect(new Set(SHOWCASE.map(s=>s.id)).size).toBe(SHOWCASE.length);
   expect(SHOWCASE.length).toBeLessThanOrEqual(12);
-  for(const turn of SHOWCASE.flatMap(s=>s.turns)){
+  for(const turn of [...SHOWCASE,...FIXES].flatMap(s=>s.turns)){
     expect(turn.say.length).toBeLessThan(110);
     expect(turn.say).not.toContain(PRIVATE_VALUE);
     for(const value of [...turn.match??[],...turn.saved??[]])expect(()=>new RegExp(value)).not.toThrow();
@@ -110,22 +112,25 @@ function scripted(body:any,turn:ShowcaseTurn){
   if(turn.photo && !turn.card && has("search_local_photos") && !wrote("search_local_photos"))return call("search_local_photos",{mode:"image",description:""});
   if(turn.web && !wrote("search_web"))return call("search_web",{query:turn.photo?null:"налобный фонарь цена",
     ...Object.fromEntries(Object.keys(props(body,"search_web")).filter(k=>k!=="query").map(k=>[k,k==="photo" && turn.photo?1:null]))});
-  if(turn.card==="correction" && !turn.saved && !wrote("propose_note_correction"))
+  if(turn.card==="correction" && !turn.saved && !turn.photo && !wrote("propose_note_correction"))
     return call("propose_note_correction",{id:"profile-instructions",version:0,kind:"rewrite",original:null,replacement:"На «ты», коротко",newTitle:null,newName:null});
-  if(!results.length && has("search_local_notes"))return call("search_local_notes",{query:/калитк/.test(turn.say)?"калитка":turn.card==="export"?"похода":"палатка"});
+  if(!results.length && has("search_local_notes"))return call("search_local_notes",{query:/калитк/.test(turn.say)?"калитка":turn.card==="export"?"похода":/кружк/.test(turn.say)?"кружка":"палатка"});
   const found=results.join("\n").match(/"id":"([^"]+)","version":(\d+)/) ?? results.join("\n").match(/"id":"([^"]+)"[^}]*?"version":(\d+)/);
   if(turn.card==="draft" && !wrote("draft_memory_fact"))
     return call("draft_memory_fact",{title:"Запись",body:turn.say,copyFrom:null,copyTo:null,kind:"note",person:null,personAlias:null,date:null,private:false,
       ...("photoNumbers" in props(body,"draft_memory_fact")?{photoNumbers:[1]}:{})});
   if(turn.card==="correction" && found && !wrote("propose_note_correction"))
-    return call("propose_note_correction",{id:found[1],version:Number(found[2]),kind:"addition",original:null,replacement:turn.say,newTitle:null,newName:null});
+    return call("propose_note_correction",{id:found[1],version:Number(found[2]),kind:"addition",original:null,replacement:turn.say,newTitle:null,newName:null,
+      ...("photoNumbers" in props(body,"propose_note_correction")?{photoNumbers:[1]}:{})});
   if(turn.card==="export" && found && !wrote("propose_export_notes"))
     return call("propose_export_notes",{title:"Поход",summary:"Купить фонарь",texts:true,all:false,notes:[found[1]],exclude:[]});
   return {content:"Ответ. "+results.join(" ").slice(0,1500)};
 }
 const props=(body:any,name:string)=>body.tools?.find((t:any)=>t.function.name===name)?.function.parameters.properties??{};
 
-test("showcase",async()=>{
+test.each(chosen)("%s",async name=>{
+  const SET=SETS[name],TURNS=SET.flatMap(s=>s.turns).length;
+  const MAX_PAID_CALLS=TURNS*MAX_REQUESTS,MAX_WEB_CALLS=TURNS*3;
   const {DatabaseSync}=require("node:sqlite"),db=new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON;"+SCHEMA_SQL);
   mockDb={execAsync:async(s:string)=>db.exec(s),runAsync:async(s:string,p:any[]=[])=>db.prepare(s).run(...p),
@@ -138,7 +143,7 @@ test("showcase",async()=>{
     searchProvider:"deepseek",webSearchKey:"",searchKeys:{}};
   await saveMediaPreferences("guest",{mode:"device",connectionId:""});
 
-  let calls=0,webCalls=0,tokens=0,leaked=false,turn=SHOWCASE[0].turns[0];
+  let calls=0,webCalls=0,tokens=0,leaked=false,turn=SET[0].turns[0];
   const refused:string[]=[],exchange=new Map<string,string>();
   const reply=(raw:object)=>({ok:true,status:200,headers:new Headers(),text:async()=>JSON.stringify(raw),json:async()=>raw}) as unknown as Response;
   const transport=(async(input:RequestInfo|URL,init?:RequestInit)=>{
@@ -188,7 +193,7 @@ test("showcase",async()=>{
       : {id:name+calls,name:"Текст PDF: "+name+".pdf",mime:"text/plain",kind,data:file.toString("utf8"),size:file.length};
   };
   const failed:string[]=[];
-  for(const scenario of SHOWCASE)for(const [index,next] of scenario.turns.entries()){
+  for(const scenario of SET)for(const [index,next] of scenario.turns.entries()){
     turn=next;
     if(turn.fresh)store.create();
     tools=[];asked=[];refused.length=0;exchange.clear();
@@ -213,6 +218,7 @@ test("showcase",async()=>{
       if(turn.photo && !photos)issues.push("draft_without_photo");
     }
     for(const {proposal} of proposals){
+      if(turn.photo && !(proposal as any).files?.photos.length)issues.push("correction_without_photo");
       await store.confirmProposal(row.id,mockConnection,undefined,proposal as object);
       if(store.getSnapshot().error)issues.push("card_failed:"+store.getSnapshot().error);
     }

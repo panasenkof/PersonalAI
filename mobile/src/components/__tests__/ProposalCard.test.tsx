@@ -52,6 +52,20 @@ test("R1: show the exact change and source, dismiss, check and undo without move
   expect(callbacks.onUndo.mock.calls[0][0]).toBe(receipt);
 });
 
+test("a card shows the photos and names the files that will join the note",()=>{
+  const ref={id:"n",version:1,collectionId:"c"},callbacks={onConfirm:jest.fn(),onDismiss:jest.fn(),onOpenNote:jest.fn(),onUndo:jest.fn()};
+  const photo={id:"p",name:"браслет.jpg",kind:"image" as const,mime:"image/jpeg",data:"/9j/2Q==",size:4};
+  const proposal={title:"Браслет",sources:[],change:{...ref,attach:2},attach:{photos:[1],documents:[1]},
+    files:{key:"k",photos:[photo],documents:["чек.pdf"]}};
+  const ui=render(<ChatProposalCards row={{id:"a",role:"assistant",text:"",correctionProposals:[proposal]}} {...callbacks} busy={false} working={false}/>);
+  expect(ui.getByText("Дополнить запись?")).toBeTruthy();
+  expect(ui.getByLabelText("Изображение браслет.jpg")).toBeTruthy();
+  expect(ui.getByText("Добавятся файлы: чек.pdf")).toBeTruthy();
+  ui.rerender(<ChatProposalCards row={{id:"a",role:"assistant",text:"",correctionReceipts:[{...ref,version:2,undoRevision:"r",files:["x","y"]}]}}
+    {...callbacks} busy={false} working={false}/>);
+  expect(ui.getByText("Добавлено файлов: 2")).toBeTruthy();
+});
+
 test("a correction card shows the old and the new title separately, also when only the title changes",()=>{
   const title={before:"ТО — 12 400 ₽",after:"ТО — 14 200 ₽"};
   const ref={id:"n",version:1,collectionId:"c"};

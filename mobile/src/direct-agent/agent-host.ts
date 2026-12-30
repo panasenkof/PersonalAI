@@ -7,7 +7,7 @@ import { mergeTaskReceipts } from "./task-state";
 import { runDirectAgent } from "./engine";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase, waitForApplicationSession, onLocalMemorySessionChange } from "../local-memory/storage";
 import { savedPhotoCounts } from "../media/saved-photos";
-import { searchApprovedNotes, readApprovedNote, readApprovedVersions, verifyNoteSources } from "./memory";
+import { searchApprovedNotes, readApprovedNote, readApprovedVersions, verifyNoteSources, currentNoteSources } from "./memory";
 import { searchLocalApprovedSourceSegments, listLocalApprovedSourceSegments, readLocalApprovedSourceSegment } from "../local-memory/source-retrieval";
 import { withUnlockedTransaction } from "../local-memory/transaction";
 import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
@@ -106,7 +106,8 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       return d.historyAnswerId!==undefined || photoNumbers.length!==(d.photos?.count ?? 0) || photoNumbers.includes(0)
         ? [] : [{...d,photoNumbers}];
     }),
-    draftedPhotos: current.drafts.flatMap(d=>numbersOf(d.id)).filter(Boolean),
+    draftedPhotos: [...current.drafts.map(d=>d.id),
+      ...current.rows.flatMap(r=>r.correctionProposals?.flatMap(p=>p.files?.key ?? []) ?? [])].flatMap(numbersOf).filter(Boolean),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
     requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch,
     onTaskState: next => {
@@ -123,6 +124,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       return notes.map(n=>counts.has(n.id) ? {...n,photos:counts.get(n.id)} : n);
     }),
     verifyNotes: refs=>checkedRead(()=>verifyNoteSources(profile,refs)),
+    currentNotes: refs=>checkedRead(()=>currentNoteSources(profile,refs)),
     previewSectionAction: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -305,14 +307,17 @@ export function pendingTurnPatch(input: {
   textFiles: ChatAttachment[];
   /** Photos attached to this very message. */
   photos: ChatAttachment[];
+  /** Small pictures of the same photos, the only ones the chat keeps. */
+  thumbnails?: ChatAttachment[];
 }) {
-  const { taskState, prompt, intent, rerun, textFiles, photos } = input;
+  const { taskState, prompt, intent, rerun, textFiles, photos, thumbnails=[] } = input;
+  const shown = [...thumbnails, ...textFiles];
   const photoCount = photos.length;
   const updatedAt = new Date().toISOString();
   const preserve = rerun || intent?.preserveDraft;
   const row = rerun ? undefined : {
     id:Crypto.randomUUID(),role:"user" as const,text:prompt,sentAt:updatedAt,
-    ...(photoCount ? {photoCount} : {}), ...(textFiles.length ? {attachments:textFiles} : {}),
+    ...(photoCount ? {photoCount} : {}), ...(shown.length ? {attachments:shown} : {}),
   };
   // Apply the same row to the durable snapshot and to the then-current UI.
   // Concurrent edits and decisions about other drafts must survive the write.

@@ -24,6 +24,7 @@ jest.mock('../../local-memory/storage', () => ({
   waitForApplicationSession: async()=>{},
   onLocalMemorySessionChange: ()=>()=>{},
   withLocalMemoryDatabase: async (_p: string, cb: any) => cb(mockDb),
+  openLocalMemory: async () => mockDb,
 }));
 jest.mock('expo-file-system', () => ({
   Paths: { cache: 'file:///cache' }, FileMode: { ReadOnly: 'r', WriteOnly: 'w' },
@@ -258,6 +259,76 @@ test('removing a file deletes its bytes and search words, keeps the text and ref
   expect(sqlite.prepare('SELECT name FROM memory_attachments').all()).toEqual([{ name: 'photo.png' }]);
   expect(sqlite.prepare('SELECT COUNT(*) n FROM memory_attachment_parts WHERE attachment_id=?').get(file.id).n).toBe(0);
   expect(sqlite.prepare('SELECT body FROM memory_search_fts').all().map((r: any) => r.body).join()).not.toContain('doc');
+});
+test("a photo of the message joins a saved note from the chat card, and the undo takes back only that",async()=>{
+  const {DirectChatStore}=require("../../direct-agent/chat-store") as typeof import("../../direct-agent/chat-store");
+  const {inspectCorrection}=require("../../direct-agent/note-correction") as typeof import("../../direct-agent/note-correction");
+  const repo=new SqliteMemoryRepository(mockDb);
+  const id=await saveMediaNote("guest",{...input,body:"Браслет",sensitivity:"standard"});
+  sqlite.prepare("UPDATE memory_collections SET sensitivity='standard'").run();
+  const before=(await repo.entity(id))!, source={id,version:before.record_version};
+  const attach={photos:[1],documents:[]};
+  const runner=jest.fn(async()=>{
+    const preview=await inspectCorrection(repo,{...source,addition:"Второй снимок",attach},[source]);
+    if("rejected" in preview)throw new Error(preview.rejected);
+    return {text:"Дополнить?",sources:[],requests:1,noteSources:[source],correctionProposals:[preview]};
+  });
+  let snapshot="";
+  const store=new DirectChatStore("guest",{load:async()=>[],save:async(c:unknown)=>{snapshot=JSON.stringify(c);},remove:async()=>{}},runner);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  const photo={id:"new",name:"Новый.jpg",kind:"image" as const,mime:"image/jpeg",data:"/9j/2Q==",size:4};
+  const send=async()=>{
+    store.setAttachments(chat().id,[photo]);
+    store.setQuestion("Сохрани это фото");
+    await store.send({provider:"openai-compatible",apiKey:"test",model:"model"} as any);
+    return chat().rows.at(-1)!;
+  };
+  const names=()=>sqlite.prepare("SELECT name FROM memory_attachments ORDER BY created_at,name").all().map((r:any)=>r.name).sort();
+  const old=names();
+  // A declined card leaves the photo in the chat for another request.
+  const declined=await send();
+  expect(declined.correctionProposals![0].files).toMatchObject({photos:[photo],documents:[]});
+  expect(snapshot).not.toContain(photo.data);
+  store.dismissProposal(declined.id,declined.correctionProposals![0]);
+  expect(chat().turnPhotos?.files).toEqual([photo]);
+  const row=await send();
+  await store.confirmProposal(row.id,undefined,undefined,row.correctionProposals![0]);
+  expect(store.getSnapshot().error).toBe("");
+  expect(names()).toEqual([...old,"Новый.jpg"].sort());
+  expect(chat().turnPhotos).toBeUndefined();
+  expect(mockFiles.has("file:///copy.jpg")).toBe(false);
+  const added=(await repo.entity(id))!;
+  expect(added.payload).toMatchObject({body:"Браслет\nВторой снимок"});
+  expect(added.payload.source_files).toHaveLength(old.length+1);
+  // Text read from the photo later raises the version. The card can still be undone.
+  const read={...added.payload,extracted_text:"Прочитано"};
+  sqlite.prepare("UPDATE memory_entities SET payload_json=?,record_version=record_version+1 WHERE id=?").run(JSON.stringify(read),id);
+  const receipt=()=>chat().rows.find(r=>r.id===row.id)!.correctionReceipts![0];
+  expect(receipt().files).toHaveLength(1);
+  const undo=async()=>{await store.undoProposal(row.id,receipt());return store.getSnapshot().error;};
+  sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify({...read,body:"Мой текст"}),id);
+  expect(await undo()).not.toBe("");
+  expect(names()).toHaveLength(old.length+1);
+  store.dismissError();
+  sqlite.prepare("UPDATE memory_entities SET payload_json=? WHERE id=?").run(JSON.stringify(added.payload),id);
+  expect(await undo()).toBe("");
+  expect(names()).toEqual(old);
+  expect((await repo.entity(id))!.payload).toMatchObject({...before.payload,source_files:old});
+  store.dispose();
+});
+test("a file that cannot be read cancels the whole correction, the words included",async()=>{
+  const {applyCorrection}=require("../../direct-agent/note-correction") as typeof import("../../direct-agent/note-correction");
+  const id=await saveMediaNote("guest",{...input,body:"Браслет",sensitivity:"standard"});
+  sqlite.prepare("UPDATE memory_collections SET sensitivity='standard'").run();
+  const note=(await new SqliteMemoryRepository(mockDb).entity(id))!, before=snapshot();
+  const change={id,version:note.record_version,collectionId:note.collection_id,addition:"Новое",attach:1};
+  const staged={files:[input.file],signal:new AbortController().signal};
+  mockFailure=true;
+  await expect(applyCorrection("guest",{title:"x",sources:[{id,version:note.record_version}],change,staged},()=>true)).rejects.toThrow("disk read failed");
+  mockFailure=false;
+  await expect(applyCorrection("guest",{title:"x",sources:[{id,version:note.record_version}],change},()=>true)).rejects.toThrow("Прикрепите их заново");
+  expect(snapshot()).toEqual(before);
 });
 test('failed second append file rolls back revision, index and every new original', async () => {
   const note = await savedNote(), before = snapshot();

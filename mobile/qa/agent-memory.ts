@@ -4,7 +4,7 @@ import { readApprovedNote, searchApprovedNotes as search } from "../src/direct-a
 import { localMemoryRepository } from "./repository";
 
 export { readApprovedNote };
-export { readApprovedVersions, verifyNoteSources } from "../src/direct-agent/memory";
+export { readApprovedVersions, verifyNoteSources, currentNoteSources } from "../src/direct-agent/memory";
 export async function searchApprovedNotes(profile: string, query: string) {
   return search(profile, query, await localMemoryRepository(profile));
 }

@@ -18,7 +18,7 @@ jest.mock("../memory",()=>({
 }));
 jest.mock("../../media/vision-chat-search",()=>({searchLocalPhotosFromChat83:jest.fn()}));
 jest.mock("../../media/photo-copy",()=>({
-  photoForModel:jest.fn(),photoForWebSearch:jest.fn(async(photo:{id:string})=>"clean-copy-of-"+photo.id),
+  photoThumbnail:jest.fn(async(photo:object)=>({...photo,data:"/9j/AA==",mime:"image/jpeg",name:"small.jpg"})),photoForModel:jest.fn(),photoForWebSearch:jest.fn(async(photo:{id:string})=>"clean-copy-of-"+photo.id),
 }));
 jest.mock("../../media/saved-photos",()=>({savedPhotos:jest.fn(),savedPhotoCounts:jest.fn(async()=>new Map())}));
 jest.mock("expo-crypto",()=>({
@@ -262,4 +262,23 @@ describe("a photo saved with a note",()=>{
     const run=await turn([tools(find),answer("Только словами.")],{...noSample,web:{...settings,searchProvider:"tavily"}});
     expect(fields(run.model[1])).toEqual(["query"]);
   });
+});
+
+test("a sent message keeps small pictures, and a retry still works with the photos themselves",async()=>{
+  const records:SavedConversation[]=[];
+  const runner=jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({text:"Часы",sources:[],requests:1});
+  const store=new DirectChatStore("guest",{load:async()=>[],save:async row=>{records.push(JSON.parse(JSON.stringify(row)));},remove:async()=>{}},runner);
+  await store.initialize();
+  const chat=()=>store.getSnapshot().conversations[0];
+  store.setAttachments(chat().id,[first]);
+  store.setQuestion("Что это?");
+  await store.send(settings);
+  const small=[expect.objectContaining({kind:"image",data:"/9j/AA=="})];
+  expect(chat().rows[0]).toMatchObject({photoCount:1,attachments:small});
+  await store.retry(settings,chat().id,chat().rows.at(-1)!.id);
+  expect(runner.mock.calls[1][0]).toMatchObject({localPhotoCount:1,attachments:[]});
+  expect(chat().turnPhotos?.files).toEqual([first]);
+  expect(records.at(-1)!.rows.filter(r=>r.role==="user")).toHaveLength(1);
+  expect(records.at(-1)!.rows[0].attachments).toEqual(small);
+  store.dispose();
 });

@@ -423,9 +423,75 @@ export async function attachmentsForEntity(profile: string, entityId: string): P
   return withLocalMemoryDatabase(profile, db => db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [entityId]));
 }
 
+type AddedFile={id:string;index:number};
+/** The note with its new originals: the payload and the writer for the same revision.
+ * One rule for the note card and for a correction confirmed in the chat. */
+export async function addedFiles(db: Pick<SQLiteDatabase,'getAllAsync'>, note: Pick<EntityRecord,'id'|'payload'>, files: readonly ImportFile[], signal?: AbortSignal) {
+  const targets:AddedFile[]=[];
+  const existing = await db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [note.id]);
+  if (existing.length + files.length > MAX_ORIGINALS_PER_NOTE) throw new Error('Не более 10 вложений в одной заметке, включая сохранённые.');
+  let bytes = existing.reduce((sum, item) => sum + item.size, 0);
+  const kinds = files.map(file => {
+    if (!/^(file|content):\/\//.test(file.uri)) throw new Error('Для оригинала нужен локальный файл.');
+    const kind = originalKind(file), size = new File(file.uri).size;
+    if (!size || size > MAX_ORIGINAL_BYTES) throw new Error('Выберите непустой файл размером до 80 МБ.');
+    bytes += size; return kind;
+  });
+  if (bytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error('Размер всех вложений заметки вместе не должен превышать 80 МБ.');
+  // Never reconstruct a new batch's selection order from timestamps. Old
+  // notes may only have filenames, so keep ambiguous legacy slots unbound.
+  const priorNames = Array.isArray(note.payload.source_files) && note.payload.source_files.length === existing.length
+    ? note.payload.source_files.map(String) : existing.map(a => a.name);
+  const priorIds = note.payload.source_attachment_ids;
+  const ids = priorNames.map((name,i) => {
+    const match = existing.filter(a => a.name === name);
+    return match.length === 1 ? match[0].id :
+      Array.isArray(priorIds) && match.some(a => a.id === priorIds[i]) ? priorIds[i] : null;
+  });
+  const unread = note.payload.source_unread_files;
+  files.forEach((_,i) => targets.push({id:Crypto.randomUUID(),index:existing.length+i}));
+  const previousKinds = priorNames.map((name,i) => existing.find(a => a.id === ids[i]) || existing.find(a => a.name === name) || existing[i]).map(item => { try { return originalKind({ uri: '', name: item.name, mimeType: item.mime }); } catch { return 'document'; } });
+  const payload = { ...note.payload, source_file: note.payload.source_file || existing[0]?.name || files[0].name,
+    source_media: note.payload.source_media || previousKinds[0] || kinds[0],
+    source_attachment_ids: [...ids, ...targets.map(t => t.id)],
+    source_unread_files: [...Array.isArray(unread) ? unread : [], ...targets.map(t => t.index)],
+    source_files: [...priorNames, ...files.map(item => item.name.slice(0,240))], source_media_types: [...previousKinds, ...kinds] };
+  return { payload, targets, write: async (tx: Pick<SQLiteDatabase,'runAsync'|'getFirstAsync'>, id: string) => {
+    check(signal);
+    for (const [i,file] of files.entries()) await writeOriginal(tx,id,file,signal,undefined,targets[i].id);
+    const totals = await tx.getFirstAsync<{ count: number; bytes: number }>('SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM memory_attachments WHERE entity_id=?', [id]);
+    if (!totals || totals.count > MAX_ORIGINALS_PER_NOTE || totals.bytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error('Лимит вложений: 10 файлов и 80 МБ на заметку.');
+    check(signal);
+  } };
+}
+
+/** The new originals are read on the phone after the commit. */
+export function readAddedFiles(profile: string, note: Pick<EntityRecord,'id'|'record_version'|'record_status'>, targets: AddedFile[]) {
+  if (note.record_status==="active" && targets.length)
+    scheduleAttachmentText({profile,id:note.id,version:note.record_version,targets,
+      total:targets[0].index+targets.length},materializeAttachment);
+}
+
+/** The note without the named originals. `kept`: text read from one of them could not be told apart. */
+export async function withoutFiles(db: Pick<SQLiteDatabase,'getAllAsync'>, note: Pick<EntityRecord,'id'|'title'|'payload'>, ids: readonly string[]) {
+  let files = await db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [note.id]);
+  let payload = note.payload, kept = false;
+  for (const id of ids) {
+    const file = files.find(item => item.id === id);
+    if (!file) throw new Error('Файл не найден.');
+    const next = noteWithoutFile({...note,payload}, files, file);
+    payload = next.payload; kept ||= next.text === "kept";
+    files = files.filter(item => item !== file);
+  }
+  return { payload, kept, write: async (tx: Pick<SQLiteDatabase,'runAsync'>, id: string) => {
+    check();
+    for (const file of ids) await tx.runAsync('DELETE FROM memory_attachments WHERE id=? AND entity_id=?', [file, id]);
+  } };
+}
+
 /** Commit the originals first. Only the new attachment IDs enter the local reader. */
 export async function appendNoteAttachments(profile: string, entityId: string, expectedVersion: number, files: ImportFile[], signal?: AbortSignal) {
-  const targets:{id:string;index:number}[]=[];
+  let targets:AddedFile[]=[];
   const updated=await withLocalMemoryDatabase(profile, async db => {
     check(signal);
     if (!files.length) throw new Error('Выберите файлы для добавления.');
@@ -433,45 +499,11 @@ export async function appendNoteAttachments(profile: string, entityId: string, e
     if (!note) throw new Error('Запись не найдена.');
     if (note.record_version !== expectedVersion) throw new MemoryConflictError('stale_memory_version');
     if (!['active', 'archived'].includes(note.record_status)) throw new Error('Сначала восстановите запись из корзины.');
-    const existing = await db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [entityId]);
-    if (existing.length + files.length > MAX_ORIGINALS_PER_NOTE) throw new Error('Не более 10 вложений в одной заметке, включая сохранённые.');
-    let bytes = existing.reduce((sum, item) => sum + item.size, 0);
-    const kinds = files.map(file => {
-      if (!/^(file|content):\/\//.test(file.uri)) throw new Error('Для оригинала нужен локальный файл.');
-      const kind = originalKind(file), size = new File(file.uri).size;
-      if (!size || size > MAX_ORIGINAL_BYTES) throw new Error('Выберите непустой файл размером до 80 МБ.');
-      bytes += size; return kind;
-    });
-    if (bytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error('Размер всех вложений заметки вместе не должен превышать 80 МБ.');
-    // Never reconstruct a new batch's selection order from timestamps. Old
-    // notes may only have filenames, so keep ambiguous legacy slots unbound.
-    const priorNames = Array.isArray(note.payload.source_files) && note.payload.source_files.length === existing.length
-      ? note.payload.source_files.map(String) : existing.map(a => a.name);
-    const priorIds = note.payload.source_attachment_ids;
-    const ids = priorNames.map((name,i) => {
-      const match = existing.filter(a => a.name === name);
-      return match.length === 1 ? match[0].id :
-        Array.isArray(priorIds) && match.some(a => a.id === priorIds[i]) ? priorIds[i] : null;
-    });
-    const unread = note.payload.source_unread_files;
-    files.forEach((_,i) => targets.push({id:Crypto.randomUUID(),index:existing.length+i}));
-    const previousKinds = priorNames.map((name,i) => existing.find(a => a.id === ids[i]) || existing.find(a => a.name === name) || existing[i]).map(item => { try { return originalKind({ uri: '', name: item.name, mimeType: item.mime }); } catch { return 'document'; } });
-    const payload = { ...note.payload, source_file: note.payload.source_file || existing[0]?.name || files[0].name,
-      source_media: note.payload.source_media || previousKinds[0] || kinds[0],
-      source_attachment_ids: [...ids, ...targets.map(t => t.id)],
-      source_unread_files: [...Array.isArray(unread) ? unread : [], ...targets.map(t => t.index)],
-      source_files: [...priorNames, ...files.map(item => item.name.slice(0,240))], source_media_types: [...previousKinds, ...kinds] };
-    return repo.reviseEntity(entityId, expectedVersion, payload, `Добавлены вложения: ${files.length}`, undefined, undefined, async (tx, id) => {
-      check(signal);
-      for (const [i,file] of files.entries()) await writeOriginal(tx,id,file,signal,undefined,targets[i].id);
-      const totals = await tx.getFirstAsync<{ count: number; bytes: number }>('SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM memory_attachments WHERE entity_id=?', [id]);
-      if (!totals || totals.count > MAX_ORIGINALS_PER_NOTE || totals.bytes > MAX_TOTAL_ORIGINAL_BYTES) throw new Error('Лимит вложений: 10 файлов и 80 МБ на заметку.');
-      check(signal);
-    });
+    const added = await addedFiles(db, note, files, signal);
+    targets = added.targets;
+    return repo.reviseEntity(entityId, expectedVersion, added.payload, `Добавлены вложения: ${files.length}`, undefined, undefined, added.write);
   });
-  if (!signal?.aborted && updated.record_status==="active" && targets.length)
-    scheduleAttachmentText({profile,id:entityId,version:updated.record_version,targets,
-      total:targets[0].index+targets.length},materializeAttachment);
+  if (!signal?.aborted) readAddedFiles(profile,updated,targets);
   return updated;
 }
 
@@ -484,14 +516,8 @@ export async function removeNoteAttachment(profile: string, entityId: string, ex
     if (!note || note.domain !== 'notes') throw new Error('Запись не найдена.');
     if (note.record_version !== expectedVersion) throw new MemoryConflictError('stale_memory_version');
     if (!['active', 'archived'].includes(note.record_status)) throw new Error('Сначала восстановите запись из корзины.');
-    const files = await db.getAllAsync<Attachment>('SELECT * FROM memory_attachments WHERE entity_id=? ORDER BY created_at,id', [entityId]);
-    const file = files.find(item => item.id === attachmentId);
-    if (!file) throw new Error('Файл не найден.');
-    return repo.reviseEntity(entityId, expectedVersion, noteWithoutFile(note, files, file).payload, 'Удалён файл',
-      undefined, undefined, async (tx, id) => {
-        check();
-        await tx.runAsync('DELETE FROM memory_attachments WHERE id=? AND entity_id=?', [attachmentId, id]);
-      });
+    const {payload, write} = await withoutFiles(db, note, [attachmentId]);
+    return repo.reviseEntity(entityId, expectedVersion, payload, 'Удалён файл', undefined, undefined, write);
   });
 }
 

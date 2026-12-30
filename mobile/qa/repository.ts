@@ -18,13 +18,14 @@ export async function localMemoryRepository(_profile: string): Promise<any> {
   if (!(window as any).__qa.authorized) throw new Error("application_locked");
   let lastTrash: {id:string; record_version:number}[] = [];
   const repo = {
-    noteSourcesCurrent: async (refs:readonly NoteSource[]) => {
+    openNoteVersions: async (ids:readonly string[]) => {
       const allowed=standardCollectionIds(collections);
-      return refs.length>0 && refs.every(ref=>{
-        const n=notes.find(row=>row.id===ref.id);
-        return n?.domain==="notes" && n.record_status==="active" && allowed.has(n.collection_id) &&
-          ["standard","inherit"].includes(n.sensitivity) && n.record_version===ref.version;
-      });
+      return new Map(notes.filter(n=>ids.includes(n.id) && n.domain==="notes" && n.record_status==="active" &&
+        allowed.has(n.collection_id) && ["standard","inherit"].includes(n.sensitivity)).map(n=>[n.id,n.record_version]));
+    },
+    noteSourcesCurrent: async (refs:readonly NoteSource[]) => {
+      const versions=await repo.openNoteVersions(refs.map(ref=>ref.id));
+      return refs.length>0 && refs.every(ref=>versions.get(ref.id)===ref.version);
     },
     lastNoteOperation: async () => "",
     entity: async (id: string) => notes.find(n => n.id === id) || null,

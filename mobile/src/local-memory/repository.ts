@@ -16,7 +16,7 @@ import { collectionNoteCounts, listCollections, createCollection, moveCollection
 import { clone, safeReason, kindAllowed, validPayload } from "./repository/record-core";
 import { checkedTerms, replaceIndexTerms, indexTerms, setIndexTerms, applyIndexEnrichment, indexTermsStatus, staleIndexTerms } from "./repository/index-terms";
 import { pendingVectorChunks, saveVectors, vectorStatus, vectorMatches, saveImageVector } from "./repository/vectors";
-import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, type NoteAccess, correctNote, type NoteCorrection, setEntityStatus, revisions, aliases, setAliases, entitiesByAlias } from "./repository/entities";
+import { entityFrom, entity, entities, createEntity, insertEntity, writeAliases, reviseEntity, type NoteAccess, correctNote, type NoteCorrection, type NoteFilesChange, setEntityStatus, revisions, aliases, setAliases, entitiesByAlias } from "./repository/entities";
 import { searchNotes, matches, linkedFacts, searchMemory } from "./repository/search";
 export type { NoteAccess } from "./repository/entities";
 import { linkToPerson } from "./repository/person-links";
@@ -66,6 +66,13 @@ export class SqliteMemoryRepository implements MemoryRepository {
       seen.set(s.attachmentId,version);
     }
     return true;
+  }
+  /** Present versions of the notes that are open to the assistant now. A closed or deleted note is absent. */
+  async openNoteVersions(ids:readonly string[]):Promise<Map<string,number>> {
+    const rows=await this.db.getAllAsync<{id:string;record_version:number}>(`SELECT e.id,e.record_version FROM memory_entities e
+      WHERE e.id IN (SELECT value FROM json_each(?)) AND e.record_status='active' AND e.domain='notes'
+        AND e.sensitivity IN ('standard','inherit') AND e.collection_id IN ${STANDARD_COLLECTIONS_SQL}`,[JSON.stringify(ids)]);
+    return new Map(rows.map(row=>[row.id,row.record_version]));
   }
   private async referencesCurrent(sources:readonly NoteSource[]) {
     const valid=await this.db.getFirstAsync<{n:number}>(`SELECT count(*) n
@@ -184,8 +191,8 @@ export class SqliteMemoryRepository implements MemoryRepository {
   createEntity(item: NewEntity, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>): Promise<EntityRecord> {
     return createEntity(this.db,item,writeAttachment);
   }
-  correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[]){
-    return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined);
+  correctNote(request:NoteCorrection,active:()=>boolean,sources?:readonly NoteSource[],files?:NoteFilesChange){
+    return correctNote(this.db,request,active,sources?()=>this.currentInTransaction(sources):undefined,files);
   }
   reviseEntity(id: string, expectedVersion: number, payload: Record<string, unknown>, reason: string, collectionId?: string, access?: NoteAccess, writeAttachment?: (tx: SQL, entityId: string) => Promise<void>,
     editor?:{active:()=>boolean;source?:NoteSource}): Promise<EntityRecord> {

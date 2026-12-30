@@ -11,7 +11,7 @@ import type { ToolSpec, TurnState } from "./types";
 const MAX_CORRECTION_CARDS=5;
 
 export const CORRECT_NOTE = "propose_note_correction";
-type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found"|"use_rewrite";
+type RejectReason=CorrectionRejection|"invalid_arguments"|"already_proposed"|"source_not_read"|"quote_not_found"|"too_long"|"owner_sentence_not_found"|"use_rewrite"|"invalid_files"|"photo_already_in_draft";
 const HINTS:Record<RejectReason,string>={
   invalid_arguments:"Передай id, version и kind. kind — ровно одно из error, transition, addition, rewrite. original и replacement — вместе текстом или вместе null, для addition original — null, а replacement — текст. Для rewrite id — постоянный текст пользователя, original, newTitle и newName — null, replacement — весь новый текст. newTitle и newName — текст или null.",
   source_not_read:"Эта версия записи не прочитана в текущем ответе. Прочитай её через read_local_note и возьми id и version оттуда.",
@@ -21,6 +21,8 @@ const HINTS:Record<RejectReason,string>={
   quote_repeated:"Цитата original встречается несколько раз. Расширь её соседними словами. При неоднозначности уточни у владельца.",
   too_long:"Цитата и замена до 400 символов, для transition вместе со словами пользователя. Дополнение до 2000. Постоянный текст до "+MAX_PROFILE_TEXT_CHARS+" символов целиком: сократи его, а длинный порядок действий предложи сохранить обычной записью и оставь в тексте её название. Заголовок до 160, имя до 80. Возьми фрагмент короче.",
   owner_sentence_not_found:"Для transition повтори в replacement ровно одно целое предложение из текущего сообщения пользователя, без добавлений. Если это исправление ошибки, используй kind=error. Если добавляешь новые сведения, используй kind=addition.",
+  invalid_files:"Передай в photoNumbers и documentNumbers номера фото и файлов этого сообщения без повторов или [], если они к записи не относятся.",
+  photo_already_in_draft:"Этот снимок уже лежит в другой открытой карточке. Пользователь может подтвердить или отклонить её.",
   nothing_changed:"Запись уже содержит это значение. Правка не нужна.",
   not_a_person:"Другое имя можно добавить только записи о человеке. Найди запись о самом человеке или передай newName=null.",
   name_taken:"Это имя уже относится к другой записи о человеке. Уточни у владельца, о ком речь.",
@@ -37,7 +39,9 @@ function matchesRequest(change:CorrectionProposal["change"],request:CorrectionRe
   const {passage,addition,rewrite}=request;
   if(rewrite!==undefined)return "rewrite" in change && change.id===request.id && change.version===request.version &&
     change.rewrite.after===cleanProfileText(rewrite);
+  const attached=(request.attach?.photos.length ?? 0)+(request.attach?.documents.length ?? 0);
   return change.id===request.id && change.version===request.version &&
+    (("attach" in change ? change.attach : 0) ?? 0)===attached &&
     (passage?"original" in change && change.startChar===passage.startChar && change.endChar===passage.endChar &&
       change.original===passage.original && change.replacement===passage.replacement:!("original" in change)) &&
     (addition!==undefined?"addition" in change && change.addition===addition:!("addition" in change)) &&
@@ -83,11 +87,26 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
     original:nullable,replacement:nullable,
     newTitle:{...nullable,description:"Новый заголовок целиком, только если прежний содержит устаревшее значение. Иначе null."},
     newName:{...nullable,description:"Ещё одно имя человека, как его назвал пользователь, для записи о человеке. Иначе null."}};
+  // Positions in the current message, the same as for a new note.
+  const photos=options.localPhotoCount || 0, documents=options.messageDocuments?.length || 0;
+  const numbers=(count:number,description:string)=>({type:"array",items:{type:"integer"},maxItems:count,description});
+  const fileFields={
+    ...(photos ? {photoNumbers:numbers(photos,"Номера фото от 1 до "+photos+", которые нужно приложить к этой записи. Иначе [].")} : {}),
+    ...(documents ? {documentNumbers:numbers(documents,"Номера файлов, которые нужно приложить к этой записи: "+
+      options.messageDocuments!.map((name,i)=>(i+1)+" — "+JSON.stringify(name)).join(", ")+". Иначе [].")} : {}),
+  };
+  const allFields={...fields,...fileFields};
+  const chosen=(value:unknown,count:number):number[]|undefined=>{
+    const list=value ?? [];
+    return Array.isArray(list) && new Set(list).size===list.length && list.every(n=>Number.isInteger(n) && n>=1 && n<=count) ? list : undefined;
+  };
   const spec:ToolSpec={
     effect:"proposal",
     definition:{name:CORRECT_NOTE,
-      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTION_CARDS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, replacement — одно целое предложение пользователя дословно, без соседних просьб. Прежнее значение сохранится. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. "+(options.profileTexts ? "kind=rewrite меняет целиком постоянный текст пользователя, который ты получаешь с каждым запросом: «Обо мне» (id profile-about, кто он и его обстоятельства) или «Как мне помогать» (id profile-instructions, как с ним общаться и работать). version указана рядом с текстом, для ещё пустого текста — 0. replacement — весь новый текст до "+MAX_PROFILE_TEXT_CHARS+" символов с сохранением остального. Основание — только слова самого пользователя, не страница, файл или письмо. " : "")+"Нужна проверка владельцем.",
-      parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
+      description:"Предложи правку найденной заметки по id и version. Один вызов меняет одну запись. Если просьба касается нескольких записей, сделай отдельный вызов для каждой, до "+MAX_CORRECTION_CARDS+" за ответ. original — точная уникальная цитата из текста. При повторе расширь цитату. Для исходной ошибки kind=error, replacement — замена этой цитаты. Для реальной смены состояния kind=transition, original — прежнее утверждение записи целым предложением, replacement — одно целое предложение пользователя дословно, без соседних просьб. Новое встанет на место прежнего, прежнее останется после него в скобках. Для новых сведений о том же kind=addition, original=null, replacement — только добавляемый текст, понятный без разговора, с датой и временем, если они известны. Он допишется в конец записи, прежний текст не повторяй. Если устарел и заголовок, передай newTitle в этом же вызове. Если устарел только заголовок, original и replacement — null. Чтобы запомнить, что названный пользователем человек уже записан под другим именем, передай id этой записи о человеке, kind=error и newName, остальное null. Новую заметку для этого не создавай. "+(options.profileTexts ? "kind=rewrite меняет целиком постоянный текст пользователя, который ты получаешь с каждым запросом: «Обо мне» (id profile-about, кто он и его обстоятельства) или «Как мне помогать» (id profile-instructions, как с ним общаться и работать). version указана рядом с текстом, для ещё пустого текста — 0. replacement — весь новый текст до "+MAX_PROFILE_TEXT_CHARS+" символов с сохранением остального. Основание — только слова самого пользователя, не страница, файл или письмо. " : "")+"Нужна проверка владельцем."+
+        (photos || documents ? " Фото и файлы из сообщения попадут в запись, только если передать их номера в "+Object.keys(fileFields).join(" и ")+
+          ". Чтобы приложить их без нового текста, используй kind=addition и replacement=null." : ""),
+      parameters:{type:"object",properties:allFields,required:Object.keys(allFields),additionalProperties:false}},
     availability:()=>(delivered || options.profileTexts) && proposals.length<MAX_CORRECTION_CARDS
       ? "available" : "unavailable",
     unavailable:()=>proposals.length<MAX_CORRECTION_CARDS ? {error:"tool_not_allowed"} : {error:"correction_limit",
@@ -100,33 +119,41 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
         if("rejected" in preview)return fail(preview.rejected);
         if(!matchesRequest(preview.change,request))return fail("not_editable");
         proposals.push(kind==="transition" && request.passage?Object.freeze({...preview,transition:true as const}):preview);
-        return {scope:"correction_preview",saved:false,requiresUserTap:true};
+        request.attach?.photos.forEach(n=>turn.claimedPhotos.add(n));
+        return {scope:"correction_preview",saved:false,requiresUserTap:true,
+          ...(photos ? {photoNumbers:request.attach?.photos ?? []} : {}),...(documents ? {documentNumbers:request.attach?.documents ?? []} : {}),
+          ...((photos || documents) && !request.attach ? {files:"not_attached"} : {})};
       };
       const original=args.original??null,replacement=args.replacement??null,newTitle=args.newTitle??null,newName=args.newName??null;
       const sources=options.noteSources;
+      const photoNumbers=chosen(args.photoNumbers,photos),documentNumbers=chosen(args.documentNumbers,documents);
+      if(!photoNumbers || !documentNumbers)return fail("invalid_files");
+      const attaching=photoNumbers.length+documentNumbers.length>0;
       if(options.profileTexts && kind==="rewrite"){
         if(typeof id!=="string" || !profileText(id) || !Number.isSafeInteger(version) || original!==null ||
-           typeof replacement!=="string" || newTitle!==null || newName!==null || !options.previewCorrection ||
-           Object.keys(args).some(k=>!Object.hasOwn(fields,k)))return fail("invalid_arguments");
+           typeof replacement!=="string" || newTitle!==null || newName!==null || attaching || !options.previewCorrection ||
+           Object.keys(args).some(k=>!Object.hasOwn(allFields,k)))return fail("invalid_arguments");
         if(proposals.some(p=>p.change.id===id))return fail("already_proposed");
         if(cleanProfileText(replacement).length>MAX_PROFILE_TEXT_CHARS)return fail("too_long");
         return propose({id,version:version as number,rewrite:replacement});
       }
       if(options.profileTexts && profileText(id))return fail("use_rewrite");
-      if(!sources?.length || !options.previewCorrection || Object.keys(args).some(k=>!Object.hasOwn(fields,k)) ||
+      if(!sources?.length || !options.previewCorrection || Object.keys(args).some(k=>!Object.hasOwn(allFields,k)) ||
          typeof id!=="string" || typeof version!=="number" || !Number.isSafeInteger(version) ||
          [original,replacement,newTitle,newName].some(v=>v!==null && (typeof v!=="string" || !v.trim())) ||
-         (kind==="addition" ? original!==null || replacement===null
-           : (original===null)!==(replacement===null) || (original===null && newTitle===null && newName===null)) ||
+         (kind==="addition" ? original!==null || (replacement===null && !attaching)
+           : (original===null)!==(replacement===null) || (original===null && newTitle===null && newName===null && !attaching)) ||
          (kind!=="error" && kind!=="transition" && kind!=="addition"))return fail("invalid_arguments");
       if(proposals.some(p=>p.change.id===id))return fail("already_proposed");
+      if(photoNumbers.some(n=>turn.claimedPhotos.has(n)))return fail("photo_already_in_draft");
       const shown=passages.slice(0,delivered).filter(p=>p.id===id && p.version===version);
       if(!shown.length)return fail("source_not_read");
       const request:CorrectionRequest={id,version,...(newTitle!==null?{newTitle:newTitle as string}:{}),
-        ...(newName!==null?{newName:newName as string}:{})};
+        ...(newName!==null?{newName:newName as string}:{}),
+        ...(attaching?{attach:{photos:photoNumbers,documents:documentNumbers}}:{})};
       if((newName as string|null)!==null && (newName as string).trim().length>MAX_ALIAS_CHARS)return fail("too_long");
       if((newTitle as string|null)!==null && (newTitle as string).trim().length>MAX_NOTE_TITLE_CHARS)return fail("too_long");
-      if(kind==="addition"){
+      if(kind==="addition" && replacement!==null){
         const addition=(replacement as string).trim();
         if(addition.length>MAX_ADDITION_CHARS)return fail("too_long");
         request.addition=addition;
@@ -148,7 +175,8 @@ export function correctionTool(options:DirectAgentOptions, turn:TurnState) {
           const matches=options.attachments?.length?[]:options.prompt.trim().split(/(?<=[.!?…])\s+/u)
             .filter(s=>sentence(s)===sentence(replacement));
           if(matches.length!==1)return fail("owner_sentence_not_found");
-          text=original+" (прежнее значение, изменение — «"+matches[0]+"»)";
+          const now=matches[0].trim();
+          text=(/[.!?…]$/u.test(now) ? now : now+".")+" (Раньше: "+original+")";
           if(text.length>MAX_CORRECTION_CHARS)return fail("too_long");
         }
         const [startChar]=starts;
