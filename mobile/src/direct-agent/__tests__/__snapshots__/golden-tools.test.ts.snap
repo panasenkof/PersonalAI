@@ -710,29 +710,44 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
       },
       {
         "name": "propose_calendar_change",
-        "description": "Предложить событие в календаре телефона, в том числе напоминание на время. Один вызов — одно событие, до 5 за ответ. Приложение показывает карточку, записывает событие только подтверждение пользователя. overlaps в ответе — занятое время, скажи о нём.",
+        "description": "Предложить изменение календаря телефона: create — новое событие, в том числе напоминание на время, update — перенести или исправить, delete — удалить событие или одно занятие серии. Для update передай только новое: null — не менять, пустая строка очищает место или описание, [] убирает напоминания. Один вызов — одно событие, до 5 за ответ. Приложение показывает карточку, изменяет календарь только подтверждение пользователя. overlaps в ответе — занятое время, скажи о нём.",
         "parameters": {
           "type": "object",
           "properties": {
             "action": {
               "type": "string",
               "enum": [
-                "create"
+                "create",
+                "update",
+                "delete"
               ]
+            },
+            "event": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "ref события из list_calendar_events для update и delete, для create — null."
             },
             "calendar": {
               "type": [
                 "string",
                 "null"
               ],
-              "description": "ref календаря, если пользователь его назвал. Иначе null, приложение возьмёт основной."
+              "description": "Только для create: ref календаря, если пользователь его назвал. Иначе null, приложение возьмёт основной."
             },
             "title": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "description": "Короткое название без даты и времени."
             },
             "start": {
-              "type": "string",
+              "type": [
+                "string",
+                "null"
+              ],
               "description": "Начало: местное время YYYY-MM-DDTHH:mm или дата YYYY-MM-DD при allDay=true."
             },
             "end": {
@@ -740,10 +755,14 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Конец в том же виде. У события на весь день — последний день. null — 60 минут или один день."
+              "description": "Конец в том же виде. У события на весь день — последний день. null для create — 60 минут или один день, для update при новом start — прежняя длительность."
             },
             "allDay": {
-              "type": "boolean"
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "true — весь день."
             },
             "location": {
               "type": [
@@ -757,7 +776,7 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
                 "string",
                 "null"
               ],
-              "description": "Описание только со сведениями пользователя или null."
+              "description": "Описание только со сведениями пользователя или null. При update заменяет прежнее целиком, поэтому при notesCut=true не передавай."
             },
             "reminders": {
               "type": [
@@ -767,14 +786,14 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
               "items": {
                 "type": "integer"
               },
-              "description": "За сколько минут до начала напомнить, 0 — в момент начала. У события на весь день счёт от 00:00 первого дня. null — без напоминания."
+              "description": "За сколько минут до начала напомнить, 0 — в момент начала. У события на весь день счёт от 00:00 первого дня. null для create — без напоминания."
             },
             "repeat": {
               "type": [
                 "object",
                 "null"
               ],
-              "description": "Повтор или null. Разные дни недели — отдельные события.",
+              "description": "Только для create: повтор или null. Разные дни недели — отдельные события.",
               "properties": {
                 "every": {
                   "type": "string",
@@ -814,6 +833,7 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
           },
           "required": [
             "action",
+            "event",
             "calendar",
             "title",
             "start",

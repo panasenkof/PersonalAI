@@ -1,6 +1,6 @@
 import { eventTimes, localInstant, wallTime, type CalendarPeriod, type CalendarRejection, type EventFields, type PhoneCalendar,
   type PhoneEvent, type RepeatRule } from "../../calendar/phone-calendar";
-import type { CalendarProposal, ChangeRejection } from "../calendar-change";
+import type { CalendarProposal, CalendarRequest, ChangeRejection } from "../calendar-change";
 import { limited } from "./helpers";
 import type { DirectAgentOptions } from "../engine";
 import type { ToolSpec } from "./types";
@@ -29,14 +29,18 @@ const DAY=86_400_000;
  * Android's own code for all-day events does not expect. Such a series gets a last
  * day instead, and the card names it. */
 const ALL_DAY_UNTIL="2037-12-31";
-const CHANGE_HINTS:Record<ChangeRejection|"invalid_arguments"|"invalid_time"|"too_long"|"unknown_calendar",string>={
+const CHANGE_HINTS:Record<ChangeRejection|"invalid_arguments"|"invalid_time"|"too_long"|"unknown_calendar"|"unknown_event",string>={
   ...HINTS,
-  invalid_arguments:"Передай все поля схемы. Обязательны title, start и allDay, остальное может быть null. В repeat задай every и interval, until и count вместе не задавай.",
+  invalid_arguments:"Передай все поля схемы. Для create обязательны title, start и allDay, event=null. Для update обязателен event, calendar и repeat — null, при смене allDay передай и start. Для delete обязателен event, остальное null. В repeat задай every и interval, until и count вместе не задавай.",
   invalid_time:"start и end — существующее местное время YYYY-MM-DDTHH:mm, при allDay=true — даты YYYY-MM-DD, end не раньше start. Время, пропущенное при переводе часов, не подходит. until — дата не раньше start.",
   too_long:"Название до "+MAX.title+" знаков, место до "+MAX.location+", описание до "+MAX.notes+", напоминаний до "+MAX.reminders+", каждое от 0 до "+MAX.reminder+" минут. Сократи и повтори.",
   unknown_calendar:"Такого calendar не было в этом ответе. Передай null или возьми ref из списка календарей.",
+  unknown_event:"Такого event не было в этом ответе. Прочитай календарь через list_calendar_events и возьми ref нужного события.",
+  event_has_guests:"В событии есть другие участники, приложение такие не меняет. Под ответом есть кнопка «Открыть в календаре», скажи о ней.",
+  repeating_event:"Это событие из серии: приложение может только удалить одно занятие. Для остального под ответом есть кнопка «Открыть в календаре», скажи о ней.",
+  no_changes:"Событие уже такое, менять нечего.",
   calendar_changed:"Доступ к календарям изменился. Прочитай список заново.",
-  calendar_read_only:"В этот календарь нельзя добавить событие. Предложи другой с writable=true или скажи, что доступных для записи нет.",
+  calendar_read_only:"Этот календарь только для чтения. Для нового события предложи другой с writable=true или скажи, что доступных для записи нет.",
   choose_calendar:"Спроси пользователя, в какой из этих календарей добавить событие.",
 };
 
@@ -75,42 +79,66 @@ export function calendarTools(options:DirectAgentOptions) {
   const proposals:CalendarProposal[]=[];
   const nullable=(type:string,description:string)=>({type:[type,"null"],description});
   const eventFields={
-    action:{type:"string",enum:["create"]},
-    calendar:nullable("string","ref календаря, если пользователь его назвал. Иначе null, приложение возьмёт основной."),
-    title:{type:"string",description:"Короткое название без даты и времени."},
-    start:{type:"string",description:"Начало: местное время YYYY-MM-DDTHH:mm или дата YYYY-MM-DD при allDay=true."},
-    end:nullable("string","Конец в том же виде. У события на весь день — последний день. null — 60 минут или один день."),
-    allDay:{type:"boolean"},
+    action:{type:"string",enum:["create","update","delete"]},
+    event:nullable("string","ref события из list_calendar_events для update и delete, для create — null."),
+    calendar:nullable("string","Только для create: ref календаря, если пользователь его назвал. Иначе null, приложение возьмёт основной."),
+    title:nullable("string","Короткое название без даты и времени."),
+    start:nullable("string","Начало: местное время YYYY-MM-DDTHH:mm или дата YYYY-MM-DD при allDay=true."),
+    end:nullable("string","Конец в том же виде. У события на весь день — последний день. null для create — 60 минут или один день, для update при новом start — прежняя длительность."),
+    allDay:nullable("boolean","true — весь день."),
     location:nullable("string","Место или null."),
-    notes:nullable("string","Описание только со сведениями пользователя или null."),
-    reminders:{type:["array","null"],items:{type:"integer"},description:"За сколько минут до начала напомнить, 0 — в момент начала. У события на весь день счёт от 00:00 первого дня. null — без напоминания."},
-    repeat:{type:["object","null"],description:"Повтор или null. Разные дни недели — отдельные события.",properties:{
+    notes:nullable("string","Описание только со сведениями пользователя или null. При update заменяет прежнее целиком, поэтому при notesCut=true не передавай."),
+    reminders:{type:["array","null"],items:{type:"integer"},description:"За сколько минут до начала напомнить, 0 — в момент начала. У события на весь день счёт от 00:00 первого дня. null для create — без напоминания."},
+    repeat:{type:["object","null"],description:"Только для create: повтор или null. Разные дни недели — отдельные события.",properties:{
       every:{type:"string",enum:["day","week","month","year"]},interval:{type:"integer"},
       until:nullable("string","Последняя дата YYYY-MM-DD или null."),count:nullable("integer","Число повторений или null.")},
       required:["every","interval","until","count"],additionalProperties:false},
   };
-  /** The model's values as stored fields, or the reason why a card is impossible. */
-  function checked(a:Record<string,unknown>):EventFields|"invalid_arguments"|"invalid_time"|"too_long" {
+  /** The model's values as stored fields, or the reason why a card is impossible.
+   * `was` is the event being changed: null keeps its field. */
+  function checked(a:Record<string,unknown>,was?:PhoneEvent):EventFields|"invalid_arguments"|"invalid_time"|"too_long" {
     const optional=(v:unknown)=>v===null || typeof v==="string";
     const whole=(v:unknown,max:number):v is number=>Number.isSafeInteger(v) && (v as number)>=0 && (v as number)<=max;
     const repeat=a.repeat as {every:RepeatRule["every"];interval:number;until:string|null;count:number|null}|null;
-    if(Object.keys(a).some(k=>!Object.hasOwn(eventFields,k)) || a.action!=="create" || typeof a.title!=="string" || !a.title.trim() ||
-       typeof a.start!=="string" || typeof a.allDay!=="boolean" || ![a.end,a.location,a.notes,a.calendar].every(optional) ||
-       !(a.reminders===null || Array.isArray(a.reminders) && a.reminders.every(Number.isSafeInteger)))return "invalid_arguments";
+    if(![a.title,a.start,a.end,a.location,a.notes].every(optional) || (typeof a.title==="string" && !a.title.trim()) ||
+       !(a.allDay===null || typeof a.allDay==="boolean") || !(a.reminders===null || Array.isArray(a.reminders) && a.reminders.every(Number.isSafeInteger)) ||
+       (was ? a.calendar!==null || repeat!==null || (a.allDay!==null && a.allDay!==was.allDay && a.start===null)
+         : a.title===null || a.start===null || a.allDay===null))return "invalid_arguments";
     if(repeat!==null && (typeof repeat!=="object" || !["day","week","month","year"].includes(repeat.every) || !whole(repeat.interval,999) || !repeat.interval ||
        !optional(repeat.until) || !(repeat.count===null || whole(repeat.count,999) && repeat.count>0) || (repeat.until!==null && repeat.count!==null)))return "invalid_arguments";
-    const title=a.title.trim().replace(/\s+/g," "), location=((a.location as string|null)??"").trim(), notes=((a.notes as string|null)??"").trim();
-    const reminders=[...new Set((a.reminders as number[]|null)??[])].sort((x,y)=>x-y);
-    if(title.length>MAX.title || location.length>MAX.location || notes.length>MAX.notes || reminders.length>MAX.reminders ||
-       !reminders.every(m=>whole(m,MAX.reminder)))return "too_long";
-    const {allDay}=a, at=(v:string)=>allDay ? wallTime(v+"T00:00") : localInstant(v);
-    const start=at(a.start), last=a.end===null ? start : at(a.end as string);
+    const words=(v:unknown,old="")=>v===null ? old : (v as string).trim();
+    const title=a.title===null ? was!.title : words(a.title).replace(/\s+/g," "), location=words(a.location,was?.location), notes=words(a.notes,was?.notes);
+    const reminders=a.reminders===null ? was?.reminders ?? [] : [...new Set(a.reminders as number[])].sort((x,y)=>x-y);
+    // Only what the model wrote is limited, not what the calendar already holds.
+    const long=(v:unknown,value:string|number[],max:number)=>v!==null && value.length>max;
+    if(long(a.title,title,MAX.title) || long(a.location,location,MAX.location) || long(a.notes,notes,MAX.notes) || long(a.reminders,reminders,MAX.reminders) ||
+       (a.reminders!==null && !reminders.every(m=>whole(m,MAX.reminder))))return "too_long";
+    const allDay=(a.allDay ?? was?.allDay) as boolean, at=(v:string)=>allDay ? wallTime(v+"T00:00") : localInstant(v);
+    const start=a.start===null ? was!.start : at(a.start as string), last=a.end===null ? start : at(a.end as string);
     if(start===undefined || last===undefined)return "invalid_time";
-    const end=allDay ? last+DAY : a.end===null ? start+3_600_000 : last;
+    const end=a.end===null ? start+(was && was.allDay===allDay ? was.end-was.start : allDay ? DAY : 3_600_000) : allDay ? last+DAY : last;
     const until=repeat?.until || (repeat && allDay && !repeat.count ? ALL_DAY_UNTIL : undefined);
-    if(end<=start || (until && (wallTime(until+"T00:00")===undefined || until<a.start.slice(0,10))))return "invalid_time";
+    if((end<=start && !(was && end===was.end && start===was.start)) ||
+       (until && (wallTime(until+"T00:00")===undefined || until<(a.start as string).slice(0,10))))return "invalid_time";
     return {title,start,end,allDay,location,notes,reminders,...(repeat ? {rule:{every:repeat.every,interval:repeat.interval,
       ...(until ? {until} : {}),...(repeat.count ? {count:repeat.count} : {})}} : {})};
+  }
+  /** What the model asks for, or why no card is possible. */
+  function request(a:Record<string,unknown>):CalendarRequest|keyof typeof CHANGE_HINTS {
+    const {action}=a;
+    if(Object.keys(a).some(k=>!Object.hasOwn(eventFields,k)) || Object.keys(eventFields).some(k=>a[k]===undefined))return "invalid_arguments";
+    if(action==="create") {
+      const fields=a.event===null ? checked(a) : "invalid_arguments";
+      if(typeof fields==="string")return fields;
+      const calendar=a.calendar===null ? undefined : calendars.get(a.calendar as string);
+      return a.calendar!==null && !calendar ? "unknown_calendar" : {action,calendarId:calendar?.id ?? null,fields};
+    }
+    if((action!=="update" && action!=="delete") || typeof a.event!=="string")return "invalid_arguments";
+    const event=events.get(a.event);
+    if(!event)return "unknown_event";
+    if(action==="delete")return Object.keys(eventFields).some(k=>k!=="action" && k!=="event" && a[k]!==null) ? "invalid_arguments" : {action,event};
+    const fields=checked(a,event);
+    return typeof fields==="string" ? fields : {action,event,fields};
   }
   const specs:ToolSpec[]=options.calendar && !options.skipLocalMemory ? [{
     effect:"read",
@@ -145,21 +173,24 @@ export function calendarTools(options:DirectAgentOptions) {
   },{
     effect:"proposal",
     definition:{name:CHANGE_CALENDAR,
-      description:"Предложить событие в календаре телефона, в том числе напоминание на время. Один вызов — одно событие, до "+MAX_CALENDAR_CARDS+" за ответ. Приложение показывает карточку, записывает событие только подтверждение пользователя. overlaps в ответе — занятое время, скажи о нём.",
+      description:"Предложить изменение календаря телефона: create — новое событие, в том числе напоминание на время, update — перенести или исправить, delete — удалить событие или одно занятие серии. Для update передай только новое: null — не менять, пустая строка очищает место или описание, [] убирает напоминания. Один вызов — одно событие, до "+MAX_CALENDAR_CARDS+" за ответ. Приложение показывает карточку, изменяет календарь только подтверждение пользователя. overlaps в ответе — занятое время, скажи о нём.",
       parameters:{type:"object",properties:eventFields,required:Object.keys(eventFields),additionalProperties:false}},
     ...limited(()=>proposals.length>=MAX_CALENDAR_CARDS,"calendar_limit","В одном ответе до "+MAX_CALENDAR_CARDS+" карточек. Назови оставшиеся события и предложи продолжить следующим сообщением."),
     async execute(args) {
       const fail=(reason:keyof typeof CHANGE_HINTS)=>({error:"calendar_change_not_prepared",reason,hint:CHANGE_HINTS[reason]});
-      const event=checked(args);
-      if(typeof event==="string")return fail(event);
-      const chosen=args.calendar===null ? undefined : calendars.get(args.calendar as string);
-      if(args.calendar!==null && !chosen)return fail("unknown_calendar");
-      options.status?.("Готовлю событие");
-      const preview=await options.calendar!.preview({calendarId:chosen?.id ?? null,fields:event});
-      if("rejected" in preview)return {...fail(preview.rejected),...(preview.calendars ? {calendars:preview.calendars.map(calendarRow)} : {})};
+      const wanted=request(args);
+      if(typeof wanted==="string")return fail(wanted);
+      options.status?.("Готовлю изменение календаря");
+      const preview=await options.calendar!.preview(wanted);
+      if("rejected" in preview) {
+        if(preview.open)proposals.push(preview.open);
+        return {...fail(preview.rejected),...(preview.calendars ? {calendars:preview.calendars.map(calendarRow)} : {})};
+      }
       proposals.push(preview);
-      return {status:"awaiting_user_confirmation",saved:false,requiresUserTap:true,calendar:label(preview.calendar),
-        ...eventTimes(event),...(event.rule ? {repeat:event.rule} : {}),overlaps:preview.overlaps};
+      const {fields:f}=preview;
+      return {status:"awaiting_user_confirmation",saved:false,requiresUserTap:true,action:preview.action,calendar:label(preview.calendar),
+        ...eventTimes(f),...(f.rule && wanted.action==="create" ? {repeat:f.rule} : {}),
+        ...(preview.event?.repeats ? {onlyThisOccurrence:true} : {}),overlaps:preview.overlaps};
     },
     verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false && r.requiresUserTap===true ? "pending_confirmation" : "failed",
   }] : [];
