@@ -218,6 +218,18 @@ test("sources of the summary become numbers of notes in the file, a foreign one 
   expect(view.note).toContain("без шифрования");
 });
 
+test("a short label of a read note names it in the file, an unread or invented one does not",async()=>{
+  const c=createToolCatalog(options({verifyNotes:jest.fn(async()=>undefined),
+    read:jest.fn(async(id:string,version:number,offset=0)=>({id,revision:version,title:"Запись "+id,content:"Полив 100 ₽",offset,totalChars:11,hasMore:false,
+      evidence:{recordId:id,recordVersion:version,startChar:0,endChar:11,coverage:"complete" as const,originalPage:null,originalTime:null}}))}),[]);
+  await c.run("search_local_notes",{query:"теплица"});
+  expect(await c.run("read_local_note",{id:"A",version:1})).toMatchObject({citeAs:"N1"});
+  expect(await c.run("read_local_note",{id:"B",version:1})).toMatchObject({citeAs:"N2"});
+  await c.run("propose_export_notes",ask({all:false,notes:["B"],
+    summary:"Целиком [[N2]]. Место [[N2:6-11]]. Вне файла [[N1]]. Чужое место [[N2:0-99]]. Вымысел [[N3]]."}));
+  expect(c.finish().exportProposal!.summary).toBe("Целиком (запись 1). Место (запись 1). Вне файла (источника нет в этом файле). Чужое место (источник не проверен). Вымысел (источник не проверен).");
+});
+
 test("a card is not restored after a restart, its receipt is",()=>{
   const row={id:"r",role:"assistant",text:"Готово"};
   const stored=(patch:object)=>parseConversation(JSON.stringify({id:"c",title:"t",createdAt:"2026-12-29T00:00:00.000Z",updatedAt:"2026-12-29T00:00:00.000Z",
