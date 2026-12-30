@@ -500,9 +500,7 @@ export class DirectChatStore {
     const standing = (kind: TransferKind) => !needsTransferPrompt(this.profile, kind) && this.locks === locks && turnActive();
     const transferAvailable = (kind?: TransferKind) => currentTransfer() || (kind !== undefined && standing(kind));
     const ordinaryTurn=!documentPlan && !intent?.inboxApprovalRowId;
-    const { previousSources, history, taskState } = prepareTurnHistory(
-      submitted, prompt, ordinaryTurn && settings.allowHistory===true,
-    );
+    const { previousSources, history, taskState, earlierMessages } = prepareTurnHistory(submitted, prompt);
     this.publish({ error: "" });
     this.update(id,{busy:true,webSent:undefined,accepting:"original",progress:"Проверяю лимит обращений…"});
     let accepted = false;
@@ -630,6 +628,7 @@ export class DirectChatStore {
         persist: conversation => this.persist(conversation),
       });
       // Without the texts the answer is still useful, so a failed read does not stop it.
+      agentOptions.earlierMessages=earlierMessages;
       if (ordinaryTurn) agentOptions.profileTexts=await Promise.resolve().then(()=>loadProfileTexts(this.profile))
         .catch(()=>{ trace("turn.profile_texts_unavailable"); return undefined; });
       // A retry reuses the original question, including its timestamp.
@@ -686,9 +685,9 @@ export class DirectChatStore {
       // Protected proposals live only in this turn until the verified answer.
       // Publish together so a cancellation cannot leave an orphaned draft.
       if (staged.length) {
-        if (!protectedResult || (result.historySources?.length && !turnActive())) throw new Error("Доступ к беседе изменился.");
+        if (result.historySources?.length && !turnActive()) throw new Error("Доступ к беседе изменился.");
         for (const {draft,selected} of staged) {
-          draft.historyAnswerId=answerRowId;
+          if (protectedResult) draft.historyAnswerId=answerRowId;
           if (textFiles.length) draft.textSource=true;
           if (!selected.length) continue;
           const photos=this.notePhotos.bind(id,draft.id,selected);

@@ -27,9 +27,10 @@ test("H-SAVE1b: planning selects an exact range and never copies attachment byte
     {id:"private",role:"assistant",text:"PRIVATE_INBOX",inboxTriageResult:true},
     {id:"derived",role:"assistant",text:"DERIVED_HISTORY",historySources:[]}]);
   const p=planDialogueSummary(c,"all",settings.model,settings.provider);
-  expect(p.source).not.toMatch(/PRIVATE_INBOX|DERIVED_HISTORY/);
-  expect(p).toMatchObject({includedRows:4,totalRows:4,omittedAttachments:1,calls:1,
-    firstRowId:"u1",lastRowId:"a2"});
+  expect(p.source).not.toContain("PRIVATE_INBOX");
+  expect(p.source).toContain("DERIVED_HISTORY");
+  expect(p).toMatchObject({includedRows:5,totalRows:5,omittedAttachments:1,calls:1,
+    firstRowId:"u1",lastRowId:"derived"});
   expect(p.source).toContain("Сравни PDF и TXT");
   expect(p.source).not.toContain("SECRET_ORIGINAL");
   expect(p.source).not.toContain("secret.pdf");

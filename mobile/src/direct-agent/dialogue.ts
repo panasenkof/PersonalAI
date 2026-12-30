@@ -36,29 +36,35 @@ export function visibleMessageText(row:ChatRow) {
 }
 
 /** What the app knows about an earlier message. The model gets it as a mark beside the text. */
-export type HistoryMark = "web"|"photo"|"card"|"changed"|"answer_hidden"|"photo_attached"|"file_attached";
-const PLAIN=["id","role","text","sentAt"];
-const ANSWER=new Set([...PLAIN,"sources","memory","noteSources","historySources","historyCitations","articleReadReport","listing",
-  "contextChange","photoAction"]);
-const CARDS=new Set(["memoryProposal","moveProposal","moveReceipt","sectionProposal","sectionReceipt","correctionReceipt","correctionReceipts",
-  "exportReceipt","duplicateMergeReceipt","inboxApproval"]);
+export type HistoryMark = "web"|"photo"|"card"|"summary"|"basis_lost"|"changed"|"answer_hidden"|"photo_attached"|"file_attached";
+const CARDS=["memoryProposal","moveProposal","moveReceipt","sectionProposal","sectionReceipt","correctionReceipt","correctionReceipts",
+  "exportReceipt","duplicateMergeReceipt","inboxApproval","inboxTriageReceipt"];
+const list=<T,>(value:readonly T[]|undefined):readonly T[]=>Array.isArray(value) ? value.filter(Boolean) : [];
 
-/** Marks of a message which may be read from another chat, or nothing when it stays hidden.
- * Hidden: an answer whose basis is unknown or damaged, so access to it cannot be checked, and the private
- * Inbox review. The caller checks the listed notes and messages before every transfer. */
-export function historyMarks(row:ChatRow,notes?:readonly ChatNoteSource[],fromHistory=false):HistoryMark[]|undefined {
-  const keys=Object.keys(row);
-  if (row.sentAt!==undefined && !isRecordedInstant(row.sentAt)) return;
-  if ((["sources","memory","attachments"] as const).some(key=>row[key]!==undefined && !Array.isArray(row[key]))) return;
-  if (row.role==="user") return keys.every(key=>PLAIN.includes(key) || key==="photoCount" || key==="attachments") ? [
-    ...(row.photoCount || row.attachments?.some(f=>f?.kind==="image") ? ["photo_attached" as const] : []),
-    ...(row.attachments?.some(f=>f?.kind==="text") ? ["file_attached" as const] : [])] : undefined;
-  if (row.role!=="assistant" || !keys.every(key=>ANSWER.has(key) || CARDS.has(key)) ||
-      ("noteSources" in row && !notes?.length) || ("historySources" in row && !fromHistory) || (row.historyCitations && !fromHistory) ||
-      (!notes?.length && (row.memory?.some(m=>!m?.photo || typeof m.id!=="string") || row.listing || row.articleReadReport))) return;
-  return [...(row.sources?.length ? ["web" as const] : []),
-    ...(row.memory?.some(m=>m.photo) || row.photoAction ? ["photo" as const] : []),
-    ...(keys.some(key=>CARDS.has(key)) ? ["card" as const] : [])];
+/** Notes behind an earlier answer. Old builds kept only the notes shown under it: without a saved
+ * version (0) only access to the note can be checked. */
+export function answerNotes(row:ChatRow,notes:readonly ChatNoteSource[]|undefined,photos:boolean):ChatNoteSource[] {
+  const refs=[...notes ?? []];
+  for (const {id,version} of [...list(row.memory).filter(m=>photos || !m.photo),
+    ...list(row.articleReadReport?.entries),...list(row.articlePage?.selected)])
+    if (typeof id==="string" && id && !refs.some(ref=>ref.id===id))
+      refs.push({id,version:Number.isSafeInteger(version) && version!>0 ? version! : 0});
+  return refs;
+}
+/** The answer rested on something, but the saved list of it is damaged. */
+export const basisLost=(row:ChatRow,notes:readonly ChatNoteSource[],historyIntact:boolean)=>
+  row.role==="assistant" && (("noteSources" in row && !notes.length) || ("historySources" in row && !historyIntact));
+
+/** Marks of a message which is read from another chat. The caller checks access to the listed notes
+ * and messages before every transfer. */
+export function historyMarks(row:ChatRow):HistoryMark[] {
+  if (row.role==="user") return [
+    ...(row.photoCount || list(row.attachments).some(f=>f.kind==="image") ? ["photo_attached" as const] : []),
+    ...(list(row.attachments).some(f=>f.kind==="text") ? ["file_attached" as const] : [])];
+  return [...(list(row.sources).length ? ["web" as const] : []),
+    ...(list(row.memory).some(m=>m.photo) || row.photoAction ? ["photo" as const] : []),
+    ...(CARDS.some(key=>key in row) ? ["card" as const] : []),
+    ...(row.dialogueSummary ? ["summary" as const] : [])];
 }
 
 export function webAllowed(options: DirectAgentOptions): boolean {
@@ -66,10 +72,25 @@ export function webAllowed(options: DirectAgentOptions): boolean {
     !options.skipLocalMemory && !options.listInboxForTriage;
 }
 
+/** An answer passes the notes behind it on to the answers this close to it. */
+export const LAST_TURNS=8;
+const TURN_CHARS=6000, WINDOW_CHARS=LAST_TURNS*TURN_CHARS;
+/** The last messages of a chat: never fewer than eight, and more while together they are no longer
+ * than eight long ones, which were always allowed. */
+export function dialogueWindow<T extends {text:string; attachments?:readonly {kind:string;data:string}[]}>(rows:readonly T[]):T[] {
+  let start=rows.length, room=WINDOW_CHARS;
+  while (start) {
+    const {text,attachments}=rows[start-1];
+    room-=Math.min(text.length,TURN_CHARS)+(attachments ?? []).reduce((n,f)=>n+(f.kind==="text" ? f.data.length : 0),0);
+    if (rows.length-start>=LAST_TURNS && room<0) break;
+    start--;
+  }
+  return rows.slice(start);
+}
 /** Keep the end (often an offered next action) as well as the beginning. */
 export function dialogueHistory(history: AgentTurn[]): AgentTurn[] {
-  return history.slice(-8).map(turn => ({ ...turn, content: turn.content.length <= 6000 ? turn.content :
-    turn.content.slice(0, 3000) + "\n[Середина длинного сообщения сокращена]\n" + turn.content.slice(-3000) }));
+  return history.map(turn => ({ ...turn, content: turn.content.length <= TURN_CHARS ? turn.content :
+    turn.content.slice(0, TURN_CHARS/2) + "\n[Середина длинного сообщения сокращена]\n" + turn.content.slice(-TURN_CHARS/2) }));
 }
 
 /** One text-only pass. Never inherit live adapters or state from the host chat. */

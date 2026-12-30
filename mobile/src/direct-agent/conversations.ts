@@ -2,7 +2,7 @@ import { segmentSource, type NoteSource } from "../local-memory/types";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { HISTORY_PARTIAL, historyLinks } from "./history-sources";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
-import { historyMarks, visibleMessageText } from "./dialogue";
+import { answerNotes, basisLost, historyMarks, visibleMessageText } from "./dialogue";
 import { checkedChatAttachments, MAX_CHAT_FILES, type ChatAttachment } from "./chat-attachments";
 import { parseConversationContext, parseContextChange, type ConversationContext, type ContextChange } from "./conversation-context";
 import { localMemorySessionUnlocked, withLocalMemoryDatabase } from "../local-memory/storage";
@@ -346,13 +346,17 @@ export function parseConversation(json: string): SavedConversation | null {
 
 // Local read ceiling, not a provider context allowance. Reject oversized
 // snapshots inside SQLite before they can cross the device bridge.
+// An old chat may keep whole photos and files in its messages. The search does
+// not use them, so without them the chat is no longer too large.
+const LIGHT_SNAPSHOT_SQL = "(SELECT json_set(json_remove(snapshot_json,'$.attachments','$.drafts'),'$.rows',json(json_group_array(json(CASE type WHEN 'object' THEN json_remove(value,"+
+  Array.from({length:MAX_CHAT_FILES},(_,i)=>`'$.attachments[${i}].data'`).join(",")+") ELSE 'null' END)))) FROM json_each(snapshot_json,'$.rows'))";
 const HISTORY_PAGE_SIZE = 4;
 const HISTORY_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 const DIGEST_BATCH_SIZE = 24;
 type HistorySnapshot = {id:string; updated_at:string; snapshot:string|null};
 
 /** Old records did not have per-message timestamps. A conversation timestamp
- * is only a seek key. Unsupported/derived provenance is deliberately excluded. */
+ * is only a seek key. Only an answer on private notes stays out, the rest goes with marks. */
 async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope,profile:string,
   page:HistoryPage,opening?:HistorySource) {
   let snapshot;
@@ -386,30 +390,25 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     // direct dependencies of the excerpt.
     const notes=row.role==="assistant" && "noteSources" in row
       ? parseNoteSources(row.noteSources).map(({originRowId:_origin,...note})=>note) : undefined;
-    // Validate the entire saved list. A damaged reference must not turn a
-    // dependent answer into an ordinary one. Origins belong to the old chat.
+    // Links that can still be read keep their check. A damaged list is marked.
+    // Origins belong to the old chat.
     const history=row.role==="assistant" && Array.isArray(row.historySources)
       ? historyLinks(row.historySources).map(({originRowId:_origin,...link})=>link) : undefined;
-    const fromHistory=!!history?.length && history.length===row.historySources.length &&
-      history.every(link=>link.conversationId!==source.id) &&
-      (!("historyCitations" in row) || (Array.isArray(row.historyCitations) && row.historyCitations.every(
-        (i:number)=>Number.isSafeInteger(i) && i>=1 && i<=history.length)));
-    const marks=historyMarks(row,notes,fromHistory);
-    if (!marks) {
-      if (row.role==="assistant" && !row.inboxTriageResult && !opening) {
-        (page.withheld ??= []).push({conversationId:source.id,text:row.text});
-        hiddenAnswer=true;
-      }
+    if (row.role!=="user" && row.role!=="assistant") continue;
+    // The review of «Входящие» rests on private notes and keeps no list of them.
+    if (row.role==="assistant" && row.inboxTriageResult) {
+      if (!opening) (page.withheld ??= []).push({conversationId:source.id,text:row.text});
+      hiddenAnswer=true;
       continue;
     }
+    const marks=historyMarks(row);
+    const refs=row.role==="assistant" ? answerNotes(row,notes,true) : [];
+    if (basisLost(row,refs,!!history?.length && history.length===row.historySources.length && !row.incompleteHistorySources))
+      marks.push("basis_lost");
     if (row.role==="user") {
       if (hiddenAnswer) marks.push("answer_hidden");
       hiddenAnswer=false;
     }
-    // Found photos belong to notes too. Without a saved version (0) only access to the note is checked.
-    const pictured:ChatNoteSource[]=(row.memory ?? []).filter((m:ChatMemoryRef)=>m.photo && !notes?.some(n=>n.id===m.id))
-      .map((m:ChatMemoryRef)=>({id:m.id,version:m.version ?? 0}));
-    const refs=[...notes ?? [],...pictured];
     // Hash the entire original, including any text beyond the excerpt. A
     // change to unrelated drafts or the chat's sort timestamp does not matter.
     // Keep the original digest for undated rows so old citations still open.
@@ -422,7 +421,7 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
         text:visibleMessageText(row),
         ...(refs.length ? {noteSources:refs} : {}),
         ...(marks.length ? {marks} : {}),
-        ...(history ? {historySources:history} : {}),
+        ...(history?.length ? {historySources:history} : {}),
       })));
     if (!opening && pending.length===DIGEST_BATCH_SIZE)
       page.excerpts.push(...await Promise.all(pending.splice(0)));
@@ -453,11 +452,13 @@ async function* readHistory(profile:string,scope:HistoryReadScope,opening?:Histo
       const ids = [...allowed].filter(id=>canRead(profile,id));
       if (!active() || !ids.length) return [];
       return db.getAllAsync<HistorySnapshot>(
-        "SELECT id,updated_at,CASE WHEN length(CAST(snapshot_json AS BLOB))<=? THEN snapshot_json END AS snapshot "+
+        "SELECT id,updated_at,CASE WHEN length(CAST(snapshot AS BLOB))<=? THEN snapshot END AS snapshot FROM ("+
+        "SELECT id,updated_at,CASE WHEN length(CAST(snapshot_json AS BLOB))<=? THEN snapshot_json "+
+        "WHEN json_valid(snapshot_json) THEN "+LIGHT_SNAPSHOT_SQL+" END AS snapshot "+
         "FROM direct_conversations WHERE id IN (SELECT value FROM json_each(?)) "+
         (cursor ? "AND (updated_at<? OR (updated_at=? AND id>?)) " : "")+
-        "ORDER BY updated_at DESC,id ASC LIMIT ?",
-        [HISTORY_SNAPSHOT_BYTES,JSON.stringify(ids),...(cursor?[cursor.updated_at,cursor.updated_at,cursor.id]:[]),HISTORY_PAGE_SIZE]);
+        "ORDER BY updated_at DESC,id ASC LIMIT ?) ORDER BY updated_at DESC,id ASC",
+        [HISTORY_SNAPSHOT_BYTES,HISTORY_SNAPSHOT_BYTES,JSON.stringify(ids),...(cursor?[cursor.updated_at,cursor.updated_at,cursor.id]:[]),HISTORY_PAGE_SIZE]);
     });
     if (!active() || !batch.length) return;
     for (const item of batch) {

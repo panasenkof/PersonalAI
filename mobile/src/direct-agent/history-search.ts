@@ -174,7 +174,7 @@ export function historyForTurn(input:{
     const present=()=>{
       const current=conversations().find(chat=>chat.id===currentId && !chat.deleting);
       return current && replies.every(reply=>current.rows.some(r=>r.id===reply.rowId && r.role==="assistant" &&
-        r.historySources===reply.sources && !r.incompleteHistorySources && !r.inboxTriageResult));
+        r.historySources===reply.sources && !r.inboxTriageResult));
     };
     const access=await check();
     if (!present()) throw new HistoryAccessError();

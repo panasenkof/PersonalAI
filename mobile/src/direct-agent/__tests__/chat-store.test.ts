@@ -2,7 +2,7 @@ import { testModel } from "../../test-support/connection";
 import * as corrections from "../note-correction";
 import { DirectChatStore } from "../chat-store";
 import type { ConversationRepository, SavedConversation } from "../conversations";
-import { saveApprovedNote } from "../memory";
+import { currentNoteSources, saveApprovedNote } from "../memory";
 import { waitForApplicationSession } from "../../local-memory/storage";
 import { loadModelCallLimit } from "../agent-preferences";
 import { saveTransferPrompts } from "../transfer-prompts";
@@ -10,7 +10,7 @@ import { planDocumentSynthesis } from "../document-synthesis";
 import { planDialogueSummary } from "../dialogue-summary";
 
 jest.mock("../../local-memory/storage", () => ({ localMemorySessionUnlocked: () => true, waitForApplicationSession: jest.fn(async () => {}), withLocalMemoryDatabase: jest.fn(), onLocalMemorySessionChange: jest.fn(() => () => {}) }));
-jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(async () => "note") }));
+jest.mock("../memory", () => ({ searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(async () => "note"), currentNoteSources: jest.fn() }));
 jest.mock("expo-crypto", () => ({ randomUUID: () => "id-" + Math.random().toString(36).slice(2) }));
 jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(async () => null), setItemAsync: jest.fn(async () => {}) }));
 jest.mock("../agent-preferences", () => ({ loadModelCallLimit: jest.fn(async () => 4) }));
@@ -593,6 +593,39 @@ test("H-SAVE1b: confirmed summary is durable in SQLCipher chat, but not a memory
   expect(runner).toHaveBeenCalledTimes(1);
   expect(saveApprovedNote).not.toHaveBeenCalled();
   store.dispose();
+});
+test("a summary includes answers on notes, keeps their basis and leaves out the closed ones",async()=>{
+  const {repo,records}=repository();
+  const original:SavedConversation={id:"summary-chat",title:"Диалог",createdAt:"2026-11-02",updatedAt:"2026-11-03",question:"",drafts:[],rows:[
+    {id:"u1",role:"user",text:"Где палатка?"},
+    {id:"a1",role:"assistant",text:"Палатка на балконе",noteSources:[{id:"tent",version:1,originRowId:"gone"}]},
+    {id:"a2",role:"assistant",text:"Код 4821",memory:[{id:"closed",title:"Код",via:"assistant"}]},
+    {id:"a3",role:"assistant",text:"Из закрытой беседы",historySources:[{conversationId:"missing",rowId:"r",role:"user",version:"a".repeat(64)}]}]};
+  records.set(original.id,original);
+  const now=async(_profile:string,refs:readonly {id:string}[])=>refs.map(ref=>ref.id==="closed" ? undefined
+    : {source:{...ref,version:3},changed:true});
+  (currentNoteSources as jest.Mock).mockImplementation(now);
+  const runner=jest.fn(async(_options:any)=>({text:"Палатка дома.",sources:[],requests:1}));
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  try {
+    const allowed={...settings,allowHistory:true};
+    const key=planDialogueSummary(original,"all",settings.model,settings.provider).approvalKey;
+    await store.summarizeForNote(original.id,allowed,"all",key);
+    const sent=runner.mock.calls[0][0].prompt;
+    expect(sent).toContain("Палатка на балконе");
+    expect(sent).not.toMatch(/4821|Из закрытой беседы/);
+    expect(sent.match(/Ответ скрыт/g)).toHaveLength(2);
+    expect(records.get(original.id)!.rows.at(-1)).toMatchObject({dialogueSummary:{scope:"all"},noteSources:[{id:"tent",version:3}]});
+    // A note closed while the model was writing: nothing is saved.
+    const saved=records.get(original.id)!;
+    const again=planDialogueSummary(saved,"all",settings.model,settings.provider).approvalKey;
+    runner.mockImplementationOnce(async()=>{
+      (currentNoteSources as jest.Mock).mockImplementation(async(_p:string,refs:unknown[])=>refs.map(()=>undefined));
+      return {text:"Палатка дома.",sources:[],requests:1};
+    });
+    await expect(store.summarizeForNote(original.id,allowed,"all",again)).rejects.toThrow("Результат не сохранён");
+    expect(records.get(original.id)!.rows).toHaveLength(saved.rows.length);
+  } finally {(currentNoteSources as jest.Mock).mockReset();store.dispose();}
 });
 test("H-SAVE1b: stale approval or explicit Stop never adds a misleading summary",async()=>{
   const {repo,records}=repository();

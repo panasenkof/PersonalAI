@@ -1379,7 +1379,7 @@ test("SEC-07: restored replies and staged drafts require their original note",as
   const row=parsed.rows.at(-1)!;
   expect(row.noteSources).toEqual([{id:move.noteId,version:4}]);
   expect(parsed.drafts[0].historyAnswerId).toBe(row.id);
-  expect(planDialogueSummary(parsed,"all",settings.model,settings.provider).source).not.toContain(marker);
+  expect(planDialogueSummary(parsed,"all",settings.model,settings.provider).source).toContain(marker);
   records.set(id,parsed);
   store.dispose();
   const reopened=new DirectChatStore("guest",repo,runner);
@@ -1405,13 +1405,16 @@ test("SEC-07: restored replies and staged drafts require their original note",as
 
 test("a fresh read renews an inherited source without exposing the local row ID",async()=>{
   const inherited={id:"n",version:2,originRowId:"private-origin-379"};
-  for(const refresh of [false,true]) {
+  // Eight messages later the answer is still in the chat, but no longer passes its note on.
+  for(const [refresh,later] of [[false,0],[true,0],[false,8]] as const) {
     const transport=jest.fn().mockResolvedValue(answer("Готово"));
     const result=await runDirectAgent({settings,prompt:"Теперь подробнее о событии",propose:jest.fn(),
-      history:[{role:"assistant",content:"Событие",noteSources:[inherited]}],
+      history:[{role:"assistant",rowId:inherited.originRowId,content:"Событие",noteSources:[inherited]},
+        ...Array.from({length:later},(_,i)=>({role:"user" as const,rowId:"u"+i,content:"Ещё "+i}))],
       lookup:async()=>refresh?[{id:"n",version:2,body:"Событие",title:"Дата"}]:[],
       verifyNotes:jest.fn(),transport:memoryFirst(transport)});
-    expect(result.noteSources).toEqual([refresh?{id:"n",version:2}:inherited]);
+    expect(result.noteSources).toEqual(later ? undefined : [refresh?{id:"n",version:2}:inherited]);
+    expect(JSON.stringify(transport.mock.calls)).toContain("Событие");
     expect(JSON.stringify(transport.mock.calls)).not.toContain("private-origin-379");
   }
 });

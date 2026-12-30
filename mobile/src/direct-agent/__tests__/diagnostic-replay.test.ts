@@ -63,7 +63,7 @@ const recipient={provider:"openai-compatible" as const,apiKey:"fixture",model:"f
   allowHistory:true,baseUrl:"https://api.deepseek.com/v1",webSearchKey:""};
 
 test("a reply without visible history links remains protected even with no fresh matches",async()=>{
-  const {history}=prepareTurnHistory(chat(true),prompt,true);
+  const {history}=prepareTurnHistory(chat(true),prompt);
   const verifyPreviousReplies=jest.fn(async()=>{});
   const {body,events,answer}=await replay("openai-compatible",true,true,{settings:recipient,history,
     transferAvailable:()=>true,verifyPreviousReplies,approvedHistory:async()=>({rows:[]})});
@@ -76,7 +76,7 @@ test("a reply without visible history links remains protected even with no fresh
 });
 
 test("closed access, a missing verifier or a stale note never allow replay",async()=>{
-  const {history}=prepareTurnHistory(chat(true),prompt,true);
+  const {history}=prepareTurnHistory(chat(true),prompt);
   const denied=async()=>{throw new Error("private-revocation");};
   for(const extra of [
     {verifyPreviousReplies:denied},{verifyPreviousReplies:undefined},{verifyNotes:denied},
@@ -92,7 +92,7 @@ test("closed access, a missing verifier or a stale note never allow replay",asyn
 test.each(["before","after"])("a revoked prior source %s transport blocks use even alongside fresh history",async phase=>{
   const convo=chat(true);
   delete convo.rows[1].articleReadReport;
-  const {history}=prepareTurnHistory(convo,prompt,true);
+  const {history}=prepareTurnHistory(convo,prompt);
   const fresh={role:"user" as const,text:"Описание",conversationId:"another",rowId:"new",version:"b".repeat(64)};
   const transport=jest.fn(async()=>({ok:true,status:200,json:async()=>({
     choices:[{message:{role:"assistant",content:"PRIVATE_ANSWER"},finish_reason:"stop"}]})}));

@@ -73,6 +73,8 @@ export async function prepareDirectContext(options: DirectAgentOptions & { now?:
   const listing=options.history.slice().reverse().find(row=>row.listing)?.listing;
   const context = [
     todayLine(options.now),
+    options.earlierMessages ? "Ранних сообщений этого чата, которые не переданы из-за объёма: "+options.earlierMessages+
+      ". Если вопрос о них, скажи, что видишь только последние сообщения, и не утверждай, что их не было." : "",
     times.length ? "Время предыдущих реплик этого чата в UTC, по порядку передачи без системных сообщений: "+JSON.stringify(times) : "",
     isRecordedInstant(options.promptSentAt ?? "") ? "Время текущего сообщения в UTC: "+options.promptSentAt : "",
     !options.skipLocalMemory && options.contextClassificationEnabled && options.context

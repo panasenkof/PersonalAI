@@ -1,3 +1,4 @@
+import { LAST_TURNS } from "../dialogue";
 import { bindNoteCitations } from "../article-citations";
 import { answerSources, withoutSourceLabels } from "../answer-sources";
 import { historyLinks } from "../history-sources";
@@ -298,9 +299,14 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }
     // Keep this turn's H numbers stable. A dependency carried by an older
     // answer is not itself a selectable citation or a new search result.
+    // An answer passes its basis on only to the next few. Otherwise one deleted
+    // note would in time hide every later answer of a long chat.
+    const window=new Set(options.history.slice(-LAST_TURNS).map(row=>row.rowId));
+    const near=({originRowId}:{originRowId?:string})=>!originRowId || window.has(originRowId);
+    const noteSources=options.noteSources?.filter(near);
     const inherited=options.history.flatMap(({historyReply:reply})=>reply
       ? reply.sources.map(r=>({...r,originRowId:r.originRowId??reply.rowId})) : []);
-    const historySources=historyLinks([...(history ?? []),...(options.historyDependencies??[]),...inherited]);
+    const historySources=historyLinks([...(history ?? []),...(options.historyDependencies??[]),...inherited]).filter(near);
     const historyCitations=(history??[]).map((_,i)=>i+1).filter(i=>chosen.history.has(i));
     const links=memoryLinks();
     if(protectedTurn)options.diagnostic?.("agent.answer_sources",{
@@ -309,7 +315,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       citedNotes:citedReport?.entries.length??0, corrections:edits.proposals.length,
     });
     return { memory:links, ...(historySources?.length ? {historySources,historyCitations} : {}),
-      ...(options.noteSources?.length ? {noteSources:options.noteSources} : {}),
+      ...(noteSources?.length ? {noteSources} : {}),
       ...(!protectedTurn ? {taskState:turn.state} : {}), proposalIds: [...proposalIds],
       ...(web.searchError && !sources.length ? { notice: "⚠ Интернет-поиск не удался — " + web.searchError + " Ответ дан без интернета." } : {}),
       ...(citedReport ? {articleReadReport:citedReport} : {}),

@@ -18,14 +18,15 @@ import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
 import type { ChatAttachment } from "./chat-attachments";
-import type { ChatDraft, SavedConversation } from "./conversations";
+import type { ChatDraft, ChatNoteSource, HistorySource, SavedConversation } from "./conversations";
+import { addNoteSource, historyLinks } from "./history-sources";
 import type { LiveConversation } from "./chat-store";
 import { checkedChatAttachments } from "./chat-attachments";
 import { historyWithoutLargeDocuments, planDocumentSynthesis } from "./document-synthesis";
 import { planDialogueSummary, runDialogueSummary, type DialogueSummaryScope } from "./dialogue-summary";
 import { loadModelCallLimit } from "./agent-preferences";
 import { beginTask } from "./task-state";
-import { visibleMessageText } from "./dialogue";
+import { answerNotes, basisLost, dialogueWindow, visibleMessageText } from "./dialogue";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 
 type AgentOptions = Parameters<typeof runDirectAgent>[0];
@@ -261,40 +262,37 @@ export function prepareAgentDraft(input: DraftInputs) {
 export function prepareTurnHistory(
   current: LiveConversation,
   prompt: string,
-  checkPriorReplies=false,
 ) {
-    const previousSources = [...current.rows].reverse().filter(r => r.role === "assistant" && !r.inboxTriageResult && !r.historySources && !r.noteSources && !r.memory?.length && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
-    const recent = current.rows.filter(r =>
-      r.role !== "info" && (!r.historySources || (checkPriorReplies &&
-        r.role==="assistant" && !r.inboxTriageResult && !r.incompleteHistorySources && r.historySources.length>0)) &&
-      !(r.role==="assistant" && r.memory?.some(m=>!m.photo) && !r.noteSources)).slice(-8);
-    const previousHistory = recent
-      .filter(r=>[...(r.noteSources??[]),...(r.historySources??[])].every(n=>
-        !n.originRowId || recent.some(o=>o.id===n.originRowId)))
-      .map(r => {
+    const previousSources = [...current.rows].reverse().filter(r => r.role === "assistant" && r.sources?.length).slice(0, 3).flatMap(r => r.sources!).slice(0, 15);
+    const messages = current.rows.filter(r => r.role !== "info");
+    const recent = dialogueWindow(messages);
+    const previousHistory = recent.map(r => {
         const role = r.role as "user" | "assistant";
-        if (r.inboxTriageResult) return {role, ownerTextChars:0, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
+        if (r.inboxTriageResult) return {role, rowId:r.id, ownerTextChars:0, content:"[Приватный разбор «Входящих» скрыт из истории для модели]"};
         // Legacy encrypted rows keep their images for the owner. A new turn
         // never inherits permission, even on the same vision-capable endpoint.
         const attachments = r.attachments?.filter(f => f.kind === "text");
         const hadPhotos = r.photoCount || r.attachments?.some(f => f.kind === "image");
-        const content = hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text;
-        const noteSources=r.noteSources?.map(n=>({...n,originRowId:n.originRowId ?? r.id}));
+        const refs=role==="assistant" ? answerNotes(r,r.noteSources,false) : [];
+        const lost=basisLost(r,refs,!!r.historySources?.length && !r.incompleteHistorySources);
+        const content = (hadPhotos ? visibleMessageText(r) + "\n[Изображения из этого старого сообщения не переданы.]" : r.text)+
+          (lost ? "\n[Основание этого ответа не сохранилось. Важное сверь с памятью.]" : "");
+        const noteSources=refs.length ? refs.map(n=>({...n,originRowId:n.originRowId ?? r.id})) : undefined;
         // Only the actual latest answer may supply an order. If authorization
         // later removes this row there is no fallback to another list.
         const report=r===current.rows.at(-1) && role==="assistant" &&
           noteSources?.length && content.length<=6000 ? r.articleReadReport:undefined;
-        return { role, content, ...(role==="user" ? {ownerTextChars:content.startsWith(r.text) ? r.text.length : 0} : {}),
+        return { role, rowId:r.id, content, ...(role==="user" ? {ownerTextChars:content.startsWith(r.text) ? r.text.length : 0} : {}),
           ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
           ...(r.listing ? {listing:r.listing} : {}),
-          ...(r.historySources ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
+          ...(r.historySources?.length ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
           ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;
     const taskState = beginTask(previousTaskState, prompt);
 
-  return { previousSources, history, taskState };
+  return { previousSources, history, taskState, earlierMessages:messages.length-recent.length };
 }
 
 /** Builds the original pre-network snapshot, including the one user bubble.
@@ -373,6 +371,26 @@ export async function summarizeWithAgentHost(input: {
     if (!latest || latest.busy || latest.deleting || requestExists(conversationId) ||
         planDialogueSummary(latest,scope,settings.model,settings.provider).approvalKey!==approvalKey)
       throw new Error("Диалог изменился до начала обработки. Повторите подтверждение.");
+    const answers=latest.rows.filter(row=>row.role==="assistant" && plan.rowIds.includes(row.id))
+      .map(row=>({row,notes:answerNotes(row,row.noteSources,true),links:row.historySources??[]}));
+    /** The basis of the summary as it is now, and the answers it must not include. */
+    const openBasis=async()=>{
+      const closed=new Set<string>();
+      const noteSources:ChatNoteSource[]=[], historySources:HistorySource[]=[];
+      const notes=answers.flatMap(answer=>answer.notes);
+      const now=notes.length ? await currentNoteSources(profile,notes) : [];
+      let at=0;
+      for (const {row,notes,links} of answers) {
+        const own=now.slice(at,at+=notes.length);
+        if (own.some(note=>!note) || links.some(({conversationId:id})=>{
+          const chat=getConversation(id);
+          return !settings.allowHistory || !chat || chat.deleting || chat.excludeFromHistory;
+        })) { closed.add(row.id); continue; }
+        own.forEach(note=>addNoteSource(noteSources,{...note!.source,originRowId:undefined}));
+        historySources.push(...links.map(({originRowId:_origin,...link})=>link));
+      }
+      return {closed,noteSources,historySources:historyLinks(historySources)};
+    };
     const aborter=new AbortController();
     beginRequest(conversationId,aborter);
     // Unlike ordinary visible chat responses, an optional paid whole-history
@@ -382,11 +400,17 @@ export async function summarizeWithAgentHost(input: {
     try {
       await waitForApplicationSession(sessionSignal);
       if(disposed() || aborter.signal.aborted)throw new Error("Создание итога отменено.");
+      const basis=await openBasis();
+      const open=basis.closed.size ? planDialogueSummary({...latest,rows:latest.rows.map(row=>basis.closed.has(row.id)
+        ? {...row,text:"[Ответ скрыт: запись или беседа, на которой он основан, закрыта или удалена.]"} : row)},scope,settings.model,settings.provider) : plan;
       const result=await runDialogueSummary({
         settings, prompt:"Составить итог переписки",history:[],maxRequests,
         signal:aborter.signal, lookup:async()=>[],propose:()=>undefined,
         status:progress=>{if(!aborter.signal.aborted)update(conversationId,{progress,progressSince:Date.now()});},
-      },plan,runner);
+      },open,runner);
+      const after=await openBasis();
+      if([...after.closed].some(id=>!basis.closed.has(id)))
+        throw new Error("Во время составления итога доступ к одной из записей закрылся. Результат не сохранён.");
       if(disposed() || aborter.signal.aborted)throw new Error("Создание итога отменено.");
       const beforeSave=getConversation(conversationId);
       if(!beforeSave || beforeSave.deleting ||
@@ -395,9 +419,11 @@ export async function summarizeWithAgentHost(input: {
       const rowId=Crypto.randomUUID();
       const createdAt=new Date().toISOString();
       const rows=[...beforeSave.rows,{id:rowId,role:"assistant" as const,text:result.body,sentAt:createdAt,
+        ...(after.noteSources.length ? {noteSources:after.noteSources} : {}),
+        ...(after.historySources.length ? {historySources:after.historySources,historyCitations:[]} : {}),
         dialogueSummary:{scope:plan.scope,includedRows:plan.includedRows,totalRows:plan.totalRows,
-          omittedAttachments:plan.omittedAttachments,sourceChars:plan.source.length,
-          parts:plan.parts.length,firstRowId:plan.firstRowId,lastRowId:plan.lastRowId,
+          omittedAttachments:plan.omittedAttachments,sourceChars:open.source.length,
+          parts:open.parts.length,firstRowId:plan.firstRowId,lastRowId:plan.lastRowId,
           model:settings.model,provider:settings.provider,createdAt}}];
       // Durability before navigating to a note. Do not create a new writer.
       await persist({...beforeSave,rows,updatedAt:createdAt});
