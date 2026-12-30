@@ -1,7 +1,10 @@
 import { fetch as nativeFetch } from "expo/fetch";
-import { downloadFromDisk, listDisk, type DiskItem } from "../api";
+import { downloadFromDisk, listDisk, saveToDisk, type DiskItem } from "../api";
 import { rejectDiskToken } from "../account";
 jest.mock("expo/fetch", () => ({ fetch: jest.fn() }));
+const mockUpload = jest.fn();
+jest.mock("expo-file-system/legacy", () => ({ FileSystemUploadType: { BINARY_CONTENT: 0 },
+  createUploadTask: (...args: unknown[]) => ({ uploadAsync: () => mockUpload(...args), cancelAsync: jest.fn(async () => {}) }) }));
 jest.mock("expo-file-system", () => ({ File: class {}, FileMode: { WriteOnly: "w" } }));
 jest.mock("../account", () => ({ diskToken: jest.fn(async () => "TOKEN"), rejectDiskToken: jest.fn(async () => {}) }));
 const http = nativeFetch as unknown as jest.Mock;
@@ -17,7 +20,7 @@ function target(md5 = "aa") {
   return file as any;
 }
 const file: DiskItem = { path: "disk:/Отчёт 1.pdf", name: "Отчёт 1.pdf", type: "file", size: 3, md5: "aa" };
-beforeEach(() => { http.mockReset(); (rejectDiskToken as jest.Mock).mockClear(); });
+beforeEach(() => { http.mockReset(); mockUpload.mockReset(); (rejectDiskToken as jest.Mock).mockClear(); });
 
 test("a folder is read page by page until its total, with an encoded path", async () => {
   http.mockResolvedValueOnce(json({ _embedded: { total: 3, limit: 2, items: [raw(1), raw(2, { type: "dir" })] } }))
@@ -84,4 +87,42 @@ test("a cancelled request is a cancel, not a network failure", async () => {
   const stop = new AbortController(); stop.abort();
   await expect(listDisk("guest", null, stop.signal)).rejects.toThrow("aborted");
   expect(http).not.toHaveBeenCalled();
+});
+
+const local = { uri: "file:///cache/x", size: 3, md5: "AA" } as any;
+const address = () => json({ href: "https://uploader1.disk.yandex.net/up" });
+const pathOf = (call: number) => new URL(http.mock.calls[call][0]).searchParams.get("path");
+test("an upload never replaces a file, takes the next number and is checked on the Disk", async () => {
+  http.mockResolvedValueOnce(json({}, 409)).mockResolvedValueOnce(address()).mockResolvedValueOnce(json({ size: 3, md5: "aa" }));
+  mockUpload.mockResolvedValue({ status: 201 });
+  await saveToDisk("guest", local, "Счёт 1/2.pdf");
+  expect([pathOf(0), pathOf(1), pathOf(2)]).toEqual(["app:/Счёт 1_2.pdf", "app:/Счёт 1_2 (2).pdf", "app:/Счёт 1_2 (2).pdf"]);
+  expect(new URL(http.mock.calls[0][0]).searchParams.get("overwrite")).toBe("false");
+  expect(mockUpload).toHaveBeenCalledWith("https://uploader1.disk.yandex.net/up", local.uri, { httpMethod: "PUT", uploadType: 0 });
+});
+test("an unconfirmed upload is named, not repeated; refusals and foreign addresses stop at once", async () => {
+  jest.useFakeTimers();
+  try {
+    http.mockResolvedValueOnce(address()).mockResolvedValue(json({ size: 3, md5: "bb" }));
+    mockUpload.mockRejectedValue(new Error("https://private"));
+    const failed = expect(saveToDisk("guest", local, "a.pdf")).rejects.toMatchObject({ code: "not_verified" });
+    await jest.advanceTimersByTimeAsync(5000); await failed;
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    http.mockReset(); http.mockResolvedValueOnce(address()); mockUpload.mockResolvedValue({ status: 507 });
+    await expect(saveToDisk("guest", local, "a.pdf")).rejects.toMatchObject({ code: "no_space" });
+    http.mockResolvedValueOnce(json({ href: "https://evil.example" })); mockUpload.mockClear();
+    await expect(saveToDisk("guest", local, "a.pdf")).rejects.toMatchObject({ code: "disk_unavailable" });
+    http.mockResolvedValue(json({}, 409));
+    await expect(saveToDisk("guest", local, "a.pdf")).rejects.toMatchObject({ code: "name_taken" });
+    expect(mockUpload).not.toHaveBeenCalled();
+  } finally { jest.useRealTimers(); }
+});
+test("202 waits until the file appears", async () => {
+  jest.useFakeTimers();
+  try {
+    http.mockResolvedValueOnce(address()).mockResolvedValueOnce(json({}, 404)).mockResolvedValueOnce(json({ size: 3, md5: "aa" }));
+    mockUpload.mockResolvedValue({ status: 202 });
+    const work = saveToDisk("guest", local, "a.pdf");
+    await jest.advanceTimersByTimeAsync(2000); await work;
+  } finally { jest.useRealTimers(); }
 });

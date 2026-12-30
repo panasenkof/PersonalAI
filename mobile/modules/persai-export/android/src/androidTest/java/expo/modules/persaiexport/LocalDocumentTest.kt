@@ -13,23 +13,25 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class MarkdownDocumentTest {
+class LocalDocumentTest {
   private val context = InstrumentationRegistry.getInstrumentation().targetContext
   private val name = "PersAI-test.md"
+  private val document = NewDocument(name, "text/markdown")
 
-  @Test fun onlyLocalOpenableMarkdown() {
-    val request = MarkdownDocument.createIntent(context, name)
+  @Test fun onlyLocalOpenableDocument() {
+    val request = LocalDocument.createIntent(context, document)
     assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.action)
     assertTrue(request.hasCategory(Intent.CATEGORY_OPENABLE))
     assertEquals("text/markdown", request.type)
     assertTrue(request.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false))
     assertEquals(name, request.getStringExtra(Intent.EXTRA_TITLE))
+    assertEquals("application/pdf", LocalDocument.createIntent(context, NewDocument("Полис.pdf", "application/pdf")).type)
 
     val uri = "content://com.android.externalstorage.documents/document/primary%3ADownload%2FPersAI-test.md"
     val result = Intent().setData(Uri.parse(uri)).putExtra("unrelated", "ignored")
-    assertNull(MarkdownDocument.parseResult(name, Activity.RESULT_CANCELED, result))
-    assertEquals("", MarkdownDocument.parseResult(name, Activity.RESULT_OK, Intent()))
-    assertEquals(uri, MarkdownDocument.parseResult(name, Activity.RESULT_OK, result))
+    assertNull(LocalDocument.parseResult(document, Activity.RESULT_CANCELED, result))
+    assertEquals("", LocalDocument.parseResult(document, Activity.RESULT_OK, Intent()))
+    assertEquals(uri, LocalDocument.parseResult(document, Activity.RESULT_OK, result))
   }
 
   // MediaStore.Downloads is available from API 29. Use our own pending file,
@@ -43,7 +45,7 @@ class MarkdownDocumentTest {
       put(MediaStore.MediaColumns.IS_PENDING, 1)
     }))
     try {
-      val address = MarkdownDocument.parseResult(name, Activity.RESULT_OK, Intent().setData(uri))
+      val address = LocalDocument.parseResult(document, Activity.RESULT_OK, Intent().setData(uri))
       assertEquals(uri.toString(), address)
       val file = Uri.parse(requireNotNull(address))
       val text = "# Сводка\n\nПолив утром.\n"

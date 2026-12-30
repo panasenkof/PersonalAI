@@ -293,3 +293,24 @@ describe("saved photos of a found note",()=>{
     expect((await open()).result).toBeUndefined();
   });
 });
+
+test("a photo of the message is offered for saving only as its original, never as the reduced copy",async()=>{
+  const {repo,runner}=fixture();
+  const store=new DirectChatStore("guest",repo,runner);await store.initialize();
+  const id=store.getSnapshot().activeId!;
+  const other={...image,id:"other",name:"other.jpg"};
+  store.setAttachments(id,[image,other],undefined,[{id:image.id,uri:"content://docs/document/1",name:"Полный.jpg",mimeType:"image/jpeg",size:5_000_000,md5:"aa"}]);
+  let offered:any[]=[];
+  runner.mockImplementation(async(options:any)=>{
+    offered=[1,2].map(n=>options.saveFile.message("photo",n));
+    return {text:"Готово",sources:[],requests:1};
+  });
+  store.setQuestion("Положи фото на Диск");
+  await store.send(settings);
+  expect(offered).toEqual([{name:"Полный.jpg",mime:"image/jpeg",size:5_000_000,origin:{kind:"message",key:image.id}},undefined]);
+  // The photo stays in the chat, so the next message may ask for it too.
+  store.setQuestion("Ещё раз");
+  await store.send(settings);
+  expect(offered[0]).toBeDefined();
+  store.dispose();
+});

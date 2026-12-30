@@ -38,6 +38,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   memory?: Array<UsedNote | ChatMemoryRef>; photoAction?: "model" | "import" | "prepare";
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
+  saveProposals?: readonly import("./save-file").SaveFileProposal[];
   exportProposal?: import("./knowledge-export").ExportProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
@@ -128,6 +129,13 @@ export type DirectAgentOptions = {
   requestSavedPhotos?: (noteId:string,photoAttachmentId?:string) => Promise<{
     ids:string[]; otherIds:string[]; photos?:()=>ChatAttachment[];
   } | undefined>;
+  /** Originals the owner may save outside PersAI: files of open notes and of this message. */
+  saveFile?: {
+    note: (id:string,version:number|undefined,attachmentId:string|null) =>
+      Promise<import("./save-file").SaveFileProposal | import("./save-file").SaveFileChoice | undefined>;
+    documents: readonly string[];
+    message: (kind:"photo"|"document",number:number) => import("./save-file").SaveFileProposal | undefined;
+  };
   /** The owner's connected Yandex Disk. `open` asks before a transfer; undefined is a refusal. */
   disk?: {
     list: (folder: string | null) => Promise<import("../yandex-disk/api").DiskListing>;

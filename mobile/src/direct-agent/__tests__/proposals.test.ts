@@ -46,7 +46,7 @@ const assistant = (part: Partial<ChatRow> = {}): ChatRow =>
 beforeEach(() => jest.clearAllMocks());
 
 test("ARCH-4a: one registry and presentation order never authorizes an ambiguous click; no authorization for user rows", () => {
-  expect(proposalHandlers.map(x => x.kind)).toEqual(["section", "inbox_triage", "merge_notes", "move_note","correct_note","export_notes"]);
+  expect(proposalHandlers.map(x => x.kind)).toEqual(["section", "inbox_triage", "merge_notes", "move_note","correct_note","export_notes","save_file"]);
   const row = assistant({ moveProposal: move, sectionProposal: sectionCreate });
   expect(rowProposal(row)).toBeUndefined();
   expect(rowProposals(row).map(a=>a.proposal)).toEqual([sectionCreate,move]);

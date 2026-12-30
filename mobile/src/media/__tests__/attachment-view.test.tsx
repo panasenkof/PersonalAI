@@ -30,7 +30,7 @@ jest.mock("expo-video", () => ({
   useVideoPlayer: () => mockAudioPlayer,
   VideoView: () => null,
 }));
-jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused }));
+jest.mock("@react-navigation/native", () => ({ useIsFocused: () => mockFocused, useNavigation: () => ({ navigate: mockNavigate }) }));
 jest.mock("../../security/visibility", () => ({ useApplicationVisible: () => mockAppVisible }));
 jest.mock("../../theme", () => ({
   useTheme: () => ({ bg: "#070D20", panel: "#14213D", soft: "#26395C", line: "#445574",
@@ -39,6 +39,10 @@ jest.mock("../../theme", () => ({
 jest.mock("../../local-memory/errors", () => ({ memoryErrorMessage: (e: Error) => e.message }));
 jest.mock("../../local-memory/extractions", () => ({ localExtractionEvidence: jest.fn() }));
 jest.mock("../pdf-page-preview", () => ({ renderPdfPage: jest.fn(), deletePdfPagePreview: jest.fn(async () => {}) }));
+const mockNavigate = jest.fn(), mockSaveOriginal = jest.fn(), mockDisk = jest.fn();
+jest.mock("../save-file", () => ({ SAVE_PLACES: [{ id: "phone", label: "На телефон" }, { id: "disk", label: "На Яндекс Диск" }], removeCopy: jest.fn(),
+  saveOriginal: (...a: unknown[]) => mockSaveOriginal(...a) }));
+jest.mock("../../yandex-disk/account", () => ({ inspectDisk: () => mockDisk() }));
 jest.mock("../attachments", () => ({
   attachmentsForEntity: jest.fn(),
   materializeAttachment: jest.fn(),
@@ -392,4 +396,21 @@ test("each file has its own delete button that neither opens nor deletes by itse
   expect(materializeAttachment).not.toHaveBeenCalled();
   screen.rerender(<AttachmentView profile="guest" entityId="note" />);
   expect(screen.queryByLabelText("Удалить голос.mp3")).toBeNull();
+});
+
+test("an original of any type is saved to the chosen place; an unconnected Disk opens its settings", async () => {
+  const ui = render(<AttachmentView profile="guest" entityId="note" />);
+  fireEvent.press(await ui.findByLabelText("Показать остальные · 1"));
+  fireEvent.press(ui.getByLabelText("Открыть файл document.bin"));
+  mockDisk.mockResolvedValueOnce({ connected: false });
+  fireEvent.press(ui.getByLabelText("Сохранить файл document.bin"));
+  fireEvent.press(ui.getByLabelText("На Яндекс Диск"));
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("SettingsDetail", { topic: "disk" }));
+  expect(mockSaveOriginal).not.toHaveBeenCalled();
+  mockSaveOriginal.mockResolvedValueOnce(undefined);
+  await waitFor(() => expect(ui.getByLabelText("Сохранить файл document.bin").props.accessibilityState.disabled).toBe(false));
+  fireEvent.press(ui.getByLabelText("Сохранить файл document.bin"));
+  fireEvent.press(ui.getByLabelText("На телефон"));
+  await ui.findByText("Файл сохранён в выбранном месте.");
+  expect(mockSaveOriginal).toHaveBeenCalledWith("guest", "phone", items[2], expect.any(Function));
 });

@@ -16,6 +16,7 @@ import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
 import { proposalTools } from "./proposal-tools";
 import { exportTool, EXPORT_NOTES } from "./export-tool";
+import { saveFileTool, SAVE_FILE } from "./save-file-tool";
 import { diskTools, LIST_DISK, OPEN_DISK } from "./disk-tool";
 import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
@@ -67,6 +68,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const conversations = conversationTools(turn);
   const inbox = inboxTriageTools(options);
   const disk = diskTools(options,turn);
+  const saving = saveFileTool(options,turn);
   const specs: ToolSpec[] = [
     ...(options.contextClassificationEnabled ? [conversations.contextTool] : []),
     memory.search,
@@ -92,6 +94,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     ...memory.duplicates,
     ...proposals.duplicates,
     ...exporting.specs,
+    ...saving.specs,
     ...disk.specs,
     ...proposals.move,
     // SAME canonical chat ToolSpec registry as memory search, note drafts and moves.
@@ -265,7 +268,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     // A coverage snapshot is valid ONLY for this model turn. Do not persist it
     // as task evidence that a later turn could mistake for a reauthorized read.
     if (outcome !== "state_updated" &&
-        canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && !(canonical==="read_local_note" && args?.correction!=null) &&
+        canonical!==CORRECT_NOTE && canonical!==EXPORT_NOTES && canonical!==SAVE_FILE && !(canonical==="read_local_note" && args?.correction!=null) &&
         canonical !== "get_setup_status" &&
         canonical !== LIST_DISK && canonical !== OPEN_DISK && // names and texts of the Disk stay in this answer
         canonical !== "search_conversation_history" &&
@@ -289,7 +292,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "exportProposal" | "saveProposals" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
@@ -327,6 +330,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...attachmentState,
       ...(edits.proposals.length ? {correctionProposals:edits.proposals} : {}),
       ...(exporting.proposal() ? {exportProposal:exporting.proposal()} : {}),
+      ...(saving.proposals().length ? {saveProposals:saving.proposals()} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
       ...(turn.sectionPreview ? {sectionProposal:turn.sectionPreview} : {}),

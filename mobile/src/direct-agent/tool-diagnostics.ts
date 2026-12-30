@@ -38,7 +38,7 @@ export function diagnosticMemoryOperation(name: string, args: Record<string, unk
 export function diagnosticToolResultContent(
   toolName: string, result: unknown,
 ): Record<string, string> | undefined {
-  if (toolName === "list_disk_files" || toolName === "open_disk_file" || toolName === "get_setup_status" || toolName === "list_inbox_for_triage" || toolName === "search_local_photos" || toolName === "find_duplicate_candidates" || toolName === "propose_merge_notes") return undefined;
+  if (toolName === "propose_save_file" || toolName === "list_disk_files" || toolName === "open_disk_file" || toolName === "get_setup_status" || toolName === "list_inbox_for_triage" || toolName === "search_local_photos" || toolName === "find_duplicate_candidates" || toolName === "propose_merge_notes") return undefined;
   return { result: JSON.stringify(result) };
 }
 

@@ -10,6 +10,7 @@ import { useApplicationVisible } from "../security/visibility";
 import { useTheme } from "../theme";
 import { nebulaRadii, nebulaSpacing, nebulaTouch, nebulaTypography } from "../design/nebula/tokens";
 import { NebulaAction } from "../design/nebula/components";
+import { SaveFileButton } from "./SaveFileButton";
 import { BottomSheet } from "../components/BottomSheet";
 import { attachmentsForEntity, materializeAttachment } from "./attachments";
 import { localExtractionEvidence } from "../local-memory/extractions";
@@ -420,6 +421,7 @@ function OneAttachment({ profile, attachment, detail, position, expanded, visibl
     </View>
     {expanded ? <View style={{ paddingHorizontal: nebulaSpacing.sm, paddingBottom: nebulaSpacing.sm, gap: nebulaSpacing.sm }}>
       <Text style={{ color: t.muted, ...nebulaTypography.label }}>{attachmentKindLabel(kind)} · {readableAttachmentSize(attachment.size)}{reader ? " · Прочитано " + reader : ""}</Text>
+      <SaveFileButton profile={profile} attachment={attachment} />
       {!supported ? <Text style={{ color: t.muted }}>Оригинал сохранён в зашифрованной памяти. Встроенный просмотр этого формата пока не поддерживается.</Text> : null}
       {active && loading ? <Text style={{ color: t.muted }}>Подготавливаю защищённый просмотр…</Text> : null}
       {active && uri && !loading && !error ? kind === "image" ? <Image accessibilityLabel={"Просмотр изображения " + attachment.name}

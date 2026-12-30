@@ -8,6 +8,7 @@ import { Pressable, Text, View } from "react-native";
 import { NebulaAction } from "../design/nebula/components";
 import type { ChatRow } from "../direct-agent/conversations";
 import type { InboxTriageProposal } from "../direct-agent/inbox-triage-proposal";
+import type { SavePlace } from "../media/save-file";
 import { rowProposals, rowReceipts, type ProposalCardView, type ProposalKind, type ReceiptView } from "../direct-agent/proposals";
 import { ChatAttachmentList } from "../media/ChatAttachmentList";
 import { useTheme } from "../theme";
@@ -16,7 +17,7 @@ export function ProposalCard({ view, busy, working, onConfirm, onDismiss, onOpen
   view: ProposalCardView;
   busy: boolean;
   working: boolean;
-  onConfirm: () => void;
+  onConfirm: (place?: SavePlace) => void;
   onDismiss: () => void;
   onOpenNote: (id: string) => void;
 }) {
@@ -41,11 +42,12 @@ export function ProposalCard({ view, busy, working, onConfirm, onDismiss, onOpen
     {view.photos?.length ? <ChatAttachmentList files={view.photos}/> : null}
     {view.note ? <Text style={{ color: t.muted, fontSize: 12 }}>{view.note}</Text> : null}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      <NebulaAction
+      {view.places && !working ? view.places.map(place => <NebulaAction key={place.id} icon={place.icon} variant="primary"
+        label={place.label} disabled={busy} onPress={() => onConfirm(place.id)} />) : <NebulaAction
         icon={view.confirmIcon as React.ComponentProps<typeof Feather>["name"]}
         variant={view.danger ? "danger" : "primary"}
         label={working ? view.workingLabel ?? (move ? "Переношу…" : "Проверяю…") : view.confirmLabel}
-        disabled={busy} onPress={onConfirm} />
+        disabled={busy} onPress={() => onConfirm()} />}
       <NebulaAction icon="x" label="Отмена" size="compact"
         disabled={busy} onPress={onDismiss} />
     </View>
@@ -128,7 +130,7 @@ export function ChatProposalCards({ row, busy, working, onConfirm, onDismiss, on
   row: ChatRow;
   busy: boolean;
   working: boolean;
-  onConfirm: (target:object, selectedIds?:readonly string[]) => void;
+  onConfirm: (target:object, selectedIds?:readonly string[], place?:SavePlace) => void;
   onDismiss: (target:object) => void;
   onUndo: (target:object) => void;
   onOpenNote: (id: string) => void;
@@ -148,7 +150,7 @@ export function ChatProposalCards({ row, busy, working, onConfirm, onDismiss, on
           busy={busy} working={working} onConfirm={ids=>onConfirm(proposal,ids)}
           onDismiss={()=>onDismiss(proposal)}/> :
         <ProposalCard key={handler.kind+(proposal.change?.id??index)} view={handler.present(proposal)}
-          busy={busy} working={working} onConfirm={()=>onConfirm(proposal)}
+          busy={busy} working={working} onConfirm={place=>place ? onConfirm(proposal,undefined,place) : onConfirm(proposal)}
           onDismiss={()=>onDismiss(proposal)} onOpenNote={onOpenNote} />)}
     {rowReceipts(row).map(({handler,receipt},index) =>
       <ReceiptLine key={handler.kind+(receipt.undoRevision??index)} view={handler.presentReceipt(receipt,row)}

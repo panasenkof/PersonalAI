@@ -134,7 +134,7 @@ export async function pickChatAttachmentsWithResults(signal:AbortSignal, onAudio
         const reason=chatAttachmentAdmissionIssue([...existing,...files],file);
         if(reason) { failures.push({name:asset.name.replace(/[\r\n\t]/g,' ').slice(0,90),reason}); continue; }
         files.push(file);
-        if(copy && file.kind==="text") {
+        if(copy) {
           // A missing fingerprint must not block sending extracted text.
           try {
             const md5=copy.md5;

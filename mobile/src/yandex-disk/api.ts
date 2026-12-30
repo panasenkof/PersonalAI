@@ -128,3 +128,46 @@ export async function downloadFromDisk(profile: string, source: DiskItem, target
   if ((source.size !== undefined && target.size !== source.size) ||
       (source.md5 && target.md5?.toLowerCase() !== source.md5)) throw new DiskError("file_changed");
 }
+
+const UPLOAD_MS = 30 * 60_000; // The address Yandex gives for an upload lives this long.
+const NAMES = 20;
+/** Keeps the name readable and valid as one path part. */
+const partName = (name: string, n: number) => {
+  const clean = name.replace(/[\u0000-\u001f/\\:]/g, "_").trim().replace(/^\.+$/, "") || "Файл";
+  const dot = clean.lastIndexOf("."), at = dot > 0 && clean.length - dot <= 12 ? dot : clean.length;
+  // Yandex allows 255 characters in a name.
+  return clean.slice(0, Math.min(at, 230)) + (n > 1 ? " (" + n + ")" : "") + clean.slice(at);
+};
+/** A new file in the app's own folder. Nothing on the Disk is replaced, and
+ * success is reported only when Yandex shows the same size and checksum. */
+export async function saveToDisk(profile: string, file: File, name: string, signal?: AbortSignal): Promise<void> {
+  const size = file.size, md5 = file.md5?.toLowerCase();
+  if (!size || !md5) throw new Error("Файл пуст или недоступен.");
+  let path = "", href: unknown;
+  for (let n = 1; ; n++) {
+    path = "app:/" + partName(name, n);
+    try { href = (await call(profile, "resources/upload", { path, overwrite: "false", fields: "href,method,templated" }, signal))?.href; break; }
+    catch (error) { if (!(error instanceof DiskError) || error.code !== "name_taken" || n >= NAMES) throw error; }
+  }
+  if (typeof href !== "string" || !yandexHost(href)) throw new DiskError("disk_unavailable");
+  const { createUploadTask, FileSystemUploadType }: typeof import("expo-file-system/legacy") = require("expo-file-system/legacy");
+  const task = createUploadTask(href, file.uri, { httpMethod: "PUT", uploadType: FileSystemUploadType.BINARY_CONTENT });
+  let status: number | undefined;
+  try {
+    status = await bounded(UPLOAD_MS, signal, inner => {
+      inner.addEventListener("abort", () => { void task.cancelAsync().catch(() => {}); }, { once: true });
+      return task.uploadAsync().then(result => result?.status);
+    });
+  } catch (error) { if (signal?.aborted) throw error; }
+  if (status !== undefined && status !== 201 && status !== 202) throw failure(status);
+  // 202 means Yandex has the bytes and is still moving them. After a lost
+  // connection the file may be there too. It is never sent again by itself.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await pause(2000);
+    try {
+      const saved = await call(profile, "resources", { path, fields: "size,md5" }, signal);
+      if (saved?.size === size && saved.md5?.toLowerCase() === md5) return;
+    } catch (error) { if (signal?.aborted) throw error; }
+  }
+  throw new DiskError("not_verified");
+}

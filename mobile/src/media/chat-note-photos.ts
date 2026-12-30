@@ -21,6 +21,12 @@ export class ChatNotePhotos {
     this.sources.set(photo.id, {chatId,photo:{...photo},originalUri});
   }
 
+  /** The full camera file behind a photo of the message, if there is one. */
+  original(chatId:string,photo:ChatAttachment) {
+    const item=this.sources.get(photo.id);
+    return item?.chatId===chatId && item.originalUri ? {uri:item.originalUri,name:item.photo.name,mime:item.photo.mime} : undefined;
+  }
+
   pendingBytes(chatId:string) {
     let size = 0;
     for (const item of this.sources.values()) {
@@ -103,7 +109,7 @@ export class ChatNotePhotos {
 }
 
 /** The chat keeps only a handle of the file. It must still be the same file. */
-async function stageDocument(original:PickedOriginal,signal:AbortSignal):Promise<string> {
+export async function stageDocument(original:PickedOriginal,signal:AbortSignal):Promise<string> {
   const {Directory,File,Paths}:typeof import("expo-file-system") = require("expo-file-system");
   const {copyAsync}:typeof import("expo-file-system/legacy") = require("expo-file-system/legacy");
   const directory = new Directory(Paths.cache,"persai-incoming");

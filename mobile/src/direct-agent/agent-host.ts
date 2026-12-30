@@ -13,6 +13,7 @@ import { withUnlockedTransaction } from "../local-memory/transaction";
 import { createCatalogGuard, listAllowedNotes, countAllowedNotes, findAllowedDuplicateCandidates } from "../local-memory/agent-catalog";
 import { SqliteMemoryRepository } from "../local-memory/repository";
 import { inspectCorrection, expireCorrection } from "./note-correction";
+import { previewNoteFile } from "./save-file";
 import { previewExport } from "./knowledge-export";
 import { previewMove } from "./move-proposal";
 import { previewSectionAction } from "./section-actions";
@@ -55,6 +56,7 @@ export type AgentHostInput = {
   requestSavedPhotos?: AgentOptions["requestSavedPhotos"];
   openPhotoForSearch?: AgentOptions["openPhotoForSearch"];
   disk?: AgentOptions["disk"];
+  messageFiles?: Omit<NonNullable<AgentOptions["saveFile"]>,"note">;
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
   trace: NonNullable<AgentOptions["diagnostic"]>;
@@ -138,6 +140,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     },
     previewCorrection: (request,sources)=>catalogRead(tx=>inspectCorrection(new SqliteMemoryRepository(tx),request,sources)),
     previewExport: request=>catalogRead(tx=>previewExport(tx,request)),
+    ...(input.messageFiles ? {saveFile:{...input.messageFiles,note:(id,version,attachmentId)=>catalogRead(tx=>previewNoteFile(tx,{id,version},attachmentId))}} : {}),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");

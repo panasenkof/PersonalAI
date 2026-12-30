@@ -49,7 +49,7 @@ export function exportTool(options:DirectAgentOptions,turn:TurnState,
   const specs:ToolSpec[]=options.previewExport && !options.skipLocalMemory ? [{
     effect:"proposal",
     definition:{name:EXPORT_NOTES,
-      description:"Предложить сохранить записи в один текстовый файл Markdown на телефоне: сводка и тексты выбранных записей. Тексты собирает само приложение, повторять их не нужно. Пользователь видит состав на карточке, подтверждает и выбирает папку. Вложения и закрытые записи в файл не входят. Это не резервная копия.",
+      description:"Предложить сохранить записи в один текстовый файл Markdown на телефон или на Яндекс Диск: сводка и тексты выбранных записей. Тексты собирает само приложение, повторять их не нужно. Пользователь видит состав на карточке, и кнопкой выбирает место. Вложения и закрытые записи в файл не входят. Это не резервная копия.",
       parameters:{type:"object",properties:fields,required:Object.keys(fields),additionalProperties:false}},
     ...limited(()=>Boolean(proposal),"export_already_proposed","Карточка файла уже показана в этом ответе. Другой состав предложи после просьбы пользователя."),
     async execute(args) {

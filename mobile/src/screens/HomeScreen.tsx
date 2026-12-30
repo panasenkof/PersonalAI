@@ -1,3 +1,4 @@
+import { inspectDisk } from "../yandex-disk/account";
 import { MAX_MODEL_CALL_LIMIT, MAX_USER_PROMPT_CHARS } from "../direct-agent/limits";
 import { Hint,SetupSuggestion } from "../setup/Hint";
 import { useBeforeWrite } from "../setup/FirstWrite";
@@ -432,7 +433,13 @@ function NebulaHomeContent() {
         onRetryRequest={active && settings && (item.error || item.photoAction) && canRetryTurn(active, item.id)
           ? () => sendOrStop(item.id) : undefined}
         onPhotoAction={action => action === "import" ? navigation.navigate("MemoryImport", {source:"photo"}) : navigation.navigate("PhotoSearchSettings")}
-        onConfirmProposal={(rowId,target,ids) => { void store.confirmProposal(rowId,settings || undefined,ids,target); }}
+        onConfirmProposal={(rowId,target,ids,place) => {
+          const confirm=()=>store.confirmProposal(rowId,settings || undefined,ids,target,place);
+          if(place!=="disk"){void confirm();return;}
+          // Without a connection the button leads to it. The card stays in the chat.
+          void inspectDisk(profile).then(disk=>disk.connected ? confirm() : navigation.navigate("SettingsDetail",{topic:"disk"}),
+            ()=>setNotice("Не удалось прочитать настройки Яндекс Диска."));
+        }}
         onDismissProposal={(rowId,target) => store.dismissProposal(rowId,target)}
         onUndoProposal={(rowId,target) => { void store.undoProposal(rowId,target); }}
         onOpenHistory={source=>{void store.openSource(source);}}

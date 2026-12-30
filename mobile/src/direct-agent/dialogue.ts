@@ -38,7 +38,7 @@ export function visibleMessageText(row:ChatRow) {
 /** What the app knows about an earlier message. The model gets it as a mark beside the text. */
 export type HistoryMark = "web"|"photo"|"card"|"summary"|"basis_lost"|"changed"|"answer_hidden"|"photo_attached"|"file_attached";
 const CARDS=["memoryProposal","moveProposal","moveReceipt","sectionProposal","sectionReceipt","correctionReceipt","correctionReceipts",
-  "exportReceipt","duplicateMergeReceipt","inboxApproval","inboxTriageReceipt"];
+  "exportReceipt","saveReceipts","duplicateMergeReceipt","inboxApproval","inboxTriageReceipt"];
 const list=<T,>(value:readonly T[]|undefined):readonly T[]=>Array.isArray(value) ? value.filter(Boolean) : [];
 
 /** Notes behind an earlier answer. Old builds kept only the notes shown under it: without a saved
