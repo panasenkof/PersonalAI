@@ -103,7 +103,7 @@ async function requestToken(fields: Record<string, string>): Promise<TokenReply>
 
 export async function finishDiskSignIn(profile: string, rawCode: string): Promise<void> {
   const code = rawCode.replace(/\s/g, "");
-  if (!/^\d{7}$/.test(code)) throw new Error("Код состоит из 7 цифр.");
+  if (!code) throw new Error("Введите код из Яндекса.");
   const account = await load(profile);
   if (!account?.pending || Date.now() - account.pending.startedAt >= CODE_LIFETIME_MS)
     throw new Error("Время на ввод кода вышло. Нажмите «Подключить» ещё раз.");

@@ -19,13 +19,19 @@ test("sign-in opens Yandex, then takes the code and checks that the Disk answers
   const ui = render(<YandexDiskCard profile="guest" />);
   fireEvent.changeText(await ui.findByLabelText("ClientID приложения Яндекса"), id);
   fireEvent.press(ui.getByLabelText("Подключить"));
-  fireEvent.changeText(await ui.findByLabelText("Код из Яндекса"), "1234567");
+  const field = await ui.findByLabelText("Код из Яндекса");
+  expect(field.props.keyboardType ?? "default").toBe("default");
+  expect(field.props.maxLength).toBeUndefined();
+  expect(field.props.autoCapitalize).toBe("none");
+  expect(field.props.autoCorrect).toBe(false);
+  const code = "aB37cD92eF58gH";
+  fireEvent.changeText(field, code);
   expect(Linking.openURL).toHaveBeenCalledWith("https://oauth.yandex.ru/authorize?x");
   await waitFor(() => expect(ui.getByLabelText("Завершить вход").props.accessibilityState.disabled).toBe(false));
   fireEvent.press(ui.getByLabelText("Завершить вход"));
   await ui.findByText("Яндекс Диск подключён");
   expect(ui.getByText(/список файлов читается/)).toBeTruthy();
-  expect(finishDiskSignIn).toHaveBeenCalledWith("guest", "1234567");
+  expect(finishDiskSignIn).toHaveBeenCalledWith("guest", code);
 });
 test("a Disk that refuses files after sign-in is not reported as working", async () => {
   state.mockResolvedValue({ ...off, clientId: id, waitingForCode: true });

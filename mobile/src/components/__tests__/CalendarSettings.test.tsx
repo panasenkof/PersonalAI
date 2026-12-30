@@ -1,5 +1,6 @@
 import React from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import * as SecureStore from "expo-secure-store";
 import { CalendarSettings } from "../CalendarSettings";
 import { calendarAccess, resetCalendarAccess, saveCalendarAccess } from "../../calendar/access";
 
@@ -30,6 +31,37 @@ test("switching access on asks Android and then lists the calendars, all open", 
   await waitFor(() => expect(access().props.disabled).toBeFalsy());
   fireEvent(access(), "valueChange", false);
   await waitFor(() => expect(calendarAccess("guest")).toEqual({ enabled: false, closedCalendarIds: ["2"] }));
+});
+test("closing and reopening one calendar keeps the same list mounted while access is suspended", async () => {
+  mockPhone.granted = true;
+  await saveCalendarAccess("guest", { enabled: true, closedCalendarIds: [] });
+  const view = render(<CalendarSettings />);
+  const work = await view.findByLabelText("Работа");
+  for (const open of [false, true]) {
+    let finish!: () => void;
+    jest.mocked(SecureStore.setItemAsync).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    fireEvent(work, "valueChange", open);
+    expect(calendarAccess("guest").enabled).toBe(false);
+    expect(view.getByLabelText("Работа")).toBe(work);
+    expect(work.props.disabled).toBe(true);
+    expect(view.getByLabelText("Доступ к календарю").props.value).toBe(true);
+    await act(async () => { finish(); });
+    expect(calendarAccess("guest")).toEqual({ enabled: true, closedCalendarIds: open ? [] : ["2"] });
+    expect(view.getByLabelText("Работа")).toBe(work);
+    expect(work.props.value).toBe(open);
+    expect(work.props.disabled).toBeFalsy();
+  }
+});
+test("failed calendar selection closes access and reports the error", async () => {
+  mockPhone.granted = true;
+  await saveCalendarAccess("guest", { enabled: true, closedCalendarIds: [] });
+  const view = render(<CalendarSettings />);
+  jest.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error("full"));
+  fireEvent(await view.findByLabelText("Работа"), "valueChange", false);
+  await view.findByText(/Не удалось сохранить выбор/);
+  expect(calendarAccess("guest").enabled).toBe(false);
+  expect(view.queryByLabelText("Работа")).toBeNull();
+  expect(view.getByLabelText("Доступ к календарю").props.value).toBe(false);
 });
 test("a refusal by Android leaves access off and shows the way to the phone settings", async () => {
   mockPhone.answer = false;
