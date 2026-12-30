@@ -129,14 +129,19 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   };
   // Only the authorized list and search supply handles. Every individual read
   // has the same ACL, version, cancellation and evidence checks as a single note.
-  async function verifiedBatch(chosen:{id:string;version:number}[],start:number,budget:number,
+  async function verifiedBatch(chosen:{id:string;version:number}[],start:number,budget:number|{pageChars:number},
     {window,includeNoteTimes=false}:{window?:{from:string;before:string};includeNoteTimes?:boolean}={}) {
     const entries:Array<Record<string,unknown>>=[];
+    let remaining=typeof budget==="number" ? 0 : budget.pageChars;
     for(const [localIndex,handle] of chosen.entries()){
       const selectedIndex=start+localIndex;
       if(options.signal?.aborted)throw new Error("aborted");
       try {
-        const result=await verifiedNoteRead(handle,0,budget);
+        // Divide the remaining page among unread notes. Short notes leave
+        // their unused share for later ones. Explicit group reads stay fixed.
+        const share=typeof budget==="number" ? budget : Math.floor(remaining/(chosen.length-localIndex));
+        const result=await verifiedNoteRead(handle,0,share);
+        if(typeof budget!=="number")remaining-=result.content.length;
         const evidence=result.evidence;
         const content=result.content, total=result.totalChars;
         const status=result.readCoverage;

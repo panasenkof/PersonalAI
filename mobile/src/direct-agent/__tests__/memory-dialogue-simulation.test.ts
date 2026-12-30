@@ -550,18 +550,24 @@ test("a trip spans several receipts, a repeated charge, a cancellation and an un
   }finally{f.sql.close();}
 });
 
-test("X017: an unrelated partial note informs the model without adding a warning to the answer",async()=>{
+test.each([[120,false],[650,true]] as const)(
+  "X017: an unrelated note (%i items) reports only real gaps to the model, not to the answer",async(items,partial)=>{
   const f=fixture();
   try{
-    for (const body of ["Маяк, покупки на 1350 ₽.","Маяк, программа выставки. "+"Экспонат. ".repeat(120)])
+    for (const body of ["Маяк, покупки на 1350 ₽.","Маяк, программа выставки. "+"Экспонат. ".repeat(items)])
       await saveApprovedNote("dialogue-fixture",{title:"Маяк",body,kind:"note",section:"notes"},f.repo);
     const text="В магазине потрачено 1350 ₽.";
     const {answer}=await f.run("Сколько потрачено в магазине Маяк?",[
       {tool:"list_local_notes",args:{query:"Маяк",readPage:true}},
       {answer:text,inspect:payload=>{
-        expect(payload.messages[0].content).toContain("выборка 1 — 1 из 2");
-        expect(payload.messages[0].content).not.toContain("Экспонат");
-        expect(JSON.parse(payload.messages.at(-1).content).records).toHaveLength(2);
+        const prompt=payload.messages[0].content;
+        if(partial)expect(prompt).toContain("выборка 1 — 1 из 2");
+        else expect(prompt).not.toContain("Неполное чтение записей");
+        expect(prompt).not.toContain("Экспонат");
+        const rows=JSON.parse(payload.messages.at(-1).content).records;
+        expect(rows).toHaveLength(2);
+        expect(rows).toContainEqual(expect.objectContaining({content:expect.stringContaining("Экспонат"),
+          status:partial?"partial_saved_note":"complete_saved_note_text"}));
       }},
     ],[],{
       list:(...args)=>listAllowedNotes(f.sql as never,...args),
