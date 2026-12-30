@@ -104,7 +104,9 @@
         "monochromeImage": "./assets/monochrome-icon.png"
       },
       "permissions": [
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_CALENDAR",
+        "android.permission.WRITE_CALENDAR"
       ]
     },
     "description": "Ваш помощник для диалогов, документов и личной базы знаний",

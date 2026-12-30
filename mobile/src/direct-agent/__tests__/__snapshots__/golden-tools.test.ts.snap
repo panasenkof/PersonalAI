@@ -679,6 +679,36 @@ exports[`ARCH-0: complete registry definitions in both configurations 1`] = `
         }
       },
       {
+        "name": "list_calendar_events",
+        "description": "Прочитать события календаря телефона за период, только чтение. Время в ответе местное. У события на весь день (allDay) start и end — первый и последний день. busy=false — время остаётся свободным, repeats — событие из серии, hasGuests — есть другие участники, reminders — напоминания в минутах до начала, notesCut — описание показано не целиком. Если поля нет, этого у события нет. more=true — это не все события периода.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "description": "Начало периода, местное время телефона YYYY-MM-DDTHH:mm. Для целого дня — его 00:00."
+            },
+            "before": {
+              "type": "string",
+              "description": "Конец периода в том же виде, сам он не входит. Для целого дня — 00:00 следующего. До 366 дней от from."
+            },
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "cursor из прошлой страницы этого же периода, для первой — null."
+            }
+          },
+          "required": [
+            "from",
+            "before",
+            "cursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "propose_move_local_note",
         "description": "9T2: ТОЛЬКО предпросмотр переноса ОДНОЙ найденной активной заметки между двумя существующими стандартными разделами. Сначала search_local_notes/list_local_notes, возьми точный ID и record version. Пользователь отдельно подтверждает карточку. Не создавать копию заметки, не выполнять запись/merge, не трогать Документы и закрытые разделы.",
         "parameters": {

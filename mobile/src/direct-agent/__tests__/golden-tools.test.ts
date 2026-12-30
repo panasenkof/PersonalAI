@@ -29,7 +29,7 @@ const full = (): DirectAgentOptions => ({
   read: jest.fn(), searchSources: jest.fn(), listSources: jest.fn(),
   readSource: jest.fn(), list: jest.fn(), count: jest.fn(),
   searchPhotos: jest.fn(),
-  previewExport: jest.fn(), previewMove: jest.fn(), previewSectionAction: jest.fn(),
+  previewExport: jest.fn(), calendar: { list: jest.fn() }, previewMove: jest.fn(), previewSectionAction: jest.fn(),
   contextClassificationEnabled: true, localPhotoCount: 1, requestPhotoAccess: jest.fn(),
 });
 const modes: Array<{ name: string; options: () => DirectAgentOptions }> = [
@@ -63,6 +63,7 @@ test("ARCH-0: complete tool names and their order are readable without a snapsho
     "list_local_notes",
     "count_local_notes",
     "propose_export_notes",
+    "list_calendar_events",
     "propose_move_local_note",
     "propose_create_memory_section",
     "propose_delete_memory_section",

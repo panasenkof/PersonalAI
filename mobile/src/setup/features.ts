@@ -1,6 +1,7 @@
 import type {NativeStackNavigationProp} from "@react-navigation/native-stack";
 import type {RootStackParams} from "../navigation";
 import type {Icon} from "./Surface";
+import {calendarSupported} from "../calendar/access";
 
 export type SetupNav=NativeStackNavigationProp<RootStackParams>;
 /** Only these destinations can be requested by chat. Route arguments are
@@ -19,9 +20,10 @@ export const features={
   offline:feature("Для работы офлайн","Работать без интернета","download",n=>n.push("SettingsDetail",{topic:"offline"})),
   telegram:feature("Telegram","Работать с Telegram","send",n=>n.push("TelegramSettings")),
   disk:feature("Яндекс Диск","Работать с файлами на Диске","hard-drive",n=>n.push("SettingsDetail",{topic:"disk"})),
+  calendar:feature("Календарь телефона","Работать с календарём","calendar",n=>n.push("SettingsDetail",{topic:"calendar"})),
 };
 export type Feature=keyof typeof features;
-export const featureIds=Object.keys(features) as Feature[];
+export const featureIds=(Object.keys(features) as Feature[]).filter(id=>id!=="calendar" || calendarSupported());
 export const options:Feature[]=["voice","photos","files","web","telegram","disk"];
 export type SetupPage="welcome"|"overview"|"connect"|"services"|"memory"|"options"|"examples"|"help"|"privacy"|"about"|"local";
 export const pageTitles:Record<SetupPage,string>={

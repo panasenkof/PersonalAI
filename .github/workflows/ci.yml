@@ -88,6 +88,9 @@ jobs:
       - name: Unit tests
         # github-actions: failing assertions appear as annotations on the PR.
         run: npx jest --ci --maxWorkers=2 --reporters=default --reporters=github-actions
+      - name: Calendar dates in other time zones
+        # Jest cannot change the zone of a running process.
+        run: for zone in America/Los_Angeles Europe/Moscow Pacific/Auckland; do TZ=$zone npx jest --ci src/calendar || exit 1; done
       - name: Android release configuration tests
         run: node --test scripts/prepare-android-release.test.cjs scripts/apk-signing-certificate.test.cjs scripts/android-release-policy.test.cjs scripts/verify-main-ci.test.cjs scripts/prepare-browser-ci.test.cjs scripts/telegram-shared-app-config.test.cjs
       - name: Expo dependency compatibility

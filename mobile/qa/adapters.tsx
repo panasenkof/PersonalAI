@@ -88,6 +88,12 @@ export const getSharedPayloads = () => (window as any).__incoming || [];
 export const clearSharedPayloads = () => { (window as any).__incoming=[]; };
 export const getResolvedSharedPayloadsAsync = async () => [];
 export const useVideoPlayer = () => null;
+
+// expo-calendar: the settings screen only, no provider behaviour is claimed.
+let calendarGranted = false;
+export const getCalendarPermissions = async () => ({ granted: calendarGranted });
+export const requestCalendarPermissions = async () => { calendarGranted = true; return { granted: true }; };
+export const getCalendars = async () => [{ id: "1", title: "Личный" }, { id: "2", title: "Работа" }].map(c => ({ ...c, source: { name: "me@example.com" }, allowsModifications: true }));
 export const VideoView = () => null;
 export const shareAsync = async () => { throw new Error('Native sharing requires an actual phone.'); };
 

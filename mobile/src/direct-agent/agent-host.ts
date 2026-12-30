@@ -16,6 +16,7 @@ import { inspectCorrection, expireCorrection } from "./note-correction";
 import { previewNoteFile } from "./save-file";
 import { previewExport } from "./knowledge-export";
 import { previewMove } from "./move-proposal";
+import { readCalendarPage } from "../calendar/phone-calendar";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
 import type { ChatAttachment } from "./chat-attachments";
@@ -48,6 +49,8 @@ export type AgentHostInput = {
   transferAvailable: NonNullable<AgentOptions["transferAvailable"]>;
   history: AgentOptions["history"];
   previousSources: string[];
+  /** Access and the system permission were confirmed for this turn. */
+  calendarReady?: boolean;
   taskState: NonNullable<AgentOptions["taskState"]>;
   localPhotos: ChatAttachment[];
   draftPhotos: (draftId:string) => ChatAttachment[];
@@ -141,6 +144,9 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     previewCorrection: (request,sources)=>catalogRead(tx=>inspectCorrection(new SqliteMemoryRepository(tx),request,sources)),
     previewExport: request=>catalogRead(tx=>previewExport(tx,request)),
     ...(input.messageFiles ? {saveFile:{...input.messageFiles,note:(id,version,attachmentId)=>catalogRead(tx=>previewNoteFile(tx,{id,version},attachmentId))}} : {}),
+    ...(input.calendarReady ? {calendar:{
+      list:(period,offset,limit)=>checkedRead(()=>readCalendarPage(profile,period,offset,limit)),
+    }} : {}),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");

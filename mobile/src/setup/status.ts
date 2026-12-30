@@ -15,6 +15,8 @@ import {inspectTelegramBot} from "../telegram/bot-settings";
 import {inspectDisk} from "../yandex-disk/account";
 import {tdlibAvailable,tdlibAccountState} from "../telegram/account";
 import {localMemorySessionUnlocked} from "../local-memory/storage";
+import {calendarSupported,loadCalendarAccess} from "../calendar/access";
+import {calendarPermission} from "../calendar/phone-calendar";
 import {featureIds,features,type Feature} from "./features";
 
 type Kind="unknown"|"checking"|"readError"|"unavailable"|"off"|"needsPrerequisite"|"inProgress"|"partial"|"savedUnverified"|"verified"|"failed";
@@ -63,6 +65,11 @@ export function photoState(){
   return index.running?status("inProgress","Готовлю фото, осталось "+index.left):status("partial","Работает на телефоне");
 }
 
+async function calendarState(profile:string){
+  if(!calendarSupported())return status("unavailable","Недоступно на этом устройстве");
+  if(!(await loadCalendarAccess(profile)).enabled)return status("off","Доступ выключен");
+  return await calendarPermission()?status("verified","Помощник читает события"):status("needsPrerequisite","Нужно разрешение Android");
+}
 async function safe<T>(work:()=>Promise<T>){try{return await work();}catch{return undefined;}}
 export async function readSetup(profile:string){
   return resolveSetup(profile);
@@ -77,10 +84,10 @@ export async function setupReport(profile:string,settings:import("../direct-agen
 }
 async function resolveSetup(profile:string,chat?:import("../direct-agent/settings").DirectAgentSettings){
   if(!localMemorySessionUnlocked())throw new Error("locked");
-  const [saved,limit,mic,consent,bot,media,disk]=await Promise.all([
+  const [saved,limit,mic,consent,bot,media,calendar,disk]=await Promise.all([
     chat?{activeId:"active",connections:[{...chat,id:"active",name:""}]}:safe(()=>loadDirectConnections(profile)),
     chat?undefined:safe(()=>loadModelCallLimit(profile)),safe(readMic),
-    safe(hasOnlineSpeechConsent),chat?undefined:safe(()=>inspectTelegramBot(profile)),safe(()=>loadMediaPreferences(profile)),
+    safe(hasOnlineSpeechConsent),chat?undefined:safe(()=>inspectTelegramBot(profile)),safe(()=>loadMediaPreferences(profile)),safe(()=>calendarState(profile)),
     safe(()=>inspectDisk(profile))]);
   const active=saved?.connections.find(c=>c.id===saved.activeId && configured(c));
   const terms=active && !chat?await safe(()=>termsAccess(profile,active)):false;
@@ -112,6 +119,7 @@ async function resolveSetup(profile:string,chat?:import("../direct-agent/setting
     telegram:status(bot?.paired?"partial":tdlibAvailable()?"unknown":"unavailable",account+" · "+channel),
     disk:!disk?unreadable:disk.connected?status("savedUnverified","Подключён"):
       status("needsPrerequisite",disk.signInAgain?"Войдите снова":"Не подключён"),
+    calendar:calendar??unreadable,
     backup:status("unknown","Сохранение не подтверждено")
   };
   if(!localMemorySessionUnlocked())throw new Error("locked");
