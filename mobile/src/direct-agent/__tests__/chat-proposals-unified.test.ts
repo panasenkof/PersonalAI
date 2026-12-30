@@ -3,6 +3,7 @@ import { parseConversation, type ChatRow, type ConversationRepository, type Save
 import { confirmMove, undoMove, type ChatMoveProposal, type ChatMoveReceipt } from "../move-proposal";
 import { confirmSectionAction, type ChatSectionProposal, type ChatSectionReceipt } from "../section-actions";
 import { saveExport, type ExportProposal } from "../knowledge-export";
+import { applyCalendarChange, undoCalendarChange, type CalendarProposal, type CalendarReceipt } from "../calendar-change";
 import { testModel } from "../../test-support/connection";
 import { waitForApplicationSession } from "../../local-memory/storage";
 
@@ -22,6 +23,7 @@ jest.mock("../section-actions", () => ({
 jest.mock("../knowledge-export", () => ({...jest.requireActual("../knowledge-export"), saveExport: jest.fn()}));
 const mockSave = jest.fn();
 jest.mock("../save-file", () => ({...jest.requireActual("../save-file"), confirmSaveFile: (...a: unknown[]) => mockSave(...a)}));
+jest.mock("../calendar-change", () => ({...jest.requireActual("../calendar-change"), applyCalendarChange: jest.fn(), undoCalendarChange: jest.fn()}));
 jest.mock("../memory", () => ({
   searchApprovedNotes: jest.fn(async () => []), saveApprovedNote: jest.fn(),
   proposableMemorySections: jest.fn(async () => []),
@@ -236,5 +238,38 @@ test("two file cards of one answer are saved separately, each to the chosen plac
   expect(find(store, id)?.saveProposals).toBeUndefined();
   await store.checkpoint();
   expect(parseConversation(JSON.stringify(records.get("c1")))?.rows.find(r => r.id === id)?.saveReceipts).toEqual([{ name: "б.pdf", place: "disk" }]);
+  store.dispose();
+});
+
+test("calendar cards of one answer are decided one by one; a double tap writes once and a refusal keeps the card", async () => {
+  const { repo, records } = fixture();
+  const card = (title: string): CalendarProposal => ({ calendar: { id: "1", name: "Личный", account: "", writable: true, primary: true }, overlaps: [],
+    fields: { title, start: 0, end: 3_600_000, allDay: false, location: "", notes: "", reminders: [] } });
+  const [first, second] = [card("Первое"), card("Второе")];
+  const receipt = (p: CalendarProposal): CalendarReceipt => ({ state: "verified", event: { ...p.fields, id: "7", calendarId: "1", busy: true, repeats: false, hasGuests: false } });
+  const store = new DirectChatStore("guest", repo, jest.fn().mockResolvedValue({ text: "Проверьте", requests: 1, sources: [], calendarProposals: [first, second] }));
+  await store.initialize();
+  store.setQuestion("Запиши оба");
+  await store.send({ ...testModel, apiKey: "k", webSearchKey: "" });
+  const id = store.getSnapshot().conversations[0].rows.at(-1)!.id;
+  const row = () => find(store, id)!;
+  let live = false, finish = (_: CalendarReceipt) => {};
+  (applyCalendarChange as jest.Mock).mockImplementationOnce((_p, _card, active) => { live = active(); return new Promise(resolve => { finish = resolve; }); });
+  const tap = store.confirmProposal(id, undefined, undefined, first);
+  await store.confirmProposal(id, undefined, undefined, first);
+  finish(receipt(first)); await tap;
+  expect([live, (applyCalendarChange as jest.Mock).mock.calls.length]).toEqual([true, 1]);
+  expect(row()).toMatchObject({ calendarProposals: [second], calendarReceipts: [receipt(first)] });
+  (applyCalendarChange as jest.Mock).mockRejectedValueOnce(new Error("Доступ к этому календарю закрыт. Ничего не изменено."));
+  await store.confirmProposal(id, undefined, undefined, second);
+  expect(store.getSnapshot().error).toBe("Доступ к этому календарю закрыт. Ничего не изменено.");
+  expect(row().calendarProposals).toEqual([second]);
+  store.dismissProposal(id, second);
+  expect(row().calendarProposals).toBeUndefined();
+  const saved = row().calendarReceipts![0];
+  (undoCalendarChange as jest.Mock).mockResolvedValueOnce({ ...saved, undone: true });
+  await store.undoProposal(id, saved);
+  await store.checkpoint();
+  expect(parseConversation(JSON.stringify(records.get("c1")))!.rows.find(r => r.id === id)!.calendarReceipts).toEqual([{ ...receipt(first), undone: true }]);
   store.dispose();
 });

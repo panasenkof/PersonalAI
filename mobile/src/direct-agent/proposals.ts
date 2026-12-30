@@ -5,6 +5,7 @@
  * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
 import {applyCorrection,withoutCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
+import {applyCalendarChange,calendarName,reminderText,repeatText,undoCalendarChange,whenText,withoutCalendarCard,type CalendarProposal,type CalendarReceipt} from "./calendar-change";
 import type { DiagnosticTrace } from "./diagnostics";
 import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import { confirmSaveFile, type SaveFileProposal, type SaveFileReceipt } from "./save-file";
@@ -20,7 +21,7 @@ import { confirmDuplicateMerge, undoDuplicateMerge, type DuplicateMergeReceipt }
 import { profileText } from "../local-memory/profile-texts";
 import type { VerifiedDuplicateMergeRequest } from "./duplicate-merge-gate";
 
-export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note" | "export_notes" | "save_file";
+export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_notes" | "correct_note" | "export_notes" | "calendar" | "save_file";
 export type ProposalCardView = {
   heading: string;
   lines: string[];
@@ -350,11 +351,44 @@ function withoutSaved(row:ChatRow,proposal?:SaveFileProposal):ChatRow {
   const {saveProposals,...rest}=row,left=saveProposals?.filter(p=>p!==proposal) ?? [];
   return left.length ? {...rest,saveProposals:left} : rest;
 }
+const calendarHandler:ProposalHandler<CalendarProposal,CalendarReceipt>={
+  kind:"calendar",
+  fromRow:row=>row.role==="assistant"?row.calendarProposals:undefined,
+  receiptFromRow:row=>row.role==="assistant"?row.calendarReceipts:undefined,
+  present:({fields:f,calendar,overlaps})=>({
+    heading:"Добавить в календарь?",
+    lines:[f.title,whenText(f),...(f.start<Date.now() && !f.rule?["Дата уже прошла"]:[]),...(f.rule?["Повтор — "+repeatText(f.rule)]:[]),
+      f.reminders.length?"Напоминание — "+f.reminders.map(reminderText).join(", "):"Без напоминания",
+      ...(f.location?["Место — "+f.location]:[]),...(f.notes?["Описание — "+f.notes]:[]),"Календарь — "+calendarName(calendar),
+      ...overlaps.map(o=>"В это время уже есть «"+o.title+"», "+(o.start.length>10?o.start.slice(11)+"–"+o.end.slice(11):"весь день"))],
+    confirmLabel:"Добавить",workingLabel:"Добавляю…",confirmIcon:"calendar",danger:false,
+  }),
+  presentReceipt:r=>r.state==="unknown"
+    ? {text:"Не удалось проверить, добавлено ли событие\n«"+r.title+"». Откройте календарь телефона.",undoable:false,undone:false}
+    : {text:(r.undone?"Событие удалено из календаря":r.state==="verified"?"Добавлено в календарь":"Событие добавлено, но календарь сохранил не всё, как на карточке")+
+        "\n«"+r.event.title+"»\n"+whenText(r.event)+(r.state==="differs" && !r.undone?"\n"+(r.event.reminders.length?"Напоминание — "+r.event.reminders.map(reminderText).join(", "):"Без напоминания"):""),
+      undoable:!r.undone,undone:Boolean(r.undone)},
+  confirm:(profile,p,_selected,active)=>applyCalendarChange(profile,p,active),
+  undo:undoCalendarChange,
+  confirmNotice:r=>r.state==="verified"?"Добавлено в календарь. Доступна отмена.":r.state==="differs"?"Событие добавлено. Проверьте его в календаре."
+    :"Не удалось проверить, добавлено ли событие. Откройте календарь телефона.",
+  dismissNotice:"Событие не добавлено.",
+  confirmErrorSuffix:"",
+  undoNotice:()=>"Событие удалено из календаря.",
+  undoErrorSuffix:"",
+  withReceipt:(row,receipt,replaced)=>{
+    const receipts=row.calendarReceipts??[];
+    return replaced && "fields" in replaced
+      ? {...withoutCalendarCard(row,replaced),calendarReceipts:[...receipts,receipt]}
+      : {...row,calendarReceipts:receipts.map(r=>r===replaced?receipt:r)};
+  },
+  withoutProposal:withoutCalendarCard,
+};
 
 // Registry order is presentation order only. A live proposal/receipt object
 // is the identity of the rendered button. It is never accepted from the model.
 export const proposalHandlers: ProposalHandler<any, any>[] = [
-  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler, exportHandler, saveFileHandler,
+  sectionHandler, inboxTriageHandler, duplicateMergeHandler, moveNoteHandler, correctNoteHandler, exportHandler, calendarHandler, saveFileHandler,
 ];
 
 const listed=(value:any):any[]=>Array.isArray(value)?value:value?[value]:[];

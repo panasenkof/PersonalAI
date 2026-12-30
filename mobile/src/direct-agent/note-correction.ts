@@ -123,7 +123,7 @@ export async function inspectCorrection(repo:SqliteMemoryRepository,request:Corr
     ...(count?{attach}:{})});
 }
 
-const EXPIRED="\n\nПредпросмотр правки истёк. Чтобы продолжить, запросите его заново.";
+export const EXPIRED_PREVIEW="\n\nПредпросмотр правки истёк. Чтобы продолжить, запросите его заново.";
 
 /** Removes one preview, or all of them when none is named. */
 export function withoutCorrection(row:ChatRow,proposal?:CorrectionProposal):ChatRow{
@@ -134,7 +134,7 @@ export function withoutCorrection(row:ChatRow,proposal?:CorrectionProposal):Chat
 export function expireCorrection(row:ChatRow,proposal?:CorrectionProposal):ChatRow{
   if(!row.correctionProposals?.length || (proposal && !row.correctionProposals.includes(proposal)))return row;
   const rest=withoutCorrection(row,proposal);
-  return rest.text.endsWith(EXPIRED)?rest:{...rest,text:rest.text+EXPIRED};
+  return rest.text.endsWith(EXPIRED_PREVIEW)?rest:{...rest,text:rest.text+EXPIRED_PREVIEW};
 }
 /** The owner has just changed these notes through the other cards of the same
  * answer. That alone does not make the remaining cards obsolete. */

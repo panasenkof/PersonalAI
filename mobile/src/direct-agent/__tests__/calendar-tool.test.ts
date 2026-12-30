@@ -2,6 +2,7 @@ import { createToolCatalog } from "../tool-catalog";
 import { EVENT_PAGE, NOTES_CHARS } from "../tools/calendar-tool";
 import { diagnosticMemoryOperation, diagnosticToolArguments, diagnosticToolResultContent } from "../tool-diagnostics";
 import type { DirectAgentOptions } from "../engine";
+import type { CalendarProposal, CalendarRequest } from "../calendar-change";
 import type { CalendarPage, PhoneEvent } from "../../calendar/phone-calendar";
 
 const at = (wall: string) => new Date(wall + ":00").getTime();
@@ -13,13 +14,17 @@ function harness(events: PhoneEvent[], more: Partial<DirectAgentOptions> = {}) {
   const phone = { events, fingerprint: "1" };
   const list = jest.fn(async (_period: unknown, offset: number, limit: number): Promise<CalendarPage> =>
     ({ calendars, events: phone.events.slice(offset, offset + limit), total: phone.events.length, fingerprint: phone.fingerprint }));
+  const preview = jest.fn(async ({ calendarId, fields }: CalendarRequest): Promise<CalendarProposal | { rejected: "choose_calendar"; calendars: typeof calendars }> =>
+    more.prompt === "choose" && !calendarId ? { rejected: "choose_calendar", calendars } : { calendar: calendars[0], fields, overlaps: [] });
   const states: unknown[] = [], logs: unknown[] = [];
   const options: DirectAgentOptions = { settings: { provider: "openai-compatible", model: "m", baseUrl: "https://model.example/v1", apiKey: "k", webSearchKey: "" },
-    prompt: "Что у меня завтра?", history: [], lookup: jest.fn().mockResolvedValue([]), propose: jest.fn(), calendar: { list },
+    prompt: "Что у меня завтра?", history: [], lookup: jest.fn().mockResolvedValue([]), propose: jest.fn(), calendar: { list, preview },
     onTaskState: s => states.push(s), diagnostic: (...entry) => { logs.push(entry); }, ...more };
   const catalog = createToolCatalog(options, []);
   const day = { from: "2027-01-08T00:00", before: "2027-01-09T00:00", cursor: null as string | null };
-  return { catalog, list, phone, states, logs, day, read: (args: object = {}) => catalog.run("list_calendar_events", { ...day, ...args }) as Promise<any> };
+  const create = (args: object = {}) => catalog.run("propose_calendar_change", { action: "create", calendar: null, title: "Стоматолог", start: "2027-01-08T15:00",
+    end: null, allDay: false, location: null, notes: null, reminders: null, repeat: null, ...args }) as Promise<any>;
+  return { catalog, preview, create, list, phone, states, logs, day, read: (args: object = {}) => catalog.run("list_calendar_events", { ...day, ...args }) as Promise<any> };
 }
 
 test("the tool exists only with an open calendar and ordinary memory", () => {
@@ -62,7 +67,7 @@ test("bad periods do not reach the phone; a refusal carries its reason", async (
   expect(await h.read({ cursor: 5 })).toMatchObject({ reason: "invalid_arguments" });
   expect(h.list).not.toHaveBeenCalled();
   expect(await h.read({ before: "2028-01-09T00:00" })).toMatchObject({ outcome: "empty" });
-  const refused = harness([], { calendar: { list: async () => ({ rejected: "no_permission" }) } });
+  const refused = harness([], { calendar: { list: async () => ({ rejected: "no_permission" }), preview: jest.fn() } });
   expect(await refused.read()).toMatchObject({ error: "calendar_not_read", reason: "no_permission", hint: expect.any(String) });
 });
 test("event text stays out of the task state and of the diagnostic log", async () => {
@@ -73,4 +78,46 @@ test("event text stays out of the task state and of the diagnostic log", async (
   expect(diagnosticToolResultContent("list_calendar_events", result)).toBeUndefined();
   expect(diagnosticMemoryOperation("list_calendar_events", h.day, result)).toEqual({ count: 1, more: false });
   expect(diagnosticMemoryOperation("list_calendar_events", h.day, { error: "calendar_not_read", reason: "no_permission" })).toEqual({ reason: "no_permission" });
+});
+
+test("a proposal becomes stored fields: default length, whole days, reminders, series", async () => {
+  const h = harness([]);
+  const fields = () => h.preview.mock.calls.at(-1)![0].fields;
+  expect(await h.create({ title: "  Стоматолог\n ", reminders: [60, 0, 60] })).toMatchObject({ status: "awaiting_user_confirmation", saved: false,
+    calendar: "Основной календарь", start: "2027-01-08T15:00", end: "2027-01-08T16:00", outcome: "pending_confirmation" });
+  expect(fields()).toEqual({ title: "Стоматолог", start: at("2027-01-08T15:00"), end: at("2027-01-08T16:00"), allDay: false, location: "", notes: "", reminders: [0, 60] });
+  await h.create({ allDay: true, start: "2027-01-08", end: "2027-01-10" });
+  expect(fields()).toMatchObject({ start: Date.UTC(2027, 0, 8), end: Date.UTC(2027, 0, 11), allDay: true });
+  await h.create({ repeat: { every: "week", interval: 1, until: "2027-03-01", count: null } });
+  expect(fields().rule).toEqual({ every: "week", interval: 1, until: "2027-03-01" });
+  // A whole-day series without an end gets a last day, and the model is told.
+  expect(await h.create({ allDay: true, start: "2027-01-08", repeat: { every: "year", interval: 1, until: null, count: null } })).toMatchObject({ repeat: { until: "2037-12-31" } });
+  expect(h.catalog.finish().calendarProposals).toHaveLength(4);
+});
+test("impossible values make no card and say why", async () => {
+  const h = harness([]);
+  const repeat = { every: "week", interval: 1, until: null, count: null };
+  for (const [reason, cases] of Object.entries({
+    invalid_time: [{ start: "2027-02-30T10:00" }, { end: "2027-01-08T15:00" }, { end: "2027-01-07T15:00" }, { allDay: true }, { start: "2027-01-08" },
+      { repeat: { ...repeat, until: "2027-01-07" } }],
+    too_long: [{ title: "я".repeat(201) }, { location: "я".repeat(301) }, { notes: "я".repeat(2001) }, { reminders: [0, 1, 2, 3, 4, 5] }, { reminders: [40321] }, { reminders: [-5] }],
+    invalid_arguments: [{ title: " " }, { action: "delete" }, { extra: 1 }, { reminders: ["час"] }, { repeat: { ...repeat, until: "2027-02-01", count: 3 } }, { repeat: { ...repeat, interval: 0 } }],
+    unknown_calendar: [{ calendar: "K9" }, { calendar: "11" }] }))
+    for (const args of cases) expect(await h.create(args)).toMatchObject({ error: "calendar_change_not_prepared", reason, hint: expect.any(String) });
+  expect(h.preview).not.toHaveBeenCalled();
+  expect(h.catalog.finish().calendarProposals).toBeUndefined();
+});
+test("the owner's calendars are offered when none can be chosen, and the answer is accepted by reference", async () => {
+  const h = harness([], { prompt: "choose" });
+  expect(await h.create()).toMatchObject({ reason: "choose_calendar", calendars: [{ ref: "K1" }, { ref: "K2", name: "Семья" }] });
+  expect(await h.create({ calendar: "K2" })).toMatchObject({ status: "awaiting_user_confirmation" });
+  expect(h.preview.mock.calls[1][0].calendarId).toBe("22");
+});
+test("five cards in one answer, and none of their text in the log or the task state", async () => {
+  const h = harness([]);
+  for (let i = 0; i < 5; i++) await h.create({ title: "ТАЙНА " + i });
+  expect(await h.create()).toMatchObject({ error: "calendar_limit" });
+  expect(JSON.stringify([h.states, h.logs])).not.toContain("ТАЙНА");
+  expect(diagnosticToolArguments("propose_calendar_change", { title: "ТАЙНА" })).toBeUndefined();
+  expect(diagnosticToolResultContent("propose_calendar_change", { title: "ТАЙНА" })).toBeUndefined();
 });

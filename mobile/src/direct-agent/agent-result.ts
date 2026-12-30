@@ -31,6 +31,7 @@ export function assistantRowFromResult(
       ...(result.memory?.length ? { memory: result.memory } : {}),
       ...(result.photoAction ? { photoAction: result.photoAction } : {}),
       ...(result.correctionProposals?.length ? {correctionProposals:result.correctionProposals} : {}),
+      ...(result.calendarProposals?.length ? {calendarProposals:result.calendarProposals} : {}),
       ...(result.exportProposal ? { exportProposal: result.exportProposal } : {}),
       ...(result.saveProposals?.length ? { saveProposals: result.saveProposals } : {}),
       ...(result.moveProposal ? { moveProposal: result.moveProposal } : {}),

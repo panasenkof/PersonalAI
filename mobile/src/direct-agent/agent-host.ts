@@ -16,6 +16,7 @@ import { inspectCorrection, expireCorrection } from "./note-correction";
 import { previewNoteFile } from "./save-file";
 import { previewExport } from "./knowledge-export";
 import { previewMove } from "./move-proposal";
+import { expireCalendarCards, previewCalendarChange } from "./calendar-change";
 import { readCalendarPage } from "../calendar/phone-calendar";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
@@ -146,6 +147,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     ...(input.messageFiles ? {saveFile:{...input.messageFiles,note:(id,version,attachmentId)=>catalogRead(tx=>previewNoteFile(tx,{id,version},attachmentId))}} : {}),
     ...(input.calendarReady ? {calendar:{
       list:(period,offset,limit)=>checkedRead(()=>readCalendarPage(profile,period,offset,limit)),
+      preview:request=>checkedRead(()=>previewCalendarChange(profile,request)),
     }} : {}),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
@@ -460,7 +462,7 @@ export const newConversation = (): LiveConversation => {
 };
 export const saved = ({ busy, accepting, progress, progressSince, streamText, savingDraft, draftError, movingRowId, deleting, turnPhotos, setup, webSent, ...conversation }: LiveConversation): SavedConversation =>
   ({ ...conversation, interrupted: busy && !accepting,
-    rows:conversation.rows.map(row=>expireCorrection(row)) });
+    rows:conversation.rows.map(row=>expireCalendarCards(expireCorrection(row))) });
 
 
 /** Preserve the 60ms streaming throttle and Stop's final partial text.
