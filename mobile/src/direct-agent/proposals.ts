@@ -5,7 +5,7 @@
  * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
 import {applyCorrection,withoutCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
-import {applyCalendarChange,calendarName,reminderText,repeatText,undoCalendarChange,whenText,withoutCalendarCard,type CalendarProposal,type CalendarReceipt} from "./calendar-change";
+import {applyCalendarChange,calendarName,changeLines,reminderText,repeatText,titleText,undoCalendarChange,whenText,withoutCalendarCard,type CalendarProposal,type CalendarReceipt} from "./calendar-change";
 import type { DiagnosticTrace } from "./diagnostics";
 import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import { confirmSaveFile, type SaveFileProposal, type SaveFileReceipt } from "./save-file";
@@ -36,7 +36,7 @@ export type ProposalCardView = {
   /** One button for each place instead of the single confirmation. */
   places?: typeof SAVE_PLACES;
 };
-export type ReceiptView = { text: string; undoable: boolean; undone: boolean };
+export type ReceiptView = { text: string; undoable: boolean; undone: boolean; undoLabel?: string };
 
 export interface ProposalHandler<P, R> {
   kind: ProposalKind;
@@ -355,26 +355,43 @@ const calendarHandler:ProposalHandler<CalendarProposal,CalendarReceipt>={
   kind:"calendar",
   fromRow:row=>row.role==="assistant"?row.calendarProposals:undefined,
   receiptFromRow:row=>row.role==="assistant"?row.calendarReceipts:undefined,
-  present:({fields:f,calendar,overlaps})=>({
-    heading:"Добавить в календарь?",
-    lines:[f.title,whenText(f),...(f.start<Date.now() && !f.rule?["Дата уже прошла"]:[]),...(f.rule?["Повтор — "+repeatText(f.rule)]:[]),
-      f.reminders.length?"Напоминание — "+f.reminders.map(reminderText).join(", "):"Без напоминания",
-      ...(f.location?["Место — "+f.location]:[]),...(f.notes?["Описание — "+f.notes]:[]),"Календарь — "+calendarName(calendar),
-      ...overlaps.map(o=>"В это время уже есть «"+o.title+"», "+(o.start.length>10?o.start.slice(11)+"–"+o.end.slice(11):"весь день"))],
-    confirmLabel:"Добавить",workingLabel:"Добавляю…",confirmIcon:"calendar",danger:false,
-  }),
-  presentReceipt:r=>r.state==="unknown"
-    ? {text:"Не удалось проверить, добавлено ли событие\n«"+r.title+"». Откройте календарь телефона.",undoable:false,undone:false}
-    : {text:(r.undone?"Событие удалено из календаря":r.state==="verified"?"Добавлено в календарь":"Событие добавлено, но календарь сохранил не всё, как на карточке")+
-        "\n«"+r.event.title+"»\n"+whenText(r.event)+(r.state==="differs" && !r.undone?"\n"+(r.event.reminders.length?"Напоминание — "+r.event.reminders.map(reminderText).join(", "):"Без напоминания"):""),
-      undoable:!r.undone,undone:Boolean(r.undone)},
+  present:({action,fields:f,event,calendar,overlaps})=>{
+    const past=f.start<Date.now() && !f.rule?["Дата уже прошла"]:[], where="Календарь — "+calendarName(calendar);
+    const reminder=f.reminders.length?"Напоминание — "+f.reminders.map(reminderText).join(", "):"Без напоминания";
+    const busy=overlaps.map(o=>"В это время уже есть «"+o.title+"», "+(o.start.length>10?o.start.slice(11)+"–"+o.end.slice(11):"весь день"));
+    if(action==="open")return {heading:"Изменить в приложении календаря",lines:[titleText(f),whenText(f),
+      event!.hasGuests?"В событии есть другие участники. PersAI такие события не меняет.":"Это событие из серии. PersAI может удалить одно занятие, остальное меняется в календаре."],
+      confirmLabel:"Открыть в календаре",workingLabel:"Открываю…",confirmIcon:"external-link",danger:false};
+    if(action==="delete")return {heading:event!.repeats?"Удалить одно занятие?":"Удалить из календаря?",lines:[titleText(f),whenText(f),
+      ...(event!.repeats?["Остальные занятия серии останутся"]:[]),where],note:"Вернуть событие из PersAI не получится.",
+      confirmLabel:"Удалить",workingLabel:"Удаляю…",confirmIcon:"trash-2",danger:true};
+    if(action==="update")return {heading:"Изменить событие?",lines:[titleText(event!),...(changeLines(event!,f)),
+      ...(f.start!==event!.start?past:[]),where,...busy],
+      confirmLabel:"Изменить",workingLabel:"Изменяю…",confirmIcon:"calendar",danger:false};
+    return {heading:"Добавить в календарь?",
+      lines:[f.title,whenText(f),...past,...(f.rule?["Повтор — "+repeatText(f.rule)]:[]),reminder,
+        ...(f.location?["Место — "+f.location]:[]),...(f.notes?["Описание — "+f.notes]:[]),where,...busy],
+      confirmLabel:"Добавить",workingLabel:"Добавляю…",confirmIcon:"calendar",danger:false};
+  },
+  presentReceipt:r=>{
+    if(r.state==="done")return {text:(r.action==="delete"?"Удалено из календаря":"Открыто в календаре телефона")+"\n«"+r.title+"»\n"+r.when,undoable:false,undone:false};
+    if(r.state==="unknown")return {text:"Не удалось проверить, "+(r.action==="create"?"добавлено":"изменено")+" ли событие\n«"+r.title+"». Откройте календарь телефона.",undoable:false,undone:false};
+    const create=r.action==="create", {event}=r;
+    return {text:(r.undone?create?"Событие удалено из календаря":"Прежнее событие возвращено"
+        :(create?r.state==="verified"?"Добавлено в календарь":"Событие добавлено, но календарь сохранил не всё, как на карточке"
+          :r.state==="verified"?"Событие изменено":"Событие изменено, но календарь сохранил не всё, как на карточке"))+
+      "\n«"+titleText(r.undone && r.before || event)+"»\n"+whenText(r.undone && r.before || event)+
+      (r.state==="differs" && !r.undone?"\n"+(event.reminders.length?"Напоминание — "+event.reminders.map(reminderText).join(", "):"Без напоминания"):""),
+      undoable:!r.undone,undone:Boolean(r.undone),undoLabel:create?"Убрать из календаря":"Вернуть как было"};
+  },
   confirm:(profile,p,_selected,active)=>applyCalendarChange(profile,p,active),
   undo:undoCalendarChange,
-  confirmNotice:r=>r.state==="verified"?"Добавлено в календарь. Доступна отмена.":r.state==="differs"?"Событие добавлено. Проверьте его в календаре."
-    :"Не удалось проверить, добавлено ли событие. Откройте календарь телефона.",
-  dismissNotice:"Событие не добавлено.",
+  confirmNotice:r=>r.state==="done"?r.action==="delete"?"Удалено из календаря.":"Событие открыто в календаре телефона."
+    :r.state==="unknown"?"Не удалось проверить, "+(r.action==="create"?"добавлено":"изменено")+" ли событие. Откройте календарь телефона."
+    :(r.action==="create"?"Добавлено в календарь.":"Событие изменено.")+(r.state==="verified"?" Доступна отмена.":" Проверьте его в календаре."),
+  dismissNotice:"Календарь не изменён.",
   confirmErrorSuffix:"",
-  undoNotice:()=>"Событие удалено из календаря.",
+  undoNotice:r=>r.action==="create"?"Событие удалено из календаря.":"Прежнее событие возвращено.",
   undoErrorSuffix:"",
   withReceipt:(row,receipt,replaced)=>{
     const receipts=row.calendarReceipts??[];

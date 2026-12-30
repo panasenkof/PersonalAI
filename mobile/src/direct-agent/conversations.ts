@@ -1,5 +1,6 @@
 import { validSaveReceipt, type SaveFileProposal, type SaveFileReceipt } from "./save-file";
 import { validCalendarReceipt, type CalendarProposal, type CalendarReceipt } from "./calendar-change";
+import { calendarsClosed, parseCalendarSources, type CalendarSource } from "../calendar/access";
 import { segmentSource, type NoteSource } from "../local-memory/types";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { HISTORY_PARTIAL, historyLinks } from "./history-sources";
@@ -102,6 +103,8 @@ export type ChatRow = { listing?: ChatListing; id: string; role: "user" | "assis
   inboxTriageResult?: boolean; contextChange?: ContextChange;
   /** A derived answer remains local even if no valid source links survive. */
   historySources?: HistorySource[]; noteSources?: ChatNoteSource[];
+  /** Calendars whose events the answer rests on, never sent to a model. */
+  calendarSources?: CalendarSource[];
   /** Valid links can still be opened locally if another dependency was lost. */
   incompleteHistorySources?:true;
   /** One-based, render-only positions. Missing only on old rows that showed all links. */
@@ -301,12 +304,14 @@ export function parseConversation(json: string): SavedConversation | null {
       ? r.saveReceipts.filter(validSaveReceipt).map(({name,place}:SaveFileReceipt)=>({name,place})) : [];
     const calendarReceipts:CalendarReceipt[]=r.role==="assistant" && Array.isArray(r.calendarReceipts)
       ? r.calendarReceipts.filter(validCalendarReceipt) : [];
+    const calendarSources=r.role==="assistant" ? parseCalendarSources(r.calendarSources) : undefined;
     const listing=r.role==="assistant" ? parseListing(r.listing) : undefined;
     return [{ id: r.id, role: r.role, text: r.text,
       ...(listing ? {listing} : {}),
       ...(isRecordedInstant(r.sentAt) ? {sentAt:r.sentAt} : {}),
       // Preserve the restriction even if every link is obsolete or malformed.
       ...(refs ? {noteSources:refs} : {}),
+      ...(calendarSources ? {calendarSources} : {}),
       ...(history ? {historySources:history} : {}),
       ...(history && (r.incompleteHistorySources || history.length!==r.historySources?.length)
         ? {incompleteHistorySources:true as const} : {}),
@@ -405,8 +410,9 @@ async function readHistorySnapshot(source:HistorySnapshot,scope:HistoryReadScope
     const history=row.role==="assistant" && Array.isArray(row.historySources)
       ? historyLinks(row.historySources).map(({originRowId:_origin,...link})=>link) : undefined;
     if (row.role!=="user" && row.role!=="assistant") continue;
+    const calendars=row.role==="assistant" ? parseCalendarSources(row.calendarSources) : undefined;
     // The review of «Входящие» rests on private notes and keeps no list of them.
-    if (row.role==="assistant" && row.inboxTriageResult) {
+    if (row.role==="assistant" && (row.inboxTriageResult || (calendars && calendarsClosed(profile,calendars)))) {
       if (!opening) (page.withheld ??= []).push({conversationId:source.id,text:row.text});
       hiddenAnswer=true;
       continue;

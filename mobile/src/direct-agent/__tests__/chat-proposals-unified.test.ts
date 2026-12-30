@@ -243,10 +243,10 @@ test("two file cards of one answer are saved separately, each to the chosen plac
 
 test("calendar cards of one answer are decided one by one; a double tap writes once and a refusal keeps the card", async () => {
   const { repo, records } = fixture();
-  const card = (title: string): CalendarProposal => ({ calendar: { id: "1", name: "Личный", account: "", writable: true, primary: true }, overlaps: [],
+  const card = (title: string): CalendarProposal => ({ action: "create", calendar: { id: "1", name: "Личный", account: "", writable: true, primary: true }, overlaps: [],
     fields: { title, start: 0, end: 3_600_000, allDay: false, location: "", notes: "", reminders: [] } });
   const [first, second] = [card("Первое"), card("Второе")];
-  const receipt = (p: CalendarProposal): CalendarReceipt => ({ state: "verified", event: { ...p.fields, id: "7", calendarId: "1", busy: true, repeats: false, hasGuests: false } });
+  const receipt = (p: CalendarProposal): CalendarReceipt => ({ action: "create", state: "verified", event: { ...p.fields, id: "7", calendarId: "1", busy: true, repeats: false, hasGuests: false } });
   const store = new DirectChatStore("guest", repo, jest.fn().mockResolvedValue({ text: "Проверьте", requests: 1, sources: [], calendarProposals: [first, second] }));
   await store.initialize();
   store.setQuestion("Запиши оба");

@@ -25,7 +25,7 @@ import type { ContextCandidate, ConversationContext } from "./conversation-conte
 
 
 type HistoryReply = {rowId:string; sources:HistorySource[]};
-export type AgentTurn = { sentAt?:string; /** The same message in the saved chat. */ rowId?:string; listing?:ChatListing; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
+export type AgentTurn = { sentAt?:string; /** The same message in the saved chat. */ rowId?:string; listing?:ChatListing; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; calendarSources?:import("../calendar/access").CalendarSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
   /** End of the owner's words, before any local notices appended for the model. */
   ownerTextChars?: number;
 };
@@ -39,7 +39,7 @@ export type DirectResult = { text: string; sources: string[]; requests: number; 
   taskState?: TaskState; proposalIds?: string[]; articleReadReport?: ChatArticleReadReport;
   correctionProposals?: readonly import("./note-correction").CorrectionProposal[];
   saveProposals?: readonly import("./save-file").SaveFileProposal[];
-  calendarProposals?: readonly import("./calendar-change").CalendarProposal[];
+  calendarProposals?: readonly import("./calendar-change").CalendarProposal[]; calendarSources?: import("../calendar/access").CalendarSource[];
   exportProposal?: import("./knowledge-export").ExportProposal;
   moveProposal?: ChatMoveProposal; sectionProposal?: ChatSectionProposal; inboxApproval?: InboxTriageApproval; inboxTriageProposal?: InboxTriageProposal; duplicateMergeProposal?: VerifiedDuplicateMergeRequest; contextCandidate?: ContextCandidate };
 
@@ -97,6 +97,8 @@ export type DirectAgentOptions = {
     Promise<import("../calendar/phone-calendar").CalendarPage|{rejected:import("../calendar/phone-calendar").CalendarRejection}>;
     /** Checks a change and prepares its card. Nothing is written. */
     preview:(request:import("./calendar-change").CalendarRequest)=>ReturnType<typeof import("./calendar-change").previewCalendarChange>};
+  /** Whether an earlier answer rests on a calendar closed to the assistant. */
+  calendarsClosed?: (sources:readonly import("../calendar/access").CalendarSource[])=>boolean;
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;
@@ -215,7 +217,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
   // Only reintroduce a dependent answer after checking every underlying
   // record. Preserve independent messages even if an old source is gone.
   let removedByHistoryCheck=0;
-  if(options.history.some(turn=>turn.noteSources || turn.historyReply)) {
+  if(options.history.some(turn=>turn.noteSources || turn.calendarSources || turn.historyReply)) {
     const history:AgentTurn[]=[];
     const replies:HistoryReply[]=[];
     const verify=options.verifyPreviousReplies;
@@ -226,6 +228,7 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
         content:question.content+"\n[Помощник ответил на это сообщение. Ответ скрыт от тебя, пользователь видит его выше.]"};
     };
     for(let turn of options.history) {
+      if(turn.calendarSources && options.calendarsClosed?.(turn.calendarSources)!==false) { hide(); continue; }
       if(turn.noteSources) {
         if(!options.verifyNotes || !turn.noteSources.length) { hide(); continue; }
         try { await options.verifyNotes(turn.noteSources); }

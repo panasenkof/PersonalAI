@@ -17,6 +17,7 @@ import { previewNoteFile } from "./save-file";
 import { previewExport } from "./knowledge-export";
 import { previewMove } from "./move-proposal";
 import { expireCalendarCards, previewCalendarChange } from "./calendar-change";
+import { calendarsClosed, type CalendarSource } from "../calendar/access";
 import { readCalendarPage } from "../calendar/phone-calendar";
 import { previewSectionAction } from "./section-actions";
 import { searchLocalPhotosFromChat83 } from "../media/vision-chat-search";
@@ -149,6 +150,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       list:(period,offset,limit)=>checkedRead(()=>readCalendarPage(profile,period,offset,limit)),
       preview:request=>checkedRead(()=>previewCalendarChange(profile,request)),
     }} : {}),
+    calendarsClosed: sources=>!input.calendarReady || calendarsClosed(profile,sources),
     previewMove: async request => {
       if(signal.aborted || disposed() || !localMemorySessionUnlocked())
         throw new Error("application_locked");
@@ -298,7 +300,8 @@ export function prepareTurnHistory(
           ...(r.sentAt ? {sentAt:r.sentAt} : {}), ...(report?{articleReadReport:report}:{}),
           ...(r.listing ? {listing:r.listing} : {}),
           ...(r.historySources?.length ? {historyReply:{rowId:r.id,sources:r.historySources}} : {}),
-          ...(noteSources ? {noteSources} : {}), ...(attachments?.length ? {attachments} : {}) };
+          ...(noteSources ? {noteSources} : {}),
+          ...(r.calendarSources ? {calendarSources:r.calendarSources.map(s=>({...s,originRowId:s.originRowId ?? r.id}))} : {}), ...(attachments?.length ? {attachments} : {}) };
       });
     const history = historyWithoutLargeDocuments(previousHistory);
     const previousTaskState = current.taskState;
@@ -387,21 +390,22 @@ export async function summarizeWithAgentHost(input: {
       .map(row=>({row,notes:answerNotes(row,row.noteSources,true),links:row.historySources??[]}));
     /** The basis of the summary as it is now, and the answers it must not include. */
     const openBasis=async()=>{
-      const closed=new Set<string>();
+      const closed=new Set<string>(), calendars=new Set<string>();
       const noteSources:ChatNoteSource[]=[], historySources:HistorySource[]=[];
       const notes=answers.flatMap(answer=>answer.notes);
       const now=notes.length ? await currentNoteSources(profile,notes) : [];
       let at=0;
       for (const {row,notes,links} of answers) {
         const own=now.slice(at,at+=notes.length);
-        if (own.some(note=>!note) || links.some(({conversationId:id})=>{
+        if (own.some(note=>!note) || (row.calendarSources && calendarsClosed(profile,row.calendarSources)) || links.some(({conversationId:id})=>{
           const chat=getConversation(id);
           return !settings.allowHistory || !chat || chat.deleting || chat.excludeFromHistory;
         })) { closed.add(row.id); continue; }
+        row.calendarSources?.forEach(({id})=>calendars.add(id));
         own.forEach(note=>addNoteSource(noteSources,{...note!.source,originRowId:undefined}));
         historySources.push(...links.map(({originRowId:_origin,...link})=>link));
       }
-      return {closed,noteSources,historySources:historyLinks(historySources)};
+      return {closed,calendarSources:[...calendars].map((id):CalendarSource=>({id})),noteSources,historySources:historyLinks(historySources)};
     };
     const aborter=new AbortController();
     beginRequest(conversationId,aborter);
@@ -431,6 +435,7 @@ export async function summarizeWithAgentHost(input: {
       const rowId=Crypto.randomUUID();
       const createdAt=new Date().toISOString();
       const rows=[...beforeSave.rows,{id:rowId,role:"assistant" as const,text:result.body,sentAt:createdAt,
+        ...(after.calendarSources.length ? {calendarSources:after.calendarSources} : {}),
         ...(after.noteSources.length ? {noteSources:after.noteSources} : {}),
         ...(after.historySources.length ? {historySources:after.historySources,historyCitations:[]} : {}),
         dialogueSummary:{scope:plan.scope,includedRows:plan.includedRows,totalRows:plan.totalRows,
