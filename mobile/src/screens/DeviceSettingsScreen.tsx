@@ -47,7 +47,7 @@ export function DeviceSettingsScreen(){
       item("memory"),item("backup"),
       row("Очистить данные","trash-2","Диалоги, заметки, корзина или настройки",()=>openCleanup(true)))}
     {group("Голос и материалы",item("files"),item("offline"),item("voice"),item("photos"))}
-    {group("Подключённые сервисы",item("telegram"))}
+    {group("Подключённые сервисы",item("telegram"),item("disk"))}
     {group("Приложение",
       row("Оформление","moon","Вид чата и анимация",()=>n.navigate("SettingsDetail",{topic:"appearance"})),
       row("Конфиденциальность и безопасность","shield",data?.recipients?

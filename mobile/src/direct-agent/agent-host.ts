@@ -54,6 +54,7 @@ export type AgentHostInput = {
   requestPhotoAccess?: AgentOptions["requestPhotoAccess"];
   requestSavedPhotos?: AgentOptions["requestSavedPhotos"];
   openPhotoForSearch?: AgentOptions["openPhotoForSearch"];
+  disk?: AgentOptions["disk"];
   signal: AbortSignal;
   onText: NonNullable<AgentOptions["onText"]>;
   trace: NonNullable<AgentOptions["diagnostic"]>;
@@ -110,7 +111,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
     draftedPhotos: [...current.drafts.map(d=>d.id),
       ...current.rows.flatMap(r=>r.correctionProposals?.flatMap(p=>p.files?.key ?? []) ?? [])].flatMap(numbersOf).filter(Boolean),
     localPhotoCount: localPhotos.length, requestPhotoAccess: input.requestPhotoAccess,
-    requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch,
+    requestSavedPhotos: input.requestSavedPhotos, openPhotoForSearch: input.openPhotoForSearch, disk: input.disk,
     onTaskState: next => {
       const active = getConversation();
       if (active && !signal.aborted) update( { taskState: mergeTaskReceipts(next, active.taskState) }, true);

@@ -68,6 +68,8 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   // Derived from this turn's ACL/version-checked reads; NEVER persisted as source truth.
   const articleCoverage = createArticleReadCoverage();
   const readNotes = new Set<string>();
+  // Texts of Disk files opened in this answer, for an exact copy into a note.
+  const openedTexts: string[] = [];
   // A model turn only keeps ACL-scoped handles returned by the existing local
   // visual search. The bytes/vectors never go into LLM tools or TaskState.
   const photoMatches: ChatMemoryRef[] = [];
@@ -178,7 +180,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
       entries};
   }
   return {
-    verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
+    verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,openedTexts,
     photoMatches,photoNotes,emit,observe,fingerprint,pending,proposalIds,claimedPhotos,
     verifiedNoteRead,
     get duplicateMergePreview(){return duplicateMergePreview;},

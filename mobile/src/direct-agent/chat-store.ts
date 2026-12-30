@@ -37,6 +37,9 @@ import { draftNamesShown, draftNote, draftText } from "./draft-text";
 import { loadProfileTexts } from "../local-memory/profile-texts";
 import { expireCorrection, uncorrectedSources, type CorrectionProposal } from "./note-correction";
 import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDraft, prepareTurnHistory, pendingTurnPatch, summarizeWithAgentHost, newConversation, saved, agentTextStream } from "./agent-host";
+import { inspectDisk } from "../yandex-disk/account";
+import { listDisk } from "../yandex-disk/api";
+import { diskFileFormat, diskFileReadable, readDiskFile } from "../yandex-disk/read";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
@@ -53,7 +56,7 @@ export type LiveConversation = SavedConversation & {
   busy: boolean; progress: string; progressSince?: number; streamText?: string; savingDraft?: string; draftError?: {id: string; message: string}; movingRowId?: string; deleting?: boolean };
 /** `notice` is informational (e.g. unreadable old chats), unlike `error`. */
 // Lives in the UI snapshot only. Never serialize a grant or its callback.
-type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {kind:"photos"; value:string; saved?:true};
+type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {kind:"photos"; value:string; saved?:true} | {kind:"file"; value:string};
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
@@ -514,7 +517,8 @@ export class DirectChatStore {
       aborter.signal, text => this.update(id, { streamText: text }),
     );
     try {
-      const [configured] = await Promise.all([loadModelCallLimit(this.profile), loadTransferPrompts(this.profile)]);
+      const [configured, diskReady] = await Promise.all([loadModelCallLimit(this.profile),
+        inspectDisk(this.profile).then(d=>d.connected,()=>false), loadTransferPrompts(this.profile)]);
       // A one-time exception belongs only to the exact reviewed document
       // plan. It cannot change the profile or enlarge a normal chat budget.
       const maxRequests = documentPlan && typeof approval==="object" && approval.calls===documentPlan.calls &&
@@ -605,6 +609,23 @@ export class DirectChatStore {
             const files = await saved.read();
             return {...found, photos:() => transferAvailable("photo") ? files : []};
           },
+        disk: ordinaryTurn && diskReady ? {
+          readable:diskFileReadable,
+          list:async folder=>{
+            if(!turnActive())throw new Error("application_locked");
+            const listing=await listDisk(this.profile,folder,aborter.signal);
+            if(!turnActive())throw new Error("application_locked");
+            return listing;
+          },
+          open:async file=>{
+            const kind=diskFileFormat(file)!.kind;
+            if(!standing(kind) && !await this.requestTransferApproval(currentTransfer,aborter.signal,{
+              kind:"file",value:settings.model+" · "+host+"\nФайл: "+file.name+"\nПапка: "+file.path.slice(5,-file.name.length)}))return;
+            const read=await readDiskFile(this.profile,file,aborter.signal);
+            if(!transferAvailable(kind))return;
+            return "unreadable" in read ? read : {file:read,allowed:()=>transferAvailable(kind)};
+          },
+        } : undefined,
         transferAvailable, history, previousSources, taskState, localPhotos,
         draftPhotos:draftId=>this.notePhotos.files(id,draftId),
         bindPhotos:(draftId,photos)=>this.notePhotos.bind(id,draftId,photos),

@@ -91,6 +91,7 @@ function Privacy({facts}:{facts:SetupFacts}){
       {action("files")}
     </Card>
     <Card icon="send" title="Telegram"><Copy>{facts.account} · {facts.channel}. Импорт из «Избранного» и сообщения боту настраиваются отдельно.</Copy>{action("telegram")}</Card>
+    <Card icon="hard-drive" title="Яндекс Диск"><Copy>{facts.states.disk.text}. Названия файлов и текст открытого файла получает выбранная модель, когда вы спрашиваете о Диске.</Copy>{action("disk")}</Card>
     <Card icon="archive" title="Получатель копии"><Copy>Вы выбираете назначение зашифрованного файла. С файлом и кодом можно получить записи, вложения, диалоги и ключи.</Copy>{action("backup")}</Card>
     <Card icon="lock" title="Защита приложения"><Copy>Сейчас приложение разблокировано. Системные разрешения можно изменить на телефоне.</Copy>
       <Link label="Открыть настройки телефона" onPress={()=>void Linking.openSettings().catch(()=>{})}/>

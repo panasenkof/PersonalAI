@@ -128,6 +128,12 @@ export type DirectAgentOptions = {
   requestSavedPhotos?: (noteId:string,photoAttachmentId?:string) => Promise<{
     ids:string[]; otherIds:string[]; photos?:()=>ChatAttachment[];
   } | undefined>;
+  /** The owner's connected Yandex Disk. `open` asks before a transfer; undefined is a refusal. */
+  disk?: {
+    list: (folder: string | null) => Promise<import("../yandex-disk/api").DiskListing>;
+    readable: (file: import("../yandex-disk/api").DiskItem) => boolean;
+    open: (file: import("../yandex-disk/api").DiskItem) => Promise<{file:ChatAttachment; allowed:()=>boolean} | {unreadable:string} | undefined>;
+  };
   searchPhotos?: (query: {mode:"text"|"image";description:string;photo?:number}) => Promise<{
     text: string; memory: FoundPhoto[];
     /** Whether every open photo was compared, and how many of them. */
