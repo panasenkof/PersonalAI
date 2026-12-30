@@ -25,7 +25,12 @@ export function exportTool(options:DirectAgentOptions,turn:TurnState,
       const at=members.findIndex(n=>n.id===id);
       return at<0 ? "(источника нет в этом файле)" : "(запись "+(at+1)+")";
     };
-    const bound=bindNoteCitations(summary,turn.articleCoverage.report(memory.citations,"cited_note_reads"));
+    // The file names whole notes, so the short citeAs of a read note is enough here.
+    const named=summary.replace(/\[\[N([1-9]\d{0,3})\]\]/g,(label,n)=>{
+      const note=memory.citations[Number(n)-1];
+      return note && turn.readNotes.has(note.id) ? place(note.id) : label;
+    });
+    const bound=bindNoteCitations(named,turn.articleCoverage.report(memory.citations,"cited_note_reads"));
     return withoutSourceLabels(bound.text
       .replace(/\[\[S(\d+):(\d+)-(\d+)\]\]/g,(_,n,a,b)=>
         place(resolveArticleCitation(bound.report,{index:Number(n),startChar:Number(a),endChar:Number(b)})?.id))
