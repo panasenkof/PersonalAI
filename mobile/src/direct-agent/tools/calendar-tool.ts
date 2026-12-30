@@ -77,6 +77,8 @@ export function calendarTools(options:DirectAgentOptions) {
     cursor:{type:["string","null"],description:"cursor из прошлой страницы этого же периода, для первой — null."},
   };
   const proposals:CalendarProposal[]=[];
+  /** Calendars whose events reached the model in this answer. */
+  const used=new Set<string>();
   const nullable=(type:string,description:string)=>({type:[type,"null"],description});
   const eventFields={
     action:{type:"string",enum:["create","update","delete"]},
@@ -159,6 +161,7 @@ export function calendarTools(options:DirectAgentOptions) {
       const read=await options.calendar!.list(period,offset,EVENT_PAGE);
       if("rejected" in read)return fail(read.rejected);
       if(page && page.fingerprint!==read.fingerprint)return fail("calendar_changed");
+      read.events.forEach(e=>used.add(e.calendarId));
       const next=offset+read.events.length;
       const more=next<read.total;
       let following:string|null=null;
@@ -187,12 +190,13 @@ export function calendarTools(options:DirectAgentOptions) {
         return {...fail(preview.rejected),...(preview.calendars ? {calendars:preview.calendars.map(calendarRow)} : {})};
       }
       proposals.push(preview);
+      preview.overlaps.forEach(o=>used.add(o.calendarId));
       const {fields:f}=preview;
       return {status:"awaiting_user_confirmation",saved:false,requiresUserTap:true,action:preview.action,calendar:label(preview.calendar),
         ...eventTimes(f),...(f.rule && wanted.action==="create" ? {repeat:f.rule} : {}),
-        ...(preview.event?.repeats ? {onlyThisOccurrence:true} : {}),overlaps:preview.overlaps};
+        ...(preview.event?.repeats ? {onlyThisOccurrence:true} : {}),overlaps:preview.overlaps.map(({calendarId:_id,...shown})=>shown)};
     },
     verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false && r.requiresUserTap===true ? "pending_confirmation" : "failed",
   }] : [];
-  return {specs,proposals};
+  return {specs,proposals,used};
 }

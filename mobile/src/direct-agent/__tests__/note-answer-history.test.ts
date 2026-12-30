@@ -9,6 +9,9 @@ import {conversationRepository,type ChatNoteSource,type ChatRow,type SavedConver
 import {historyForTurn} from "../history-search";
 import {historyLinks} from "../history-sources";
 import {runDirectAgent} from "../engine";
+import {calendarsClosed,saveCalendarAccess} from "../../calendar/access";
+import {prepareTurnHistory} from "../agent-host";
+import {parseConversation} from "../conversations";
 import * as connectionSettings from "../settings";
 
 jest.mock("expo-crypto",()=>({
@@ -17,6 +20,7 @@ jest.mock("expo-crypto",()=>({
   digestStringAsync:async(_algorithm:string,value:string)=>
     require("node:crypto").createHash("sha256").update(value).digest("hex"),
 }));
+jest.mock("expo-secure-store",()=>({getItemAsync:jest.fn(async()=>null),setItemAsync:jest.fn(async()=>{}),deleteItemAsync:jest.fn(async()=>{})}));
 jest.mock("../../local-memory/storage",()=>({
   ...jest.requireActual("../../local-memory/storage"),withLocalMemoryDatabase:jest.fn(),
 }));
@@ -356,4 +360,37 @@ test("X012: an Inbox review is only named as hidden, and past chats that are off
     expect(off.bodies.join()).not.toMatch(/Лиса|скрыты от тебя/);
     expect(off.verifyNotes).not.toHaveBeenCalled();
   } finally {off.close();}
+});
+
+test("an answer on a closed calendar stays in the chat and leaves the model: this chat, other chats, damaged sources",async()=>{
+  const event={calendarSources:[{id:"work"}]};
+  const f=await fixture(topics[0],event);
+  const open=(closedCalendarIds:string[],enabled=true)=>saveCalendarAccess("guest",{enabled,closedCalendarIds});
+  const sameChat=async(rows:ChatRow[])=>{
+    const restored=parseConversation(JSON.stringify({...f.old,rows}))!;
+    const {history}=prepareTurnHistory({...restored,busy:false,progress:""},"Что ещё?");
+    let body="";
+    await runDirectAgent({settings,prompt:"Что ещё?",history,lookup:async()=>[],propose:jest.fn(),verifyNotes:f.verifyNotes,currentNotes:f.currentNotes,
+      calendarsClosed:sources=>calendarsClosed("guest",sources),
+      transport:(async(_url:string,init:RequestInit)=>{body=String(init.body);
+        return {ok:true,status:200,json:async()=>({choices:[{message:{role:"assistant",content:"Ответ"}}]})};}) as never});
+    expect(restored.rows[1].text).toContain("Лиса");
+    return body;
+  };
+  try {
+    await open(["home"]);
+    await f.ask();
+    expect(f.bodies.splice(0).join()).toContain("Лиса");
+    expect(await sameChat(f.old.rows)).toContain("Лиса");
+    for (const closed of [()=>open(["work"]),()=>open([],false)]) {
+      await closed();
+      await f.ask();
+      expect(f.bodies.splice(0).join()).not.toContain("Лиса");
+      const body=await sameChat(f.old.rows);
+      expect(body).not.toContain("Лиса");
+      expect(body).toContain("Ответ скрыт от тебя");
+    }
+    await open([]);
+    expect(await sameChat([f.old.rows[0],{...f.old.rows[1],calendarSources:[{}] as never}])).not.toContain("Лиса");
+  } finally {f.close();}
 });

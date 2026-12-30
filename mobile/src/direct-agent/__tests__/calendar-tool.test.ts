@@ -156,3 +156,18 @@ test("a removal takes only the reference; an event with guests becomes a button 
   expect(await remove({ event: "E2" })).toMatchObject({ error: "calendar_change_not_prepared", reason: "event_has_guests" });
   expect(h.catalog.finish().calendarProposals).toMatchObject([{ action: "delete" }, { action: "open" }]);
 });
+
+test("an answer remembers the calendars behind it, and passes them only to the next few", async () => {
+  const turn = (i: number, from: string) => ({ role: "assistant" as const, rowId: "a" + i, content: "Ответ", calendarSources: [{ id: "22", originRowId: from }] });
+  const h = harness([event("1", { calendarId: "11" })], { history: [turn(1, "long-ago"), turn(2, "a2")] });
+  const before = h.catalog.finish().calendarSources;
+  await h.read();
+  expect(before).toEqual([{ id: "22", originRowId: "a2" }]);
+  expect(h.catalog.finish().calendarSources).toEqual([{ id: "11" }, { id: "22", originRowId: "a2" }]);
+  expect(harness([]).catalog.finish().calendarSources).toBeUndefined();
+});
+test("events are not streamed: a stopped answer would lose its calendars", async () => {
+  const onText = jest.fn(), h = harness([event("1")], { onText });
+  h.catalog.onText!("Смотрю"); await h.read(); h.catalog.onText!("Стоматолог в 15:00");
+  expect(onText).toHaveBeenCalledTimes(1);
+});

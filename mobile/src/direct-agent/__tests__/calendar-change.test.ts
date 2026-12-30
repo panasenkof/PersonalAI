@@ -70,7 +70,7 @@ test("the calendar: named, the only one, the main one, otherwise the owner choos
 test("only busy events of the same time are named", async () => {
   const put = (title: string, from: string, to: string, more = {}) => mockStore("2", { title, startDate: new Date(at(from)).toISOString(), endDate: new Date(at(to)).toISOString(), ...more });
   put("Созвон", "2027-01-08T15:30", "2027-01-08T17:00"); put("Рядом", "2027-01-08T16:00", "2027-01-08T17:00"); put("Свободно", "2027-01-08T15:00", "2027-01-08T16:00", { availability: "free" });
-  expect((await propose()).overlaps).toEqual([{ title: "Созвон", start: "2027-01-08T15:30", end: "2027-01-08T17:00" }]);
+  expect((await propose()).overlaps).toEqual([{ calendarId: "2", title: "Созвон", start: "2027-01-08T15:30", end: "2027-01-08T17:00" }]);
   expect(mockPhone.created).toEqual([]);
 });
 test("a confirmed event is written once, read back, and undone only while unchanged", async () => {
@@ -128,7 +128,7 @@ test("nothing is written after a lock, a closed calendar, a lost permission or a
 });
 test("the card and the receipt in the owner's words", async () => {
   const proposal: CalendarProposal = { action: "create", calendar: { id: "1", name: "Личный", account: "me@example.com", writable: true, primary: true },
-    fields: fields({ start: at("2020-01-08T15:00"), end: at("2020-01-08T16:30"), notes: "Взять полис" }), overlaps: [{ title: "Созвон", start: "2020-01-08T15:30", end: "2020-01-08T17:00" }] };
+    fields: fields({ start: at("2020-01-08T15:00"), end: at("2020-01-08T16:30"), notes: "Взять полис" }), overlaps: [{ calendarId: "1", title: "Созвон", start: "2020-01-08T15:30", end: "2020-01-08T17:00" }] };
   const row: ChatRow = { id: "a", role: "assistant", text: "Проверьте", calendarProposals: [proposal] };
   const [{ handler }] = rowProposals(row);
   expect(handler.present(proposal)).toMatchObject({ heading: "Добавить в календарь?", confirmLabel: "Добавить", lines: ["Стоматолог", "среда, 8 января 2020 г., 15:00–16:30", "Дата уже прошла",
@@ -169,7 +169,7 @@ test("a move writes only what changed, and undo returns the earlier fields", asy
   stored({ location: "Садовая, 12" }); stored({ title: "Созвон", startDate: new Date(at("2027-01-08T16:30")), endDate: new Date(at("2027-01-08T18:00")) });
   const moved = { start: at("2027-01-08T16:00"), end: at("2027-01-08T17:00"), location: "Садовая, 12" };
   const p = await change(moved);
-  expect(p.overlaps).toEqual([{ title: "Созвон", start: "2027-01-08T16:30", end: "2027-01-08T18:00" }]);
+  expect(p.overlaps).toEqual([{ calendarId: "1", title: "Созвон", start: "2027-01-08T16:30", end: "2027-01-08T18:00" }]);
   const [{ handler }] = rowProposals({ id: "a", role: "assistant", text: "", calendarProposals: [p] });
   expect(handler.present(p)).toMatchObject({ heading: "Изменить событие?", confirmLabel: "Изменить", lines: ["Стоматолог", "Время. Было — пятница, 8 января 2027 г., 15:00–16:00",
     "Время. Станет — пятница, 8 января 2027 г., 16:00–17:00", "Календарь — Личный · me@example.com", "В это время уже есть «Созвон», 16:30–18:00"] });

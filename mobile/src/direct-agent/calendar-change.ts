@@ -11,7 +11,7 @@ export type CalendarProposal = { action: CalendarAction | "open"; calendar: Phon
   /** The event as it was read. Absent only for a new one. */
   event?: PhoneEvent;
   /** Busy events at the same time, as the card and the model show them. */
-  overlaps: { title: string; start: string; end: string }[] };
+  overlaps: { calendarId: string; title: string; start: string; end: string }[] };
 /** What was read back after the write; `before` lets a change be undone. `unknown`:
  * the phone did not say what is stored now. `done`: removed or opened, no way back. */
 export type CalendarReceipt =
@@ -48,7 +48,7 @@ export async function previewCalendarChange(profile: string, request: CalendarRe
   if ("rejected" in near) return near;
   return Object.freeze({ action, calendar, fields, ...(event ? { event } : {}),
     overlaps: near.filter(e => e.busy && !(event && e.id === event.id && e.calendarId === event.calendarId)).slice(0, SHOWN_OVERLAPS)
-      .map(e => ({ title: titleText(e), ...eventTimes(e) })) });
+      .map(e => ({ calendarId: e.calendarId, title: titleText(e), ...eventTimes(e) })) });
 }
 async function overlapping(profile: string, fields: EventFields) {
   const times = eventTimes(fields);
