@@ -38,6 +38,24 @@ export async function verifyNoteSources(profile:string,refs:readonly import("../
     throw new Error("Запись изменилась или недоступна. Повторите вопрос.");
 }
 
+/** The same notes as they are now, for an earlier answer: `changed` when its basis has moved on
+ * since. Nothing for a note that is deleted or closed to the assistant. */
+export async function currentNoteSources<T extends import("../local-memory/types").NoteSource>(profile:string,refs:readonly T[],
+  repository?:SqliteMemoryRepository):Promise<({source:T;changed:boolean}|undefined)[]> {
+  const db=repository || await localMemoryRepository(profile);
+  const versions=await db.openNoteVersions([...new Set(refs.map(ref=>ref.id))]);
+  const result:({source:T;changed:boolean}|undefined)[]=[];
+  for (const ref of refs) {
+    const version=versions.get(ref.id);
+    if (version===undefined) { result.push(undefined); continue; }
+    // A fragment of a file can be read anew without an edit of the note itself.
+    const same=version===ref.version && (!ref.segment || await db.noteSourcesCurrent([ref]));
+    const {segment:_segment,...whole}=ref;
+    result.push(same ? {source:ref,changed:false} : {source:{...whole,version} as T,changed:ref.version>0});
+  }
+  return result;
+}
+
 import { EXCERPT_CHARS, SEARCH_PAGE_CHARS, SEARCH_PAGE_SIZE, searchWindow } from "./search-window";
 export { FACT_TOOL_NAME, KIND_NAMES, PROPOSABLE_KINDS, factProposal } from "./fact-tool";
 export type { MemorySection, NoteProposal, ProposableKind } from "./fact-tool";

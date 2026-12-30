@@ -119,7 +119,7 @@ export function ChatRowView({
             accessibilityLabel="Сохранить ответ в заметки" hint="Открыть черновик заметки без нового запроса ИИ"
             onPress={() => onSaveReply(item.id)} />
         </View> : null}
-        {item.role === "user" && item.photoCount ?
+        {item.role === "user" && item.photoCount && !item.attachments?.some(f=>f.kind==="image") ?
           <Text style={{color:t.userText,lineHeight:22}}>Фото в сообщении: {item.photoCount}</Text> : null}
         {photoRecovery==="missing" ? <Text style={{color:t.muted}}>Фото больше недоступно. Прикрепите его заново.</Text>
           : photoRecovery==="checking" ? <Text style={{color:t.muted}}>Проверяю готовность поиска…</Text>

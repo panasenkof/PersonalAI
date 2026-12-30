@@ -80,6 +80,8 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   const fingerprint = (p: { title: string; body: string; section?: string; newSection?: string; kind?: string; person?: string; date?: string }) => JSON.stringify([p.title, p.body, p.section, p.newSection, p.kind, p.person, p.date]);
   const pending = new Map((options.pendingNotes || []).map(n => [fingerprint(n)+photoKey(n.photoNumbers,options.localPhotoCount), n.id as string | undefined]));
   const proposalIds = new Set<string>();
+  // One photo belongs to one open card, a new note or a correction.
+  const claimedPhotos = new Set<number>(options.draftedPhotos);
   // Single notes, batches and later chunks share the versioned reader
   // and evidence contract. A chunk at the end is NOT proof earlier chunks were read.
   const verifiedNoteRead = async (
@@ -177,7 +179,7 @@ export function createTurnState(options:DirectAgentOptions,sources:string[]){
   }
   return {
     verifiedBatch,web,used,rememberSource,forgetSource,trackNote,protectedTurn,noteHandles,admitNoteHandle,duplicateGroups,articleCoverage,readNotes,
-    photoMatches,photoNotes,emit,observe,fingerprint,pending,proposalIds,
+    photoMatches,photoNotes,emit,observe,fingerprint,pending,proposalIds,claimedPhotos,
     verifiedNoteRead,
     get duplicateMergePreview(){return duplicateMergePreview;},
     set duplicateMergePreview(v:VerifiedDuplicateMergeRequest|undefined){duplicateMergePreview=v;},

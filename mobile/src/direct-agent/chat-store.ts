@@ -18,7 +18,7 @@ import { loadModelCallLimit } from "./agent-preferences";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
 import { savedPhotos } from "../media/saved-photos";
-import { photoForWebSearch } from "../media/photo-copy";
+import { photoForWebSearch, photoThumbnail } from "../media/photo-copy";
 import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
 import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { MAX_NOTE_BODY_CHARS, validDate } from "./fact-tool";
@@ -209,15 +209,18 @@ export class DirectChatStore {
     const previous = this.snapshot.conversations.find(c => c.id === id);
     if (!previous || this.disposed) return;
     const next = { ...previous, ...patch };
-    if (patch.drafts || patch.busy===false || "turnPhotos" in patch || "attachments" in patch)
+    // An original waits for the owner's tap with its open card: a new note or an addition to a saved one.
+    const waiting = (key:string) => next.drafts.some(d=>d.id===key) ||
+      next.rows.some(row=>row.correctionProposals?.some(p=>p.files?.key===key));
+    if (patch.drafts || patch.rows || patch.busy===false || "turnPhotos" in patch || "attachments" in patch)
       this.notePhotos.release(id,(photo,draftId)=>draftId
-        ? next.drafts.some(d=>d.id===draftId)
+        ? waiting(draftId)
         : next.busy || [next.attachments,next.turnPhotos?.files].some(files=>
             files?.some(f=>f.id===photo.id && f.data===photo.data)));
-    if (patch.drafts || patch.busy===false || "attachments" in patch) {
+    if (patch.drafts || patch.rows || patch.busy===false || "attachments" in patch) {
       for (const [key,handle] of this.documents) {
         if(handle.chatId!==id) continue;
-        const keep=handle.draftId ? next.drafts.some(d=>d.id===handle.draftId) :
+        const keep=handle.draftId ? waiting(handle.draftId) :
           next.busy || next.attachments?.some(f=>f.id===key);
         if(!keep) this.documents.delete(key);
       }
@@ -461,7 +464,9 @@ export class DirectChatStore {
         this.publish({notice:"Фото больше недоступно. Прикрепите его заново."});
         return;
       }
-      submitted = { ...current, question: visibleMessageText(row), attachments: row.attachments,
+      submitted = { ...current, question: visibleMessageText(row),
+        // The row keeps small pictures; the photos themselves are taken from turnPhotos.
+        attachments: row.photoCount ? row.attachments?.filter(f=>f.kind==="text") : row.attachments,
         rows: current.rows.slice(0, current.rows.indexOf(row)) };
     }
     if (!intent && !rerun && !submitted.question.trim() && !submitted.attachments?.length) return;
@@ -524,8 +529,11 @@ export class DirectChatStore {
       admissionError = "Не удалось сохранить историю. Сообщение не отправлено.";
       const before = this.update(id,{progress:"Сохраняю вопрос…"});
       if (!before) return;
+      // Without the small pictures the row says how many photos it had, as before.
+      const thumbnails = rerun ? [] : await Promise.all(drafted.localPhotos.map(p=>photoThumbnail(p,aborter.signal))).catch(()=>[]);
+      if (this.disposed || aborter.signal.aborted) return;
       const pending = pendingTurnPatch({
-        taskState, prompt, intent, rerun, textFiles, photos:drafted.localPhotos,
+        taskState, prompt, intent, rerun, textFiles, photos:drafted.localPhotos, thumbnails,
       });
       // Keep the live composer intact if this write fails. The original row ID
       // is allocated once and is also used on subsequent explicit retries.
@@ -632,7 +640,7 @@ export class DirectChatStore {
           profile:this.profile,currentId:id,settings,repository:this.repository,signal:aborter.signal,
           attachmentCaption:localPhotos.length && !previousPhotos || textFiles.length ? prompt : undefined,
           active:turnActive,conversations:()=>this.snapshot.conversations,
-          verifyNotes:agentOptions.verifyNotes,
+          verifyNotes:agentOptions.verifyNotes,currentNotes:agentOptions.currentNotes,
         }));
       const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
       const earlierPhotos=rerun ? undefined : [...current.rows].reverse().find(r=>r.role==="user" && r.photoCount)?.photoCount;
@@ -646,6 +654,9 @@ export class DirectChatStore {
         staged.push({draft,selected:selectedPhotos(localPhotos,numbers)});
         return draft.id;
       };
+      const originals=textFiles.map(f=>this.documents.get(f.id));
+      if(!documentPlan && originals.length && originals.every(h=>h && h.chatId===id && !h.draftId))
+        agentOptions.messageDocuments=originals.map(h=>h!.file.name);
       let destination:import("./tools/setup").SetupDestination|undefined;
       const inspect=this.setupStatus;
       if(inspect && !documentPlan && (!localPhotos.length || previousPhotos) && !textFiles.length && !intent?.inboxApprovalRowId){
@@ -686,6 +697,19 @@ export class DirectChatStore {
         }
         result.proposalIds=staged.map(({draft})=>draft.id);
       }
+      const corrections=result.correctionProposals?.map(proposal=>{
+        const {attach}=proposal;
+        if(!attach)return proposal;
+        const key=Crypto.randomUUID();
+        const photos=selectedPhotos(localPhotos,[...attach.photos]);
+        const bound=this.notePhotos.bind(id,key,photos);
+        const files=attach.documents.map(n=>this.documents.get(textFiles[n-1]?.id));
+        if(photos.length && !bound || files.some(h=>!h || h.chatId!==id || h.draftId))
+          throw new Error("Фото или файл недоступны. Прикрепите их заново.");
+        files.forEach((handle,position)=>{handle!.draftId=key;handle!.position=position;});
+        return {...proposal,files:{key,photos,documents:files.map(h=>h!.file.name),...(bound ? {bound} : {})}};
+      });
+      if(corrections)result.correctionProposals=corrections;
       // Several drafts of one message: never guess whose file it is.
       if(!protectedResult && textFiles.length && result.proposalIds?.length===1) {
         const draftId=result.proposalIds[0];
@@ -876,8 +900,9 @@ export class DirectChatStore {
       const receipt = handler.kind==="inbox_triage"
         ? await handler.confirm(this.profile, proposal, selectedInboxIds)
         : handler.kind==="correct_note"
-          ? await handler.confirm(this.profile,
-            {...proposal,sources:uncorrectedSources(row!,(proposal as CorrectionProposal).sources)},undefined,this.currentAction(c.id,row!))
+          ? await this.confirmCorrection(c.id,proposal,staged=>handler.confirm(this.profile,
+            {...proposal,sources:uncorrectedSources(row!,(proposal as CorrectionProposal).sources),...(staged ? {staged} : {})},
+            undefined,this.currentAction(c.id,row!)))
           : handler.kind==="export_notes"
             ? await handler.confirm(this.profile,proposal,undefined,this.currentAction(c.id,row!,true),
               diagnosticTrace(this.profile,c.id,rowId))
@@ -885,7 +910,8 @@ export class DirectChatStore {
       committed=true;
       if(handler.kind==="correct_note"){
         this.traceDecision(c.id,rowId,"correct_note","applied");
-        const changed=(proposal as CorrectionProposal).change;
+        const {change:changed,files}=proposal as CorrectionProposal;
+        this.forgetStoredPhotos(c.id,files?.photos);
         // Previews are transient. CAS in correctNote remains authoritative
         // for concurrent reads and edits outside the chat.
         for(const chat of this.snapshot.conversations){
@@ -933,6 +959,25 @@ export class DirectChatStore {
     } finally {
       this.update(c.id, { movingRowId: undefined });
     }
+  }
+
+  private documentsOf(chatId:string,key:string) {
+    return [...this.documents.values()].filter(h=>h.chatId===chatId && h.draftId===key)
+      .sort((a,b)=>a.position!-b.position!).map(h=>h.file);
+  }
+  private confirmCorrection<T>(chatId:string,proposal:CorrectionProposal,write:(staged?:CorrectionProposal["staged"])=>Promise<T>) {
+    const {files}=proposal;
+    if(!files)return write();
+    const documents=this.documentsOf(chatId,files.key);
+    if(documents.length!==files.documents.length)throw new Error("Файл больше недоступен. Прикрепите его заново.");
+    return this.notePhotos.withFiles(chatId,files.key,files.bound,documents,(staged,signal)=>write({files:staged,signal}));
+  }
+  /** Photos now in a note are found through memory. The rest stay in the chat. */
+  private forgetStoredPhotos(chatId:string,stored:readonly ChatAttachment[]=[]) {
+    const kept=this.snapshot.conversations.find(chat=>chat.id===chatId)?.turnPhotos?.files;
+    if(!kept || !stored.length)return;
+    const files=kept.filter(f=>!stored.some(s=>s.id===f.id));
+    this.update(chatId,{turnPhotos:files.length ? {files} : undefined});
   }
 
   /** `systemWindow`: the action itself opens an Android window, which sends the
@@ -1026,8 +1071,7 @@ export class DirectChatStore {
     const draft=chat?.drafts.find(d=>d.id===draftId);
     if(!chat || chat.deleting || chat.savingDraft || !draft?.textSource || draft.historyAnswerId) return;
     if(draft.section || draft.newSection) return;
-    const files=[...this.documents.values()].filter(h=>h.chatId===chat.id && h.draftId===draftId)
-      .sort((a,b)=>a.position!-b.position!).map(h=>h.file);
+    const files=this.documentsOf(chat.id,draftId);
     if(files.length) return {draft,files,chatId:chat.id};
   }
 
@@ -1080,13 +1124,7 @@ export class DirectChatStore {
       const noteId = includeOriginals ? await this.notePhotos.save(this.profile,c.id,draft,documents)
         : await saveApprovedNote(this.profile, draftNamesShown(draft, linked.length > 0) ? draft : {...draft, personAlias:undefined}, undefined, {conversationId:c.id,draftId:id});
       this.traceDecision(c.id,id,"create","applied");
-      // Photos now in a note are found through memory. The rest stay in the chat.
-      const live = this.snapshot.conversations.find(chat=>chat.id===c.id);
-      if (includeOriginals && live?.turnPhotos) {
-        const stored = this.notePhotos.files(c.id,id);
-        const files = live.turnPhotos.files.filter(f=>!stored.some(s=>s.id===f.id));
-        this.update(c.id,{turnPhotos:files.length ? {files} : undefined});
-      }
+      if (includeOriginals) this.forgetStoredPhotos(c.id,this.notePhotos.files(c.id,id));
       this.recordSavedDraft(c.id,draft,noteId,draft.title);
       this.afterSave?.();
     } catch (error) {

@@ -8,6 +8,7 @@ import {applyCorrection,withoutCorrection,type CorrectionProposal,type Correctio
 import type { DiagnosticTrace } from "./diagnostics";
 import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import type { ChatRow } from "./conversations";
+import type { ChatAttachment } from "./chat-attachments";
 import type { InboxTriageProposal } from "./inbox-triage-proposal";
 import { confirmInboxTriage, undoInboxTriage, type InboxTriageReceipt } from "./inbox-triage-actions";
 import { confirmMove, undoMove, type ChatMoveProposal, type ChatMoveReceipt } from "./move-proposal";
@@ -20,6 +21,8 @@ export type ProposalKind = "move_note" | "section" | "inbox_triage" | "merge_not
 export type ProposalCardView = {
   heading: string;
   lines: string[];
+  /** Photos that the confirmation adds. */
+  photos?: ChatAttachment[];
   note?: string;
   confirmLabel: string;
   confirmIcon: string;
@@ -238,7 +241,7 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
   kind:"correct_note",
   fromRow:row=>row.role==="assistant"?row.correctionProposals:undefined,
   receiptFromRow:row=>row.role==="assistant"?row.correctionReceipts:undefined,
-  present:({title,change:c,transition})=>{
+  present:({title,change:c,transition,files})=>{
     if("rewrite" in c){
       const {before,after}=c.rewrite;
       return {heading:"Изменить «"+title+"»?",
@@ -246,20 +249,27 @@ const correctNoteHandler:ProposalHandler<CorrectionProposal,CorrectionReceipt>={
         note:"Помощник получает этот текст с каждым вашим сообщением. Новый вариант действует со следующего. История правок сохранится.",
         confirmLabel:"Сохранить текст",workingLabel:"Проверяю…",confirmIcon:"check",danger:false};
     }
-    const added="addition" in c;
-    const nameOnly=!added && !("original" in c) && !("title" in c && c.title);
+    const attached="attach" in c && Boolean(c.attach);
+    const named="alias" in c && Boolean(c.alias);
+    const added="addition" in c || attached && !named && !("original" in c) && !("title" in c && c.title);
+    const nameOnly=!added && !attached && !("original" in c) && !("title" in c && c.title);
+    const filesNote=attached?" Файлы сохранятся вместе с записью.":"";
     return {
     heading:nameOnly?"Запомнить имя?":added?"Дополнить запись?":transition?"Отметить изменение в заметке?":"Исправить ошибку в заметке?",
     lines:[...(nameOnly?[]:[title]),...("original" in c?["Было — "+c.left+"«"+c.original+"»"+c.right,
       "Станет — "+c.left+"«"+c.replacement+"»"+c.right]:[]),
-      ...(added?["Добавится — «"+c.addition+"»"]:[]),
+      ...("addition" in c?["Добавится — «"+c.addition+"»"]:[]),
+      ...(files?.photos.length?["Добавится фото: "+files.photos.length]:[]),
+      ...(files?.documents.length?["Добавятся файлы: "+files.documents.join(", ")]:[]),
       ...("title" in c && c.title?["Название было — «"+c.title.before+"»","Название станет — «"+c.title.after+"»"]:[]),
       ...("alias" in c && c.alias?[c.alias+" — это "+title]:[])],
-    note:nameOnly?"Новая запись не создаётся. По этому имени буду находить того же человека.":added?"Текст добавится в конец этой записи, прежний останется как есть. Новая запись не создаётся.":transition?"Прежнее значение останется в тексте. Добавлю ваши слова об изменении без уточнения даты. Остальные записи останутся как есть.":
-      "Изменится только показанное, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.",
+    ...(files?.photos.length?{photos:files.photos}:{}),
+    note:(nameOnly?"Новая запись не создаётся. По этому имени буду находить того же человека.":!("addition" in c) && added?"Текст записи останется как есть. Новая запись не создаётся.":added?"Текст добавится в конец этой записи, прежний останется как есть. Новая запись не создаётся.":transition?"Прежнее значение останется в скобках после нового. Дату изменения не уточняю. Остальные записи останутся как есть.":
+      "Изменится только показанное, в том числе для вопросов о прошлом. История правок сохранится. Другие записи и вложения останутся как есть.")+filesNote,
     confirmLabel:nameOnly?"Запомнить":added?"Дополнить":transition?"Отметить изменение":"Исправить",workingLabel:"Проверяю…",confirmIcon:"check",danger:false,openNoteId:c.id,
   };},
   presentReceipt:(r,row)=>({text:[(r.undone?"Правка отменена":"Запись обновлена")+(profileText(r.id)?" — «"+profileText(r.id)!.title+"»":""),
+    ...(r.files?[(r.undone?"Файлы убраны: ":"Добавлено файлов: ")+r.files.length]:[]),
     // Several receipts are told apart by the note they belong to.
     ...((row?.correctionReceipts?.length??0)+(row?.correctionProposals?.length??0)>1
       ?row!.memory?.filter(n=>n.id===r.id && n.title).slice(0,1).map(n=>n.title)??[]:[])].join("\n"),

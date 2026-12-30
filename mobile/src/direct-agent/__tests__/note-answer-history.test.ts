@@ -2,7 +2,7 @@
  * repository, history search, note versions and agent over one SQLite file.
  * Only the model's replies are scripted. */
 import {testModel} from "../../test-support/connection";
-import {saveApprovedNote,verifyNoteSources} from "../memory";
+import {currentNoteSources,saveApprovedNote,verifyNoteSources} from "../memory";
 import {SqliteMemoryRepository} from "../../local-memory/repository";
 import {authorizeLocalMemorySession,revokeLocalMemorySession,SCHEMA_SQL,withLocalMemoryDatabase} from "../../local-memory/storage";
 import {conversationRepository,type ChatNoteSource,type ChatRow,type SavedConversation} from "../conversations";
@@ -66,6 +66,7 @@ async function fixture(topic:typeof topics[number],extra:Partial<ChatRow>={},ver
     return {origin,source};
   };
   const verifyNotes=jest.fn((refs:ChatNoteSource[])=>verifyNoteSources("guest",refs,notes));
+  const currentNotes=(refs:readonly ChatNoteSource[])=>currentNoteSources("guest",refs,notes);
   const bodies:string[]=[];
   const ask=(onRequest?:()=>unknown,allowHistory=true)=>{
     const current={...settings,allowHistory};
@@ -76,9 +77,9 @@ async function fixture(topic:typeof topics[number],extra:Partial<ChatRow>={},ver
     ];
     if (!allowHistory) script.shift();
     return runDirectAgent({settings:current,prompt:topic.prompt,history:[],lookup:async()=>[],propose:jest.fn(),
-      transferAvailable:()=>true,verifyNotes,
+      transferAvailable:()=>true,verifyNotes,currentNotes,
       ...historyForTurn({profile:"guest",currentId:"new",settings:current as never,repository:chats,
-        signal:new AbortController().signal,active:()=>true,conversations:()=>conversations as never,verifyNotes}),
+        signal:new AbortController().signal,active:()=>true,conversations:()=>conversations as never,verifyNotes,currentNotes}),
       transport:(async(_url:string,init:RequestInit)=>{
         bodies.push(String(init.body));
         await onRequest?.();
@@ -90,7 +91,7 @@ async function fixture(topic:typeof topics[number],extra:Partial<ChatRow>={},ver
     deleted:()=>sql.prepare("UPDATE memory_entities SET record_status='deleted' WHERE id=?").run(id),
     private:()=>sql.prepare("UPDATE memory_entities SET sensitivity='sensitive' WHERE id=?").run(id),
   };
-  return {id,ask,bodies,change,verifyNotes,addOrigin,chats,old,close:()=>sql.close()};
+  return {id,ask,bodies,change,verifyNotes,currentNotes,addOrigin,chats,old,close:()=>sql.close()};
 }
 beforeEach(()=>{authorizeLocalMemorySession();jest.spyOn(connectionSettings,"historyGrantActive").mockResolvedValue(true);});
 afterEach(()=>{revokeLocalMemorySession();jest.restoreAllMocks();});
@@ -110,7 +111,70 @@ test.each(topics)("X012: an old answer about «$title» is found from a new chat
   } finally {f.close();}
 });
 
-test.each(topics.flatMap(topic=>(["edited","deleted","private"] as const).map(kind=>({...topic,kind}))))(
+test.each(topics)("X012: «$title» was edited before the question: the old answer goes with a mark and depends on the present note",async topic=>{
+  const f=await fixture(topic);
+  try {
+    f.change.edited();
+    const result=await f.ask();
+    expect(f.bodies[0]).toContain(topic.answer);
+    expect(f.bodies[0]).toContain("запись изменилась, сверь с ней");
+    expect(f.bodies.join()).not.toContain("скрыты от тебя");
+    expect(result.noteSources).toEqual([{id:f.id,version:2}]);
+  } finally {f.close();}
+});
+
+test.each([
+  ["a web page",{sources:["https://example.org"]},"ответ по данным из интернета"],
+  ["a card",{memoryProposal:true},"к ответу была карточка действия"],
+] as Array<[string,Partial<ChatRow>,string]>)("X012: an old answer with %s goes with a mark",async(_name,extra,mark)=>{
+  const f=await fixture(topics[0],extra);
+  try {
+    await f.ask();
+    expect(f.bodies[0]).toContain("Лиса");
+    expect(f.bodies[0]).toContain(mark);
+    expect(f.bodies.join()).not.toMatch(/скрыты от тебя|example\.org/);
+  } finally {f.close();}
+});
+
+test("X012: an answer about a found photo follows the access to the note of that photo",async()=>{
+  for (const closed of [false,true]) {
+    const f=await fixture(topics[0],{},false);
+    try {
+      f.old.rows[1].memory=[{id:f.id,title:"Фото",via:"search",photo:true}];
+      f.old.rows[0].text="Что за лодка на фото?";
+      f.old.rows[0].photoCount=1;
+      await f.chats.save(f.old);
+      if (closed) f.change.private();
+      const result=await f.ask();
+      expect(f.bodies[0]).toContain("к сообщению было приложено фото");
+      expect(f.bodies[0].includes("Лиса")).toBe(!closed);
+      expect(f.bodies[0].includes("ответ о фото")).toBe(!closed);
+      expect(f.bodies[0].includes("запись изменилась")).toBe(false);
+      // The question itself says that it was answered.
+      expect(f.bodies[0].includes("помощник на это ответил, ответ скрыт от тебя")).toBe(closed);
+      if (!closed) expect(result.noteSources).toEqual([{id:f.id,version:1}]);
+    } finally {f.close();}
+  }
+});
+
+test.each([["edited"],["private"]] as const)("X012: inside one chat an answer whose note was %s is marked or named as hidden",async kind=>{
+  const f=await fixture(topics[0]);
+  try {
+    f.change[kind]();
+    const bodies:string[]=[];
+    await runDirectAgent({settings:{...settings,allowHistory:false},prompt:"Продолжи",lookup:async()=>[],propose:jest.fn(),verifyNotes:f.verifyNotes,currentNotes:f.currentNotes,
+      history:[{role:"user",content:"Составь сцену"},{role:"assistant",content:topics[0].answer+" [[S1:0-6]]",noteSources:[{id:f.id,version:1}]}],
+      transport:(async(_url:string,init:RequestInit)=>{
+        bodies.push(String(init.body));
+        return {ok:true,status:200,json:async()=>({choices:[{message:{role:"assistant",content:"Готово"}}]})};
+      }) as never});
+    expect(bodies[0].includes("Лиса")).toBe(kind==="edited");
+    expect(bodies[0]).toContain(kind==="edited" ? "с тех пор изменилась" : "Помощник ответил на это сообщение");
+    expect(bodies[0]).not.toContain("[[S1:0-6]]");
+  } finally {f.close();}
+});
+
+test.each(topics.flatMap(topic=>(["deleted","private"] as const).map(kind=>({...topic,kind}))))(
   "X012: «$title» was $kind before the question: the old answer stays hidden, the model knows",async topic=>{
   const f=await fixture(topic);
   try {
@@ -153,7 +217,7 @@ test.each(topics)("X012/X017: automatic history does not hide «$title» or give
   } finally {f.close();}
 });
 
-test.each(["excluded","deleted","edited","note","broken","incomplete","web"] as const)(
+test.each(["excluded","deleted","edited","note","broken","incomplete"] as const)(
   "X012: %s evidence behind a match withholds only the affected answer",async kind=>{
   const f=await fixture(topics[0]);
   try {
@@ -163,7 +227,6 @@ test.each(["excluded","deleted","edited","note","broken","incomplete","web"] as 
     if(kind==="note") f.change.private();
     if(kind==="broken") f.old.rows[1].historySources!.push({...f.old.rows[1].historySources![0],version:"bad"});
     if(kind==="incomplete") f.old.rows[1].incompleteHistorySources=true;
-    if(kind==="web") f.old.rows[1].sources=["https://example.org"];
     if(kind==="deleted") await f.chats.remove(origin.id);
     else await f.chats.save(origin);
     f.old.rows[0].text="Лодка из досок";
@@ -171,6 +234,7 @@ test.each(["excluded","deleted","edited","note","broken","incomplete","web"] as 
     await f.ask();
     expect(f.bodies.join()).not.toContain("Лиса");
     expect(f.bodies[0]).toContain("Лодка из досок");
+    expect(f.bodies[0]).toContain("помощник на это ответил, ответ скрыт от тебя");
     expect(f.bodies[0]).toContain(HIDDEN);
   } finally {f.close();}
 });
@@ -219,8 +283,7 @@ test.each([
   ["without note versions",{},false],
   ["with a broken version",{noteSources:[{id:"x",version:0}]},true],
   ["based on a missing chat",{historySources:[{conversationId:"c",rowId:"r",role:"user",version:"a".repeat(64)}]},true],
-  ["also based on a web page",{sources:["https://example.org"]},true],
-  ["with a photo",{memory:[{id:"p",title:"Фото",via:"search",photo:true}]},true],
+  ["with a photo of a missing note",{memory:[{id:"p",title:"Фото",via:"search",photo:true}]},true],
 ] as Array<[string,Partial<ChatRow>,boolean]>)("X012: an old answer %s stays hidden and is counted",async(_name,extra,versions)=>{
   const f=await fixture(topics[0],extra,versions);
   try {

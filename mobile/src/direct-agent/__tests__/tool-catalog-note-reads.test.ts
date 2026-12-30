@@ -800,6 +800,36 @@ test("a rejected correction names one cause, and only the code reaches the diagn
   expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/12 400|14 200|Олег/);
 });
 
+test("files join a found note only by their numbers, and the model hears when none did",async()=>{
+  const ref={id:"n",version:2,title:"Браслет",body:"Куплен в марте."};
+  const setup=async()=>{
+    const previewCorrection=jest.fn(async({addition,attach}:any)=>({title:"Браслет",sources:[{id:"n",version:2}],...(attach?{attach}:{}),
+      change:{id:"n",version:2,collectionId:"c",...(addition?{addition}:{}),
+        ...(attach?{attach:attach.photos.length+attach.documents.length}:{})}}));
+    const propose=jest.fn(()=>"draft");
+    const catalog=createToolCatalog({settings,prompt:"Сохрани это фото",history:[],lookup:jest.fn(async()=>[ref]),propose,stageHistoryDraft:propose,
+      localPhotoCount:2,messageDocuments:["чек.pdf"],verifyNotes:jest.fn(),previewCorrection:previewCorrection as never},[]);
+    await catalog.run("search_local_notes",{query:"браслет"});
+    catalog.forRequest(8);
+    return {catalog,previewCorrection};
+  };
+  const base={id:"n",version:2,kind:"addition",original:null,replacement:null,newTitle:null,newName:null,photoNumbers:[],documentNumbers:[]};
+  const first=await setup();
+  const tool=first.catalog.definitions.find(d=>d.name==="propose_note_correction") as any;
+  expect(tool.parameters.required).toEqual(expect.arrayContaining(["photoNumbers","documentNumbers"]));
+  for(const [delta,reason] of [[{},"invalid_arguments"],[{photoNumbers:[3]},"invalid_files"],[{photoNumbers:[1,1]},"invalid_files"],
+    [{documentNumbers:[2]},"invalid_files"]] as const)
+    expect(await first.catalog.run("propose_note_correction",{...base,...delta})).toMatchObject({reason});
+  expect(await first.catalog.run("propose_note_correction",{...base,photoNumbers:[2],documentNumbers:[1]}))
+    .toMatchObject({outcome:"pending_confirmation",photoNumbers:[2],documentNumbers:[1]});
+  expect(first.previewCorrection.mock.calls[0][0]).toEqual({id:"n",version:2,attach:{photos:[2],documents:[1]}});
+  // One photo lies in one open card.
+  expect(await first.catalog.run("draft_memory_fact",{title:"Браслет",body:"Фото",photoNumbers:[2]})).toMatchObject({error:"photo_already_in_draft"});
+  const second=await setup();
+  expect(await second.catalog.run("propose_note_correction",{...base,replacement:"Почищен."}))
+    .toMatchObject({outcome:"pending_confirmation",files:"not_attached"});
+});
+
 test("a person's record without text can still get another name",async()=>{
   const ref={id:"p",version:1,title:"Александр",body:""};
   const previewCorrection=jest.fn(async (request:object)=>({title:"Александр",sources:[{id:"p",version:1}],

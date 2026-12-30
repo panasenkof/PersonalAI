@@ -75,6 +75,11 @@ test("X016: the user bubble shows the attachment without an empty line or a subs
   ui.rerender(<ChatRowView {...props} item={{...props.item,attachments:undefined,photoCount:1}}/>);
   expect(ui.getByText("Фото в сообщении: 1")).toBeTruthy();
   expect(ui.getByTestId("chat-message-user").children).toHaveLength(1);
+  // The small picture replaces the words about it.
+  ui.rerender(<ChatRowView {...props} item={{...props.item,photoCount:1,
+    attachments:[{id:"p",kind:"image",name:"img.jpg",mime:"image/jpeg",data:"/9j/2Q==",size:4}]}}/>);
+  expect(ui.getByLabelText("Изображение img.jpg")).toBeTruthy();
+  expect(ui.queryByText("Фото в сообщении: 1")).toBeNull();
 });
 
 test("X016: Android Back and Close only dismiss the attachment preview",()=>{

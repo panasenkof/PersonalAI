@@ -9,6 +9,7 @@ import { NebulaAction } from "../design/nebula/components";
 import type { ChatRow } from "../direct-agent/conversations";
 import type { InboxTriageProposal } from "../direct-agent/inbox-triage-proposal";
 import { rowProposals, rowReceipts, type ProposalCardView, type ProposalKind, type ReceiptView } from "../direct-agent/proposals";
+import { ChatAttachmentList } from "../media/ChatAttachmentList";
 import { useTheme } from "../theme";
 
 export function ProposalCard({ view, busy, working, onConfirm, onDismiss, onOpenNote }: {
@@ -37,6 +38,7 @@ export function ProposalCard({ view, busy, working, onConfirm, onDismiss, onOpen
       <Text key={index} style={index === 0 && move
         ? { color: t.text }
         : { color: t.muted, fontSize: 12 }}>{line}</Text>)}
+    {view.photos?.length ? <ChatAttachmentList files={view.photos}/> : null}
     {view.note ? <Text style={{ color: t.muted, fontSize: 12 }}>{view.note}</Text> : null}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
       <NebulaAction

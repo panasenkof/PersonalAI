@@ -2311,6 +2311,7 @@ test.each(connections)("X005 %s: same source, original error vs later change, ex
         expect(now.content).not.toContain("МАРКЕР-Б");
         expect(now.content).toContain(old);
         expect(now.content).toContain(event);
+        expect(now.content.indexOf(event)).toBeLessThan(now.content.indexOf("(Раньше: "+old+")"));
         expect(now.content).not.toMatch(/\d/);
       }
       expect((await notes.revisions("entity",note.id))[0].before_state.payload.body).toBe(raw);

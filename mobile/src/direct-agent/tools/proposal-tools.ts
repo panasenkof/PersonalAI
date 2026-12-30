@@ -148,7 +148,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   const count=options.localPhotoCount || 0;
   const all=Array.from({length:count},(_,i)=>i+1);
   const select=count>1 || Boolean(count && options.previousPhotos);
-  const claimed=new Set<number>(options.draftedPhotos);
+  const claimed=turn.claimedPhotos;
   const textSource=options.attachments?.some(f=>f.kind==="text");
   const parameters = select ? {
     ...FACT_TOOL_PARAMETERS,

@@ -66,6 +66,8 @@ export type DirectAgentOptions = {
   verifyPreviousReplies?: (replies:HistoryReply[])=>Promise<void>;
   /** One fresh set per turn, separate from the display limit on memory links. */
   verifyNotes?: (refs:ChatNoteSource[])=>Promise<void>;
+  /** The notes behind an earlier answer as they are now; nothing for a closed or deleted one. */
+  currentNotes?: (refs:readonly ChatNoteSource[])=>Promise<({source:ChatNoteSource;changed:boolean}|undefined)[]>;
   /** Undefined result until a count or page (including an empty one) is used. */
   verifyCatalog?: ()=>Promise<void>|undefined;
   noteSources?: ChatNoteSource[];
@@ -102,6 +104,8 @@ export type DirectAgentOptions = {
   localPhotoCount?: number;
   replacedPhotoCount?:number;
   previousPhotos?: boolean;
+  /** Names of the message's documents whose originals the app still holds, in message order. */
+  messageDocuments?: readonly string[];
   /** Photos already placed in an open draft card. */
   draftedPhotos?: number[];
   /** Earlier messages of this chat had photos that are no longer at hand. */
@@ -193,18 +197,32 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
     const history:AgentTurn[]=[];
     const replies:HistoryReply[]=[];
     const verify=options.verifyPreviousReplies;
-    for(const turn of options.history) {
+    // The model must not take a question for an unanswered one.
+    const hide=()=>{
+      const question=history.at(-1);
+      if(question?.role==="user") history[history.length-1]={...question,ownerTextChars:question.ownerTextChars ?? question.content.length,
+        content:question.content+"\n[Помощник ответил на это сообщение. Ответ скрыт от тебя, пользователь видит его выше.]"};
+    };
+    for(let turn of options.history) {
       if(turn.noteSources) {
-        if(!options.verifyNotes || !turn.noteSources.length) continue;
-        try { await options.verifyNotes(turn.noteSources); } catch { continue; }
+        if(!options.verifyNotes || !turn.noteSources.length) { hide(); continue; }
+        try { await options.verifyNotes(turn.noteSources); }
+        catch {
+          const now=await options.currentNotes?.(turn.noteSources).catch(()=>undefined);
+          if(!now?.length || !now.every(n=>n)) { hide(); continue; }
+          const {articleReadReport:_ranges,...rest}=turn;
+          turn={...rest,noteSources:now.map(n=>n!.source),
+            content:turn.content.replace(/\[\[[SN]\d+:\d+-\d+\]\]/g,"")+"\n[Запись, на которой основан этот ответ, с тех пор изменилась. Сверь с её текущим текстом.]"};
+        }
       }
       if(turn.historyReply) {
         const reply=turn.historyReply;
         if(!verify || !settings.allowHistory || turn.role!=="assistant" || !reply.sources.length) {
           removedByHistoryCheck++;
+          hide();
           continue;
         }
-        try { await verify([reply]); } catch { removedByHistoryCheck++; continue; }
+        try { await verify([reply]); } catch { removedByHistoryCheck++; hide(); continue; }
         replies.push(reply);
       }
       history.push(turn);

@@ -7,6 +7,8 @@ import type { PickedOriginal } from "./pickChatAttachments";
 type Source = { chatId:string; photo:ChatAttachment; originalUri?:string; draftId?:string };
 const same = (a:ChatAttachment,b:ChatAttachment) => a.id === b.id && a.data === b.data && a.mime === b.mime;
 
+const UNAVAILABLE = "Фото недоступно. Прикрепите его заново или сохраните без фото.";
+
 /** Temporary ownership only. The store drops the entire set on lock or logout.
  * Never put the sources (including camera paths) on a persisted ChatDraft. */
 export class ChatNotePhotos {
@@ -55,16 +57,16 @@ export class ChatNotePhotos {
     return [...this.sources.values()].filter(s=>s.chatId===chatId && s.draftId===draftId).map(s=>s.photo);
   }
 
-  /** One note with the reviewed text and every chosen original of the message. */
-  async save(profile:string,chatId:string,draft:ChatDraft,documents:PickedOriginal[]=[]):Promise<string> {
-    const sources = [...this.sources.values()].filter(s=>s.chatId===chatId && s.draftId===draft.id);
-    if ((draft.photos?.count ?? 0) !== sources.length || !sources.length && !documents.length ||
-        (draft.photos?.originals ?? 0) !== sources.filter(s=>s.originalUri).length || draft.section || draft.newSection)
-      throw new Error("Фото недоступно. Прикрепите его заново или сохраните без фото.");
+  /** Stages every original bound to a card for one approved write, then removes the copies. */
+  async withFiles<T>(chatId:string,draftId:string,expected:ChatDraft["photos"],documents:readonly PickedOriginal[],
+    write:(files:ImportFile[],signal:AbortSignal)=>Promise<T>):Promise<T> {
+    const sources = [...this.sources.values()].filter(s=>s.chatId===chatId && s.draftId===draftId);
+    if ((expected?.count ?? 0) !== sources.length || !sources.length && !documents.length ||
+        (expected?.originals ?? 0) !== sources.filter(s=>s.originalUri).length)
+      throw new Error(UNAVAILABLE);
     const {stageChatImageForNote83,discardCameraPhotoDraft83}:typeof import("./vision-chat-camera") = require("./vision-chat-camera");
-    const {saveMediaNote}:typeof import("./attachments") = require("./attachments");
     const controller = new AbortController();
-    this.saving.set(draft.id, controller);
+    this.saving.set(draftId, controller);
     const temporary:string[] = [];
     try {
       const files:ImportFile[] = [];
@@ -80,16 +82,23 @@ export class ChatNotePhotos {
         files.push({uri,name:original.name,mimeType:original.mimeType});
       }
       if (controller.signal.aborted) throw new Error("Сохранение отменено.");
-      return await saveMediaNote(profile, {
-        title:draft.title,body:photoNoteBody(draft),files,sensitivity:draft.private ? "sensitive" : "standard",
-        onReplay: previous=>{
-          if (previous.recordStatus !== "active") throw new Error("Такая запись уже в архиве или корзине.");
-        },
-      },controller.signal);
+      return await write(files,controller.signal);
     } finally {
-      this.saving.delete(draft.id);
+      this.saving.delete(draftId);
       for (const uri of temporary) discardCameraPhotoDraft83(uri);
     }
+  }
+
+  /** One note with the reviewed text and every chosen original of the message. */
+  async save(profile:string,chatId:string,draft:ChatDraft,documents:PickedOriginal[]=[]):Promise<string> {
+    if (draft.section || draft.newSection) throw new Error(UNAVAILABLE);
+    const {saveMediaNote}:typeof import("./attachments") = require("./attachments");
+    return this.withFiles(chatId,draft.id,draft.photos,documents,(files,signal)=>saveMediaNote(profile, {
+      title:draft.title,body:photoNoteBody(draft),files,sensitivity:draft.private ? "sensitive" : "standard",
+      onReplay: previous=>{
+        if (previous.recordStatus !== "active") throw new Error("Такая запись уже в архиве или корзине.");
+      },
+    },signal));
   }
 }
 

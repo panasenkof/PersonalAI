@@ -1,5 +1,6 @@
 import type { DirectAgentOptions } from "./engine";
 import type { ChatNoteSource, HistoryExcerpt, HistorySource } from "./conversations";
+import type { HistoryMark } from "./dialogue";
 import { isRecordedInstant } from "../local-memory/temporal-claims";
 import { FULL_RESULT_CHARS, SEARCH_PAGE_CHARS } from "./search-window";
 
@@ -8,8 +9,19 @@ export const HISTORY_PARTIAL = "Проверена только часть пр�
 
 /** Only the fact. The hidden text and the note names stay on the phone. */
 const withheldNotice=(count:number)=>"Ещё подходящих по словам ответов помощника из прошлых бесед, которые скрыты от тебя: "+count+
-  ". Исходные записи или сообщения изменились или недоступны, либо ответ связан с интернетом, фото или карточкой. "+
+  ". Исходные записи или сообщения удалены или закрыты, либо основание ответа не сохранилось. "+
   "Если речь о таком прежнем ответе, не утверждай, что его не было, и не выдавай новый текст за прежний. Скажи, что он остался в прежнем диалоге и его можно открыть там. В остальных случаях об этом не упоминай.";
+
+/** Facts about an earlier message and what follows from them. */
+const MARKS:Record<HistoryMark,{mark:string;note?:string}>={
+  web:{mark:"ответ по данным из интернета",note:"Сведения из интернета относятся ко времени того ответа. Если нужны свежие, проверь их заново."},
+  photo:{mark:"ответ о фото"},
+  card:{mark:"к ответу была карточка действия",note:"Карточка не означает, что действие выполнено."},
+  changed:{mark:"запись изменилась, сверь с ней",note:"Если запись изменилась после ответа, найди её текущий текст в памяти. Прежнее значение не выдавай за нынешнее."},
+  answer_hidden:{mark:"помощник на это ответил, ответ скрыт от тебя",note:"Не говори, что на вопрос со скрытым ответом не отвечали. Скажи, что ответ остался в прежнем диалоге и его можно открыть там."},
+  photo_attached:{mark:"к сообщению было приложено фото"},
+  file_attached:{mark:"к сообщению был приложен файл"},
+};
 
 /** Keep one dependency per note version or extracted fragment. */
 export function addNoteSource(refs:ChatNoteSource[],n:ChatNoteSource) {
@@ -68,14 +80,17 @@ function historyEvidence(rows:readonly HistoryExcerpt[],assigned:readonly Histor
     return {источник:index+1,беседа:groups.get(conversationId),
       автор:role==="user" ? "пользователь" : "помощник",
       ...(isRecordedInstant(excerpt.sentAt ?? "") ? {sentAt:excerpt.sentAt} : {}),
+      ...(excerpt.marks?.length ? {пометка:excerpt.marks.map(key=>MARKS[key].mark).join("; ")} : {}),
       // Exact-passage marks belong to the old answer's own source list.
       текст:excerpt.noteSources ? excerpt.text.replace(/\[\[[SN]\d+:\d+-\d+\]\]/g,"") : excerpt.text,...(excerpt.truncated ? {неполный:true} : {})};
   });
   const timing=entries.some(row=>row.sentAt)
     ? "sentAt — время сообщения в UTC. Между беседами сравнивай только известные разные метки. Порядок выдачи и номера источников время не задают."
     : "Порядок разных бесед и даты реплик неизвестны.";
+  const shown=new Set(excerpts.flatMap(row=>row.marks??[]));
+  const notes=(Object.keys(MARKS) as HistoryMark[]).flatMap(key=>shown.has(key) ? MARKS[key].note ?? [] : []);
   const text="Прошлые беседы, от поздних сообщений к ранним в каждой беседе. "+
-    timing+"\n"+JSON.stringify(entries);
+    [timing,...notes].join(" ")+"\n"+JSON.stringify(entries);
   return {links,text};
 }
 

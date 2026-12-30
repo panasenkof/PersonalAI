@@ -44,7 +44,16 @@ export async function photoForModel(uri:string, size:number, signal:AbortSignal)
 
 /** The copy that leaves for a picture search: upright, at most 1280 px and
  * re-encoded, so the place and time of shooting stay on the phone. */
-export async function photoForWebSearch(photo:ChatAttachment, signal:AbortSignal):Promise<string>{
+export const photoForWebSearch=(photo:ChatAttachment, signal:AbortSignal)=>smallCopy(photo,signal,1280,0.8);
+
+/** The small picture under a sent message. A chat keeps it instead of the photo:
+ * full photos would soon make the chat too large to be searched. */
+export async function photoThumbnail(photo:ChatAttachment, signal:AbortSignal):Promise<ChatAttachment>{
+  const data=await smallCopy(photo,signal,320,0.7);
+  return checkedChatAttachments([{...photo,mime:"image/jpeg",data}])[0];
+}
+
+async function smallCopy(photo:ChatAttachment, signal:AbortSignal, side:number, compress:number):Promise<string>{
   const check=()=>{if(signal.aborted || !localMemorySessionUnlocked())throw new Error("Поиск по снимку прерван.");};
   const item=checkedChatAttachments([photo])[0];
   if(item.kind!=="image")throw new Error("Для поиска нужен снимок.");
@@ -56,12 +65,12 @@ export async function photoForWebSearch(photo:ChatAttachment, signal:AbortSignal
     const source=new File(directory,Crypto.randomUUID()+(item.mime==="image/png" ? ".png" : item.mime==="image/webp" ? ".webp" : ".jpg"));
     files.push(source.uri);
     source.write(toByteArray(item.data));
-    const save={compress:0.8,format:SaveFormat.JPEG};
+    const save={compress,format:SaveFormat.JPEG};
     let copy=await manipulateAsync(source.uri,[],save);
     files.push(copy.uri);
     check();
-    if(Math.max(copy.width,copy.height)>1280){
-      copy=await manipulateAsync(source.uri,[{resize:copy.width>=copy.height ? {width:1280} : {height:1280}}],save);
+    if(Math.max(copy.width,copy.height)>side){
+      copy=await manipulateAsync(source.uri,[{resize:copy.width>=copy.height ? {width:side} : {height:side}}],save);
       files.push(copy.uri);
       check();
     }

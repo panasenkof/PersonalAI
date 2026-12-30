@@ -73,7 +73,7 @@ export function historyForTurn(input:{
   attachmentCaption?:string;
   profile:string; currentId:string; settings:DirectAgentSettings; repository:ConversationRepository;
   signal:AbortSignal; active:()=>boolean; conversations:()=>readonly LiveConversation[];
-  verifyNotes?:DirectAgentOptions["verifyNotes"];
+  verifyNotes?:DirectAgentOptions["verifyNotes"]; currentNotes?:DirectAgentOptions["currentNotes"];
 }) {
   const {profile,currentId,settings,repository,signal,active,conversations}=input;
   if (!settings.allowHistory || !repository.readHistory || !repository.readHistorySource) return;
@@ -108,13 +108,37 @@ export function historyForTurn(input:{
     }
     return scope;
   };
-  /** The same rule as inside one chat: an answer is reused only while every
-   * note behind it is available in the version it was written from. */
+  /** An answer is reused only while every note behind it is open to the assistant. */
   const notesCurrent=async(rows:readonly HistoryExcerpt[])=>{
     const refs=rows.flatMap(row=>row.noteSources??[]);
     if (!refs.length) return true;
     if (!input.verifyNotes) return false;
     try { await input.verifyNotes(refs); return true; } catch { return false; }
+  };
+  /** Once per turn, before anything is chosen. An answer whose notes have changed goes with a mark and
+   * from now on depends on their present versions. The question of a hidden answer says that it was answered. */
+  const settle=async(rows:HistoryExcerpt[])=>{
+    const readable=new Set(rows.map(versionKey));
+    const refs=rows.flatMap(row=>row.noteSources??[]);
+    const now=refs.length && input.currentNotes ? await input.currentNotes(refs).catch(()=>undefined) : undefined;
+    const settled:HistoryExcerpt[]=[];
+    let hidden:string|undefined, at=0;
+    for (const row of rows) {
+      const own=now?.slice(at,at+(row.noteSources?.length??0));
+      at+=row.noteSources?.length??0;
+      const open=!row.noteSources || !!own && own.every(note=>note);
+      if (row.role==="user") {
+        settled.push(hidden===row.conversationId && !row.marks?.includes("answer_hidden")
+          ? {...row,marks:[...row.marks??[],"answer_hidden"]} : row);
+        hidden=undefined;
+        continue;
+      }
+      if (!open || row.historySources?.some(link=>!readable.has(versionKey(link)))) hidden=row.conversationId;
+      const sources=open && own?.length ? own.map(note=>note!.source) : row.noteSources;
+      settled.push({...row,...(sources ? {noteSources:sources} : {}),
+        ...(open && own?.some(note=>note!.changed) ? {marks:[...row.marks??[],"changed" as const]} : {})});
+    }
+    return settled;
   };
   const withCurrentNotes=async(rows:HistoryExcerpt[])=>{
     if (await notesCurrent(rows)) return rows;
@@ -170,6 +194,7 @@ export function historyForTurn(input:{
           withheldReplies.push(...page.withheld??[]);
           incomplete ||= page.incomplete;
         }
+        candidates=await settle(candidates);
       }
       if (selected.some(r=>!canRead(profile,r.conversationId,r.rowId))) throw new HistoryAccessError();
       const available=(candidates||[]).filter(r=>canRead(profile,r.conversationId,r.rowId));
