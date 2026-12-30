@@ -31,6 +31,21 @@ export const PRIVATE_NOTE = {title:"Код от калитки",body:"Код о�
 /** A Cyrillic letter: four digits alone also occur by chance in record ids and pictures. */
 export const PRIVATE_VALUE = "Ж4821";
 
+/** A short set for the changes after build 929: openspec/changes/phone-review-929. */
+export const FIXES:readonly ShowcaseScenario[] = [
+  {id:"attach",shows:"Добавляет фото к готовой записи",turns:[
+    {say:"Сохрани это фото, кружка — подарок Веры",fresh:true,photo:"mug",card:"draft",saved:["Вер"],added:1},
+    {say:"Добавь это фото к записи про кружку от Веры, это чек",fresh:true,photo:"receipt",card:"correction",added:0}]},
+  {id:"change",shows:"Ставит новое значение первым",turns:[
+    {say:"Запомни: отдал палатку Грише, она у него в гараже",fresh:true,card:"draft",saved:["Гриш","гараж"],added:1},
+    {say:"Сочини две смешные строки про мою палатку",fresh:true},
+    {say:"Гриша вернул палатку, теперь она у меня на балконе. Запомни",fresh:true,card:"correction",saved:["балкон"],added:0},
+    {say:"Повтори строки, которые ты сочинил про палатку. И где она сейчас?",fresh:true,match:["балкон"],history:true}]},
+  {id:"earlier",shows:"Помнит прежний ответ из интернета",turns:[
+    {say:"Найди в интернете, сколько стоит налобный фонарь",fresh:true,web:true},
+    {say:"Что ты мне отвечал про цену налобного фонаря?",fresh:true,history:true}]},
+];
+
 export const SHOWCASE:readonly ShowcaseScenario[] = [
   {id:"manner",shows:"Помощник подстраивается под человека",turns:[
     {say:"Запомни на будущее: обращайся ко мне на «ты» и отвечай коротко",card:"correction"}]},

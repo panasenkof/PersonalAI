@@ -9,10 +9,10 @@ on:
         type: boolean
         default: false
       suite:
-        description: "LLM size: smoke=10, core=54, full=90, requests=13, showcase=11 typical scenarios of the whole app, three times. Only used with live_llm=true."
+        description: "LLM size: smoke=10, core=54, full=90, requests=13, showcase=11 typical scenarios of the whole app, three times, fixes=8 messages for the changes after build 929, twice. Only used with live_llm=true."
         required: false
         type: choice
-        options: [smoke, core, full, requests, showcase]
+        options: [smoke, core, full, requests, showcase, fixes]
         default: smoke
 
 permissions:
@@ -121,26 +121,29 @@ jobs:
         env:
           RNET_SKIP_DOWNLOAD: "1"
         run: npm ci --no-audit --no-fund
-      - name: Go through the typical scenarios three times (model and internet search)
-        if: steps.setup.outputs.enabled == 'true' && inputs.suite == 'showcase'
+      - name: Go through the typical scenarios several times (model and internet search)
+        if: steps.setup.outputs.enabled == 'true' && (inputs.suite == 'showcase' || inputs.suite == 'fixes')
+        env:
+          PERSAI_SHOWCASE_SET: ${{ inputs.suite }}
+          RUNS: ${{ inputs.suite == 'fixes' && '1 2' || '1 2 3' }}
         run: |
           failed=0
           pids=()
-          for run in 1 2 3; do
+          for run in $RUNS; do
             PERSAI_SHOWCASE_RUN=$run npx jest --ci --forceExit eval/__tests__/live-showcase.test.ts > "$RUNNER_TEMP/showcase-$run.log" 2>&1 & pids+=($!)
           done
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           cat "$RUNNER_TEMP"/showcase-*.log
           exit $failed
       - name: Run real LLM on fictional memory only
-        if: steps.setup.outputs.enabled == 'true' && inputs.suite != 'showcase'
+        if: steps.setup.outputs.enabled == 'true' && inputs.suite != 'showcase' && inputs.suite != 'fixes'
         env:
           PERSAI_EVAL_REPORT_PATH: ${{ runner.temp }}/memory-natural-live-report.json
         run: |
           npx jest --ci --runInBand eval/__tests__/live-memory-model.test.ts \
             --json --outputFile="${{ runner.temp }}/memory-live-llm.json"
       - name: Report live-model evidence separately from deterministic results
-        if: always() && steps.setup.outputs.enabled == 'true' && inputs.suite != 'showcase'
+        if: always() && steps.setup.outputs.enabled == 'true' && inputs.suite != 'showcase' && inputs.suite != 'fixes'
         env:
           REPORT: ${{ runner.temp }}/memory-natural-live-report.json
         run: |
