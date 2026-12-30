@@ -241,14 +241,16 @@ test("X017: bounded read skips unapproved material, keeps an equal-date cursor t
     canRead:(profile:string,id:string,row?:string)=>profile==="guest" && id!=="private" && row!=="blocked"};
   const pages=reader.readHistory(scope);
   const first=(await pages.next()).value;
-  expect(first.excerpts).toHaveLength(5);
+  expect(first.excerpts).toHaveLength(6);
   expect(first.excerpts.every((x:any)=>/^[a-f0-9]{64}$/.test(x.version))).toBe(true);
   const {withheld,...page}=first as any;
-  // The answer about a note without its versions only leaves a trace for the count.
-  expect(withheld).toEqual([{conversationId:"a",text:"Из записи"}]);
+  // The review of private «Входящие» only leaves a trace for the count.
+  expect(withheld).toEqual([{conversationId:"a",text:"Приватное"}]);
   expect({...page,excerpts:first.excerpts.map(({version,...row}:any)=>row)}).toEqual({incomplete:true,excerpts:[
     // The words of a message go without its file.
     {conversationId:"a",rowId:"old",role:"user",text:"С файлом"},
+    // An old answer without note versions still names its note, so access to it can be checked.
+    {conversationId:"a",rowId:"m",role:"assistant",text:"Из записи",noteSources:[{id:"note",version:0}]},
     {conversationId:"a",rowId:"a1",role:"assistant",text:"Предлагаю 3 × 6"},
     ...["a","c","d"].map(id=>({conversationId:id,rowId:"u",role:"user",text:"Теплица "+id,...(id==="a" ? {marks:["answer_hidden"]} : {})})),
   ]});
@@ -337,11 +339,11 @@ test("X017: a link is local to the profile, author and complete original, includ
   await repo.save(timed);
   expect((await repo.load())[0].rows.map(r=>r.sentAt)).toEqual([sentAt,undefined,undefined]);
   const mixed=(await repo.readHistory(scope).next()).value.excerpts;
-  expect(mixed.map((r:any)=>[r.rowId,r.sentAt])).toEqual([["legacy",undefined],["fact",sentAt]]);
-  const [dated]=historyLinks([mixed[1]]);
-  const batch=await repo.readHistorySources(scope,[mixed[1],mixed[0]]);
+  expect(mixed.map((r:any)=>[r.rowId,r.sentAt])).toEqual([["bad",undefined],["legacy",undefined],["fact",sentAt]]);
+  const [dated]=historyLinks([mixed[2]]);
+  const batch=await repo.readHistorySources(scope,[mixed[2],mixed[1],mixed[0]]);
   expect(batch).toEqual(mixed);
-  expect(await repo.readHistorySources({...scope,canRead:(_,__,row)=>row!=="fact"},batch)).toEqual([mixed[0]]);
+  expect(await repo.readHistorySources({...scope,canRead:(_,__,row)=>row!=="fact"},batch)).toEqual([mixed[0],mixed[1]]);
   expect(dated).not.toHaveProperty("sentAt");
   expect(await repo.readHistorySource(scope,dated)).toMatchObject({sentAt,text});
   expect(await open()).toBeUndefined();

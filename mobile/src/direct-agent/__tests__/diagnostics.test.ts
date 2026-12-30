@@ -238,7 +238,8 @@ test("protected follow-up: outbound body stays identical with diagnostics off, m
       const event=(name:string)=>entries.find(row=>row.event===name);
       expect(event("turn.history").data).toMatchObject({previousHistoryGuard:true,
         previousTurn:rows[1].id,previousChars:rows[1].text.length,
-        previousHistorySources:5,previousHistoryLinks:0,preparedRoles:["user"]});
+        previousHistorySources:5,previousHistoryLinks:0,preparedRoles:["user","assistant"]});
+      // Past chats are off here, so the answer that rests on them does not go.
       expect(event("agent.history").data.validatedRoles).toEqual(["user"]);
       expect(event("llm.dispatch").data.roles).toEqual(["system","user","user"]);
       expect(entries.filter(row=>row.event==="llm.request_completed").at(-1).data).toMatchObject({inputTokens:1234,outputTokens:22});

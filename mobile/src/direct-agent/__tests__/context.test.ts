@@ -84,8 +84,8 @@ test("active chat times follow the transmitted window, leaving missing and inval
     sentAt:i===0 ? "2026-01-01T10:00:00.000Z" : i===1 ? "invalid-time" :
       i===8 ? "2026-01-10T18:00:00.000Z" : undefined}));
   const {context}=await prepareDirectContext({...options("Когда я это писал?",jest.fn(async()=>[]),jest.fn()),history});
-  expect(context).not.toMatch(/2026-01-01T10:00:00.000Z|invalid-time/);
-  expect(context).toContain(JSON.stringify([{номер:8,role:"user",sentAt:history[8].sentAt}]));
+  expect(context).not.toContain("invalid-time");
+  expect(context).toContain(JSON.stringify([{номер:1,role:"user",sentAt:history[0].sentAt},{номер:9,role:"user",sentAt:history[8].sentAt}]));
 });
 
 test("the model is told today's date from the phone clock", async () => {

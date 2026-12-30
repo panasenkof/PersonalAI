@@ -12,12 +12,12 @@ export type DialogueSummaryPlan = {
   conversationId: string; scope: DialogueSummaryScope; source: string;
   parts: DocumentPart[]; calls: number; includedRows: number; totalRows: number;
   omittedAttachments: number; firstRowId: string; lastRowId: string;
-  approvalKey: string;
+  approvalKey: string; rowIds: string[];
 };
 
-/** Plan only. No database write, file read or LLM call until consent. The
- * Only reusable utterances can go into a new request. Exclude old grants,
- * derived history, private triage results, generated summaries and files. */
+/** Plan only. No database write, file read or LLM call until consent. Without files,
+ * earlier summaries and the review of the private «Входящие». Before sending, the host
+ * replaces the answers whose notes or chats are closed by now. */
 export function planDialogueSummary(
   conversation: SavedConversation, scope: DialogueSummaryScope,
   model: string, provider: string,
@@ -25,8 +25,7 @@ export function planDialogueSummary(
   if (!conversation?.id || !["all", "last10"].includes(scope) || !model || !provider)
     throw new Error("Не выбран диалог, диапазон или модель.");
   const all = conversation.rows.filter(row =>
-    (row.role === "user" || row.role === "assistant") && !row.dialogueSummary && !row.historySources &&
-    !row.noteSources && !row.memory?.some(m=>!m.photo) && !row.inboxTriageResult && Boolean(row.text.trim()));
+    (row.role === "user" || row.role === "assistant") && !row.dialogueSummary && !row.inboxTriageResult && Boolean(row.text.trim()));
   const selected = scope === "last10" ? all.slice(-10) : all;
   if (!selected.length) throw new Error("В диалоге пока нет текстовых сообщений для итогового конспекта.");
   const source = selected.map((row, i) =>
@@ -46,6 +45,7 @@ export function planDialogueSummary(
     includedRows: selected.length, totalRows: all.length,
     omittedAttachments: selected.reduce((sum, row) => sum + (row.attachments?.length || 0), 0),
     firstRowId: selected[0].id, lastRowId: selected[selected.length - 1].id,
+    rowIds: selected.map(row => row.id),
     // Exact in-memory comparison between approval and execution (not persisted
     // or put in navigation). Profile/lock are separately guarded by ChatStore.
     approvalKey: JSON.stringify([conversation.id,scope,model,provider,all.length,

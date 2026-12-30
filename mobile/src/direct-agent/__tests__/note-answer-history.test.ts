@@ -217,7 +217,7 @@ test.each(topics)("X012/X017: automatic history does not hide «$title» or give
   } finally {f.close();}
 });
 
-test.each(["excluded","deleted","edited","note","broken","incomplete"] as const)(
+test.each(["excluded","deleted","edited","note"] as const)(
   "X012: %s evidence behind a match withholds only the affected answer",async kind=>{
   const f=await fixture(topics[0]);
   try {
@@ -225,8 +225,6 @@ test.each(["excluded","deleted","edited","note","broken","incomplete"] as const)
     if(kind==="excluded") origin.excludeFromHistory=true;
     if(kind==="edited") origin.rows[0].text+="Изменение";
     if(kind==="note") f.change.private();
-    if(kind==="broken") f.old.rows[1].historySources!.push({...f.old.rows[1].historySources![0],version:"bad"});
-    if(kind==="incomplete") f.old.rows[1].incompleteHistorySources=true;
     if(kind==="deleted") await f.chats.remove(origin.id);
     else await f.chats.save(origin);
     f.old.rows[0].text="Лодка из досок";
@@ -236,6 +234,24 @@ test.each(["excluded","deleted","edited","note","broken","incomplete"] as const)
     expect(f.bodies[0]).toContain("Лодка из досок");
     expect(f.bodies[0]).toContain("помощник на это ответил, ответ скрыт от тебя");
     expect(f.bodies[0]).toContain(HIDDEN);
+  } finally {f.close();}
+});
+
+test.each(["broken","incomplete"] as const)("X012: an answer with a %s list of chats goes with a mark, the readable links stay checked",async kind=>{
+  const f=await fixture(topics[0]);
+  try {
+    const {origin}=await f.addOrigin();
+    if(kind==="broken") f.old.rows[1].historySources!.push({...f.old.rows[1].historySources![0],rowId:"gone",version:"bad"});
+    if(kind==="incomplete") f.old.rows[1].incompleteHistorySources=true;
+    await f.chats.save(f.old);
+    await f.ask();
+    expect(f.bodies[0]).toContain("Лиса");
+    expect(f.bodies[0]).toContain("основание ответа не сохранилось");
+    origin.excludeFromHistory=true;
+    await f.chats.save(origin);
+    f.bodies.length=0;
+    await f.ask();
+    expect(f.bodies.join()).not.toContain("Лиса");
   } finally {f.close();}
 });
 
@@ -280,8 +296,6 @@ test("X017: two matches share one background check and keep their own H numbers"
 });
 
 test.each([
-  ["without note versions",{},false],
-  ["with a broken version",{noteSources:[{id:"x",version:0}]},true],
   ["based on a missing chat",{historySources:[{conversationId:"c",rowId:"r",role:"user",version:"a".repeat(64)}]},true],
   ["with a photo of a missing note",{memory:[{id:"p",title:"Фото",via:"search",photo:true}]},true],
 ] as Array<[string,Partial<ChatRow>,boolean]>)("X012: an old answer %s stays hidden and is counted",async(_name,extra,versions)=>{
@@ -293,11 +307,48 @@ test.each([
   } finally {f.close();}
 });
 
-test("X012: an Inbox review leaves no trace, and past chats that are off are not read",async()=>{
+test.each([
+  ["without note versions",{},false,false],
+  ["with a broken version, whose note is known",{noteSources:[{id:"x",version:0}]},true,false],
+  ["without any trace of its notes",{noteSources:[],memory:undefined},true,true],
+  ["that is a summary of a chat",{dialogueSummary:{scope:"all"}},true,false],
+] as Array<[string,any,boolean,boolean]>)("X012: an old answer %s reaches the model until its note is closed",async(_name,extra,versions,lost)=>{
+  const f=await fixture(topics[0],extra,versions);
+  try {
+    const result=await f.ask();
+    expect(f.bodies[0]).toContain("Лиса");
+    expect(f.bodies[0]).not.toContain(HIDDEN);
+    expect(f.bodies[0].includes("основание ответа не сохранилось")).toBe(lost);
+    if(extra.dialogueSummary) expect(f.bodies[0]).toContain("итог прежнего диалога");
+    if(lost) return;
+    expect(result.noteSources).toEqual([{id:f.id,version:1}]);
+    f.change.private();
+    f.bodies.length=0;
+    await f.ask();
+    expect(f.bodies.join()).not.toContain("Лиса");
+    expect(f.bodies[0]).toContain(HIDDEN);
+  } finally {f.close();}
+});
+
+test("a chat with large old photos inside is still searched, without the photos",async()=>{
+  const f=await fixture(topics[0]);
+  try {
+    f.old.rows[0]={...f.old.rows[0],text:"Лодка из досок",attachments:[{id:"p",name:"p.jpg",mime:"image/jpeg",kind:"image",data:"A".repeat(2_500_000),size:9}]};
+    await f.chats.save(f.old);
+    await f.ask();
+    expect(f.bodies[0]).toContain("Лиса");
+    expect(f.bodies[0]).toContain("к сообщению было приложено фото");
+    expect(f.bodies[0]).not.toContain("AAAAAAAA");
+    expect(f.bodies[0]).not.toContain("проверены частично");
+  } finally {f.close();}
+});
+
+test("X012: an Inbox review is only named as hidden, and past chats that are off are not read",async()=>{
   const inbox=await fixture(topics[0],{inboxTriageResult:true});
   try {
     await inbox.ask();
-    expect(inbox.bodies.join()).not.toMatch(/Лиса|скрыты от тебя/);
+    expect(inbox.bodies.join()).not.toContain("Лиса");
+    expect(inbox.bodies[0]).toContain(HIDDEN);
   } finally {inbox.close();}
   const off=await fixture(topics[0]);
   try {

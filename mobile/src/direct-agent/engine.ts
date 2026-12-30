@@ -25,7 +25,7 @@ import type { ContextCandidate, ConversationContext } from "./conversation-conte
 
 
 type HistoryReply = {rowId:string; sources:HistorySource[]};
-export type AgentTurn = { sentAt?:string; listing?:ChatListing; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
+export type AgentTurn = { sentAt?:string; /** The same message in the saved chat. */ rowId?:string; listing?:ChatListing; articleReadReport?:ChatArticleReadReport; noteSources?:ChatNoteSource[]; historyReply?:HistoryReply; role: "user" | "assistant"; content: string; attachments?: ChatAttachment[];
   /** End of the owner's words, before any local notices appended for the model. */
   ownerTextChars?: number;
 };
@@ -104,6 +104,8 @@ export type DirectAgentOptions = {
   localPhotoCount?: number;
   replacedPhotoCount?:number;
   previousPhotos?: boolean;
+  /** Messages of this chat before the ones in `history`. */
+  earlierMessages?: number;
   /** Names of the message's documents whose originals the app still holds, in message order. */
   messageDocuments?: readonly string[];
   /** Photos already placed in an open draft card. */
@@ -212,7 +214,8 @@ export async function runDirectAgent(options: DirectAgentOptions): Promise<Direc
           if(!now?.length || !now.every(n=>n)) { hide(); continue; }
           const {articleReadReport:_ranges,...rest}=turn;
           turn={...rest,noteSources:now.map(n=>n!.source),
-            content:turn.content.replace(/\[\[[SN]\d+:\d+-\d+\]\]/g,"")+"\n[Запись, на которой основан этот ответ, с тех пор изменилась. Сверь с её текущим текстом.]"};
+            content:turn.content.replace(/\[\[[SN]\d+:\d+-\d+\]\]/g,"")+(now.some(n=>n!.changed)
+              ? "\n[Запись, на которой основан этот ответ, с тех пор изменилась. Сверь с её текущим текстом.]" : "")};
         }
       }
       if(turn.historyReply) {
