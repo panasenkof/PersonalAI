@@ -4,7 +4,7 @@ import {NebulaAction} from "../design/nebula/components";
 import {nebulaSpacing,nebulaTypography} from "../design/nebula/tokens";
 import {useTheme} from "../theme";
 import {
-  chooseTelegramImportTarget,loadTelegramImportTarget,telegramTargetOptions,
+  TELEGRAM_INBOX,chooseTelegramImportTarget,loadTelegramImportTarget,telegramTargetOptions,
   type TelegramTargetOption,
 } from "./import-target";
 import type {TelegramImportChannel} from "./settings";
@@ -24,7 +24,8 @@ export function TelegramImportTargetPicker({profile,channel,disabled=false}:{
      }).catch(()=>{if(live)setError("Не удалось прочитать выбранный раздел.");});
    return()=>{live=false;};
  },[profile,channel]);
- const name=options.find(o=>o.id===current)?.name||"Входящие (закрыто от помощника)";
+ const inbox="Входящие (закрыто от помощника)",byDefault="Заметки (по умолчанию)";
+ const name=current===TELEGRAM_INBOX?inbox:options.find(o=>o.id===current)?.name||byDefault;
  async function open(){
    if(disabled)return;
    setBusy(true);setError("");
@@ -47,14 +48,15 @@ export function TelegramImportTargetPicker({profile,channel,disabled=false}:{
    <Text style={{color:t.text,...nebulaTypography.label}}>
      Куда сохранять: {name}
    </Text>
-   {current?<Text style={{color:t.muted,...nebulaTypography.label}}>
+   {current!==TELEGRAM_INBOX?<Text style={{color:t.muted,...nebulaTypography.label}}>
      Записи из этого раздела помощник может передавать выбранной модели при ответе.
    </Text>:null}
    <NebulaAction label={choosing?"Скрыть разделы":"Изменить"} size="compact" disabled={busy||disabled}
      onPress={()=>choosing?setChoosing(false):void open()}/>
    {choosing?<View style={{gap:nebulaSpacing.xs}}>
-     <NebulaAction label={(current===""?"● ":"○ ")+"Входящие (закрыто от помощника)"}
-       size="compact" disabled={busy||disabled} onPress={()=>void choose("")}/>
+     {[["",byDefault],[TELEGRAM_INBOX,inbox]].map(([id,label])=><NebulaAction key={label} size="compact"
+       label={(current===id?"● ":"○ ")+label}
+       disabled={busy||disabled} onPress={()=>void choose(id)}/>)}
      {options.map(o=><NebulaAction key={o.id} size="compact"
        label={(current===o.id?"● ":"○ ")+o.name}
        disabled={busy} onPress={()=>void choose(o.id)}/>)}

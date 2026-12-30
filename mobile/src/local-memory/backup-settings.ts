@@ -24,7 +24,7 @@ import {loadTelegramApiCredentials,saveTelegramApiCredentials,validateTelegramAp
   loadTelegramTargetId,saveTelegramTargetId} from "../telegram/settings";
 import {loadTelegramBotConfig,parseTelegramBotConfig,restoreTelegramBotConfig,
   type TelegramBotConfig} from "../telegram/bot-settings";
-import {telegramTargetOptions} from "../telegram/import-target";
+import {TELEGRAM_INBOX,telegramTargetOptions} from "../telegram/import-target";
 
 export type PortableBackupSettings = {
   version: 1;
@@ -166,7 +166,7 @@ export async function applyPortableBackupSettings(profile: string, snapshot: Por
     await saveTelegramSyncMode(profile,tg.syncMode);
     if(tg.bot)await restoreTelegramBotConfig(profile,tg.bot);
     // A copied collection ID is advisory; apply only when current ACL permits it.
-    const eligible=new Set((await telegramTargetOptions(profile)).map(x=>x.id));
+    const eligible=new Set([TELEGRAM_INBOX,...(await telegramTargetOptions(profile)).map(x=>x.id)]);
     await saveTelegramTargetId(profile,"saved",tg.savedTargetId&&eligible.has(tg.savedTargetId)
       ?tg.savedTargetId:"");
     await saveTelegramTargetId(profile,"bot",tg.botTargetId&&eligible.has(tg.botTargetId)

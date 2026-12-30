@@ -175,7 +175,7 @@ export async function clearTelegramSettings(profile:string):Promise<void>{
     await SecureStore.deleteItemAsync(key);
 }
 
-/** Only the user's explicit per-channel import target is stored. Empty = private Inbox. */
+/** Only the user's explicit per-channel import target is stored. Empty = ordinary Notes, "inbox" = private Inbox. */
 export type TelegramImportChannel="saved"|"bot";
 const targetKey=(profile:string,channel:TelegramImportChannel)=>
   "pia.telegram."+channel+".target.v1."+checked(profile);
