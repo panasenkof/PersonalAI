@@ -54,7 +54,7 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
     // expo-font's web build imports Node's AsyncLocalStorage for server rendering.
     build.onResolve({ filter: /^node:async_hooks$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
     build.onResolve({ filter: /^react-native-(executorch|audio-api|blob-util)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
-    build.onResolve({ filter: /^expo-(secure-store|local-authentication|constants|file-system(?:\/legacy)?|sharing|document-picker|video|image-manipulator|speech-recognition)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
+    build.onResolve({ filter: /^expo-(secure-store|local-authentication|constants|file-system(?:\/legacy)?|sharing|document-picker|video|image-manipulator|speech-recognition|calendar)$/ }, () => ({ path: path.join(qa, 'adapters.tsx') }));
   } }] });
   fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex;flex-direction:column}*{box-sizing:border-box}body{font-family:Arial,sans-serif}</style></head><body><div id="root"></div><script>window.process={env:{NODE_ENV:"production",EXPO_OS:"web"}}</script><script src="entry.js"></script></body></html>');
   const chatReply = text => ({choices:[{finish_reason:'stop',message:{role:'assistant',content:text}}]});
@@ -618,6 +618,21 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), 'persai-mobile-ui-'));
       assert.equal(await online.getAttribute('aria-checked'), 'true', 'One press saves the choice');
       if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-media-${width}.png`) });
       await page.getByLabel(/Настройки, back/i).click();
+      await page.getByTestId('settings-overview').waitFor();
+
+      // The phone calendar exists only on Android; the adapter plays its system side.
+      assert.equal(await page.getByLabel('Календарь телефона', { exact: true }).count(), 0);
+      await page.evaluate(() => { window.__qa.androidShare = true; window.__state('background'); window.__state('active'); });
+      await page.getByLabel('Календарь телефона', { exact: true }).click();
+      const calendar = page.getByLabel('Доступ к календарю', { exact: true });
+      await page.waitForFunction(() => { const el = document.querySelector('[aria-label="Доступ к календарю"]'); return el && !el.disabled; });
+      assert.equal(await calendar.isChecked(), false, 'The calendar is closed until the owner opens it');
+      await calendar.click();
+      await page.getByLabel('Работа · me@example.com', { exact: true }).click();
+      await page.waitForFunction(() => Object.values(localStorage).includes('{"enabled":true,"closedCalendarIds":["2"]}'));
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.SCREENSHOT_DIR, `settings-calendar-${width}.png`) });
+      await page.getByLabel(/Настройки, back/i).click();
+      await page.evaluate(() => { window.__qa.androidShare = false; });
       await page.getByTestId('settings-overview').waitFor();
 
       await page.getByLabel('Лимиты и расходы', { exact: true }).click();

@@ -4,6 +4,7 @@ import { resetSettings } from "../reset";
 import { loadModelCallLimit, saveModelCallLimit } from "../../direct-agent/agent-preferences";
 import { saveTransferPrompts, transferPrompts } from "../../direct-agent/transfer-prompts";
 import { getDiagnosticSettings, setDiagnosticSettings } from "../../direct-agent/diagnostics";
+import { calendarAccess, saveCalendarAccess } from "../../calendar/access";
 import { DEFAULT_MODEL_CALL_LIMIT } from "../../direct-agent/limits";
 import { loadDirectConnections, saveDirectConnections } from "../../direct-agent/settings";
 import { loadMediaPreferences, saveMediaPreferences } from "../../media/preferences";
@@ -34,6 +35,7 @@ beforeEach(async () => {
   await saveMediaPreferences("guest", { mode: "online", connectionId: "one" });
   await saveModelCallLimit("guest", DEFAULT_MODEL_CALL_LIMIT + 1);
   await saveTransferPrompts("guest", "none");
+  await saveCalendarAccess("guest", { enabled: true, closedCalendarIds: ["7"] });
   await setDiagnosticSettings("guest", { enabled: true, includeContent: true });
   await setVoiceEngine("tinyasr"); await grantOnlineSpeechConsent();
   await updateFlags("guest", () => ({ intro: "done", seen: ["photo"] }));
@@ -48,6 +50,7 @@ test("every owner returns to its first-launch value and nothing secret is left",
   expect(await loadMediaPreferences("guest")).toEqual({ mode: "device", connectionId: "" });
   expect(await loadModelCallLimit("guest")).toBe(DEFAULT_MODEL_CALL_LIMIT);
   expect(transferPrompts("guest")).toBe("all");
+  expect(calendarAccess("guest")).toEqual({ enabled: false, closedCalendarIds: [] });
   expect(await getDiagnosticSettings("guest")).toEqual({ enabled: false, includeContent: false });
   expect(getVoiceEngine().preference).toBe("system");
   expect(await hasOnlineSpeechConsent()).toBe(false);

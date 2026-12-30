@@ -13,6 +13,7 @@ import {BottomSheet} from "../components/BottomSheet";
 import {TransferPromptsCard} from "../components/TransferPromptsCard";
 import {useTransferPrompts} from "../direct-agent/transfer-prompts";
 import {Card,Copy,Link} from "../setup/Surface";
+import {calendarSupported} from "../calendar/access";
 import {features,featureIds,options,openSetup,type Feature,type SetupNav} from "../setup/features";
 import {inFirstRun,updateFlags} from "../setup/preferences";
 import {useSetup} from "../setup/useSetup";
@@ -91,6 +92,7 @@ function Privacy({facts}:{facts:SetupFacts}){
       {action("files")}
     </Card>
     <Card icon="send" title="Telegram"><Copy>{facts.account} · {facts.channel}. Импорт из «Избранного» и сообщения боту настраиваются отдельно.</Copy>{action("telegram")}</Card>
+    {calendarSupported() && <Card icon="calendar" title="Календарь телефона"><Copy>Доступ выключен, пока вы его не включите. Нужные для ответа события уходят в сервис ИИ, список участников не передаётся.</Copy>{action("calendar")}</Card>}
     <Card icon="archive" title="Получатель копии"><Copy>Вы выбираете назначение зашифрованного файла. С файлом и кодом можно получить записи, вложения, диалоги и ключи.</Copy>{action("backup")}</Card>
     <Card icon="lock" title="Защита приложения"><Copy>Сейчас приложение разблокировано. Системные разрешения можно изменить на телефоне.</Copy>
       <Link label="Открыть настройки телефона" onPress={()=>void Linking.openSettings().catch(()=>{})}/>

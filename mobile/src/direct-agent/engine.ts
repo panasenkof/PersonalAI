@@ -90,6 +90,9 @@ export type DirectAgentOptions = {
   /** Counts and names of one file; no text leaves the phone and nothing is written. */
   previewExport?: (request:import("./knowledge-export").ExportRequest) =>
     Promise<import("./knowledge-export").ExportProposal|{rejected:import("./knowledge-export").ExportRejection}>;
+  /** Present only when the owner opened the phone calendar to the assistant. */
+  calendar?: {list:(period:import("../calendar/phone-calendar").CalendarPeriod,offset:number,limit:number)=>
+    Promise<import("../calendar/phone-calendar").CalendarPage|{rejected:import("../calendar/phone-calendar").CalendarRejection}>};
   previewMove?: (request:MoveRequest) => Promise<ChatMoveProposal>;
   requestInboxTriageApproval?: (limit:number)=>InboxTriageApproval;
   listInboxForTriage?: (options:{limit:number;cursor?:number})=>Promise<InboxTriagePage>;

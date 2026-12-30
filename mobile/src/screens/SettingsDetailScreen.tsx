@@ -23,12 +23,13 @@ import {localSearch} from "../setup/status";
 import { TermsCard } from "../components/TermsCard";
 import { OfflineModels } from "../components/OfflineModels";
 import { AgentLimitsCard } from "../components/AgentLimitsCard";
+import { CalendarSettings } from "../components/CalendarSettings";
 import { ProfileTextsSettings } from "../components/ProfileTextsSettings";
 import { PhotoResultsSettings } from "../components/PhotoResultsSettings";
 import { NebulaAction, NebulaSection } from "../design/nebula/components";
 import { nebulaSpacing, nebulaTypography } from "../design/nebula/tokens";
 
-export type SettingsTopic = "profile" | "appearance" | "voice" | "smart-search" | "limits" | "photos" | "media" | "offline";
+export type SettingsTopic = "profile" | "appearance" | "voice" | "smart-search" | "limits" | "photos" | "media" | "offline" | "calendar";
 
 export function SettingsDetailScreen() {
   const route = useRoute<RouteProp<RootStackParams, "SettingsDetail">>();
@@ -70,6 +71,7 @@ function SettingsDetailContent({topic,step,single}:RootStackParams["SettingsDeta
         paddingBottom: insets.bottom + nebulaSpacing.xl }}>
       {topic === "profile" ? <ProfileTextsSettings key={profile} /> : null}
       {topic === "appearance" ? <ChatAppearanceSettings /> : null}
+      {topic === "calendar" ? <CalendarSettings key={profile} /> : null}
       {topic === "offline" ? <OfflineModels/> : null}
       {topic === "voice" ? <><VoiceTrial/><VoiceModelCard />{offline}</> : null}
       {topic === "smart-search" ? <>
