@@ -80,8 +80,8 @@ export function YandexDiskCard({ profile }: { profile: string }) {
       <NebulaAction icon="log-in" label={state.waitingForCode ? "Получить новый код" : "Подключить"} variant={state.waitingForCode ? "quiet" : "primary"}
         disabled={busy || !clientId.trim()} onPress={connect} />
       {state.waitingForCode ? <>
-        <Copy>Разрешите доступ в браузере, вернитесь сюда и введите 7 цифр. Код действует 10 минут.</Copy>
-        <TextInput accessibilityLabel="Код из Яндекса" keyboardType="number-pad" maxLength={12} placeholder="Код из 7 цифр"
+        <Copy>Разрешите доступ в браузере, вернитесь сюда и введите код из Яндекса. Код действует 10 минут.</Copy>
+        <TextInput accessibilityLabel="Код из Яндекса" autoCapitalize="none" autoCorrect={false} placeholder="Код из Яндекса"
           placeholderTextColor={t.muted} editable={!busy} value={code} onChangeText={setCode} style={input} />
         <NebulaAction icon="check" label="Завершить вход" variant="primary" disabled={busy || !code.trim()} onPress={finish} />
       </> : null}

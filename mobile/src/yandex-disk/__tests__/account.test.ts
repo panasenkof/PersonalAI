@@ -32,8 +32,9 @@ test("sign-in asks only for reading and the app folder and proves itself without
   expect(q.get("code_challenge")).toMatch(/^[\w-]{43}$/);
   expect(await inspectDisk("guest")).toMatchObject({ connected: false, waitingForCode: true });
   answer(token());
-  await finishDiskSignIn("guest", "1234567");
+  await finishDiskSignIn("guest", "  aB37cD92eF58gH  ");
   const body = sent();
+  expect(body.get("code")).toBe("aB37cD92eF58gH");
   const { createHash } = require("crypto");
   expect(createHash("sha256").update(body.get("code_verifier")!).digest("base64url")).toBe(q.get("code_challenge"));
   expect(body.get("device_id")).toBe(q.get("device_id"));
@@ -45,9 +46,11 @@ test("sign-in asks only for reading and the app folder and proves itself without
 test("bad input, a late or refused code and missing rights never connect", async () => {
   expect(() => validateClientId("not an id")).toThrow("ClientID");
   await startDiskSignIn("guest", client);
-  await expect(finishDiskSignIn("guest", "123")).rejects.toThrow("7 цифр");
+  await expect(finishDiskSignIn("guest", "  ")).rejects.toThrow("Введите код");
+  expect(post).not.toHaveBeenCalled();
   answer({ error: "invalid_grant", error_description: "PRIVATE" }, false);
-  await expect(finishDiskSignIn("guest", "1234567")).rejects.toThrow(/^Код не подошёл/);
+  await expect(finishDiskSignIn("guest", "123")).rejects.toThrow(/^Код не подошёл/);
+  expect(sent().get("code")).toBe("123");
   answer(token({ scope: "cloud_api:disk.read" }));
   await expect(finishDiskSignIn("guest", "1234567")).rejects.toThrow("не все права");
   post.mockRejectedValueOnce(new Error("secret url"));
