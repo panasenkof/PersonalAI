@@ -1,37 +1,61 @@
 import { localMemorySessionUnlocked } from "../local-memory/storage";
-import { createPhoneEvent, eventTimes, openPhoneCalendars, readCalendarPage, removePhoneEvent, sameFields,
+import { createPhoneEvent, eventTimes, fieldsOf, openPhoneCalendars, openPhoneEvent, readCalendarPage, removePhoneEvent, sameFields, updatePhoneEvent,
   type CalendarRejection, type EventFields, type PhoneCalendar, type PhoneEvent, type RepeatRule } from "../calendar/phone-calendar";
 import { EXPIRED_PREVIEW } from "./note-correction";
 import type { ChatRow } from "./conversations";
 
-/** A change of the phone calendar that waits for the owner's tap. */
-export type CalendarProposal = { calendar: PhoneCalendar; fields: EventFields;
+export type CalendarAction = "create" | "update" | "delete";
+/** A change of the phone calendar that waits for the owner's tap. `open`: PersAI
+ * does not change this event itself and shows it in the calendar app. */
+export type CalendarProposal = { action: CalendarAction | "open"; calendar: PhoneCalendar; fields: EventFields;
+  /** The event as it was read. Absent only for a new one. */
+  event?: PhoneEvent;
   /** Busy events at the same time, as the card and the model show them. */
-  overlaps: { title: string; start: string; end: string }[] };
-/** What was read back after the write. `unknown`: the phone did not say whether the event exists. */
-export type CalendarReceipt = { state: "verified" | "differs"; event: PhoneEvent; undone?: true } |
-  { state: "unknown"; title: string };
-export type CalendarRequest = { calendarId: string | null; fields: EventFields };
-export type ChangeRejection = CalendarRejection | "calendar_read_only" | "choose_calendar";
+  overlaps: { calendarId: string; title: string; start: string; end: string }[] };
+/** What was read back after the write; `before` lets a change be undone. `unknown`:
+ * the phone did not say what is stored now. `done`: removed or opened, no way back. */
+export type CalendarReceipt =
+  { action: "create" | "update"; state: "verified" | "differs"; event: PhoneEvent; before?: EventFields; undone?: true } |
+  { action: "create" | "update"; state: "unknown"; title: string } | { action: "delete" | "open"; state: "done"; title: string; when: string };
+export type CalendarRequest = { action: "create"; calendarId: string | null; fields: EventFields } |
+  { action: "update"; event: PhoneEvent; fields: EventFields } | { action: "delete"; event: PhoneEvent };
+export type ChangeRejection = CalendarRejection | "calendar_read_only" | "choose_calendar" | "event_has_guests" | "repeating_event" | "no_changes";
 const SHOWN_OVERLAPS = 5;
 
-export async function previewCalendarChange(profile: string, { calendarId, fields }: CalendarRequest):
-  Promise<CalendarProposal | { rejected: ChangeRejection; calendars?: PhoneCalendar[] }> {
+type Preview = CalendarProposal | { rejected: ChangeRejection; calendars?: PhoneCalendar[]; open?: CalendarProposal };
+export async function previewCalendarChange(profile: string, request: CalendarRequest): Promise<Preview> {
   const open = await openPhoneCalendars(profile);
   if ("rejected" in open) return open;
+  const event = request.action === "create" ? undefined : request.event;
+  const calendarId = request.action === "create" ? request.calendarId : request.event.calendarId;
   const writable = open.filter(c => c.writable), primary = writable.filter(c => c.primary);
   if (calendarId !== null && !open.some(c => c.id === calendarId)) return { rejected: "calendar_changed" };
   if (!writable.length || (calendarId !== null && !writable.some(c => c.id === calendarId))) return { rejected: "calendar_read_only" };
   const calendar = calendarId !== null ? writable.find(c => c.id === calendarId)
     : writable.length === 1 ? writable[0] : primary.length === 1 ? primary[0] : undefined;
   if (!calendar) return { rejected: "choose_calendar", calendars: writable };
+  if (event) {
+    const elsewhere = (rejected: ChangeRejection): Preview => ({ rejected, open: Object.freeze({ action: "open", calendar, fields: event, event, overlaps: [] }) });
+    if (event.hasGuests) return elsewhere("event_has_guests");
+    // One occurrence of a series can be removed. One already changed on its own has no rule.
+    if (event.repeats && !(request.action === "delete" && event.rule)) return elsewhere("repeating_event");
+  }
+  if (request.action === "delete") return Object.freeze({ action: "delete", calendar, fields: request.event, event, overlaps: [] });
+  const { action, fields } = request;
+  if (event && sameFields(event, fields)) return { rejected: "no_changes" };
+  const moved = !event || event.start !== fields.start || event.end !== fields.end || event.allDay !== fields.allDay;
+  const near = moved ? await overlapping(profile, fields) : [];
+  if ("rejected" in near) return near;
+  return Object.freeze({ action, calendar, fields, ...(event ? { event } : {}),
+    overlaps: near.filter(e => e.busy && !(event && e.id === event.id && e.calendarId === event.calendarId)).slice(0, SHOWN_OVERLAPS)
+      .map(e => ({ calendarId: e.calendarId, title: titleText(e), ...eventTimes(e) })) });
+}
+async function overlapping(profile: string, fields: EventFields) {
   const times = eventTimes(fields);
   const nextDay = () => new Date(fields.end).toISOString().slice(0, 10) + "T00:00";
   const near = await readCalendarPage(profile, fields.allDay ? { from: times.start + "T00:00", before: nextDay() }
     : { from: times.start, before: times.end }, 0, 50);
-  if ("rejected" in near) return near;
-  return Object.freeze({ calendar, fields, overlaps: near.events.filter(e => e.busy).slice(0, SHOWN_OVERLAPS)
-    .map(e => ({ title: e.title, ...eventTimes(e) })) });
+  return "rejected" in near ? near : near.events;
 }
 
 function allowed(current?: () => boolean) {
@@ -39,27 +63,38 @@ function allowed(current?: () => boolean) {
   if (!active()) throw new Error("Действие устарело. Ничего не изменено.");
   return active;
 }
-export async function applyCalendarChange(profile: string, { calendar, fields }: CalendarProposal, current?: () => boolean): Promise<CalendarReceipt> {
-  const event = await createPhoneEvent(profile, calendar.id, fields, allowed(current));
-  return event ? { state: sameFields(event, fields) ? "verified" : "differs", event } : { state: "unknown", title: fields.title };
+export async function applyCalendarChange(profile: string, { action, calendar, fields, event: was }: CalendarProposal, current?: () => boolean): Promise<CalendarReceipt> {
+  const active = allowed(current), title = titleText(fields), done = { state: "done", title, when: whenText(fields) } as const;
+  if (action === "open") { await openPhoneEvent(was!); return { action, ...done }; }
+  if (action === "delete") { await removePhoneEvent(profile, was!, active, was!.repeats); return { action, ...done }; }
+  const event = action === "update" ? await updatePhoneEvent(profile, was!, fields, active) : await createPhoneEvent(profile, calendar.id, fields, active);
+  return event ? { action, state: sameFields(event, fields) ? "verified" : "differs", event, ...(was ? { before: fieldsOf(was) } : {}) }
+    : { action, state: "unknown", title };
 }
 export async function undoCalendarChange(profile: string, receipt: CalendarReceipt, current?: () => boolean): Promise<CalendarReceipt> {
   const active = allowed(current);
-  if (receipt.state === "unknown" || receipt.undone || !validCalendarReceipt(receipt)) throw new Error("Отмена недоступна.");
-  await removePhoneEvent(profile, receipt.event, active);
+  if (!("event" in receipt) || receipt.undone || !validCalendarReceipt(receipt)) throw new Error("Отмена недоступна.");
+  if (receipt.action === "create") await removePhoneEvent(profile, receipt.event, active);
+  else {
+    const now = await updatePhoneEvent(profile, receipt.event, receipt.before!, active);
+    if (!now || !sameFields(now, receipt.before!)) throw new Error("Не удалось проверить, вернулось ли событие. Откройте календарь.");
+  }
   return { ...receipt, undone: true };
 }
 
 const text = (v: unknown) => typeof v === "string";
+const validFields = (f: any) => Boolean(f) && [f.title, f.location, f.notes].every(text) && [f.start, f.end].every(Number.isSafeInteger) &&
+  typeof f.allDay === "boolean" && Array.isArray(f.reminders) && f.reminders.every(Number.isSafeInteger) && (f.rule === undefined || typeof f.rule?.every === "string");
 /** A receipt restored from the encrypted history or a backup. On another phone the
  * same id may belong to another event: the fields are compared before any undo. */
 export function validCalendarReceipt(value: unknown): value is CalendarReceipt {
   const r = value as any, e = r?.event;
-  if (r?.state === "unknown") return text(r.title);
-  return (r?.state === "verified" || r?.state === "differs") && (r.undone === undefined || r.undone === true) && Boolean(e) &&
-    [e.id, e.calendarId, e.title, e.location, e.notes].every(text) && [e.start, e.end].every(Number.isSafeInteger) &&
-    [e.allDay, e.busy, e.repeats, e.hasGuests].every(v => typeof v === "boolean") &&
-    Array.isArray(e.reminders) && e.reminders.every(Number.isSafeInteger) && (e.rule === undefined || typeof e.rule?.every === "string");
+  if (r?.state === "done") return (r.action === "delete" || r.action === "open") && text(r.title) && text(r.when);
+  if (r?.action !== "create" && r?.action !== "update") return false;
+  if (r.state === "unknown") return text(r.title);
+  return (r.state === "verified" || r.state === "differs") && (r.undone === undefined || r.undone === true) && validFields(e) &&
+    [e.id, e.calendarId].every(text) && [e.busy, e.repeats, e.hasGuests].every((v: unknown) => typeof v === "boolean") &&
+    (r.action === "create" ? r.before === undefined : validFields(r.before));
 }
 
 /** A card is never restored: after a restart the owner asks again. */
@@ -74,6 +109,7 @@ export function expireCalendarCards(row: ChatRow): ChatRow {
   return rest.text.endsWith(EXPIRED_PREVIEW) ? rest : { ...rest, text: rest.text + EXPIRED_PREVIEW };
 }
 
+export const titleText = ({ title }: { title: string }) => title || "Без названия";
 const day = (ms: number, allDay: boolean) => new Date(ms).toLocaleDateString("ru-RU",
   { weekday: "long", day: "numeric", month: "long", year: "numeric", ...(allDay ? { timeZone: "UTC" } : {}) });
 export function whenText({ start, end, allDay }: Pick<EventFields, "start" | "end" | "allDay">): string {
@@ -95,3 +131,9 @@ export function repeatText({ every, interval, until, count }: RepeatRule): strin
       : count ? ", всего " + count : ", без даты окончания");
 }
 export const calendarName = ({ name, account }: PhoneCalendar) => name + (account && account !== name ? " · " + account : "");
+/** Only the changed fields, in pairs. */
+export function changeLines(was: EventFields, now: EventFields): string[] {
+  const reminders = (f: EventFields) => f.reminders.length ? f.reminders.map(reminderText).join(", ") : "нет";
+  return ([["Название", titleText], ["Время", whenText], ["Место", f => f.location || "нет"], ["Описание", f => f.notes || "нет"], ["Напоминание", reminders]] as
+    [string, (f: EventFields) => string][]).flatMap(([name, show]) => show(was) === show(now) ? [] : [name + ". Было — " + show(was), name + ". Станет — " + show(now)]);
+}

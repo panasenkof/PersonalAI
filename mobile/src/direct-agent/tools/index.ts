@@ -16,6 +16,7 @@ import { memoryTools } from "./memory-tools";
 import { photoTools } from "./photo-tools";
 import { proposalTools } from "./proposal-tools";
 import { exportTool, EXPORT_NOTES } from "./export-tool";
+import type { CalendarSource } from "../../calendar/access";
 import { CHANGE_CALENDAR, calendarTools, LIST_EVENTS } from "./calendar-tool";
 import { conversationTools } from "./conversation-tools";
 import { inboxTriageTools } from "./inbox-tools";
@@ -289,7 +290,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     if(memory.answerOverride)return [];
     return [...photoMatches,...chosen.notes(citedReport,edits.proposals)];
   }
-  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "calendarProposals" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
+  function finish(history?:DirectResult["historySources"]): Pick<DirectResult, "memory" | "historySources" | "historyCitations" | "noteSources" | "notice" | "taskState" | "proposalIds" | "articleReadReport" | "listing" | "photoAction" | "correctionProposals" | "calendarProposals" | "calendarSources" | "exportProposal" | "moveProposal" | "sectionProposal" | "inboxApproval" | "inboxTriageProposal" | "duplicateMergeProposal" | "contextCandidate"> {
     const attachmentState={
       ...(!photoMatches.length && turn.photoRecovery ? {photoAction:turn.photoRecovery} : {}),
     };
@@ -308,6 +309,9 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     const window=new Set(options.history.slice(-LAST_TURNS).map(row=>row.rowId));
     const near=({originRowId}:{originRowId?:string})=>!originRowId || window.has(originRowId);
     const noteSources=options.noteSources?.filter(near);
+    const calendarSources=[...[...calendar.used].map((id):CalendarSource=>({id})),
+      ...options.history.flatMap(turn=>turn.calendarSources ?? []).filter(s=>near(s) && !calendar.used.has(s.id))]
+      .filter((s,i,all)=>all.findIndex(o=>o.id===s.id && o.originRowId===s.originRowId)===i);
     const inherited=options.history.flatMap(({historyReply:reply})=>reply
       ? reply.sources.map(r=>({...r,originRowId:r.originRowId??reply.rowId})) : []);
     const historySources=historyLinks([...(history ?? []),...(options.historyDependencies??[]),...inherited]).filter(near);
@@ -327,6 +331,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
       ...attachmentState,
       ...(edits.proposals.length ? {correctionProposals:edits.proposals} : {}),
       ...(calendar.proposals.length ? {calendarProposals:calendar.proposals} : {}),
+      ...(calendarSources.length ? {calendarSources} : {}),
       ...(exporting.proposal() ? {exportProposal:exporting.proposal()} : {}),
       ...(turn.movePreview ? {moveProposal:turn.movePreview} : {}),
       ...(turn.duplicateMergePreview ? {duplicateMergeProposal:turn.duplicateMergePreview} : {}),
@@ -353,7 +358,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   }
   return { forRequest, finalReply, checkedResult,
     onText: options.onText && ((text:string)=>{
-      if(memory.answerOverride)return;
+      // A stopped answer keeps its partial text without its sources. None is shown on calendar events.
+      if(memory.answerOverride || calendar.used.size || options.history.some(turn=>turn.calendarSources))return;
       options.onText?.(withoutSourceLabels(proseForOwner(text,true)).replace(/\[\[N\d+:\d+-\d+\]\]/g,""));
     }),
     get definitions(){return describe(offered.filter(permitted)).definitions;},

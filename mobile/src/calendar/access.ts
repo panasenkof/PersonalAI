@@ -29,6 +29,21 @@ function parsed(saved: string | null): CalendarAccess {
 
 /** The choice in force now. A change applies to the very next read. */
 export const calendarAccess = (profile: string): CalendarAccess => current.get(profile) ?? CALENDAR_OFF;
+/** A calendar behind an earlier answer. The origin is the message it was inherited
+ * from, as with the notes behind an answer. */
+export type CalendarSource = { id: string; originRowId?: string };
+/** An answer on a calendar that is closed now is not sent to the model again. */
+export function calendarsClosed(profile: string, sources: readonly CalendarSource[]): boolean {
+  const { enabled, closedCalendarIds } = calendarAccess(profile);
+  return !enabled || !sources.length || sources.some(({ id }) => closedCalendarIds.includes(id));
+}
+/** Saved sources. A damaged list counts as an unknown calendar and is never sent. */
+export function parseCalendarSources(raw: unknown): CalendarSource[] | undefined {
+  if (raw === undefined) return;
+  const text = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 128;
+  if (!Array.isArray(raw) || !raw.length || !raw.every(s => text(s?.id) && (s.originRowId === undefined || text(s.originRowId)))) return [];
+  return raw.map(({ id, originRowId }) => ({ id, ...(originRowId ? { originRowId } : {}) }));
+}
 /** Throws when the saved choice cannot be read: the caller must not replace a
  * list of closed calendars it has never seen. */
 export async function loadCalendarAccess(profile: string): Promise<CalendarAccess> {

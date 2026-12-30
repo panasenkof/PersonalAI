@@ -1,3 +1,4 @@
+import { Linking } from "react-native";
 import type { ExpoCalendar, ExpoCalendarEvent } from "expo-calendar";
 import { withNativeInteraction } from "../security/native-interaction";
 import { calendarAccess, calendarSupported, loadCalendarAccess } from "./access";
@@ -145,7 +146,7 @@ export async function readCalendarPage(profile: string, period: CalendarPeriod, 
     fingerprint: JSON.stringify(found.map(({ event: e }) => [e.calendarId, e.id, e.start, e.end, e.title])) };
 }
 
-const fieldsOf = (e: EventFields): EventFields => ({ title: e.title, start: e.start, end: e.end, allDay: e.allDay,
+export const fieldsOf = (e: EventFields): EventFields => ({ title: e.title, start: e.start, end: e.end, allDay: e.allDay,
   location: e.location, notes: e.notes, reminders: e.reminders, ...(e.rule ? { rule: e.rule } : {}) });
 export const sameFields = (a: EventFields, b: EventFields) => {
   const key = (e: EventFields) => { const { rule, ...f } = fieldsOf(e);
@@ -166,6 +167,7 @@ async function around(calendar: ExpoCalendar, { start, end }: Pick<EventFields, 
   return (await library().listEvents([String(calendar.id)], new Date(start - DAY), new Date(end + DAY)))
     .filter(e => e.status !== "canceled").map(native => ({ native, event: plainEvent(native) }));
 }
+const alarms = (reminders: number[]) => reminders.map(minutes => ({ relativeOffset: 0 - minutes, method: library().AlarmMethod.ALERT }));
 const EXPIRED = "Действие устарело. Ничего не изменено.";
 
 /** Creates one event and reads it back. The library reports the entered values,
@@ -183,7 +185,7 @@ export async function createPhoneEvent(profile: string, calendarId: string, fiel
     id = String((await calendar.createEvent({ title: fields.title, startDate: new Date(fields.start), endDate: new Date(fields.end),
       allDay: fields.allDay, timeZone: zone, endTimeZone: zone,
       ...(fields.location ? { location: fields.location } : {}), ...(fields.notes ? { notes: fields.notes } : {}),
-      alarms: fields.reminders.map(minutes => ({ relativeOffset: 0 - minutes, method: library().AlarmMethod.ALERT })),
+      alarms: alarms(fields.reminders),
       ...(rule ? { recurrenceRule: { frequency: FREQUENCY[rule.every] as never, interval: rule.interval,
         ...(rule.count ? { occurrence: rule.count } : {}),
         // The last day is included: its end for timed events, its date for all-day ones.
@@ -197,15 +199,59 @@ export async function createPhoneEvent(profile: string, calendarId: string, fiel
   } catch { return undefined; }
 }
 
-/** Removes an event only while it is exactly the given one, then checks that it is gone. */
-export async function removePhoneEvent(profile: string, expected: PhoneEvent, active: () => boolean): Promise<void> {
+/** The event of the snapshot, only while it is exactly as the owner saw it. */
+async function unchanged(profile: string, expected: PhoneEvent) {
   const calendar = await writableCalendar(profile, expected.calendarId);
-  const same = (e: { id: string; start: number }) => e.id === expected.id && e.start === expected.start;
-  const found = (await around(calendar, expected)).find(({ event }) => same(event));
-  if (!found || !sameFields(found.event, expected) || await guests(found.native, calendar.ownerAccount) !== expected.hasGuests)
+  const found = (await around(calendar, expected)).find(({ event }) => event.id === expected.id && event.start === expected.start);
+  if (!found || !sameFields(found.event, expected) || found.event.repeats !== expected.repeats ||
+      await guests(found.native, calendar.ownerAccount) !== expected.hasGuests)
     throw new Error("Событие уже изменено или удалено. Проверьте его в календаре.");
+  return { calendar, native: found.native };
+}
+
+/** Writes only the changed fields and reads the event back. Undefined: the result
+ * is unknown. The library changes a whole series and is silent about a failure. */
+export async function updatePhoneEvent(profile: string, expected: PhoneEvent, fields: EventFields, active: () => boolean):
+  Promise<PhoneEvent | undefined> {
+  if (expected.repeats || fields.rule) throw new Error("Повторяющееся событие меняется в приложении календаря.");
+  const { calendar, native } = await unchanged(profile, expected);
   if (!active()) throw new Error(EXPIRED);
-  await found.native.delete().catch(() => {});
-  if ((await around(calendar, expected)).some(({ event }) => same(event)))
+  const zone = fields.allDay ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  await native.update({
+    ...(fields.title !== expected.title ? { title: fields.title } : {}),
+    ...(fields.start !== expected.start || fields.end !== expected.end ? { startDate: new Date(fields.start), endDate: new Date(fields.end) } : {}),
+    // Otherwise the event keeps its own zone.
+    ...(fields.allDay !== expected.allDay ? { allDay: fields.allDay, timeZone: zone, endTimeZone: zone } : {}),
+    ...(fields.location !== expected.location ? { location: fields.location || null } : {}),
+    ...(fields.notes !== expected.notes ? { notes: fields.notes || (null as never) } : {}),
+    ...(JSON.stringify(fields.reminders) !== JSON.stringify(expected.reminders) ? { alarms: alarms(fields.reminders) } : {}),
+  }).catch(() => {});
+  let now: PhoneEvent | undefined;
+  try {
+    const range = { start: Math.min(fields.start, expected.start), end: Math.max(fields.end, expected.end) };
+    const found = (await around(calendar, range)).find(({ event }) => event.id === expected.id);
+    if (found) now = { ...found.event, hasGuests: expected.hasGuests };
+  } catch { return undefined; }
+  if (now && sameFields(now, expected)) throw new Error("Календарь не изменил событие. Попробуйте ещё раз.");
+  return now;
+}
+
+/** Removes the event, or one occurrence of a series, then checks that it is gone.
+ * Without an occurrence the library would remove the whole series. */
+export async function removePhoneEvent(profile: string, expected: PhoneEvent, active: () => boolean, occurrence = false): Promise<void> {
+  const { calendar, native } = await unchanged(profile, expected);
+  if (!active()) throw new Error(EXPIRED);
+  // Android reads the start only as milliseconds in a string; a Date becomes ISO text.
+  const target = occurrence ? native.getOccurrenceSync({ instanceStartDate: String(expected.start) }) : native;
+  await target.delete().catch(() => {});
+  if ((await around(calendar, expected)).some(({ event }) => event.id === expected.id && event.start === expected.start))
     throw new Error("Календарь не удалил событие. Проверьте его в календаре.");
+}
+
+/** Shows the event in the calendar app. An occurrence is shown by its day: the
+ * link to a series leads to its first event. */
+export async function openPhoneEvent({ id, start, allDay, repeats }: PhoneEvent): Promise<void> {
+  const day = allDay ? instant(utcDate(start) + "T12:00") : start;
+  await Linking.openURL("content://com.android.calendar/" + (repeats ? "time/" + day : "events/" + id))
+    .catch(() => { throw new Error("Не удалось открыть приложение календаря."); });
 }
