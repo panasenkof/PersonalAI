@@ -3,6 +3,10 @@ import {importSavedTextPage} from "../saved-import";
 import {loadSavedWatermark,saveSavedWatermark} from "../settings";
 import {localMemorySessionUnlocked} from "../../local-memory/storage";
 
+jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
+ createCollection:async()=>null,
+ listCollections:async()=>[{id:"notes-1",name:"Заметки",slug:"notes",sensitivity:"standard",parent_id:null}],
+})}));
 jest.mock("../settings",()=>({loadSavedWatermark:jest.fn(),saveSavedWatermark:jest.fn()}));
 jest.mock("../../local-memory/storage",()=>({localMemorySessionUnlocked:jest.fn(()=>true)}));
 jest.mock("../saved-messages",()=>({readSavedMessagesPage:jest.fn()}));

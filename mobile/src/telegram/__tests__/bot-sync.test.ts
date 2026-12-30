@@ -5,6 +5,10 @@ import {advanceTelegramBotCursor,loadTelegramBotConfig} from "../bot-settings";
 import {saveMediaNote} from "../../media/attachments";
 import {localMemorySessionUnlocked,onLocalMemorySessionChange} from "../../local-memory/storage";
 import {scheduleVectors} from "../../media/vector-runner";
+jest.mock("../../local-memory/repository",()=>({localMemoryRepository:async()=>({
+ createCollection:async()=>null,
+ listCollections:async()=>[{id:"notes-1",name:"Заметки",slug:"notes",sensitivity:"standard",parent_id:null}],
+})}));
 jest.mock("../bot-api",()=>({fetchBotUpdates:jest.fn()}));
 jest.mock("../bot-media",()=>({prepareBotOriginal:jest.fn()}));
 jest.mock("../bot-settings",()=>({loadTelegramBotConfig:jest.fn(),advanceTelegramBotCursor:jest.fn()}));
@@ -37,7 +41,7 @@ test("only approved private chat reaches canonical writer with typed provenance"
   expect(fetchBotUpdates).toHaveBeenCalledWith(token,0,expect.any(Object));
   expect(saveMediaNote).toHaveBeenCalledTimes(1);
   expect(saveMediaNote).toHaveBeenCalledWith("p1",expect.objectContaining({
-    title:"Рецепт",body:"Рецепт\nПомнить!",sensitivity:"sensitive",
+    title:"Рецепт",body:"Рецепт\nПомнить!",sensitivity:"standard",collectionId:"notes-1",
     receipt:"telegram-bot:456:12345:3",
     botMessage:{botId:456,chatId:"12345",messageId:3},
   }),expect.any(Object));
