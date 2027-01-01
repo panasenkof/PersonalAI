@@ -169,6 +169,17 @@ async function around(calendar: ExpoCalendar, { start, end }: Pick<EventFields, 
 }
 const alarms = (reminders: number[]) => reminders.map(minutes => ({ relativeOffset: 0 - minutes, method: library().AlarmMethod.ALERT }));
 const EXPIRED = "Действие устарело. Ничего не изменено.";
+const writeFailures = {
+  event_missing: "Событие не найдено на прежнюю дату и время. Проверьте синхронизацию календаря и поиск по названию.",
+  event_changed: "Событие уже изменено. Проверьте его в календаре.",
+  guests_not_excluded: "Не удалось подтвердить, что у события нет других участников. Проверьте его в календаре.",
+  update_not_applied: "Календарь не изменил событие. Проверьте его в календаре.",
+  delete_not_applied: "Календарь не удалил событие. Проверьте его в календаре.",
+};
+/** Only these codes, never native errors or event fields, can enter diagnostics. */
+export class CalendarWriteError extends Error {
+  constructor(readonly reason: keyof typeof writeFailures) { super(writeFailures[reason]); }
+}
 
 /** Creates one event and reads it back. The library reports the entered values,
  * and an error may come after the event is already stored. Undefined means that
@@ -202,10 +213,13 @@ export async function createPhoneEvent(profile: string, calendarId: string, fiel
 /** The event of the snapshot, only while it is exactly as the owner saw it. */
 async function unchanged(profile: string, expected: PhoneEvent) {
   const calendar = await writableCalendar(profile, expected.calendarId);
-  const found = (await around(calendar, expected)).find(({ event }) => event.id === expected.id && event.start === expected.start);
-  if (!found || !sameFields(found.event, expected) || found.event.repeats !== expected.repeats ||
-      await guests(found.native, calendar.ownerAccount) !== expected.hasGuests)
-    throw new Error("Событие уже изменено или удалено. Проверьте его в календаре.");
+  const found = (await around(calendar, expected)).find(({ event }) =>
+    event.calendarId === expected.calendarId && event.id === expected.id && event.start === expected.start);
+  if (!found) throw new CalendarWriteError("event_missing");
+  if (!sameFields(found.event, expected) || found.event.repeats !== expected.repeats || found.event.busy !== expected.busy)
+    throw new CalendarWriteError("event_changed");
+  if (expected.hasGuests || await guests(found.native, calendar.ownerAccount))
+    throw new CalendarWriteError("guests_not_excluded");
   return { calendar, native: found.native };
 }
 
@@ -217,7 +231,9 @@ export async function updatePhoneEvent(profile: string, expected: PhoneEvent, fi
   const { calendar, native } = await unchanged(profile, expected);
   if (!active()) throw new Error(EXPIRED);
   const zone = fields.allDay ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone;
-  await native.update({
+  // Expo 57's global listEvents returns raw Android objects. Use Expo's JS
+  // wrapper to send ISO dates and the required list of explicitly cleared keys.
+  await library().ExpoCalendarEvent.prototype.update.call(native, {
     ...(fields.title !== expected.title ? { title: fields.title } : {}),
     ...(fields.start !== expected.start || fields.end !== expected.end ? { startDate: new Date(fields.start), endDate: new Date(fields.end) } : {}),
     // Otherwise the event keeps its own zone.
@@ -232,7 +248,7 @@ export async function updatePhoneEvent(profile: string, expected: PhoneEvent, fi
     const found = (await around(calendar, range)).find(({ event }) => event.id === expected.id);
     if (found) now = { ...found.event, hasGuests: expected.hasGuests };
   } catch { return undefined; }
-  if (now && sameFields(now, expected)) throw new Error("Календарь не изменил событие. Попробуйте ещё раз.");
+  if (now && sameFields(now, expected)) throw new CalendarWriteError("update_not_applied");
   return now;
 }
 
@@ -245,7 +261,7 @@ export async function removePhoneEvent(profile: string, expected: PhoneEvent, ac
   const target = occurrence ? native.getOccurrenceSync({ instanceStartDate: String(expected.start) }) : native;
   await target.delete().catch(() => {});
   if ((await around(calendar, expected)).some(({ event }) => event.id === expected.id && event.start === expected.start))
-    throw new Error("Календарь не удалил событие. Проверьте его в календаре.");
+    throw new CalendarWriteError("delete_not_applied");
 }
 
 /** Shows the event in the calendar app. An occurrence is shown by its day: the

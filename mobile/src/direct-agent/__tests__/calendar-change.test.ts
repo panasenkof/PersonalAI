@@ -1,4 +1,4 @@
-/** The card, the write and its check against a fake phone that keeps events. */
+/** Keep the actual expo-calendar JS bridge. Only the Android module is a fake phone. */
 import { Linking, Platform } from "react-native";
 import { saveCalendarAccess } from "../../calendar/access";
 import { readCalendarPage, type EventFields, type PhoneEvent } from "../../calendar/phone-calendar";
@@ -17,24 +17,40 @@ const mockStore = (calendarId: string, d: any) => {
     getAttendees: async () => [], delete: async () => { if (mockPhone.deletes) mockPhone.events = mockPhone.events.filter(e => e.id !== event.id); },
     getOccurrenceSync: (options: any) => ({ delete: async () => { mockPhone.occurrences.push(options);
       mockPhone.events = mockPhone.events.filter(e => e.id !== event.id || String(new Date(e.startDate).getTime()) !== options.instanceStartDate); } }),
-    update: async (details: any) => { mockPhone.updates.push(details); if (mockPhone.mode === "lost") throw new Error("provider");
-      if (mockPhone.mode !== "silent") Object.assign(event, details); }, ...d };
+    ...d };
+  Object.setPrototypeOf(event, mockCalendarNext.ExpoCalendarEvent.prototype);
   mockPhone.events.push(event);
   return event;
 };
-jest.mock("expo-calendar", () => ({
-  AlarmMethod: { ALERT: "alert" },
+const mockCalendarNext = {
+  ExpoCalendarAttendee: class {},
+  ExpoCalendarReminder: class {},
+  ExpoCalendarEvent: class {
+    async update(details: any, nullableFields: string[]) {
+      // CalendarNextModule.update requires two arguments, and dates as ISO strings.
+      if (!Array.isArray(nullableFields) || details.startDate instanceof Date) throw new Error("bridge");
+      mockPhone.updates.push({ details, nullableFields });
+      if (mockPhone.mode === "lost") throw new Error("provider");
+      if (mockPhone.mode !== "silent") Object.assign(this, details);
+    }
+  },
   getCalendarPermissions: async () => ({ granted: mockPhone.granted }),
-  getCalendars: async () => mockPhone.calendars.map(c => ({ ...c, createEvent: async (d: any) => {
-    mockPhone.created.push(d);
-    if (mockPhone.mode === "lost") throw new Error("provider");
-    const event = mockStore(c.id, mockPhone.mode === "noReminders" ? { ...d, alarms: [] } : d);
-    if (mockPhone.mode === "afterInsert" || mockPhone.mode === "noReminders") throw new Error("reminder");
-    return event;
-  } })),
-  listEvents: async (ids: string[], from: Date, before: Date) => mockPhone.events.filter(e => ids.includes(e.calendarId) &&
-    new Date(e.startDate) <= before && new Date(e.endDate) >= from),
-}));
+  getCalendars: async () => mockPhone.calendars.map(c => ({ ...c })),
+  ExpoCalendar: class {
+    id!: string;
+    async createEvent(d: any) {
+      mockPhone.created.push(d);
+      if (mockPhone.mode === "lost") throw new Error("provider");
+      const event = mockStore(this.id, mockPhone.mode === "noReminders" ? { ...d, alarms: [] } : d);
+      if (mockPhone.mode === "afterInsert" || mockPhone.mode === "noReminders") throw new Error("reminder");
+      return event;
+    }
+  },
+  listEvents: async (ids: string[], from: string, before: string) => mockPhone.events.filter(e => ids.includes(e.calendarId) &&
+    new Date(e.startDate) <= new Date(before) && new Date(e.endDate) >= new Date(from)),
+};
+jest.mock("expo", () => ({ ...jest.requireActual("expo"), isRunningInExpoGo: () => false }));
+Object.assign(globalThis.expo.modules, { CalendarNext: mockCalendarNext });
 const at = (wall: string) => new Date(wall + ":00").getTime();
 const fields = (more: Partial<EventFields> = {}): EventFields => ({ title: "Стоматолог", start: at("2027-01-08T15:00"), end: at("2027-01-08T16:00"),
   allDay: false, location: "", notes: "", reminders: [60], ...more });
@@ -82,8 +98,11 @@ test("a confirmed event is written once, read back, and undone only while unchan
   mockPhone.events[0].title = "Другой врач";
   await expect(undoCalendarChange("guest", receipt, yes)).rejects.toThrow("уже изменено");
   mockPhone.events[0].title = "Стоматолог";
+  mockPhone.events[0].availability = "free";
+  await expect(undoCalendarChange("guest", receipt, yes)).rejects.toMatchObject({ reason: "event_changed" });
+  mockPhone.events[0].availability = "busy";
   mockPhone.events[0].getAttendees = async () => [{ email: "guest@example.com" }];
-  await expect(undoCalendarChange("guest", receipt, yes)).rejects.toThrow("уже изменено");
+  await expect(undoCalendarChange("guest", receipt, yes)).rejects.toThrow("участников");
   mockPhone.events[0].getAttendees = async () => [];
   mockPhone.deletes = false;
   await expect(undoCalendarChange("guest", receipt, yes)).rejects.toThrow("не удалил");
@@ -96,9 +115,28 @@ test("whole days are stored as UTC dates; a series carries its last day", async 
   const receipt = await applyCalendarChange("guest", await propose({ allDay: true, start: Date.UTC(2027, 0, 8), end: Date.UTC(2027, 0, 9), reminders: [],
     rule: { every: "week", interval: 2, until: "2027-03-01" } }), yes);
   expect(receipt).toMatchObject({ state: "verified", event: { allDay: true, repeats: true } });
-  expect(mockPhone.created[0]).toMatchObject({ timeZone: "UTC", endTimeZone: "UTC", recurrenceRule: { frequency: "weekly", interval: 2, endDate: new Date("2027-03-01T00:00:00Z") } });
+  expect(mockPhone.created[0]).toMatchObject({ timeZone: "UTC", endTimeZone: "UTC", recurrenceRule: { frequency: "weekly", interval: 2, endDate: "2027-03-01T00:00:00.000Z" } });
   expect(await applyCalendarChange("guest", await propose({ rule: { every: "day", interval: 1, until: "2027-01-20" } }), yes)).toMatchObject({ state: "verified" });
-  expect(mockPhone.created[1].recurrenceRule.endDate).toEqual(new Date("2027-01-20T23:59:00"));
+  expect(mockPhone.created[1].recurrenceRule.endDate).toEqual(new Date("2027-01-20T23:59:00").toISOString());
+});
+test("a yearly all-day series can be undone after sync, without removing a replacement by name", async () => {
+  const proposal = await propose({ title: "Годовщина", allDay: true, start: Date.UTC(2027, 0, 2), end: Date.UTC(2027, 0, 3),
+    reminders: [], rule: { every: "year", interval: 1 } });
+  const receipt = await applyCalendarChange("guest", proposal, yes);
+  expect(receipt).toMatchObject({ state: "verified", event: { repeats: true, rule: { every: "year", interval: 1 } } });
+  const [{ handler }] = rowReceipts({ id: "a", role: "assistant", text: "", calendarReceipts: [receipt] });
+  expect(handler.presentReceipt(receipt)).toMatchObject({ undoable: true, undoLabel: "Отменить создание серии" });
+  expect(mockPhone.created[0]).toMatchObject({ startDate: "2027-01-02T00:00:00.000Z", endDate: "2027-01-03T00:00:00.000Z", allDay: true });
+  expect(mockPhone.created[0].recurrenceRule).toEqual({ frequency: "yearly", interval: 1 });
+  const original = mockPhone.events.pop();
+  const replacement = mockStore("1", mockPhone.created[0]);
+  await expect(undoCalendarChange("guest", receipt, yes)).rejects.toThrow("не найдено");
+  expect(mockPhone.events).toEqual([replacement]);
+  // Calendar servers may omit the default interval of 1 after syncing.
+  original.recurrenceRule = { frequency: "yearly" };
+  mockPhone.events.push(original);
+  await expect(undoCalendarChange("guest", receipt, yes)).resolves.toMatchObject({ undone: true });
+  expect(mockPhone.events).toEqual([replacement]);
 });
 test("an error after the event was stored finds that event and never creates another", async () => {
   mockPhone.mode = "afterInsert";
@@ -175,7 +213,7 @@ test("a move writes only what changed, and undo returns the earlier fields", asy
     "Время. Станет — пятница, 8 января 2027 г., 16:00–17:00", "Календарь — Личный · me@example.com", "В это время уже есть «Созвон», 16:30–18:00"] });
   const receipt = await applyCalendarChange("guest", p, yes);
   expect(receipt).toMatchObject({ action: "update", state: "verified", event: moved, before: { start: at("2027-01-08T15:00"), reminders: [60] } });
-  expect(mockPhone.updates).toEqual([{ startDate: new Date(moved.start), endDate: new Date(moved.end) }]);
+  expect(mockPhone.updates).toEqual([{ details: { startDate: new Date(moved.start).toISOString(), endDate: new Date(moved.end).toISOString() }, nullableFields: [] }]);
   expect(validCalendarReceipt(JSON.parse(JSON.stringify(receipt)))).toBe(true);
   expect(handler.presentReceipt(receipt)).toMatchObject({ undoable: true, undoLabel: "Вернуть как было", text: "Событие изменено\n«Стоматолог»\nпятница, 8 января 2027 г., 16:00–17:00" });
   mockPhone.events[0].notes = "Новое";
@@ -188,7 +226,7 @@ test("a move writes only what changed, and undo returns the earlier fields", asy
 test("cleared fields, reminders and a whole day reach the library in its own form", async () => {
   stored({ location: "Садовая", notes: "Полис" });
   await applyCalendarChange("guest", await change({ reminders: [], allDay: true, start: Date.UTC(2027, 0, 9), end: Date.UTC(2027, 0, 10) }), yes);
-  expect(mockPhone.updates[0]).toEqual({ startDate: new Date("2027-01-09T00:00:00Z"), endDate: new Date("2027-01-10T00:00:00Z"), allDay: true, timeZone: "UTC", endTimeZone: "UTC", location: null, notes: null, alarms: [] });
+  expect(mockPhone.updates[0]).toEqual({ details: { startDate: "2027-01-09T00:00:00.000Z", endDate: "2027-01-10T00:00:00.000Z", allDay: true, timeZone: "UTC", endTimeZone: "UTC", location: null, notes: null, alarms: [] }, nullableFields: ["location", "notes"] });
   await expect(change({ location: "", reminders: [], allDay: true, start: Date.UTC(2027, 0, 9), end: Date.UTC(2027, 0, 10) })).rejects.toThrow("no_changes");
 });
 test("an event changed after the card, a silent failure and an error leave it as it is", async () => {
@@ -202,7 +240,7 @@ test("an event changed after the card, a silent failure and an error leave it as
     await expect(applyCalendarChange("guest", p, yes)).rejects.toThrow("не изменил");
   }
   mockPhone.mode = "ok"; mockPhone.events = [];
-  await expect(applyCalendarChange("guest", p, yes)).rejects.toThrow("уже изменено");
+  await expect(applyCalendarChange("guest", p, yes)).rejects.toThrow("не найдено");
 });
 test("one occurrence is removed by its start in milliseconds, the others stay; there is no way back", async () => {
   const series = { recurrenceRule: { frequency: "weekly" }, id: "7" };

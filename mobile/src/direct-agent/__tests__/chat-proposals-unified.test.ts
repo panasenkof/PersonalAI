@@ -5,6 +5,8 @@ import { confirmSectionAction, type ChatSectionProposal, type ChatSectionReceipt
 import { saveExport, type ExportProposal } from "../knowledge-export";
 import { applyCalendarChange, undoCalendarChange, type CalendarProposal, type CalendarReceipt } from "../calendar-change";
 import { testModel } from "../../test-support/connection";
+import { CalendarWriteError } from "../../calendar/phone-calendar";
+import * as diagnostics from "../diagnostics";
 import { waitForApplicationSession } from "../../local-memory/storage";
 
 jest.mock("../../local-memory/storage", () => ({
@@ -267,6 +269,13 @@ test("calendar cards of one answer are decided one by one; a double tap writes o
   store.dismissProposal(id, second);
   expect(row().calendarProposals).toBeUndefined();
   const saved = row().calendarReceipts![0];
+  const trace = jest.fn();
+  const diagnostic = jest.spyOn(diagnostics, "diagnosticTrace").mockReturnValue(trace);
+  (undoCalendarChange as jest.Mock).mockRejectedValueOnce(new CalendarWriteError("event_missing"));
+  await store.undoProposal(id, saved);
+  expect(trace).toHaveBeenCalledWith("memory.decision", { action: "undo", outcome: "rejected", reason: "event_missing" });
+  expect(row().calendarReceipts).toEqual([saved]);
+  diagnostic.mockRestore();
   (undoCalendarChange as jest.Mock).mockResolvedValueOnce({ ...saved, undone: true });
   await store.undoProposal(id, saved);
   await store.checkpoint();
