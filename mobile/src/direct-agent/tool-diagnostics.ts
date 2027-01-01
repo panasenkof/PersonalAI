@@ -49,6 +49,7 @@ export function diagnosticToolResultContent(
 export function diagnosticToolArguments(
   name: string, args: unknown,
 ): Record<string, string> | undefined {
+  if (args && typeof args==="object" && "diskPaths" in args) return undefined;
   if (name==="propose_note_correction" || name==="propose_export_notes" || name==="list_disk_files" || name==="open_disk_file")return undefined;
   if (name==="read_local_note" && args && typeof args==="object" && "correction" in args && args.correction!=null)return undefined;
   if (name === "list_calendar_events" || name === "propose_calendar_change" || name === "get_setup_status" || name === "list_inbox_for_triage" || name === "propose_inbox_triage" ||

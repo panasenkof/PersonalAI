@@ -353,7 +353,8 @@ function NebulaHomeContent() {
     photosFor: (id:string) => store.draftPhotos(id),
     originals: (draft:ChatDraft) => {
       const source=store.originalCandidates(draft.id);
-      return source?.draft===draft ? source.files.map(({id,name})=>({id,name})) : [];
+      return source?.draft===draft ? source.files.map(file=>({id:file.id,name:file.name,
+        ...("folder" in file ? {folder:file.folder} : {})})) : [];
     },
     onPrivate: (id:string,value:boolean) => store.setDraftPrivate(id,value),
     onApprove: (draft: ChatDraft, includeOriginals?:boolean, documentIds?:string[]) => {

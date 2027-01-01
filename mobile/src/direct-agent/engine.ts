@@ -148,6 +148,7 @@ export type DirectAgentOptions = {
   disk?: {
     list: (folder: string | null) => Promise<import("../yandex-disk/api").DiskListing>;
     readable: (file: import("../yandex-disk/api").DiskItem) => boolean;
+    bind: (draftId:string, files:readonly import("../yandex-disk/api").DiskOriginal[]) => void;
     open: (file: import("../yandex-disk/api").DiskItem) => Promise<{file:ChatAttachment; allowed:()=>boolean} | {unreadable:string} | undefined>;
   };
   searchPhotos?: (query: {mode:"text"|"image";description:string;photo?:number}) => Promise<{
@@ -174,9 +175,9 @@ export type DirectAgentOptions = {
     extractionId: string, segmentId: string, offset?: number, budget?: number) => Promise<Record<string, unknown>>;
   list?: (options: NotePageOptions, previous?:CatalogHandle[]) => Promise<Record<string, unknown>>;
   count?: (options: NoteFilter) => Promise<Record<string, unknown>>;
-  propose: (note: NoteProposal, photoNumbers?: number[]) => string | void;
+  propose: (note: NoteProposal, photoNumbers?: number[], files?:readonly import("../yandex-disk/api").DiskOriginal[]) => string | void;
   /** Stage locally until a source-checked reply, without publishing or writing. */
-  stageHistoryDraft?: (note:NoteProposal, photoNumbers?:number[])=>string;
+  stageHistoryDraft?: (note:NoteProposal, photoNumbers?:number[], files?:readonly import("../yandex-disk/api").DiskOriginal[])=>string;
   /** Permitted destinations for the separately authorized import only. */
   sections?: MemorySection[];
   /** One encrypted dialogue label; never a memory-record ACL or an instruction to move notes. */

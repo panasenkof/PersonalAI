@@ -1522,6 +1522,53 @@ test("a search result is not a citation, and a file follow-up doesn't pick up un
   store.dispose();
 });
 
+test.each(["file","text","dismiss","lock"])("a Disk original is bound to the reviewed card only — %s",async decision=>{
+  const file={type:"file" as const,path:"disk:/Личное/план.pdf",name:"план.pdf",size:9,md5:"private-checksum",mime:"application/pdf"};
+  const account=jest.spyOn(require("../../yandex-disk/account"),"inspectDisk").mockResolvedValue({connected:true});
+  const api=require("../../yandex-disk/api");
+  const list=jest.spyOn(api,"listDisk").mockResolvedValue({items:[file],complete:true});
+  const download=jest.spyOn(api,"downloadFromDisk").mockResolvedValue(undefined);
+  const save=jest.spyOn(require("../../media/chat-note-photos").ChatNotePhotos.prototype,"save").mockResolvedValue("saved");
+  const {store,records,transport}=fixture([
+    tool("list_disk_files",{folder:null,nameContains:"план",kind:null,order:"name",cursor:null},"list"),
+    tool("draft_memory_fact",{title:"План",body:"Эскиз",diskPaths:[file.path]},"note"),answer("Проверьте карточку.")]);
+  try {
+    (searchApprovedNotes as jest.Mock).mockResolvedValue([]);
+    await store.initialize();
+    const id=store.getSnapshot().activeId!;
+    store.setQuestion("Сохрани план с Яндекс Диска в заметке вместе с файлом.");
+    await store.send(settings);
+    const draft=store.getSnapshot().conversations[0].drafts[0];
+    expect(draft).toMatchObject({title:"План",textSource:true});
+    const original=store.originalCandidates(draft.id)!.files[0];
+    expect(original).toMatchObject({name:file.name,folder:"Яндекс Диск · /Личное/"});
+    expect(JSON.stringify(records.get(id))).not.toMatch(/Личное|private-checksum/);
+    expect(JSON.stringify(transport.mock.calls)).not.toContain("private-checksum");
+    expect(download).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    if(decision==="file") {
+      await store.approve(draft,true,[original.id]);
+      expect(save).toHaveBeenCalledWith("guest",id,draft,[original],undefined);
+      expect(saveApprovedNote).not.toHaveBeenCalled();
+    } else if(decision==="text") {
+      (saveApprovedNote as jest.Mock).mockResolvedValueOnce("saved");
+      await store.approve(draft,false);
+      expect(saveApprovedNote).toHaveBeenCalledTimes(1);
+    } else if(decision==="dismiss") store.dismiss(draft);
+    else {
+      require("../../local-memory/storage").onLocalMemorySessionChange.mock.calls[0][0](false);
+      await store.approve(draft,true,[original.id]);
+      expect(store.getSnapshot().conversations[0].draftError?.message).toContain("недоступен");
+    }
+    if(decision!=="file") expect(save).not.toHaveBeenCalled();
+    if(decision!=="text") expect(saveApprovedNote).not.toHaveBeenCalled();
+    expect(store.originalCandidates(draft.id)).toBeUndefined();
+  } finally {
+    store.dispose();
+    for (const spy of [account,list,download,save]) spy.mockRestore();
+  }
+});
+
 test("one document is offered with its own draft only while the session is unlocked",async()=>{
   (searchApprovedNotes as jest.Mock).mockResolvedValue([]);
   const note={title:"Заказ",body:"две рамы",kind:"note",date:null,person:null};

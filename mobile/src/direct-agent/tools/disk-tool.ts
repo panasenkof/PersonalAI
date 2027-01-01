@@ -1,11 +1,11 @@
-import type { ChatAttachment } from "../chat-attachments";
+import { MAX_CHAT_FILES, type ChatAttachment } from "../chat-attachments";
 import type { DirectAgentOptions } from "../engine";
 import { DiskError } from "../../yandex-disk/errors";
-import type { DiskItem, DiskListing } from "../../yandex-disk/api";
+import type { DiskItem, DiskListing, DiskOriginal } from "../../yandex-disk/api";
 import type { ToolSpec, TurnState } from "./types";
 
 export const LIST_DISK = "list_disk_files", OPEN_DISK = "open_disk_file";
-const ROWS = 50, PART_CHARS = 24_000, MAX_FILES = 3;
+const ROWS = 50, PART_CHARS = 24_000;
 const KINDS: Record<string, readonly string[]> = {
   document: ["document", "text", "spreadsheet", "book"], image: ["image"], audio: ["audio"],
 };
@@ -22,8 +22,8 @@ const fail = (error: keyof typeof HINTS) => ({ error, hint: HINTS[error] });
 /** Letter case and «ё» are spelling, not meaning. The words come from the model. */
 const plain = (text: string) => text.normalize("NFC").toLocaleLowerCase("ru").replace(/ё/g, "е");
 
-/** Two reading tools over the owner's Disk. Names and texts stay in this answer:
- * nothing is indexed, saved to memory or kept in the task state. */
+/** Only listed versions may become candidates on a note card. No file content
+ * or access token is needed to propose saving the original. */
 export function diskTools(options: DirectAgentOptions, turn: TurnState) {
   const disk = options.disk;
   const listings = new Map<string, DiskListing>();
@@ -32,12 +32,33 @@ export function diskTools(options: DirectAgentOptions, turn: TurnState) {
   const opened = new Set<string>();
   let images: { file: ChatAttachment; allowed: () => boolean }[] = [];
   if (!disk) return { specs: [] as ToolSpec[], takeImages: () => [] as ChatAttachment[] };
+  const {readable}=disk;
+  function attachable(file?:DiskItem):file is DiskOriginal {
+    return file?.type==="file" && !!file.size && !!file.md5 && readable(file);
+  }
+  function originals(paths:unknown) {
+    // Older clients may omit the field on an unrelated note. After seeing
+    // files the model must specify the chosen paths or explicitly send [].
+    if (paths===undefined && !listings.size) return [];
+    if (!Array.isArray(paths) || paths.length>MAX_CHAT_FILES || new Set(paths).size!==paths.length) return;
+    const files:DiskOriginal[]=[];
+    for (const path of paths) {
+      const file=known.get(path);
+      if (!attachable(file)) return;
+      files.push(file);
+    }
+    return files;
+  }
 
   async function guarded(work: () => Promise<Record<string, unknown>>) {
     try { return await work(); }
     catch (error) {
       if (!(error instanceof DiskError)) throw error;
-      if (error.code === "file_changed" || error.code === "not_found") listings.clear();
+      if (error.code === "file_changed" || error.code === "not_found") {
+        listings.clear();
+        known.clear();
+        texts.clear();
+      }
       return { error: error.code, hint: error.message + " Скажи об этом прямо, отсутствие файла это не доказывает." };
     }
   }
@@ -75,8 +96,8 @@ export function diskTools(options: DirectAgentOptions, turn: TurnState) {
       const page = rows.slice(start, start + ROWS), more = start + ROWS < rows.length;
       for (const file of page) known.set(file.path, file);
       return { scope: "yandex_disk_names",
-        items: page.map(({ path, name, type, size, modified, ...file }) => ({ path, name, type, size, modified,
-          ...(type === "file" ? { readable: disk.readable({ path, name, type, size, ...file }) } : {}) })),
+        items: page.map(file => ({ path:file.path, name:file.name, type:file.type, size:file.size, modified:file.modified,
+          ...(file.type === "file" ? { readable: readable(file), attachable:attachable(file) } : {}) })),
         matched: rows.length, checked: listing.items.length, complete: listing.complete, more, cursor: more ? String(start + ROWS) : null,
         ...(!listing.complete ? { hint: "Просмотрена только часть Диска. Отсутствие файла в списке не доказывает, что его нет. Проверь нужную папку отдельно." } :
           !rows.length && part ? { hint: "Файла с такой частью названия здесь нет. Попробуй другое слово, короче или без окончания. Содержимое файлов этот поиск не проверяет." } : {}) };
@@ -97,7 +118,7 @@ export function diskTools(options: DirectAgentOptions, turn: TurnState) {
         return fail("invalid_offset");
       if (!read) {
         if (!disk.readable(file)) return fail("unsupported_format");
-        if (!opened.has(file.path) && opened.size >= MAX_FILES) return fail("file_limit");
+        if (!opened.has(file.path) && opened.size >= MAX_CHAT_FILES) return fail("file_limit");
         opened.add(file.path);
         options.status?.("Читаю файл с Яндекс Диска");
         const result = await disk.open(file);
@@ -118,7 +139,7 @@ export function diskTools(options: DirectAgentOptions, turn: TurnState) {
     }),
     verify: r => r.scope === "yandex_disk_file" && (typeof r.content === "string" || r.image === "next_step") ? "read" : "failed",
   }];
-  return { specs,
+  return { specs, originals,
     /** The picture goes once, with the next request, if sending is still allowed. */
     takeImages() {
       const ready = images.filter(image => image.allowed()).map(image => image.file);

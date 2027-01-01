@@ -46,7 +46,7 @@ type DraftActions = {
   draftError?: {id: string; message: string};
   t: ReturnType<typeof useTheme>;
   photosFor: (draftId:string) => ChatAttachment[];
-  originals?: (draft:ChatDraft)=>{id:string;name:string}[];
+  originals?: (draft:ChatDraft)=>{id:string;name:string;folder?:string}[];
   onApprove: (draft: ChatDraft, includeOriginals?:boolean, documentIds?:string[]) => void;
   onPrivate: (id: string, value: boolean) => void;
   onDismiss: (draft: ChatDraft) => void;
@@ -71,16 +71,17 @@ function DraftCard({ draft, savingDraft, draftError, t, photosFor, originals, on
   const protectedSection = draft.section === "documents" || Boolean(draft.newSection && !draft.section);
   const originalsLabel = photos && selected.length ? "Сохранить с файлами" : photos ? "Сохранить с фото" : selected.length > 1 ? "Сохранить с файлами" : "Сохранить с файлом";
   const details = <>
-    {files.map(({id,name})=>{
+    {files.map(({id,name,folder})=>{
       const chosen=!unchecked.includes(id);
-      return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={"Сохранить файл "+name}
-        accessibilityState={{checked:chosen}} disabled={disabled}
+      return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={"Сохранить файл "+name+(folder?", "+folder:"")}
+        aria-checked={chosen} accessibilityState={{checked:chosen,disabled}} disabled={disabled}
         style={{minHeight:48,justifyContent:"center"}}
         onPress={()=>setUnchecked(prev=>chosen?[...prev,id]:prev.filter(key=>key!==id))}>
         <Text style={{color:t.text,fontSize:16}}>{chosen ? "☑ " : "□ "}{name}</Text>
+        {folder ? <Text style={{color:t.muted}}>{folder}</Text> : null}
       </Pressable>;
     })}
-    {draft.textSource && !files.length ? <Text style={{color:t.muted}}>Сохранится только текст. Чтобы сохранить и файл, прикрепите его к сообщению заново.</Text> : null}
+    {draft.textSource && !files.length && !savingDraft ? <Text style={{color:t.muted}}>Сохранится только текст. Чтобы сохранить и файл, прикрепите его к сообщению заново или попросите найти на Диске.</Text> : null}
     {photos ? <>
       {missing ? <Text accessibilityRole="alert" style={{color:t.err}}>
         Фото недоступно. Чтобы сохранить с фото, прикрепите его заново.
