@@ -4,7 +4,13 @@
   "private": true,
   "license": "GPL-3.0-or-later",
   "main": "node_modules/expo/AppEntry.js",
+  "expo": {
+    "autolinking": {
+      "android": { "buildFromSource": ["expo-calendar"] }
+    }
+  },
   "scripts": {
+    "postinstall": "node scripts/patch-expo-calendar.cjs",
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
@@ -25,7 +31,7 @@
     "expo": "~57.0.34",
     "expo-battery": "57.0.3",
     "expo-build-properties": "~57.0.24",
-    "expo-calendar": "~57.0.7",
+    "expo-calendar": "57.0.7",
     "expo-constants": "~57.0.25",
     "expo-crypto": "~57.0.4",
     "expo-document-picker": "~57.0.3",

@@ -64,6 +64,21 @@ test("a changed list, a foreign cursor and a cursor of another period start over
   h.phone.fingerprint = "2";
   expect(await h.read({ cursor })).toMatchObject({ error: "calendar_not_read", reason: "calendar_changed" });
 });
+test("an unread calendar page stays visible to the model and owner until that period is complete", async () => {
+  const h = harness(Array.from({ length: EVENT_PAGE + 1 }, (_, i) => event(String(i))));
+  const first = await h.read();
+  expect(first).toMatchObject({ more: true, remaining: 1 });
+  const all = h.phone.events;
+  h.phone.events = [];
+  await h.read({ from: "2027-01-07T00:00", before: h.day.from });
+  const warning = "Проверена только часть событий календаря. Задачи Google в этот поиск не входят.";
+  expect(h.catalog.forRequest(2).correction).toContain(warning);
+  expect(h.catalog.finalReply("Совпадений нет.")).toContain(warning);
+  h.phone.events = all;
+  await h.read({ cursor: first.cursor });
+  expect(h.catalog.forRequest(1).correction).not.toContain(warning);
+  expect(h.catalog.finalReply("Готово.")).toBe("Готово.");
+});
 test("bad periods do not reach the phone; a refusal carries its reason", async () => {
   const h = harness([]);
   for (const args of [{ from: "завтра" }, { from: "2027-02-30T00:00", before: "2027-03-02T00:00" }, { before: "2027-01-08T00:00" }, { before: "2028-01-10T00:00" }])
@@ -94,9 +109,13 @@ test("a proposal becomes stored fields: default length, whole days, reminders, s
   expect(fields()).toMatchObject({ start: Date.UTC(2027, 0, 8), end: Date.UTC(2027, 0, 11), allDay: true });
   await h.create({ repeat: { every: "week", interval: 1, until: "2027-03-01", count: null } });
   expect(fields().rule).toEqual({ every: "week", interval: 1, until: "2027-03-01" });
-  // A whole-day series without an end gets a last day, and the model is told.
-  expect(await h.create({ allDay: true, start: "2027-01-08", repeat: { every: "year", interval: 1, until: null, count: null } })).toMatchObject({ repeat: { until: "2037-12-31" } });
-  expect(h.catalog.finish().calendarProposals).toHaveLength(4);
+  const yearly = { every: "year", interval: 1, until: null, count: null };
+  const birthday = await h.create({ allDay: true, start: "2027-01-02", repeat: yearly });
+  expect(birthday.repeat).toEqual({ every: "year", interval: 1 });
+  expect(fields()).toMatchObject({ start: Date.UTC(2027, 0, 2), end: Date.UTC(2027, 0, 3), allDay: true });
+  await h.create({ allDay: true, start: "2038-01-02", repeat: { ...yearly, count: 3 } });
+  expect(fields().rule).toEqual({ every: "year", interval: 1, count: 3 });
+  expect(h.catalog.finish().calendarProposals).toHaveLength(5);
 });
 test("impossible values make no card and say why", async () => {
   const h = harness([]);

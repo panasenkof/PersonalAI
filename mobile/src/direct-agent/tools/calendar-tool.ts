@@ -25,10 +25,6 @@ const HINTS:Record<CalendarRejection|"invalid_arguments"|"invalid_time"|"unknown
 export const MAX_CALENDAR_CARDS=5;
 const MAX={title:200,location:300,notes:2000,reminders:5,reminder:40_320} as const; // four weeks, as in Google Calendar
 const DAY=86_400_000;
-/** The library stores an endless series by its length as "PT86400S", a form that
- * Android's own code for all-day events does not expect. Such a series gets a last
- * day instead, and the card names it. */
-const ALL_DAY_UNTIL="2037-12-31";
 const CHANGE_HINTS:Record<ChangeRejection|"invalid_arguments"|"invalid_time"|"too_long"|"unknown_calendar"|"unknown_event",string>={
   ...HINTS,
   invalid_arguments:"Передай все поля схемы. Для create обязательны title, start и allDay, event=null. Для update обязателен event, calendar и repeat — null, при смене allDay передай и start. Для delete обязателен event, остальное null. В repeat задай every и interval, until и count вместе не задавай.",
@@ -50,6 +46,8 @@ export function calendarTools(options:DirectAgentOptions) {
   const calendars=new Map<string,PhoneCalendar>();
   const events=new Map<string,PhoneEvent>();
   const pages=new Map<string,CalendarPeriod & {offset:number;fingerprint:string}>();
+  // Finishing a different period does not complete an earlier partial search.
+  const unfinished=new Set<string>();
   const refs=new Map<string,string>();
   function ref<T>(kind:"K"|"E",id:string,known:Map<string,T>,value:T) {
     const key=kind+id;
@@ -119,9 +117,9 @@ export function calendarTools(options:DirectAgentOptions) {
     const start=a.start===null ? was!.start : at(a.start as string), last=a.end===null ? start : at(a.end as string);
     if(start===undefined || last===undefined)return "invalid_time";
     const end=a.end===null ? start+(was && was.allDay===allDay ? was.end-was.start : allDay ? DAY : 3_600_000) : allDay ? last+DAY : last;
-    const until=repeat?.until || (repeat && allDay && !repeat.count ? ALL_DAY_UNTIL : undefined);
+    const until=repeat?.until;
     if((end<=start && !(was && end===was.end && start===was.start)) ||
-       (until && (wallTime(until+"T00:00")===undefined || until<(a.start as string).slice(0,10))))return "invalid_time";
+       (until!=null && (wallTime(until+"T00:00")===undefined || until<(a.start as string).slice(0,10))))return "invalid_time";
     return {title,start,end,allDay,location,notes,reminders,...(repeat ? {rule:{every:repeat.every,interval:repeat.interval,
       ...(until ? {until} : {}),...(repeat.count ? {count:repeat.count} : {})}} : {})};
   }
@@ -164,13 +162,16 @@ export function calendarTools(options:DirectAgentOptions) {
       read.events.forEach(e=>used.add(e.calendarId));
       const next=offset+read.events.length;
       const more=next<read.total;
+      const range=period.from+"/"+period.before;
       let following:string|null=null;
       if(more) {
+        unfinished.add(range);
         following="P"+(pages.size+1);
         pages.set(following,{...period,offset:next,fingerprint:read.fingerprint});
-      }
+      } else unfinished.delete(range);
       return {timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,
-        calendars:read.calendars.map(calendarRow),events:read.events.map(eventRow),more,cursor:following};
+        more,cursor:following,...(more ? {remaining:read.total-next} : {}),
+        calendars:read.calendars.map(calendarRow),events:read.events.map(eventRow)};
     },
     verify:r=>Array.isArray(r.events) && typeof r.more==="boolean" ? r.events.length ? "found" : "empty" : "failed",
   },{
@@ -198,5 +199,6 @@ export function calendarTools(options:DirectAgentOptions) {
     },
     verify:r=>r.status==="awaiting_user_confirmation" && r.saved===false && r.requiresUserTap===true ? "pending_confirmation" : "failed",
   }] : [];
-  return {specs,proposals,used};
+  return {specs,proposals,used,coverageWarning:()=>unfinished.size
+    ? "Проверена только часть событий календаря. Задачи Google в этот поиск не входят." : ""};
 }

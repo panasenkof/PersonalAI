@@ -382,7 +382,8 @@ const calendarHandler:ProposalHandler<CalendarProposal,CalendarReceipt>={
           :r.state==="verified"?"Событие изменено":"Событие изменено, но календарь сохранил не всё, как на карточке"))+
       "\n«"+titleText(r.undone && r.before || event)+"»\n"+whenText(r.undone && r.before || event)+
       (r.state==="differs" && !r.undone?"\n"+(event.reminders.length?"Напоминание — "+event.reminders.map(reminderText).join(", "):"Без напоминания"):""),
-      undoable:!r.undone,undone:Boolean(r.undone),undoLabel:create?"Убрать из календаря":"Вернуть как было"};
+      undoable:!r.undone,undone:Boolean(r.undone),
+      undoLabel:!create?"Вернуть как было":event.repeats?"Отменить создание серии":"Убрать из календаря"};
   },
   confirm:(profile,p,_selected,active)=>applyCalendarChange(profile,p,active),
   undo:undoCalendarChange,

@@ -179,7 +179,7 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   let citedReport:DirectResult["articleReadReport"];
   function finalReply(raw:string) {
     const text=chosen.bind(verifiedText(raw));
-    const warning=memory.coverageWarning();
+    const warning=[memory.coverageWarning(),calendar.coverageWarning()].filter(Boolean).join(" ");
     return text && warning ? text+"\n\n"+warning : text;
   }
   function withCitations(answer:string) {
@@ -228,6 +228,8 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
     }
     const privateScope=!options.skipLocalMemory;
     if(privateScope) correction+=turnStatus(budget,facts(),offered.includes(proposals.draft),offered.includes(edits.spec))+memory.readCoverage();
+    const calendarWarning=calendar.coverageWarning();
+    if(calendarWarning) correction+=" "+calendarWarning;
     // On the closing request, the last data may be an unsuccessful lookup
     // or an unrelated lead. Re-state the actual task at user priority, never
     // in the system prompt. No new turn, attachment, or public web payload.

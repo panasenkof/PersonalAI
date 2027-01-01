@@ -16,7 +16,7 @@ import { historyEvidence } from "./diagnostic-evidence";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
 import type { CalendarReceipt } from "./calendar-change";
-import { calendarReady } from "../calendar/phone-calendar";
+import { CalendarWriteError, calendarReady } from "../calendar/phone-calendar";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
 import { savedPhotos } from "../media/saved-photos";
@@ -870,8 +870,9 @@ export class DirectChatStore {
       drafts: c.drafts.map(d => d.id === id ? { ...d, person:undefined, personAlias:undefined } : d) });
   }
   private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"calendar"|"undo",
-    outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict"|"unknown") {
-    diagnosticTrace(this.profile,chat,row)("memory.decision",{action,outcome});
+    outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict"|"unknown", error?:unknown) {
+    diagnosticTrace(this.profile,chat,row)("memory.decision",{action,outcome,
+      ...(error instanceof CalendarWriteError ? {reason:error.reason} : {})});
   }
 
   dismiss(draft: ChatDraft) {
@@ -986,7 +987,7 @@ export class DirectChatStore {
       if (patch) await this.persist(patch);
       this.afterSave?.();
     } catch (error) {
-      if(handler.kind==="calendar" && !committed)this.traceDecision(c.id,rowId,"calendar","rejected");
+      if(handler.kind==="calendar" && !committed)this.traceDecision(c.id,rowId,"calendar","rejected",error);
       if(handler.kind==="correct_note" && !committed){
         this.traceDecision(c.id,rowId,"correct_note",
           error instanceof Error && error.message==="stale_memory_version"?"conflict":"rejected");
@@ -1085,10 +1086,12 @@ export class DirectChatStore {
         c.busy || c.movingRowId || c.deleting || this.disposed) return;
     const { handler, receipt } = selected;
     this.update(c.id, { movingRowId: rowId });
+    let reversedSuccessfully=false;
     try {
       const reversed = handler.kind==="correct_note" || handler.kind==="calendar"
         ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!))
         : await handler.undo!(this.profile, receipt);
+      reversedSuccessfully=true;
       if(handler.kind==="correct_note" || handler.kind==="calendar")this.traceDecision(c.id,rowId,"undo","applied");
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
       if (!latest || this.disposed) return;
@@ -1105,6 +1108,7 @@ export class DirectChatStore {
       if (patch) await this.persist(patch);
       this.afterSave?.();
     } catch (error) {
+      if(handler.kind==="calendar" && !reversedSuccessfully)this.traceDecision(c.id,rowId,"undo","rejected",error);
       this.publish({ error: memoryErrorMessage(error) + (handler.undoErrorSuffix || "") });
     } finally {
       this.update(c.id, { movingRowId: undefined });
