@@ -21,7 +21,7 @@ import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./t
 import { hostOf } from "./net";
 import { savedPhotos } from "../media/saved-photos";
 import { photoForWebSearch, photoThumbnail } from "../media/photo-copy";
-import { ChatNotePhotos, photoNoteBody } from "../media/chat-note-photos";
+import { ChatNotePhotos, photoNoteBody, type NoteDocument } from "../media/chat-note-photos";
 import type { CameraPhotoDraft83 } from "../media/vision-chat-camera";
 import { MAX_NOTE_BODY_CHARS, validDate } from "./fact-tool";
 import { saveApprovedNote, verifyNoteSources } from "./memory";
@@ -42,8 +42,8 @@ import { type AgentSendIntent, buildAgentOptions, selectedPhotos, prepareAgentDr
 import type { PrivateCopy, SaveFileProposal } from "./save-file";
 import type { SavePlace } from "../media/save-file";
 import { inspectDisk } from "../yandex-disk/account";
-import { listDisk } from "../yandex-disk/api";
-import { diskFileFormat, diskFileReadable, readDiskFile } from "../yandex-disk/read";
+import { listDisk, type DiskOriginal } from "../yandex-disk/api";
+import { diskFileFormat, diskFileReadable, readDiskFile, diskNoteDocument } from "../yandex-disk/read";
 import { assistantRowFromResult, interruptedAssistantPatch } from "./agent-result";
 
 /** `streamText` is the answer as it arrives; it is never persisted. */
@@ -171,7 +171,7 @@ export class DirectChatStore {
   }
   // Session-only picker grants follow composer and draft ownership, like
   // photo handles. The SQLCipher chat snapshot contains only extracted text.
-  private readonly documents=new Map<string, {chatId:string; file:PickedOriginal; draftId?:string; position?:number}>();
+  private readonly documents=new Map<string, {chatId:string; file:NoteDocument; draftId?:string; position?:number}>();
   private readonly notePhotos = new ChatNotePhotos();
   private disposed = false;
   private initializing = false;
@@ -198,7 +198,7 @@ export class DirectChatStore {
           for (const chat of this.snapshot.conversations) {
             if(chat.rows.some(row=>row.correctionProposals?.length))
               this.update(chat.id,{rows:chat.rows.map(row=>expireCorrection(row))});
-            if (chat.turnPhotos || chat.drafts.some(d=>d.photos)) this.update(chat.id, {turnPhotos:undefined});
+            if (chat.turnPhotos || chat.drafts.some(d=>d.photos || d.textSource)) this.update(chat.id, {turnPhotos:undefined});
           }
           this.inboxTriage.revokeAll();
           for (const id of this.activeInboxTurns) this.requests.get(id)?.abort();
@@ -622,6 +622,12 @@ export class DirectChatStore {
           }} : undefined,
         disk: ordinaryTurn && diskReady ? {
           readable:diskFileReadable,
+          bind:(draftId,files)=>{
+            if (!turnActive() || this.locks!==locks) throw new Error("application_locked");
+            files.map(file=>diskNoteDocument(this.profile,file)).forEach((file,index)=>{
+              this.documents.set(file.id,{chatId:id,file,draftId,position:textFiles.length+index});
+            });
+          },
           list:async folder=>{
             if(!turnActive())throw new Error("application_locked");
             const listing=await listDisk(this.profile,folder,aborter.signal);
@@ -673,16 +679,16 @@ export class DirectChatStore {
           active:turnActive,conversations:()=>this.snapshot.conversations,
           verifyNotes:agentOptions.verifyNotes,currentNotes:agentOptions.currentNotes,
         }));
-      const staged:{draft:ChatDraft; selected:ChatAttachment[]}[]=[];
+      const staged:{draft:ChatDraft; selected:ChatAttachment[]; files?:readonly DiskOriginal[]}[]=[];
       const earlierPhotos=rerun ? undefined : [...current.rows].reverse().find(r=>r.role==="user" && r.photoCount)?.photoCount;
       if (previousPhotos) agentOptions.previousPhotos=true;
       else if (localPhotos.length) agentOptions.replacedPhotoCount=earlierPhotos;
       else if (earlierPhotos && !current.turnPhotos) agentOptions.photosGone=true;
       agentOptions.draftIsActive=draftId=>staged.some(({draft})=>draft.id===draftId) ||
         Boolean(this.snapshot.conversations.find(chat=>chat.id===id)?.drafts.some(d=>d.id===draftId));
-      agentOptions.stageHistoryDraft=(note,numbers)=>{
+      agentOptions.stageHistoryDraft=(note,numbers,files)=>{
         const draft={...note,id:Crypto.randomUUID()};
-        staged.push({draft,selected:selectedPhotos(localPhotos,numbers)});
+        staged.push({draft,selected:selectedPhotos(localPhotos,numbers),files});
         return draft.id;
       };
       const originals=textFiles.map(f=>this.documents.get(f.id));
@@ -718,9 +724,10 @@ export class DirectChatStore {
       // Publish together so a cancellation cannot leave an orphaned draft.
       if (staged.length) {
         if (result.historySources?.length && !turnActive()) throw new Error("Доступ к беседе изменился.");
-        for (const {draft,selected} of staged) {
+        for (const {draft,selected,files} of staged) {
           if (protectedResult) draft.historyAnswerId=answerRowId;
-          if (textFiles.length) draft.textSource=true;
+          if (files?.length) agentOptions.disk!.bind(draft.id,files);
+          if (textFiles.length || files?.length) draft.textSource=true;
           if (!selected.length) continue;
           const photos=this.notePhotos.bind(id,draft.id,selected);
           if (!photos) throw new Error("Фото недоступно. Прикрепите его заново.");
@@ -1003,7 +1010,7 @@ export class DirectChatStore {
   /** The original behind a file of the message. A reduced picture or a transcript never stands in for it. */
   private messageOriginal(chatId:string,file:ChatAttachment):SaveFileProposal|undefined {
     const handle=this.documents.get(file.id);
-    if(handle?.chatId===chatId)return {name:handle.file.name,mime:handle.file.mimeType || file.mime,size:handle.file.size,
+    if(handle?.chatId===chatId && "uri" in handle.file)return {name:handle.file.name,mime:handle.file.mimeType || file.mime,size:handle.file.size,
       origin:{kind:"message",key:file.id}};
     const camera=this.notePhotos.original(chatId,file);
     if(!camera)return;
@@ -1015,7 +1022,7 @@ export class DirectChatStore {
     const {stageDocument}:typeof import("../media/chat-note-photos") = require("../media/chat-note-photos");
     const {removeCopy}:typeof import("../media/save-file") = require("../media/save-file");
     const key=origin.kind==="message" ? origin.key : "",handle=this.documents.get(key);
-    if(handle?.chatId===chatId){
+    if(handle?.chatId===chatId && "uri" in handle.file){
       // Its own copy: the same file may be on its way into a note.
       const uri=await stageDocument({...handle.file,id:Crypto.randomUUID()},this.lifetime.signal);
       return {uri,close:()=>removeCopy(uri)};
@@ -1122,7 +1129,7 @@ export class DirectChatStore {
    * Neither the URI nor directory label is added to the attachment payload. */
   documentFolder(id:string) {
     const handle=this.documents.get(id);
-    if(!handle || handle.chatId!==this.snapshot.activeId || handle.draftId ||
+    if(!handle || handle.chatId!==this.snapshot.activeId || handle.draftId || !("uri" in handle.file) ||
        !handle.file.uri.startsWith("content://com.android.externalstorage.documents/document/")) return;
     try {
       const path=decodeURIComponent(handle.file.uri.split("/document/")[1]).split(":").slice(1).join(":").split("/");
@@ -1135,9 +1142,9 @@ export class DirectChatStore {
     if(this.disposed || !localMemorySessionUnlocked()) return;
     const chat=this.snapshot.conversations.find(c=>c.id===this.snapshot.activeId);
     const draft=chat?.drafts.find(d=>d.id===draftId);
-    if(!chat || chat.deleting || chat.savingDraft || !draft?.textSource || draft.historyAnswerId) return;
+    if(!chat || chat.deleting || chat.savingDraft || !draft?.textSource) return;
     if(draft.section || draft.newSection) return;
-    const files=this.documentsOf(chat.id,draftId);
+    const files=this.documentsOf(chat.id,draftId).filter(file=>!draft.historyAnswerId || "download" in file);
     if(files.length) return {draft,files,chatId:chat.id};
   }
 
@@ -1178,16 +1185,18 @@ export class DirectChatStore {
     }
     this.update(c.id, { savingDraft: draft.id, draftError: undefined });
     try {
-      if (draft.historyAnswerId!==undefined) {
-        await this.checkReplySources({conversationId:c.id,rowId:draft.historyAnswerId},true);
+      const rowId=draft.historyAnswerId;
+      const verifySources=rowId===undefined ? undefined : async()=>{
+        await this.checkReplySources({conversationId:c.id,rowId},true);
         if (!this.snapshot.conversations.find(chat=>chat.id===c.id)?.drafts.includes(draft) ||
             this.snapshot.activeId!==c.id || !localMemorySessionUnlocked() || this.disposed)
           throw new Error("Черновик изменился или недоступен.");
-      }
+      };
+      if (verifySources) await verifySources();
       if (includeOriginals && (!localMemorySessionUnlocked() || !draft.title.trim() && !draft.body.trim() ||
           draft.date && !validDate(draft.date) || photoNoteBody(draft).length>MAX_NOTE_BODY_CHARS))
         throw new Error("Проверьте доступ к памяти, дату и текст заметки.");
-      const noteId = includeOriginals ? await this.notePhotos.save(this.profile,c.id,draft,documents)
+      const noteId = includeOriginals ? await this.notePhotos.save(this.profile,c.id,draft,documents,verifySources)
         : await saveApprovedNote(this.profile, draftNamesShown(draft, linked.length > 0) ? draft : {...draft, personAlias:undefined}, undefined, {conversationId:c.id,draftId:id});
       this.traceDecision(c.id,id,"create","applied");
       if (includeOriginals) this.forgetStoredPhotos(c.id,this.notePhotos.files(c.id,id));

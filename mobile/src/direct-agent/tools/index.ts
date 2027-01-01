@@ -65,12 +65,12 @@ export function createToolCatalog(options: DirectAgentOptions, sources: string[]
   const photos = photoTools(options,turn);
   const edits=correctionTool(options,turn);
   const memory = memoryTools(options,turn,edits);
-  const proposals = proposalTools(options,turn);
+  const disk = diskTools(options,turn);
+  const proposals = proposalTools(options,turn,disk.originals);
   const exporting = exportTool(options,turn,memory);
   const calendar = calendarTools(options);
   const conversations = conversationTools(turn);
   const inbox = inboxTriageTools(options);
-  const disk = diskTools(options,turn);
   const saving = saveFileTool(options,turn);
   const specs: ToolSpec[] = [
     ...(options.contextClassificationEnabled ? [conversations.contextTool] : []),

@@ -119,6 +119,19 @@ test("X016: review prepared copy and extracted text, opt in and block a lost pho
   expect(onDismiss).toHaveBeenCalledWith(draft);
 });
 
+test("the owner sees the Disk folder and chooses the right original even with matching names",()=>{
+  const draft={id:"d",title:"Отчёт",body:"Новая версия",textSource:true as const};
+  const onApprove=jest.fn();
+  const ui=render(<ChatDraftFooter t={t} drafts={[draft]} originals={()=>["Архив","Работа"].map(id=>({
+    id,name:"Отчёт.pdf",folder:"Яндекс Диск · /"+id+"/"}))}
+    photosFor={()=>[]} onApprove={onApprove} onPrivate={noop} onDropPerson={noop} onDismiss={noop} onChange={noop} onEdit={noop}/>);
+  expect(ui.getByText("Яндекс Диск · /Работа/")).toBeTruthy();
+  fireEvent.press(ui.getByLabelText("Сохранить файл Отчёт.pdf, Яндекс Диск · /Архив/"));
+  expect(onApprove).not.toHaveBeenCalled();
+  fireEvent.press(ui.getByText("Сохранить с файлом"));
+  expect(onApprove).toHaveBeenCalledWith(draft,true,["Работа"]);
+});
+
 test("the attached files are saved with the text unless the owner unticks them",()=>{
   const draft={id:"d",title:"Отчёт",body:"Новая версия",textSource:true as const};
   const onApprove=jest.fn();

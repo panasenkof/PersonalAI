@@ -7,15 +7,18 @@ jest.mock("expo-file-system", () => ({
   Paths: { cache: "file:///cache" },
   Directory: class { uri: string; constructor(...parts: string[]) { this.uri = parts.join("/"); } create() {} },
   File: class {
-    uri: string; exists = false;
-    constructor(dir: { uri: string }, name: string) { this.uri = dir.uri + "/" + name; }
-    get size() { return mockSize; } get md5() { return mockMd5; } delete() {}
+    uri: string; exists: boolean;
+    constructor(dir: { uri: string }|string, name?: string) {
+      this.uri = typeof dir==="string" ? dir : dir.uri + "/" + name;
+      this.exists = typeof dir==="string";
+    }
+    get size() { return mockSize; } get md5() { return mockMd5; } delete() { mockDeleted.push(this.uri); }
   },
 }));
 jest.mock("expo-file-system/legacy", () => ({ copyAsync: jest.fn(async () => {}) }));
 jest.mock("../vision-chat-camera", () => ({
   stageChatImageForNote83: jest.fn(async () => "file:///cache/photo.jpg"),
-  discardCameraPhotoDraft83: (uri: string) => { mockDeleted.push(uri); },
+  discardCameraPhotoDraft83: (uri: string) => { if(uri.endsWith("/photo.jpg")) mockDeleted.push(uri); },
 }));
 jest.mock("../attachments", () => ({ saveMediaNote: jest.fn(async () => "note") }));
 

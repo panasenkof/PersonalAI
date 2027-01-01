@@ -210,7 +210,7 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
       const detail = phase === "connecting" ? "подключаюсь к " + host + "…" : phase === "waiting" ? "модель думает…" : "пишет ответ…";
       update( { progress: stage ? stage + ": " + detail : detail[0].toUpperCase() + detail.slice(1), progressSince: Date.now() });
     },
-    propose: (note,numbers) => {
+    propose: (note,numbers,files) => {
       trace("memory.proposal", { titleChars: note.title.length, bodyChars: note.body.length }, { title: note.title, body: note.body });
       const c = getConversation();
       if (c && !signal.aborted) {
@@ -219,8 +219,9 @@ export function buildAgentOptions(input: AgentHostInput): Parameters<typeof runD
         if (selected.length && !transferAvailable("photo")) throw new Error("photo_grant_expired");
         const photos=selected.length ? input.bindPhotos(draftId,selected) : undefined;
         if (selected.length && !photos) throw new Error("photo_already_in_draft");
+        if (files?.length) input.disk!.bind(draftId,files);
         update({drafts:[...c.drafts, { ...note, id:draftId, ...(photos ? {photos} : {}),
-          ...(attachments.length ? {textSource:true as const} : {}) }]}, true);
+          ...(attachments.length || files?.length ? {textSource:true as const} : {}) }]}, true);
         return draftId;
       }
       throw new Error("conversation_unavailable");

@@ -13,6 +13,7 @@ const ITEM = "name,path,type,size,modified,mime_type,media_type,md5";
 
 export type DiskItem = { path: string; name: string; type: "file" | "folder"; size?: number;
   modified?: string; mime?: string; media?: string; md5?: string };
+export type DiskOriginal = DiskItem & { type:"file"; size:number; md5:string };
 export type DiskListing = { items: DiskItem[]; complete: boolean };
 
 const yandexHost = (raw: string) => {

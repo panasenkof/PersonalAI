@@ -1,4 +1,6 @@
 import type { DirectAgentOptions } from "../engine";
+import { MAX_CHAT_FILES } from "../chat-attachments";
+import type { DiskOriginal } from "../../yandex-disk/api";
 import { FACT_TOOL_NAME, FACT_TOOL_DESCRIPTION, FACT_TOOL_PARAMETERS, copiedBody, factProposal } from "../fact-tool";
 import { validMoveProposal } from "../move-proposal";
 import { verifyDuplicateMergeRequest } from "../duplicate-merge-gate";
@@ -7,7 +9,8 @@ import { limited, photoKey, sectionToolError } from "./helpers";
 import type { ToolSpec, TurnState } from "./types";
 
 /** ARCH-2: all memory mutations remain proposals, never direct device writes. */
-export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:ToolSpec[];section:ToolSpec[];duplicates:ToolSpec[];draft:ToolSpec}{
+export function proposalTools(options:DirectAgentOptions,turn:TurnState,
+  diskOriginals?:(paths:unknown)=>DiskOriginal[]|undefined):{move:ToolSpec[];section:ToolSpec[];duplicates:ToolSpec[];draft:ToolSpec}{
   const move:ToolSpec[]=[
     ...(options.previewMove && !options.skipLocalMemory ? [{
       definition: {name:"propose_move_local_note",
@@ -150,7 +153,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
   const select=count>1 || Boolean(count && options.previousPhotos);
   const claimed=turn.claimedPhotos;
   const textSource=options.attachments?.some(f=>f.kind==="text");
-  const parameters = select ? {
+  const base = select ? {
     ...FACT_TOOL_PARAMETERS,
     properties:{...FACT_TOOL_PARAMETERS.properties,photoNumbers:{
       type:"array",items:{type:"integer"},maxItems:count,
@@ -158,6 +161,14 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
     }},
     required:[...FACT_TOOL_PARAMETERS.required,"photoNumbers"],
   } : FACT_TOOL_PARAMETERS;
+  const parameters = diskOriginals ? {
+    ...base,
+    properties:{...base.properties,diskPaths:{
+      type:"array",items:{type:"string"},maxItems:MAX_CHAT_FILES,
+      description:"Только по просьбе сохранить сам файл с Яндекс Диска в заметке. Возьми path с attachable=true из list_disk_files этого ответа. Для текста или пересказа укажи [].",
+    }},
+    required:[...base.required,"diskPaths"],
+  } : base;
   // Only the owner's original text, never host notices or assistant replies.
   const ownerTexts=()=>[{content:options.prompt,attachments:options.attachments,ownerTextChars:undefined},
     ...options.history.filter(t=>t.role==="user")].flatMap(t=>
@@ -175,17 +186,22 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
           numbers.some(n=>!Number.isInteger(n) || !all.includes(n)) || new Set(numbers).size!==numbers.length)
         return {error:"invalid_photo_selection",
           hint:options.previousPhotos ? "Укажи в photoNumbers номера фото из прошлого сообщения или [], если фото к этой заметке не относится." : "Укажи номера приложенных фото для этой заметки."};
+      const files=diskOriginals ? diskOriginals(args.diskPaths) : args.diskPaths===undefined ? [] : undefined;
+      if (!files) return {error:"invalid_disk_selection",
+        hint:"В diskPaths выбери разные файлы с attachable=true из list_disk_files этого ответа или [] для текста. Если оригинал недоступен, сообщи об этом. Не заменяй файл текстом без согласия."};
       const copied=copiedBody(args,ownerTexts());
       if (copied && "error" in copied) return copied;
       const proposal=factProposal(copied ? {...args,...copied} : args);
-      const key=turn.fingerprint(proposal)+photoKey(numbers,count);
+      const key=turn.fingerprint(proposal)+photoKey(numbers,count)+
+        (files.length ? JSON.stringify(files.map(file=>[file.path,file.md5])) : "");
       const duplicate=turn.pending.has(key);
       if (!duplicate) {
         if (numbers.some(n=>claimed.has(n))) return {error:"photo_already_in_draft",
           hint:"Этот снимок уже лежит в открытой карточке. Пользователь может исправить её текст сам или отклонить её, тогда снимок можно положить в новую."};
         const propose=turn.protectedTurn() ? options.stageHistoryDraft : options.propose;
         if (!propose) return {error:"tool_not_allowed"};
-        const id=select ? propose(proposal,numbers) : propose(proposal);
+        const id=files.length ? propose(proposal,select ? numbers : undefined,files) :
+          select ? propose(proposal,numbers) : propose(proposal);
         turn.pending.set(key,id || undefined);
         numbers.forEach(n=>claimed.add(n));
         options.diagnostic?.("memory.tool_draft",{name:FACT_TOOL_NAME});
@@ -194,6 +210,7 @@ export function proposalTools(options:DirectAgentOptions,turn:TurnState):{move:T
       if (proposalId && options.draftIsActive?.(proposalId)===false) return {error:"draft_closed"};
       if (proposalId) turn.proposalIds.add(proposalId);
       return {status:"awaiting_user_confirmation",saved:false,...(duplicate?{duplicate:true}:{}),
+        ...(files.length?{diskOriginals:files.length,file:"owner_opt_in"}:{}),
         ...(proposalId?{proposalId}:{}),...(textSource?{file:"owner_opt_in"}:{}),
         ...(copied ? {copied:{chars:proposal.body.length,start:proposal.body.slice(0,80),end:proposal.body.slice(-80)}} : {}),
         ...(numbers.length?{photos:"owner_opt_in",photoNumbers:numbers}:{})};
