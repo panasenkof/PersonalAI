@@ -1,6 +1,6 @@
 import { localMemorySessionUnlocked } from "../local-memory/storage";
 import { createPhoneEvent, eventTimes, fieldsOf, openPhoneCalendars, openPhoneEvent, readCalendarPage, removePhoneEvent, sameFields, updatePhoneEvent,
-  type CalendarRejection, type EventFields, type PhoneCalendar, type PhoneEvent, type RepeatRule } from "../calendar/phone-calendar";
+  type CalendarDifference, type CalendarRejection, type EventFields, type PhoneCalendar, type PhoneEvent, type RepeatRule } from "../calendar/phone-calendar";
 import { EXPIRED_PREVIEW } from "./note-correction";
 import type { ChatRow } from "./conversations";
 
@@ -71,11 +71,17 @@ export async function applyCalendarChange(profile: string, { action, calendar, f
   return event ? { action, state: sameFields(event, fields) ? "verified" : "differs", event, ...(was ? { before: fieldsOf(was) } : {}) }
     : { action, state: "unknown", title };
 }
-export async function undoCalendarChange(profile: string, receipt: CalendarReceipt, current?: () => boolean): Promise<CalendarReceipt> {
+export type CalendarUndoReview = { heading: string; confirmLabel: string; body: string; changes: readonly CalendarDifference[] };
+export async function undoCalendarChange(profile: string, receipt: CalendarReceipt, current?: () => boolean,
+  review?: (info: CalendarUndoReview) => Promise<boolean>): Promise<CalendarReceipt> {
   const active = allowed(current);
   if (!("event" in receipt) || receipt.undone || !validCalendarReceipt(receipt)) throw new Error("Отмена недоступна.");
-  if (receipt.action === "create") await removePhoneEvent(profile, receipt.event, active);
-  else {
+  if (receipt.action === "create") {
+    const was = receipt.event;
+    await removePhoneEvent(profile, was, active, false,
+      review && receipt.state === "verified" && (!was.repeats || was.rule) ? async (calendar, now, changes) =>
+        active() && await review(undoReview(calendar, was, now, changes)) && active() : undefined);
+  } else {
     const now = await updatePhoneEvent(profile, receipt.event, receipt.before!, active);
     if (!now || !sameFields(now, receipt.before!)) throw new Error("Не удалось проверить, вернулось ли событие. Откройте календарь.");
   }
@@ -131,9 +137,22 @@ export function repeatText({ every, interval, until, count }: RepeatRule): strin
       : count ? ", всего " + count : ", без даты окончания");
 }
 export const calendarName = ({ name, account }: PhoneCalendar) => name + (account && account !== name ? " · " + account : "");
+const reminders = (f: EventFields) => f.reminders.length ? f.reminders.map(reminderText).join(", ") : "нет";
+function undoReview(calendar: PhoneCalendar, was: PhoneEvent, now: PhoneEvent, changes: CalendarDifference[]): CalendarUndoReview {
+  const confirmLabel = now.repeats ? "Удалить всю серию" : "Удалить событие";
+  const busy = (f: PhoneEvent) => f.busy ? "занят" : "свободен";
+  const body = [
+    "«" + titleText(now) + "»", whenText(now), ...(now.rule ? [repeatText(now.rule)] : []),
+    "Календарь — " + calendarName(calendar), "",
+    "После создания изменились настройки.",
+    ...(changes.includes("reminders") ? ["Напоминания — " + reminders(was) + " → " + reminders(now)] : []),
+    ...(changes.includes("busy") ? ["Занятость — " + busy(was) + " → " + busy(now)] : []), "",
+    now.repeats ? "Будут удалены все повторения. Вернуть их из PersAI не получится." : "Вернуть событие из PersAI не получится.",
+  ].join("\n");
+  return { heading: confirmLabel + "?", confirmLabel, body, changes };
+}
 /** Only the changed fields, in pairs. */
 export function changeLines(was: EventFields, now: EventFields): string[] {
-  const reminders = (f: EventFields) => f.reminders.length ? f.reminders.map(reminderText).join(", ") : "нет";
   return ([["Название", titleText], ["Время", whenText], ["Место", f => f.location || "нет"], ["Описание", f => f.notes || "нет"], ["Напоминание", reminders]] as
     [string, (f: EventFields) => string][]).flatMap(([name, show]) => show(was) === show(now) ? [] : [name + ". Было — " + show(was), name + ". Станет — " + show(now)]);
 }

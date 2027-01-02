@@ -4,6 +4,7 @@ import { Hint,SetupSuggestion } from "../setup/Hint";
 import { useBeforeWrite } from "../setup/FirstWrite";
 import { openSetup } from "../setup/features";
 import { BottomSheet } from "../components/BottomSheet";
+import { CalendarUndoSheet } from "../components/CalendarUndoSheet";
 import Feather from "@expo/vector-icons/Feather";
 import { useChatAttachments } from "../media/useChatAttachments";
 import { capturePhotoDraft83, discardCameraPhotoDraft83 } from "../media/vision-chat-camera";
@@ -61,7 +62,7 @@ function NebulaHomeContent() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParams>>();
   const profile = useProfile();
-  const { store, ready, error, historyUnsaved, notice: historyNotice, conversations, active, transferApproval, sourcePreview } = useDirectChat();
+  const { store, ready, error, historyUnsaved, notice: historyNotice, conversations, active, transferApproval, calendarReview, sourcePreview } = useDirectChat();
   const [settings, setSettings] = useState<DirectAgentSettings | null>(null);
   const [notice, setNotice] = useState("");
   const [photoResultCount, setPhotoResultCount] = useState<number>(DEFAULT_PHOTO_RESULT_COUNT);
@@ -167,7 +168,7 @@ function NebulaHomeContent() {
   const busy = active?.busy || false;
   const statusSignals = { voicePhase, busy, streamText: active?.streamText, progress: active?.progress, error, ready, needsSetup };
   const orbPhase = resolveNebulaHomePhase(statusSignals);
-  const statusText = transferApproval ? "Жду подтверждения"
+  const statusText = transferApproval || calendarReview ? "Жду подтверждения"
     : normalization.busy && !busy ? "Улучшаю текст" : resolveNebulaStatus(statusSignals);
   const composerOccluded = keyboardOpen || composerFocused;
   const artLayout = { listHeight: listViewportHeight, windowHeight: height,
@@ -177,7 +178,7 @@ function NebulaHomeContent() {
   const drafts = active?.drafts || [];
   const editing = drafts.filter(d => editingIds.includes(d.id));
   const visuals = useHomeVisuals(orbPhase,
-    isFocused && ready && !historyOpen && !attachmentMenu && !summaryId && !preview && !editing.length && !transferApproval,
+    isFocused && ready && !historyOpen && !attachmentMenu && !summaryId && !preview && !editing.length && !transferApproval && !calendarReview,
     viewport.showJumpToLatest || (composerOccluded && voicePhase === "idle"), rows.length > 0);
 
   async function captureToDraft() {
@@ -468,6 +469,7 @@ function NebulaHomeContent() {
       </Pressable>
     </View> : null}
     </View>
+    {calendarReview ? <CalendarUndoSheet visible={isFocused} review={calendarReview} /> : null}
     {sourcePreview ? <BottomSheet visible={isFocused} title="Исходное сообщение" onClose={()=>store.closeSource()}>
       <Text style={{color:t.muted,fontSize:14}}>
         {sourcePreview.source.role==="user" ? "Вы" : "Помощник"} · Дата сообщения неизвестна
@@ -521,7 +523,7 @@ function NebulaHomeContent() {
       <NebulaAction icon="settings" label="Настроить подключение модели"
         accessibilityLabel="Добавьте модель в настройках подключений" onPress={() => openConnections()} />
     </View> : null}
-    {isFocused && !busy && !error && !notice && !historyNotice && !transferApproval && !sourcePreview &&
+    {isFocused && !busy && !error && !notice && !historyNotice && !transferApproval && !calendarReview && !sourcePreview &&
       !preview && !historyOpen && !attachmentMenu && !firstWrite.sheet && !editing.length && active && !active.draftError && <>
       {active.setup && last?.id===active.setup.rowId?
         <SetupSuggestion destination={active.setup.feature} current={()=>{

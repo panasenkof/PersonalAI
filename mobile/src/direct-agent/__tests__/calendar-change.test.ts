@@ -138,6 +138,81 @@ test("a yearly all-day series can be undone after sync, without removing a repla
   await expect(undoCalendarChange("guest", receipt, yes)).resolves.toMatchObject({ undone: true });
   expect(mockPhone.events).toEqual([replacement]);
 });
+const yearly = async () => {
+  const receipt = await applyCalendarChange("guest", await propose({ title: "Годовщина", allDay: true,
+    start: Date.UTC(2027, 4, 15), end: Date.UTC(2027, 4, 16), reminders: [], rule: { every: "year", interval: 1 } }), yes);
+  return JSON.parse(JSON.stringify(receipt)) as Extract<CalendarReceipt, { event: unknown }>;
+};
+
+test("after a round trip, settings alone require a fresh decision on the exact series", async () => {
+  const receipt = await yearly(), original = mockPhone.events[0];
+  const other = mockStore("1", mockPhone.created[0]);
+  original.availability = "free";
+  original.alarms = [{relativeOffset:-1440}];
+  original.recurrenceRule = {frequency:"yearly"};
+  const review = jest.fn(async () => false);
+  await expect(undoCalendarChange("guest", receipt, yes, review)).rejects.toMatchObject({reason:"review_cancelled"});
+  expect(review).toHaveBeenCalledWith(expect.objectContaining({
+    heading:"Удалить всю серию?", confirmLabel:"Удалить всю серию",
+    changes:["reminders","busy"], body:expect.stringMatching(/Годовщина[\s\S]*15 мая[\s\S]*каждый год/),
+  }));
+  expect(JSON.stringify(review.mock.calls)).toMatch(/нет → за 1 дн\.[\s\S]*занят → свободен/);
+  expect(mockPhone.events).toEqual([original,other]);
+  expect(receipt.event).toMatchObject({busy:true,reminders:[]});
+  review.mockResolvedValueOnce(true);
+  await expect(undoCalendarChange("guest", receipt, yes, review)).resolves.toMatchObject({undone:true});
+  expect(mockPhone.events).toEqual([other]);
+});
+
+test("only undo of a verified creation can ask again, with the right scope", async () => {
+  const receipt = await applyCalendarChange("guest", await propose(), yes);
+  if (!("event" in receipt)) throw new Error("Missing test event");
+  mockPhone.events[0].availability = "free";
+  const review = jest.fn(async () => true);
+  await expect(undoCalendarChange("guest", receipt, yes)).rejects.toMatchObject({reason:"event_changed",changes:["busy"]});
+  await expect(undoCalendarChange("guest", {...receipt, state:"differs"}, yes, review)).rejects.toMatchObject({reason:"event_changed"});
+  await expect(undoCalendarChange("guest", {...receipt, action:"update", before:fields()}, yes, review)).rejects.toMatchObject({reason:"event_changed"});
+  expect(review).not.toHaveBeenCalled();
+  expect(mockPhone.events).toHaveLength(1);
+  await expect(undoCalendarChange("guest", receipt, yes, review)).resolves.toMatchObject({undone:true});
+  expect(review).toHaveBeenCalledWith(expect.objectContaining({heading:"Удалить событие?", changes:["busy"]}));
+  expect(mockPhone.events).toHaveLength(0);
+});
+
+test.each(["edit","second reminder","guest","permission","closed","lock","replacement"])(
+  "an approval never authorizes a second change during review (%s)", async mode=>{
+    const receipt=await yearly(), event=mockPhone.events[0];
+    event.alarms=[{relativeOffset:-30}];
+    const review=jest.fn(async()=>{
+      if(mode==="edit") event.title="Важная встреча";
+      if(mode==="second reminder") event.alarms=[{relativeOffset:-45}];
+      if(mode==="guest") event.getAttendees=async()=>[{email:"visitor@example.com"}];
+      if(mode==="permission") mockPhone.granted=false;
+      if(mode==="closed") await saveCalendarAccess("guest", {enabled:true,closedCalendarIds:["1"]});
+      if(mode==="lock") (localMemorySessionUnlocked as jest.Mock).mockReturnValue(false);
+      if(mode==="replacement") {mockPhone.events=[];mockStore("1",mockPhone.created[0]);}
+      return true;
+    });
+    await expect(undoCalendarChange("guest",receipt,yes,review)).rejects.toThrow();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(mockPhone.events).toHaveLength(1);
+  });
+
+test("a real edit or a guest blocks the settings review, and names only the fields that changed",async()=>{
+  const receipt=await yearly(), event=mockPhone.events[0];
+  const review=jest.fn(async()=>true);
+  event.availability="free";
+  event.recurrenceRule={frequency:"monthly"};
+  await expect(undoCalendarChange("guest",receipt,yes,review)).rejects.toMatchObject({
+    reason:"event_changed",changes:["repeat","busy"],message:expect.stringContaining("повтор"),
+  });
+  event.recurrenceRule={frequency:"yearly"};
+  event.getAttendees=async()=>[{email:"guest@example.com"}];
+  await expect(undoCalendarChange("guest",receipt,yes,review)).rejects.toMatchObject({reason:"guests_not_excluded"});
+  expect(review).not.toHaveBeenCalled();
+  expect(mockPhone.events).toEqual([event]);
+});
+
 test("an error after the event was stored finds that event and never creates another", async () => {
   mockPhone.mode = "afterInsert";
   expect(await applyCalendarChange("guest", await propose(), yes)).toMatchObject({ state: "verified", event: { id: "1" } });

@@ -15,7 +15,7 @@ import { diagnosticTrace, redactDiagnostic } from "./diagnostics";
 import { historyEvidence } from "./diagnostic-evidence";
 import { MAX_USER_PROMPT_CHARS } from "./limits";
 import { loadModelCallLimit } from "./agent-preferences";
-import type { CalendarReceipt } from "./calendar-change";
+import type { CalendarReceipt, CalendarUndoReview } from "./calendar-change";
 import { CalendarWriteError, calendarReady } from "../calendar/phone-calendar";
 import { loadTransferPrompts, needsTransferPrompt, type TransferKind } from "./transfer-prompts";
 import { hostOf } from "./net";
@@ -64,6 +64,7 @@ type TransferRequest = (WebRequest & {photo?:ChatAttachment; note?:string}) | {k
 type TransferApproval = TransferRequest & { searchNumber?:number; decide: (allow: boolean) => void };
 export type ChatSnapshot = {
   sourcePreview?: {source:HistorySource; text?:string};
+  calendarReview?: CalendarUndoReview & { decide:(allow:boolean)=>void };
   transferApproval?: TransferApproval; ready: boolean; error: string; notice: string; conversations: LiveConversation[]; activeId: string | null;
   /** The last history save failed: only then is there something to save again. */
   historyUnsaved?: boolean };
@@ -109,7 +110,7 @@ export class DirectChatStore {
   }
   async openSource(source:HistorySource) {
     const currentId=this.snapshot.activeId;
-    if (!currentId || this.disposed || !localMemorySessionUnlocked() || this.snapshot.transferApproval) return;
+    if (!currentId || this.disposed || !localMemorySessionUnlocked() || this.snapshot.transferApproval || this.snapshot.calendarReview) return;
     const preview={source};
     this.publish({sourcePreview:preview});
     const origin=await this.readOriginal(currentId,source,()=>this.snapshot.sourcePreview===preview &&
@@ -152,9 +153,23 @@ export class DirectChatStore {
     this.closeSource();
     this.transferEpoch++;
     this.snapshot.transferApproval?.decide(false);
+    this.snapshot.calendarReview?.decide(false);
+  }
+  private requestCalendarReview(info:CalendarUndoReview): Promise<boolean> {
+    if (this.snapshot.transferApproval || this.snapshot.calendarReview || this.disposed || !localMemorySessionUnlocked())
+      return Promise.resolve(false);
+    this.closeSource();
+    return new Promise(resolve => {
+      const decide = (allow:boolean) => {
+        if (this.snapshot.calendarReview?.decide !== decide) return;
+        this.publish({calendarReview:undefined});
+        resolve(allow);
+      };
+      this.publish({calendarReview:{...info,decide}, error:""});
+    });
   }
   private async requestTransferApproval(current: () => boolean, signal: AbortSignal, request: TransferRequest,searchNumber?:number) {
-    if (!current() || this.snapshot.transferApproval) return false;
+    if (!current() || this.snapshot.transferApproval || this.snapshot.calendarReview) return false;
     this.closeSource();
     const granted = await new Promise<boolean>(resolve => {
       const cancel = () => decide(false);
@@ -879,7 +894,7 @@ export class DirectChatStore {
   private traceDecision(chat:string,row:string,action:"create"|"correct_note"|"calendar"|"undo",
     outcome:"applied"|"dismissed"|"rejected"|"expired"|"conflict"|"unknown", error?:unknown) {
     diagnosticTrace(this.profile,chat,row)("memory.decision",{action,outcome,
-      ...(error instanceof CalendarWriteError ? {reason:error.reason} : {})});
+      ...(error instanceof CalendarWriteError ? {reason:error.reason, ...(error.changes.length ? {changes:error.changes.join(",")} : {})} : {})});
   }
 
   dismiss(draft: ChatDraft) {
@@ -1095,9 +1110,14 @@ export class DirectChatStore {
     this.update(c.id, { movingRowId: rowId });
     let reversedSuccessfully=false;
     try {
-      const reversed = handler.kind==="correct_note" || handler.kind==="calendar"
-        ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!))
-        : await handler.undo!(this.profile, receipt);
+      const reversed = handler.kind==="calendar"
+        ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!),info=>{
+            diagnosticTrace(this.profile,c.id,rowId)("calendar.undo_review",{changes:info.changes.join(",")});
+            return this.requestCalendarReview(info);
+          })
+        : handler.kind==="correct_note"
+          ? await handler.undo!(this.profile,receipt,this.currentAction(c.id,row!))
+          : await handler.undo!(this.profile, receipt);
       reversedSuccessfully=true;
       if(handler.kind==="correct_note" || handler.kind==="calendar")this.traceDecision(c.id,rowId,"undo","applied");
       const latest = this.snapshot.conversations.find(x => x.id === c.id);
@@ -1115,7 +1135,13 @@ export class DirectChatStore {
       if (patch) await this.persist(patch);
       this.afterSave?.();
     } catch (error) {
-      if(handler.kind==="calendar" && !reversedSuccessfully)this.traceDecision(c.id,rowId,"undo","rejected",error);
+      if(handler.kind==="calendar" && !reversedSuccessfully) {
+        if(error instanceof CalendarWriteError && error.reason==="review_cancelled") {
+          this.traceDecision(c.id,rowId,"undo","dismissed");
+          return;
+        }
+        this.traceDecision(c.id,rowId,"undo","rejected",error);
+      }
       this.publish({ error: memoryErrorMessage(error) + (handler.undoErrorSuffix || "") });
     } finally {
       this.update(c.id, { movingRowId: undefined });
