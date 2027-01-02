@@ -5,7 +5,7 @@
  * Pending corrections stay in memory. Only the Undo reference is persisted.
  */
 import {applyCorrection,withoutCorrection,type CorrectionProposal,type CorrectionReceipt} from "./note-correction";
-import {applyCalendarChange,calendarName,changeLines,reminderText,repeatText,titleText,undoCalendarChange,whenText,withoutCalendarCard,type CalendarProposal,type CalendarReceipt} from "./calendar-change";
+import {applyCalendarChange,calendarName,changeLines,reminderText,repeatText,titleText,undoCalendarChange,whenText,withoutCalendarCard,type CalendarProposal,type CalendarReceipt,type CalendarUndoReview} from "./calendar-change";
 import type { DiagnosticTrace } from "./diagnostics";
 import { saveExport, summaryCoverage, type ExportProposal, type ExportReceipt } from "./knowledge-export";
 import { confirmSaveFile, type SaveFileProposal, type SaveFileReceipt } from "./save-file";
@@ -46,7 +46,7 @@ export interface ProposalHandler<P, R> {
   present(proposal: P): ProposalCardView;
   presentReceipt(receipt: R, row?: ChatRow): ReceiptView;
   confirm(profile: string, proposal: P, selectedIds?: readonly string[], active?:()=>boolean, trace?: DiagnosticTrace, place?: SavePlace): Promise<R>;
-  undo?(profile: string, receipt: R, active?:()=>boolean): Promise<R>;
+  undo?(profile: string, receipt: R, active?:()=>boolean, review?:(info:CalendarUndoReview)=>Promise<boolean>): Promise<R>;
   /** `replaced` is the confirmed proposal or the receipt that was undone. */
   withReceipt(row: ChatRow, receipt: R, replaced?: P | R): ChatRow;
   withoutProposal(row: ChatRow, proposal?: P): ChatRow;

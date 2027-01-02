@@ -2,6 +2,7 @@ import React from "react";
 import { Keyboard, Modal, View, Text } from "react-native";
 import { fireEvent, render } from "@testing-library/react-native";
 import { BottomSheet } from "../components/BottomSheet";
+import { CalendarUndoSheet } from "../components/CalendarUndoSheet";
 import { ApplicationVisibility, applicationModalActive } from "../security/visibility";
 jest.mock("@expo/vector-icons/Feather", () => () => null);
 jest.mock("react-native-safe-area-context", () => {
@@ -29,6 +30,19 @@ test("backdrop, explicit close and system Back dismiss the keyboard and the shee
   fireEvent.press(v.getByLabelText("Закрыть панель Раздел"));
   fireEvent(v.UNSAFE_getByType(Modal), "requestClose");
   expect(close).toHaveBeenCalledTimes(3); expect(Keyboard.dismiss).toHaveBeenCalledTimes(3);
+});
+
+test("calendar undo requires the series button, never Back, close or keep", () => {
+  const decide = jest.fn();
+  const review = { heading: "Удалить всю серию?", body: "Занятость — занят → свободен",
+    confirmLabel: "Удалить всю серию", changes: ["busy"] as const, decide };
+  const v = render(<CalendarUndoSheet visible review={review} />);
+  expect(v.getByText(review.body)).toBeTruthy();
+  fireEvent(v.UNSAFE_getByType(Modal), "requestClose");
+  fireEvent.press(v.getByLabelText("Закрыть панель " + review.heading));
+  fireEvent.press(v.getByRole("button", { name: "Оставить в календаре" }));
+  fireEvent.press(v.getByRole("button", { name: review.confirmLabel }));
+  expect(decide.mock.calls).toEqual([[false], [false], [false], [true]]);
 });
 
 test("the sheet uses its own native window's system inset and releases its focus registration on hide/unmount", () => {

@@ -148,11 +148,19 @@ export async function readCalendarPage(profile: string, period: CalendarPeriod, 
 
 export const fieldsOf = (e: EventFields): EventFields => ({ title: e.title, start: e.start, end: e.end, allDay: e.allDay,
   location: e.location, notes: e.notes, reminders: e.reminders, ...(e.rule ? { rule: e.rule } : {}) });
-export const sameFields = (a: EventFields, b: EventFields) => {
-  const key = (e: EventFields) => { const { rule, ...f } = fieldsOf(e);
-    return JSON.stringify([Object.values(f), rule && [rule.every, rule.interval, rule.until, rule.count]]); };
-  return key(a) === key(b);
-};
+const fieldNames = { title: "название", start: "начало", end: "окончание", allDay: "режим «весь день»",
+  location: "место", notes: "описание", reminders: "напоминания", repeat: "повтор", busy: "занятость" } as const;
+export type CalendarDifference = keyof typeof fieldNames;
+function differentFields(a: EventFields, b: EventFields): CalendarDifference[] {
+  const changed: CalendarDifference[] = [];
+  for (const key of ["title", "start", "end", "allDay", "location", "notes"] as const)
+    if (a[key] !== b[key]) changed.push(key);
+  if (a.reminders.length !== b.reminders.length || a.reminders.some((n, i) => n !== b.reminders[i])) changed.push("reminders");
+  if (Boolean(a.rule) !== Boolean(b.rule) || a.rule?.every !== b.rule?.every || a.rule?.interval !== b.rule?.interval ||
+      a.rule?.until !== b.rule?.until || a.rule?.count !== b.rule?.count) changed.push("repeat");
+  return changed;
+}
+export const sameFields = (a: EventFields, b: EventFields) => !differentFields(a, b).length;
 /** The calendar a confirmed action works with, checked again at the tap. */
 async function writableCalendar(profile: string, id: string): Promise<ExpoCalendar> {
   const open = await openCalendars(profile);
@@ -172,13 +180,18 @@ const EXPIRED = "Действие устарело. Ничего не измен
 const writeFailures = {
   event_missing: "Событие не найдено на прежнюю дату и время. Проверьте синхронизацию календаря и поиск по названию.",
   event_changed: "Событие уже изменено. Проверьте его в календаре.",
+  review_cancelled: "Событие оставлено в календаре.",
   guests_not_excluded: "Не удалось подтвердить, что у события нет других участников. Проверьте его в календаре.",
   update_not_applied: "Календарь не изменил событие. Проверьте его в календаре.",
   delete_not_applied: "Календарь не удалил событие. Проверьте его в календаре.",
 };
-/** Only these codes, never native errors or event fields, can enter diagnostics. */
+/** Only the reason and field codes, never native errors or values, can enter diagnostics. */
 export class CalendarWriteError extends Error {
-  constructor(readonly reason: keyof typeof writeFailures) { super(writeFailures[reason]); }
+  constructor(readonly reason: keyof typeof writeFailures, readonly changes: readonly CalendarDifference[] = []) {
+    super(reason === "event_changed" && changes.length
+      ? "Событие уже изменено. Проверьте в календаре " + changes.map(key => fieldNames[key]).join(", ") + "."
+      : writeFailures[reason]);
+  }
 }
 
 /** Creates one event and reads it back. The library reports the entered values,
@@ -210,16 +223,28 @@ export async function createPhoneEvent(profile: string, calendarId: string, fiel
   } catch { return undefined; }
 }
 
-/** The event of the snapshot, only while it is exactly as the owner saw it. */
-async function unchanged(profile: string, expected: PhoneEvent) {
+type ReviewSettings = (calendar: PhoneCalendar, event: PhoneEvent, changes: CalendarDifference[]) => Promise<boolean>;
+/** A new decision may cover changed settings when undoing creation. Never
+ * write from the first read in that case, even if the owner agrees. */
+async function unchanged(profile: string, expected: PhoneEvent, review?: ReviewSettings):
+  Promise<{ calendar: ExpoCalendar; native: ExpoCalendarEvent }> {
   const calendar = await writableCalendar(profile, expected.calendarId);
   const found = (await around(calendar, expected)).find(({ event }) =>
     event.calendarId === expected.calendarId && event.id === expected.id && event.start === expected.start);
   if (!found) throw new CalendarWriteError("event_missing");
-  if (!sameFields(found.event, expected) || found.event.repeats !== expected.repeats || found.event.busy !== expected.busy)
-    throw new CalendarWriteError("event_changed");
+  const changes = differentFields(found.event, expected);
+  if (found.event.repeats !== expected.repeats && !changes.includes("repeat")) changes.push("repeat");
+  if (found.event.busy !== expected.busy) changes.push("busy");
+  if (changes.length && (!review || changes.some(key => key !== "reminders" && key !== "busy")))
+    throw new CalendarWriteError("event_changed", changes);
   if (expected.hasGuests || await guests(found.native, calendar.ownerAccount))
     throw new CalendarWriteError("guests_not_excluded");
+  if (review && changes.length) {
+    const now = { ...found.event, hasGuests: false };
+    if (!await review(plainCalendar(calendar), now, changes)) throw new CalendarWriteError("review_cancelled");
+    // Recheck identity, fields, guests and permissions. No second review on this tap.
+    return unchanged(profile, now);
+  }
   return { calendar, native: found.native };
 }
 
@@ -254,8 +279,9 @@ export async function updatePhoneEvent(profile: string, expected: PhoneEvent, fi
 
 /** Removes the event, or one occurrence of a series, then checks that it is gone.
  * Without an occurrence the library would remove the whole series. */
-export async function removePhoneEvent(profile: string, expected: PhoneEvent, active: () => boolean, occurrence = false): Promise<void> {
-  const { calendar, native } = await unchanged(profile, expected);
+export async function removePhoneEvent(profile: string, expected: PhoneEvent, active: () => boolean, occurrence = false,
+  review?: ReviewSettings): Promise<void> {
+  const { calendar, native } = await unchanged(profile, expected, occurrence ? undefined : review);
   if (!active()) throw new Error(EXPIRED);
   // Android reads the start only as milliseconds in a string; a Date becomes ISO text.
   const target = occurrence ? native.getOccurrenceSync({ instanceStartDate: String(expected.start) }) : native;
